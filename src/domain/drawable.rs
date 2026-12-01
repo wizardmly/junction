@@ -537,6 +537,12 @@ impl Writer<'_, '_> {
                     let gravity = attr(node, "gravity").unwrap_or("fill");
                     let alpha = attr(node, "alpha").and_then(|a| a.parse::<f32>().ok()).unwrap_or(1.);
                     let tile = attr(node, "tileMode").filter(|m| *m != "disabled");
+                    // `android:filter="false"`: scaled without bilinear
+                    // filtering, as BitmapDrawable's paint, so pixels stay blocks.
+                    let unfiltered = attr(node, "filter") == Some("false");
+                    if unfiltered {
+                        out.push_str("<g image-rendering=\"optimizeSpeed\">");
+                    }
                     match self.color(attr(node, "tint")) {
                         Some(tint) => {
                             let filter = self.tint_filter(tint, attr(node, "tintMode").unwrap_or("src_in"), rect, out);
@@ -545,6 +551,9 @@ impl Writer<'_, '_> {
                             out.push_str("</g>");
                         }
                         None => self.bitmap(&bitmap, rect, gravity, tile, alpha, out),
+                    }
+                    if unfiltered {
+                        out.push_str("</g>");
                     }
                 }
                 Ok(())
@@ -1044,6 +1053,11 @@ mod tests {
         let image = render(&format!("<inset {NS} android:inset=\"10dp\"><bitmap android:src=\"@drawable/photo\" android:gravity=\"center\"/></inset>"), 1., &lookup).unwrap();
         assert!(image.svg.contains("<image x=\"10\" y=\"10\" width=\"48\" height=\"24\""), "{}", image.svg);
         assert!(render(&centred, 1., &lookup).unwrap().svg.contains("opacity=\"0.5\""));
+        // Unfiltered: scaled as blocks of pixels.
+        let blocky = format!("<bitmap {NS} android:src=\"@drawable/photo\" android:filter=\"false\"/>");
+        let svg = render(&blocky, 1., &lookup).unwrap().svg;
+        assert!(svg.contains("<g image-rendering=\"optimizeSpeed\"><svg "), "{svg}");
+        assert!(!render(&centred, 1., &lookup).unwrap().svg.contains("image-rendering"));
         let tiled = format!("<bitmap {NS} android:src=\"@drawable/photo\" android:tileMode=\"repeat\"/>");
         assert!(render(&tiled, 1., &lookup).unwrap().svg.contains("<pattern id=\"b1\" patternUnits=\"userSpaceOnUse\" x=\"0\" y=\"0\" width=\"48\" height=\"24\">"));
         let nine = format!("<nine-patch {NS} android:src=\"@drawable/frame\"/>");
