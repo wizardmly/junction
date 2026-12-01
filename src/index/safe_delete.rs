@@ -92,6 +92,75 @@ fn header_line(line: &str) -> bool {
     line.is_empty() || line.starts_with("//") || line.starts_with("package ") || line.starts_with("import ") || line.starts_with("@file:")
 }
 
+/// A use Safe Delete takes with the declaration instead of refusing, as
+/// IntelliJ's safe usages: an import of it, or a plain assignment to a
+/// Java field whose value is safe to drop (JavaSafeDeleteProcessor's
+/// `isInNonStaticImport` and `SafeDeleteFieldWriteReference`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SafeUse {
+    Import,
+    Assignment,
+}
+
+/// What the use on `line` is, when it goes with a `kind` named `name`.
+pub fn safe_use(kind: &str, name: &str, line: &str) -> Option<SafeUse> {
+    let line = line.trim();
+    if let Some(rest) = line.strip_prefix("import ") {
+        let rest = rest.trim_start();
+        let path = rest.strip_prefix("static ").unwrap_or(rest).trim_end().trim_end_matches(';').trim_end();
+        // A qualified name ending in this one (an alias would leave its uses behind).
+        let segments: Vec<&str> = path.split('.').collect();
+        let plain = segments.len() > 1 && segments.iter().all(|s| identifier(s));
+        return (plain && segments.last() == Some(&name)).then_some(SafeUse::Import);
+    }
+    if kind != "Field" {
+        return None;
+    }
+    let statement = line.strip_suffix(';')?;
+    let (left, right) = statement.split_once('=')?;
+    let left = left.trim();
+    let target = left.strip_prefix("this.").unwrap_or(left).trim();
+    (target == name && !right.starts_with('=') && safe_copy(right.trim())).then_some(SafeUse::Assignment)
+}
+
+fn identifier(s: &str) -> bool {
+    let s = s.trim_matches('`');
+    s.chars().next().is_some_and(|c| c.is_alphabetic() || c == '_') && s.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '$')
+}
+
+/// A value dropping which loses nothing, as IntelliJ's
+/// `RefactoringUtil.verifySafeCopyExpression`: a literal, `this`, or a
+/// (qualified) variable.
+fn safe_copy(value: &str) -> bool {
+    let number = value.chars().next().is_some_and(|c| c.is_ascii_digit() || c == '-') && value.chars().skip(1).all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_');
+    let string = value.len() >= 2 && value.starts_with('"') && value.ends_with('"') && !value[1..value.len() - 1].contains('"');
+    let char = value.len() >= 3 && value.starts_with('\'') && value.ends_with('\'') && value.len() <= 8;
+    number || string || char || (!value.is_empty() && value.split('.').all(identifier))
+}
+
+/// The byte range of 0-based line `line` in `text`, with its line break.
+pub fn line_range(text: &str, line: u32) -> Option<Range<usize>> {
+    let mut start = 0;
+    for _ in 0..line {
+        start += text[start..].find('\n')? + 1;
+    }
+    (start < text.len()).then(|| start..text[start..].find('\n').map_or(text.len(), |e| start + e + 1))
+}
+
+/// `text` without `ranges` (each a run of whole lines; overlaps merge).
+pub fn without(text: &str, mut ranges: Vec<Range<usize>>) -> String {
+    ranges.sort_by_key(|r| r.start);
+    let (mut out, mut at) = (String::with_capacity(text.len()), 0);
+    for r in ranges {
+        if r.start > at {
+            out.push_str(&text[at..r.start]);
+        }
+        at = at.max(r.end);
+    }
+    out.push_str(&text[at.min(text.len())..]);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -117,5 +186,34 @@ mod tests {
         assert!(only_header("package a;\n\nimport java.util.List;\n\n"));
         assert!(!only_header("package a\n\nfun other() {}\n"));
         assert!(!only_header("package a\n/* c */ val x = 1\n"));
+    }
+
+    #[test]
+    fn imports_and_plain_field_writes_go_with_it() {
+        assert_eq!(safe_use("Class", "Cart", "import shop.Cart"), Some(SafeUse::Import));
+        assert_eq!(safe_use("Class", "Cart", "import shop.Cart;"), Some(SafeUse::Import));
+        assert_eq!(safe_use("Method", "total", "import static shop.Cart.total;"), Some(SafeUse::Import));
+        assert_eq!(safe_use("Function", "total", "import shop.total"), Some(SafeUse::Import));
+        // An alias, a wildcard or another name stays a use.
+        assert_eq!(safe_use("Class", "Cart", "import shop.Cart as Basket"), None);
+        assert_eq!(safe_use("Class", "Cart", "import shop.Cart.*"), None);
+        assert_eq!(safe_use("Class", "Cart", "import shop.CartView"), None);
+        assert_eq!(safe_use("Field", "count", "this.count = count;"), Some(SafeUse::Assignment));
+        assert_eq!(safe_use("Field", "count", "count = 0;"), Some(SafeUse::Assignment));
+        assert_eq!(safe_use("Field", "name", "name = \"a\";"), Some(SafeUse::Assignment));
+        // A value with side effects, a read, a comparison, or not a field: kept.
+        assert_eq!(safe_use("Field", "count", "count = next();"), None);
+        assert_eq!(safe_use("Field", "count", "total = count;"), None);
+        assert_eq!(safe_use("Field", "count", "if (count == 0) return;"), None);
+        assert_eq!(safe_use("Property", "count", "count = 0"), None);
+    }
+
+    #[test]
+    fn deletes_whole_lines() {
+        let text = "a\nb\nc\nd";
+        assert_eq!(line_range(text, 1), Some(2..4));
+        assert_eq!(line_range(text, 3), Some(6..7));
+        assert_eq!(line_range(text, 4), None);
+        assert_eq!(without(text, vec![4..6, 0..2, 2..4]), "d");
     }
 }

@@ -2046,11 +2046,15 @@ impl FileEditor {
             let last = first + text[decl.lines.clone()].trim_end_matches('\n').matches('\n').count() as u32;
             let mut mentions = mentions.await;
             mentions.retain(|o| !(o.path == path && (first..=last).contains(&o.line)));
-            let uses: Vec<String> = usages
+            // Imports and plain field writes go with it (IntelliJ's safe usages).
+            let (safe, unsafe_uses): (Vec<_>, Vec<_>) = usages
                 .into_iter()
                 .filter(|u| u.group != "Declarations" && !(u.path == path && (first..=last).contains(&u.line)))
-                .map(|u| format!("{}:{}", u.path, u.line + 1))
-                .collect();
+                .partition(|u| crate::index::safe_delete::safe_use(decl.kind, &decl.name, &u.text).is_some());
+            let uses: Vec<String> = unsafe_uses.iter().map(|u| format!("{}:{}", u.path, u.line + 1)).collect();
+            let imports = safe.iter().filter(|u| crate::index::safe_delete::safe_use(decl.kind, &decl.name, &u.text) == Some(crate::index::safe_delete::SafeUse::Import)).count();
+            let assignments = safe.len() - imports;
+            let safe: Vec<(String, u32, String)> = safe.into_iter().map(|u| (u.path, u.line, u.text)).collect();
             this.update_in(cx, |_, window, cx| {
                 let editor = cx.entity().downgrade();
                 // The file's only class goes with its file, as IntelliJ's.
@@ -2058,12 +2062,35 @@ impl FileEditor {
                 rest.replace_range(decl.lines.clone(), "");
                 let file_goes = matches!(decl.kind, "Class" | "Object") && crate::index::safe_delete::only_header(&rest);
                 let delete: std::rc::Rc<dyn Fn(&mut Window, &mut gpui_kit::App)> = {
-                    let (editor, text, lines) = (editor.clone(), text.clone(), decl.lines.clone());
+                    let (editor, text, lines, safe, kind, name, own) = (editor.clone(), text.clone(), decl.lines.clone(), safe.clone(), decl.kind, decl.name.clone(), path.clone());
                     std::rc::Rc::new(move |window, cx| {
                         editor
                             .update(cx, |this, cx| {
+                                use crate::index::safe_delete::{line_range, safe_use, without};
                                 if this.text(cx) != text {
                                     return Self::hint(TITLE, "The file changed; try again", window, cx);
+                                }
+                                // A safe use's line, if it still holds it.
+                                let line_of = |text: &str, line: u32, was: &str| line_range(text, line).filter(|r| text[r.clone()].trim() == was.trim() && safe_use(kind, &name, was).is_some());
+                                // The other files' safe uses, from disk.
+                                let root = this.code_index.as_ref().and_then(|i| i.read(cx).root().map(|r| r.to_path_buf()));
+                                let mut others: Vec<&str> = safe.iter().map(|(p, _, _)| p.as_str()).filter(|p| *p != own).collect();
+                                others.sort();
+                                others.dedup();
+                                let mut written = Vec::new();
+                                if let Some(root) = root {
+                                    use crate::domain::project_files::ProjectFiles;
+                                    let files = crate::infra::project_files::DiskFiles { root, repository: None };
+                                    for other in others {
+                                        let Ok(old) = files.read(other) else { continue };
+                                        let ranges: Vec<_> = safe.iter().filter(|(p, _, _)| p == other).filter_map(|(_, l, was)| line_of(&old, *l, was)).collect();
+                                        if !ranges.is_empty() && files.write(other, &without(&old, ranges)).is_ok() {
+                                            written.push(other.to_owned());
+                                        }
+                                    }
+                                }
+                                if !written.is_empty() {
+                                    cx.emit(FileEditorEvent::FilesWritten(written));
                                 }
                                 if file_goes {
                                     if let Err(e) = std::fs::remove_file(this.repository.root().join(&this.own)) {
@@ -2073,9 +2100,12 @@ impl FileEditor {
                                     cx.emit(FileEditorEvent::Deleted);
                                     return;
                                 }
-                                let mut new = text.clone();
-                                new.replace_range(lines.clone(), "");
-                                this.replace_text(&text, &new, lines.start.min(new.len()), window, cx);
+                                let mut ranges: Vec<_> = safe.iter().filter(|(p, _, _)| *p == own).filter_map(|(_, l, was)| line_of(&text, *l, was)).collect();
+                                // The caret where the declaration was.
+                                let before: usize = ranges.iter().filter(|r| r.end <= lines.start).map(|r| r.len()).sum();
+                                ranges.push(lines.clone());
+                                let new = without(&text, ranges);
+                                this.replace_text(&text, &new, (lines.start - before).min(new.len()), window, cx);
                             })
                             .ok();
                     })
@@ -2092,7 +2122,17 @@ impl FileEditor {
                 }
                 if uses.is_empty() {
                     let file = path.rsplit('/').next().unwrap_or(&path);
-                    let message = if file_goes { format!("Delete {what}? Its file {file} is deleted too.") } else { format!("Delete {what}?") };
+                    let mut message = if file_goes { format!("Delete {what}? Its file {file} is deleted too.") } else { format!("Delete {what}?") };
+                    let plural = |n: usize, one: &str| format!("{n} {one}{}", if n == 1 { "" } else { "s" });
+                    let going = match (imports, assignments) {
+                        (0, 0) => String::new(),
+                        (i, 0) => plural(i, "import"),
+                        (0, a) => plural(a, "assignment"),
+                        (i, a) => format!("{} and {}", plural(i, "import"), plural(a, "assignment")),
+                    };
+                    if !going.is_empty() {
+                        message.push_str(&format!(" {going} {} with it.", if imports + assignments == 1 { "goes" } else { "go" }));
+                    }
                     crate::ui::dialogs::choose(TITLE, message, Vec::new(), "Cancel", vec![("Delete", delete)], window, cx);
                     return;
                 }
