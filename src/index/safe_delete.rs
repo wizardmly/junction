@@ -138,6 +138,26 @@ fn safe_copy(value: &str) -> bool {
     number || string || char || (!value.is_empty() && value.split('.').all(identifier))
 }
 
+/// A constructor's parameter that only set the deleted field: once the
+/// `assignments` (lines of `old`) go with `removed` (all the lines that
+/// go), the parameter the first one assigned from is unused in `new`, so
+/// IntelliJ offers to delete it too (JavaSafeDeleteProcessor's
+/// `createParameterCallHierarchyUsageInfo`). Its constructor in `new`,
+/// and its index.
+pub fn freed_parameter(lang: Lang, old: &str, new: &str, assignments: &[Range<usize>], removed: &[Range<usize>]) -> Option<(crate::domain::change_signature::Signature, usize)> {
+    use super::change_signature::signature_at;
+    assignments.iter().find_map(|line| {
+        let value = old[line.clone()].trim().strip_suffix(';')?.split_once('=')?.1.trim();
+        if !identifier(value) {
+            return None;
+        }
+        let before: usize = removed.iter().filter(|r| r.end <= line.start).map(|r| r.len()).sum();
+        let signature = signature_at(lang, new, (line.start - before).min(new.len())).ok()?;
+        let ix = signature.params.iter().position(|p| p.name == value)?;
+        (signature.constructor && signature.params[ix].uses.is_empty() && !signature.params[ix].property).then_some((signature, ix))
+    })
+}
+
 /// The byte range of 0-based line `line` in `text`, with its line break.
 pub fn line_range(text: &str, line: u32) -> Option<Range<usize>> {
     let mut start = 0;
@@ -215,5 +235,20 @@ mod tests {
         assert_eq!(line_range(text, 3), Some(6..7));
         assert_eq!(line_range(text, 4), None);
         assert_eq!(without(text, vec![4..6, 0..2, 2..4]), "d");
+    }
+
+    #[test]
+    fn a_parameter_that_only_set_the_field() {
+        let old = "class C {\n    int n;\n    String s;\n    C(int n, String s) {\n        this.n = n;\n        this.s = s;\n    }\n}\n";
+        let decl = line_range(old, 1).unwrap();
+        let assignment = line_range(old, 4).unwrap();
+        let new = without(old, vec![decl.clone(), assignment.clone()]);
+        let (signature, ix) = freed_parameter(Lang::Java, old, &new, &[assignment.clone()], &[decl.clone(), assignment.clone()]).unwrap();
+        assert!(signature.constructor);
+        assert_eq!(signature.params[ix].name, "n");
+        // Still used elsewhere in the constructor: kept.
+        let old2 = old.replace("this.s = s;", "this.s = s + n;");
+        let new2 = without(&old2, vec![decl.clone(), assignment.clone()]);
+        assert!(freed_parameter(Lang::Java, &old2, &new2, &[assignment.clone()], &[decl, assignment]).is_none());
     }
 }
