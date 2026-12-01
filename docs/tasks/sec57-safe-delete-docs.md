@@ -5,7 +5,7 @@ features: 第 57 节
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/sec57-safe-delete-docs
-pr:
+pr: https://github.com/wizardmly/junction/pull/351
 claimed: 2026-12-01
 files: docs/FEATURES.md
 ---
