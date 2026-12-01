@@ -2100,12 +2100,19 @@ impl FileEditor {
                                     cx.emit(FileEditorEvent::Deleted);
                                     return;
                                 }
-                                let mut ranges: Vec<_> = safe.iter().filter(|(p, _, _)| *p == own).filter_map(|(_, l, was)| line_of(&text, *l, was)).collect();
+                                let assignments: Vec<_> = safe.iter().filter(|(p, _, _)| *p == own).filter_map(|(_, l, was)| line_of(&text, *l, was)).collect();
                                 // The caret where the declaration was.
-                                let before: usize = ranges.iter().filter(|r| r.end <= lines.start).map(|r| r.len()).sum();
+                                let before: usize = assignments.iter().filter(|r| r.end <= lines.start).map(|r| r.len()).sum();
+                                let mut ranges = assignments.clone();
                                 ranges.push(lines.clone());
-                                let new = without(&text, ranges);
+                                let new = without(&text, ranges.clone());
                                 this.replace_text(&text, &new, (lines.start - before).min(new.len()), window, cx);
+                                // A constructor parameter that only set it: offered for deletion next, as IntelliJ.
+                                if let Some((lang, style)) = this.jvm_style().filter(|_| kind == "Field") {
+                                    if let Some((signature, ix)) = crate::index::safe_delete::freed_parameter(lang, &text, &new, &assignments, &ranges) {
+                                        this.safe_delete_parameter(lang, style, new, signature, ix, window, cx);
+                                    }
+                                }
                             })
                             .ok();
                     })
