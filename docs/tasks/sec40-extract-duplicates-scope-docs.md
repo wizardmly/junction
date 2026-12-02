@@ -5,7 +5,7 @@ features: 第 40 节、第 44 节
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/sec40-extract-duplicates-scope-docs
-pr:
+pr: https://github.com/wizardmly/junction/pull/352
 claimed: 2026-12-02
 files: docs/FEATURES.md
 ---
