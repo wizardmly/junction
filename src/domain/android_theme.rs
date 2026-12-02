@@ -80,6 +80,54 @@ pub fn attr_value(theme: &str, name: &str, style: &dyn Fn(&str) -> Option<Style>
     None
 }
 
+/// A library's resources as its AAR ships them merged in
+/// `res/values/values.xml`: its styles (the theme chain goes on into them,
+/// `Theme.MaterialComponents.DayNight` and its parents) and its plain values
+/// (`@color/design_default_color_primary`).
+#[derive(Clone, Debug, Default)]
+pub struct LibraryValues {
+    pub styles: Vec<(String, Style)>,
+    /// `(type, name)` → value as written.
+    pub values: std::collections::HashMap<(String, String), String>,
+}
+
+impl LibraryValues {
+    /// Adds a library's values.xml; what's there already wins (the
+    /// libraries in the order the project lists them).
+    pub fn add(&mut self, text: &str) {
+        self.styles.extend(parse_styles(text));
+        let Ok(doc) = roxmltree::Document::parse(text) else { return };
+        for n in doc.root_element().children().filter(|n| n.is_element()) {
+            let kind = match n.tag_name().name() {
+                "item" => n.attribute("type"),
+                k @ ("color" | "dimen" | "integer" | "bool" | "fraction" | "string") => Some(k),
+                _ => None,
+            };
+            if let (Some(kind), Some(name)) = (kind, n.attribute("name")) {
+                self.values.entry((kind.to_owned(), name.to_owned())).or_insert_with(|| n.text().unwrap_or("").trim().to_owned());
+            }
+        }
+    }
+
+    pub fn style(&self, name: &str) -> Option<Style> {
+        self.styles.iter().find(|(n, _)| n == name).map(|(_, s)| s.clone())
+    }
+
+    /// `@color/x`'s value, following references to the library's other
+    /// values; the reference itself when the library doesn't have it.
+    pub fn resolve(&self, value: &str) -> Option<String> {
+        let mut value = value.trim().to_owned();
+        for _ in 0..8 {
+            let Some((kind, name)) = value.strip_prefix('@').and_then(|r| r.split_once('/')) else { return Some(value) };
+            if kind.starts_with("android:") {
+                return Some(value);
+            }
+            value = self.values.get(&(kind.to_owned(), name.to_owned()))?.clone();
+        }
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -107,5 +155,27 @@ mod tests {
         assert_eq!(attr_name("@color/x"), None);
         let manifest = r#"<manifest xmlns:android="http://schemas.android.com/apk/res/android"><application android:theme="@style/Theme.App"/></manifest>"#;
         assert_eq!(manifest_theme(manifest).as_deref(), Some("Theme.App"));
+    }
+
+    #[test]
+    fn goes_on_into_a_library_theme() {
+        let mut library = LibraryValues::default();
+        library.add(r#"<resources>
+            <color name="design_default_color_primary">#6200EE</color>
+            <color name="brand_alias">@color/design_default_color_primary</color>
+            <item type="dimen" name="corner">4dp</item>
+            <style name="Theme.MaterialComponents.Light" parent="Base.Theme.MaterialComponents.Light"/>
+            <style name="Base.Theme.MaterialComponents.Light" parent="Theme.AppCompat.Light"><item name="colorPrimary">@color/design_default_color_primary</item></style>
+        </resources>"#);
+        library.add(r#"<resources><color name="design_default_color_primary">#000000</color></resources>"#);
+        let app = parse_styles(r#"<resources><style name="Theme.App" parent="Theme.MaterialComponents.Light"/></resources>"#);
+        let find = |n: &str| app.iter().find(|(s, _)| s == n).map(|(_, s)| s.clone()).or_else(|| library.style(n));
+        let value = attr_value("Theme.App", "colorPrimary", &find).unwrap();
+        assert_eq!(value, "@color/design_default_color_primary");
+        // The first library's value wins; references are followed.
+        assert_eq!(library.resolve(&value).as_deref(), Some("#6200EE"));
+        assert_eq!(library.resolve("@color/brand_alias").as_deref(), Some("#6200EE"));
+        assert_eq!(library.resolve("@dimen/corner").as_deref(), Some("4dp"));
+        assert_eq!(library.resolve("@color/missing"), None);
     }
 }
