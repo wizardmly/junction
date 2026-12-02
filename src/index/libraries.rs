@@ -1757,15 +1757,26 @@ fn vlang(ctx: &Project, out: &mut Vec<Library>) {
 /// The AndroidManifest.xml inside an .aar, read once (the Merged Manifest
 /// asks again at every edit).
 pub fn aar_manifest(aar: &Path) -> Option<String> {
+    aar_text(aar, "AndroidManifest.xml")
+}
+
+/// An .aar's merged values (`res/values/values.xml`: its styles, colors,
+/// dimensions), read once; the drawable preview's theme reads them.
+pub fn aar_values(aar: &Path) -> Option<String> {
+    aar_text(aar, "res/values/values.xml")
+}
+
+fn aar_text(aar: &Path, name: &str) -> Option<String> {
     use std::io::Read as _;
-    static READ: std::sync::Mutex<Option<HashMap<PathBuf, Option<String>>>> = std::sync::Mutex::new(None);
+    type Cache = HashMap<(PathBuf, String), Option<String>>;
+    static READ: std::sync::Mutex<Option<Cache>> = std::sync::Mutex::new(None);
     let mut cache = READ.lock().unwrap();
     let cache = cache.get_or_insert_with(HashMap::new);
     cache
-        .entry(aar.to_path_buf())
+        .entry((aar.to_path_buf(), name.to_owned()))
         .or_insert_with(|| {
             let mut zip = zip::ZipArchive::new(std::fs::File::open(aar).ok()?).ok()?;
-            let mut entry = zip.by_name("AndroidManifest.xml").ok()?;
+            let mut entry = zip.by_name(name).ok()?;
             let mut text = String::new();
             entry.read_to_string(&mut text).ok()?;
             Some(text)
