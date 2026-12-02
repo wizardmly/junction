@@ -124,8 +124,13 @@ impl Theme {
     fn library(&self) -> &android_theme::LibraryValues {
         self.library.get_or_init(|| {
             let mut values = android_theme::LibraryValues::default();
-            for text in self.libraries.iter().filter_map(|aar| crate::index::libraries::aar_values(aar)) {
-                values.add(&text);
+            for aar in &self.libraries {
+                if let Some(text) = crate::index::libraries::aar_values(aar) {
+                    values.add(&text);
+                }
+                for (name, text) in crate::index::libraries::aar_color_lists(aar) {
+                    values.add_color_list(&name, &text);
+                }
             }
             values
         })

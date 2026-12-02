@@ -1766,6 +1766,22 @@ pub fn aar_values(aar: &Path) -> Option<String> {
     aar_text(aar, "res/values/values.xml")
 }
 
+/// An .aar's color state lists (`res/color/*.xml`, the default
+/// configuration's): their names and texts.
+pub fn aar_color_lists(aar: &Path) -> Vec<(String, String)> {
+    use std::io::Read as _;
+    let Some(mut zip) = std::fs::File::open(aar).ok().and_then(|f| zip::ZipArchive::new(f).ok()) else { return Vec::new() };
+    let names: Vec<String> = zip.file_names().filter(|n| n.starts_with("res/color/") && n.ends_with(".xml")).map(str::to_owned).collect();
+    names
+        .into_iter()
+        .filter_map(|n| {
+            let mut text = String::new();
+            zip.by_name(&n).ok()?.read_to_string(&mut text).ok()?;
+            Some((n.trim_start_matches("res/color/").trim_end_matches(".xml").to_owned(), text))
+        })
+        .collect()
+}
+
 fn aar_text(aar: &Path, name: &str) -> Option<String> {
     use std::io::Read as _;
     type Cache = HashMap<(PathBuf, String), Option<String>>;
