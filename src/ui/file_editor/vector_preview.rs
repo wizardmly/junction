@@ -61,38 +61,12 @@ pub(super) fn resource_lookups(
         Some(ResourceRef::new(kind, name))
     };
     let theme = Rc::new(Theme::new(table.clone(), root.clone(), file, libraries, framework));
-    let (t1, t2, t3, t4) = (table.clone(), table.clone(), table.clone(), table);
+    let (t3, t4) = (table.clone(), table);
     let root4 = root.clone();
     let (th1, th2) = (theme.clone(), theme);
     (
-        move |value: &str| {
-            // The project's, else a library's (`@color/design_default_color_primary`).
-            let color = |v: &str| {
-                // `@android:color/…`: the SDK platform's.
-                if let Some(c) = th1.framework_value(v).and_then(|v| crate::domain::android_resources::parse_color(&v)) {
-                    return Some(c);
-                }
-                t1.as_ref().and_then(|t| t.read().ok()?.color(&reference(v)?)).or_else(|| {
-                    let v = th1.library().resolve(v)?;
-                    crate::domain::vector_drawable::resolve(&v, &|_| None)
-                })
-            };
-            if value.starts_with('?') {
-                let v = th1.value(value)?;
-                return color(&v).or_else(|| crate::domain::vector_drawable::resolve(&v, &color));
-            }
-            color(value)
-        },
-        move |value: &str| {
-            let value = if value.starts_with('?') { th2.value(value)? } else { value.to_owned() };
-            if !value.starts_with('@') {
-                return Some(value);
-            }
-            if let Some(v) = th2.framework_value(&value) {
-                return Some(v);
-            }
-            t2.as_ref().and_then(|t| t.read().ok()?.value(&reference(&value)?)).or_else(|| th2.library().resolve(&value).filter(|v| !v.starts_with('@')))
-        },
+        move |value: &str| th1.color(value, 0),
+        move |value: &str| th2.plain(value),
         move |value: &str| {
             let path = t3.as_ref()?.read().ok()?.drawable_xml(&reference(value)?)?.path.to_string();
             std::fs::read_to_string(root.join(path)).ok()
@@ -178,6 +152,73 @@ impl Theme {
         let mut files = self.files.borrow_mut();
         let styles = files.entry(path.clone()).or_insert_with(|| std::fs::read_to_string(self.root.join(&path)).map(|t| android_theme::parse_styles(&t)).unwrap_or_default());
         styles.iter().find(|(n, _)| n == name).map(|(_, s)| s.clone())
+    }
+
+    /// A color value's RGBA: `#…`; `?attr/…` through the theme; the
+    /// project's, a library's or the SDK platform's `@color/…`, a color
+    /// state list's default item with its own references resolved the same
+    /// way (`?attr/colorControlNormal` → `?android:attr/textColorSecondary`
+    /// → the framework's `secondary_text_material_light` list).
+    fn color(&self, value: &str, depth: u8) -> Option<u32> {
+        let value = value.trim();
+        if depth > 16 {
+            return None;
+        }
+        if value.starts_with('?') {
+            return self.color(&self.value(value)?, depth + 1);
+        }
+        if value.starts_with('#') {
+            return crate::domain::android_resources::parse_color(value);
+        }
+        let (kind, name) = value.strip_prefix('@')?.split_once('/')?;
+        // A value, else a color state list file.
+        let found = |table: &crate::usecase::android_resources::ResourceTable, r: &ResourceRef| {
+            let declarations = table.declarations(r);
+            declarations.iter().find_map(|d| d.value.clone()).map(Ok).or_else(|| declarations.iter().find(|d| d.path.ends_with(".xml")).map(|d| Err(d.path.to_string())))
+        };
+        if let Some(kind) = kind.strip_prefix("android:") {
+            return match self.framework.as_ref().and_then(|f| found(f, &ResourceRef::new(kind, name))) {
+                Some(Ok(v)) => self.color(&android_theme::framework_value(&v), depth + 1),
+                Some(Err(path)) => self.color_list(&std::fs::read_to_string(path).ok()?, true, depth),
+                // No SDK: the plain framework colors.
+                None => crate::domain::vector_drawable::resolve(value, &|_| None),
+            };
+        }
+        let project = self.table.as_ref().and_then(|t| found(&*t.read().ok()?, &ResourceRef::new(kind, name)));
+        match project {
+            Some(Ok(v)) => return self.color(&v, depth + 1),
+            Some(Err(path)) => return self.color_list(&std::fs::read_to_string(self.root.join(path)).ok()?, false, depth),
+            None => {}
+        }
+        let library = self.library();
+        if let Some(v) = library.values.get(&(kind.to_owned(), name.to_owned())) {
+            return self.color(v, depth + 1);
+        }
+        self.color_list(library.color_lists.get(name)?, false, depth)
+    }
+
+    /// A color state list's default color, its alpha multiplied in.
+    fn color_list(&self, text: &str, framework: bool, depth: u8) -> Option<u32> {
+        let (color, alpha) = android_theme::color_list_default(text)?;
+        let app = |v: &str| if framework { android_theme::framework_value(v) } else { v.to_owned() };
+        let rgba = self.color(&app(&color), depth + 1)?;
+        let alpha = alpha.and_then(|a| self.plain(&app(&a))?.trim().parse::<f32>().ok()).unwrap_or(1.);
+        Some(android_theme::with_alpha(rgba, alpha))
+    }
+
+    /// A plain value (a dimension, a number…): literal, through the theme,
+    /// or the SDK platform's, the project's or a library's resource.
+    fn plain(&self, value: &str) -> Option<String> {
+        let value = if value.starts_with('?') { self.value(value)? } else { value.trim().to_owned() };
+        if !value.starts_with('@') {
+            return Some(value);
+        }
+        if let Some(v) = self.framework_value(&value) {
+            return Some(v);
+        }
+        let (kind, name) = value.strip_prefix('@')?.split_once('/')?;
+        let r = ResourceRef::new(kind, name);
+        self.table.as_ref().and_then(|t| t.read().ok()?.value(&r)).or_else(|| self.library().resolve(&value).filter(|v| !v.starts_with('@')))
     }
 
     /// `?attr/x`'s value, following attributes that point at others.

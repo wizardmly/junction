@@ -139,22 +139,49 @@ impl LibraryValues {
         None
     }
 
-    /// A color state list's default color, as `ColorStateList.getDefaultColor`:
-    /// the first item without states, else the first item; its
-    /// `android:alpha` multiplies the color's. `#AARRGGBB`.
+    /// A color state list's default color (see [`color_list_default`]),
+    /// its references followed into the library's values. `#AARRGGBB`.
     fn default_color(&self, list: &str) -> Option<String> {
-        const ANDROID: &str = "http://schemas.android.com/apk/res/android";
-        let doc = roxmltree::Document::parse(list).ok()?;
-        let items: Vec<_> = doc.root_element().children().filter(|n| n.has_tag_name("item")).collect();
-        let stateless = |n: &roxmltree::Node| !n.attributes().any(|a| a.name().starts_with("state_"));
-        let item = items.iter().find(|n| stateless(n)).or(items.first())?;
-        let color = crate::domain::android_resources::parse_color(&self.resolve(item.attribute((ANDROID, "color"))?)?)?;
-        let alpha = match item.attribute((ANDROID, "alpha")).or_else(|| item.attributes().find(|a| a.name() == "alpha").map(|a| a.value())) {
-            Some(a) => self.resolve(a)?.trim().parse::<f32>().ok()?.clamp(0., 1.),
+        let (color, alpha) = color_list_default(list)?;
+        let color = crate::domain::android_resources::parse_color(&self.resolve(&color)?)?;
+        let alpha = match alpha {
+            Some(a) => self.resolve(&a)?.trim().parse::<f32>().ok()?,
             None => 1.,
         };
-        let a = ((color & 0xFF) as f32 * alpha).round() as u32;
-        Some(format!("#{a:02X}{:06X}", color >> 8))
+        let rgba = with_alpha(color, alpha);
+        Some(format!("#{:02X}{:06X}", rgba & 0xFF, rgba >> 8))
+    }
+}
+
+/// A color state list's default item as `ColorStateList.getDefaultColor`
+/// picks it: the first item without states, else the first. Its
+/// `android:color` and `android:alpha` (or `app:alpha`) as written.
+pub fn color_list_default(list: &str) -> Option<(String, Option<String>)> {
+    const ANDROID: &str = "http://schemas.android.com/apk/res/android";
+    let doc = roxmltree::Document::parse(list).ok()?;
+    let items: Vec<_> = doc.root_element().children().filter(|n| n.has_tag_name("item")).collect();
+    let stateless = |n: &roxmltree::Node| !n.attributes().any(|a| a.name().starts_with("state_"));
+    let item = items.iter().find(|n| stateless(n)).or(items.first())?;
+    let alpha = item.attribute((ANDROID, "alpha")).or_else(|| item.attributes().find(|a| a.name() == "alpha").map(|a| a.value()));
+    Some((item.attribute((ANDROID, "color"))?.trim().to_owned(), alpha.map(|a| a.trim().to_owned())))
+}
+
+/// An RGBA color with its alpha multiplied by `alpha` (0–1).
+pub fn with_alpha(rgba: u32, alpha: f32) -> u32 {
+    let a = ((rgba & 0xFF) as f32 * alpha.clamp(0., 1.)).round() as u32;
+    (rgba & !0xFF) | a
+}
+
+/// A value written in a framework resource as the app sees it:
+/// `@color/x` → `@android:color/x`, `?attr/x` → `?android:attr/x`.
+pub fn framework_value(value: &str) -> String {
+    let v = value.trim();
+    if let Some(rest) = v.strip_prefix('@').filter(|r| !r.starts_with("android:") && r.contains('/')) {
+        format!("@android:{rest}")
+    } else if let Some(rest) = v.strip_prefix('?').filter(|r| !r.starts_with("android:")) {
+        format!("?android:{rest}")
+    } else {
+        v.to_owned()
     }
 }
 
@@ -165,17 +192,7 @@ impl LibraryValues {
 /// `@android:color/accent_material_light`).
 pub fn framework_style(style: Style) -> Style {
     let prefixed = |n: &str| if n.starts_with("android:") { n.to_owned() } else { format!("android:{n}") };
-    let value = |v: &str| {
-        let v = v.trim();
-        if let Some(rest) = v.strip_prefix('@').filter(|r| !r.starts_with("android:") && r.contains('/')) {
-            format!("@android:{rest}")
-        } else if let Some(rest) = v.strip_prefix('?').filter(|r| !r.starts_with("android:")) {
-            format!("?android:{rest}")
-        } else {
-            v.to_owned()
-        }
-    };
-    Style { parent: style.parent.as_deref().map(prefixed), items: style.items.iter().map(|(n, v)| (prefixed(n), value(v))).collect() }
+    Style { parent: style.parent.as_deref().map(prefixed), items: style.items.iter().map(|(n, v)| (prefixed(n), framework_value(v))).collect() }
 }
 
 #[cfg(test)]
@@ -234,6 +251,21 @@ mod tests {
         assert_eq!(library.resolve("@color/secondary_text").as_deref(), Some("#8049454F"));
         library.add_color_list("states_only", &format!(r##"<selector {ns}><item android:state_checked="true" android:color="#123456"/></selector>"##));
         assert_eq!(library.resolve("@color/states_only").as_deref(), Some("#FF123456"));
+    }
+
+    #[test]
+    fn picks_a_color_lists_default_item() {
+        let list = r#"<selector xmlns:android="http://schemas.android.com/apk/res/android">
+            <item android:state_enabled="false" android:alpha="@dimen/disabled_alpha_material_light" android:color="@color/secondary_text_default_material_light"/>
+            <item android:alpha="?android:attr/disabledAlpha" android:color="?attr/colorControlNormal"/>
+        </selector>"#;
+        assert_eq!(color_list_default(list), Some(("?attr/colorControlNormal".into(), Some("?android:attr/disabledAlpha".into()))));
+        let first = r#"<selector xmlns:android="http://schemas.android.com/apk/res/android"><item android:state_checked="true" android:color="@color/a"/></selector>"#;
+        assert_eq!(color_list_default(first), Some(("@color/a".into(), None)));
+        assert_eq!(with_alpha(0x112233FF, 0.5), 0x11223380);
+        assert_eq!(framework_value("?attr/textColorSecondary"), "?android:attr/textColorSecondary");
+        assert_eq!(framework_value("@color/x"), "@android:color/x");
+        assert_eq!(framework_value("#fff"), "#fff");
     }
 
     #[test]
