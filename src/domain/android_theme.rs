@@ -158,6 +158,26 @@ impl LibraryValues {
     }
 }
 
+/// A framework style (`data/res/values/themes_material.xml`) as seen from
+/// an app: its names are the framework's own, so its parent, item names
+/// and references take the `android:` prefix (`colorAccent` →
+/// `android:colorAccent`, `@color/accent_material_light` →
+/// `@android:color/accent_material_light`).
+pub fn framework_style(style: Style) -> Style {
+    let prefixed = |n: &str| if n.starts_with("android:") { n.to_owned() } else { format!("android:{n}") };
+    let value = |v: &str| {
+        let v = v.trim();
+        if let Some(rest) = v.strip_prefix('@').filter(|r| !r.starts_with("android:") && r.contains('/')) {
+            format!("@android:{rest}")
+        } else if let Some(rest) = v.strip_prefix('?').filter(|r| !r.starts_with("android:")) {
+            format!("?android:{rest}")
+        } else {
+            v.to_owned()
+        }
+    };
+    Style { parent: style.parent.as_deref().map(prefixed), items: style.items.iter().map(|(n, v)| (prefixed(n), value(v))).collect() }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -214,5 +234,22 @@ mod tests {
         assert_eq!(library.resolve("@color/secondary_text").as_deref(), Some("#8049454F"));
         library.add_color_list("states_only", &format!(r##"<selector {ns}><item android:state_checked="true" android:color="#123456"/></selector>"##));
         assert_eq!(library.resolve("@color/states_only").as_deref(), Some("#FF123456"));
+    }
+
+    #[test]
+    fn goes_on_into_a_framework_theme() {
+        let framework = parse_styles(r#"<resources>
+            <style name="Theme.Material.Light" parent="Theme.Light"><item name="colorAccent">@color/accent_material_light</item><item name="colorControlActivated">?attr/colorAccent</item></style>
+            <style name="Theme.Light" parent="Theme"/>
+        </resources>"#);
+        let app = parse_styles(r#"<resources><style name="Theme.App" parent="@android:style/Theme.Material.Light"/></resources>"#);
+        let find = |n: &str| match n.strip_prefix("android:") {
+            Some(n) => framework.iter().find(|(s, _)| s == n).map(|(_, s)| framework_style(s.clone())),
+            None => app.iter().find(|(s, _)| s == n).map(|(_, s)| s.clone()),
+        };
+        assert_eq!(attr_value("Theme.App", "android:colorAccent", &find).as_deref(), Some("@android:color/accent_material_light"));
+        assert_eq!(attr_value("Theme.App", "android:colorControlActivated", &find).as_deref(), Some("?android:attr/colorAccent"));
+        assert_eq!(find("android:Theme.Material.Light").unwrap().parent.as_deref(), Some("android:Theme.Light"));
+        assert_eq!(attr_value("Theme.App", "colorAccent", &find), None);
     }
 }

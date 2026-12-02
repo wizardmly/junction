@@ -54,12 +54,13 @@ pub(super) fn resource_lookups(
     root: std::path::PathBuf,
     file: &str,
     libraries: Vec<std::path::PathBuf>,
+    framework: Option<std::sync::Arc<crate::usecase::android_resources::ResourceTable>>,
 ) -> (impl Fn(&str) -> Option<u32>, impl Fn(&str) -> Option<String>, impl Fn(&str) -> Option<String>, impl Fn(&str) -> Option<drawable::Bitmap>) {
     let reference = |value: &str| -> Option<ResourceRef> {
         let (kind, name) = value.strip_prefix('@')?.split_once('/')?;
         Some(ResourceRef::new(kind, name))
     };
-    let theme = Rc::new(Theme::new(table.clone(), root.clone(), file, libraries));
+    let theme = Rc::new(Theme::new(table.clone(), root.clone(), file, libraries, framework));
     let (t1, t2, t3, t4) = (table.clone(), table.clone(), table.clone(), table);
     let root4 = root.clone();
     let (th1, th2) = (theme.clone(), theme);
@@ -67,6 +68,10 @@ pub(super) fn resource_lookups(
         move |value: &str| {
             // The project's, else a library's (`@color/design_default_color_primary`).
             let color = |v: &str| {
+                // `@android:color/…`: the SDK platform's.
+                if let Some(c) = th1.framework_value(v).and_then(|v| crate::domain::android_resources::parse_color(&v)) {
+                    return Some(c);
+                }
                 t1.as_ref().and_then(|t| t.read().ok()?.color(&reference(v)?)).or_else(|| {
                     let v = th1.library().resolve(v)?;
                     crate::domain::vector_drawable::resolve(&v, &|_| None)
@@ -74,7 +79,7 @@ pub(super) fn resource_lookups(
             };
             if value.starts_with('?') {
                 let v = th1.value(value)?;
-                return crate::domain::vector_drawable::resolve(&v, &color);
+                return color(&v).or_else(|| crate::domain::vector_drawable::resolve(&v, &color));
             }
             color(value)
         },
@@ -82,6 +87,9 @@ pub(super) fn resource_lookups(
             let value = if value.starts_with('?') { th2.value(value)? } else { value.to_owned() };
             if !value.starts_with('@') {
                 return Some(value);
+            }
+            if let Some(v) = th2.framework_value(&value) {
+                return Some(v);
             }
             t2.as_ref().and_then(|t| t.read().ok()?.value(&reference(&value)?)).or_else(|| th2.library().resolve(&value).filter(|v| !v.starts_with('@')))
         },
@@ -104,10 +112,12 @@ struct Theme {
     /// The project's libraries' AARs, and their values once read.
     libraries: Vec<std::path::PathBuf>,
     library: std::cell::OnceCell<android_theme::LibraryValues>,
+    /// The SDK platform's resources (`android:Theme.Material.Light`).
+    framework: Option<std::sync::Arc<crate::usecase::android_resources::ResourceTable>>,
 }
 
 impl Theme {
-    fn new(table: Option<std::sync::Arc<std::sync::RwLock<crate::usecase::android_resources::ResourceTable>>>, root: std::path::PathBuf, file: &str, libraries: Vec<std::path::PathBuf>) -> Self {
+    fn new(table: Option<std::sync::Arc<std::sync::RwLock<crate::usecase::android_resources::ResourceTable>>>, root: std::path::PathBuf, file: &str, libraries: Vec<std::path::PathBuf>, framework: Option<std::sync::Arc<crate::usecase::android_resources::ResourceTable>>) -> Self {
         // The module's main manifest (`app/src/main/res/…` → `app/src/main/AndroidManifest.xml`),
         // else the app module's.
         let file = root.join(file);
@@ -117,7 +127,7 @@ impl Theme {
             .into_iter()
             .chain([root.join("app")])
             .find_map(|m| std::fs::read_to_string(m.join("src/main/AndroidManifest.xml")).ok().and_then(|t| android_theme::manifest_theme(&t)));
-        Self { table, root, name, files: Default::default(), libraries, library: Default::default() }
+        Self { table, root, name, files: Default::default(), libraries, library: Default::default(), framework }
     }
 
     /// The libraries' values, read the first time they're needed.
@@ -139,7 +149,25 @@ impl Theme {
     /// A style in the project, else in a library (the theme's parents
     /// usually go on into AppCompat's or Material's).
     fn style(&self, name: &str) -> Option<android_theme::Style> {
-        self.project_style(name).or_else(|| self.library().style(name))
+        match name.strip_prefix("android:") {
+            Some(name) => self.framework_style(name),
+            None => self.project_style(name).or_else(|| self.library().style(name)),
+        }
+    }
+
+    /// A framework style, from the SDK platform's values, its names
+    /// prefixed as the app sees them.
+    fn framework_style(&self, name: &str) -> Option<android_theme::Style> {
+        let path = self.framework.as_ref()?.declarations(&ResourceRef::new("style", name)).first()?.path.to_string();
+        let mut files = self.files.borrow_mut();
+        let styles = files.entry(path.clone()).or_insert_with(|| std::fs::read_to_string(&path).map(|t| android_theme::parse_styles(&t)).unwrap_or_default());
+        styles.iter().find(|(n, _)| n == name).map(|(_, s)| android_theme::framework_style(s.clone()))
+    }
+
+    /// `@android:color/x`'s value in the SDK platform, references followed.
+    fn framework_value(&self, value: &str) -> Option<String> {
+        let (kind, name) = value.trim().strip_prefix("@android:")?.split_once('/')?;
+        self.framework.as_ref()?.value(&ResourceRef::new(kind, name))
     }
 
     fn project_style(&self, name: &str) -> Option<android_theme::Style> {
@@ -193,7 +221,8 @@ impl FileEditor {
             let root = index.and_then(|i| i.root().map(|r| r.to_path_buf())).unwrap_or_default();
             // The libraries' AARs: their themes and values.
             let libraries: Vec<std::path::PathBuf> = index.as_ref().and_then(|i| i.index.read().ok().map(|x| x.external.libraries.iter().filter_map(|l| l.aar.clone()).collect())).unwrap_or_default();
-            let lookups = resource_lookups(table, root, &self.path, libraries);
+            let framework = index.as_ref().and_then(|i| i.framework_table());
+            let lookups = resource_lookups(table, root, &self.path, libraries, framework);
             let lookup = Lookup { color: &lookups.0, value: &lookups.1, drawable: &lookups.2, bitmap: &lookups.3 };
             // Measure first, then draw at the zoom (or the preview's size).
             let zoom = self.vector_zoom;
