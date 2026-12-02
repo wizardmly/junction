@@ -89,6 +89,8 @@ pub struct LibraryValues {
     pub styles: Vec<(String, Style)>,
     /// `(type, name)` → value as written.
     pub values: std::collections::HashMap<(String, String), String>,
+    /// Color state lists (`res/color/name.xml`) by name, as written.
+    pub color_lists: std::collections::HashMap<String, String>,
 }
 
 impl LibraryValues {
@@ -109,6 +111,11 @@ impl LibraryValues {
         }
     }
 
+    /// Adds a library's color state list `res/color/{name}.xml`.
+    pub fn add_color_list(&mut self, name: &str, text: &str) {
+        self.color_lists.entry(name.to_owned()).or_insert_with(|| text.to_owned());
+    }
+
     pub fn style(&self, name: &str) -> Option<Style> {
         self.styles.iter().find(|(n, _)| n == name).map(|(_, s)| s.clone())
     }
@@ -122,9 +129,32 @@ impl LibraryValues {
             if kind.starts_with("android:") {
                 return Some(value);
             }
-            value = self.values.get(&(kind.to_owned(), name.to_owned()))?.clone();
+            value = match self.values.get(&(kind.to_owned(), name.to_owned())) {
+                Some(v) => v.clone(),
+                // A color state list: its default color.
+                None if kind == "color" => return self.default_color(self.color_lists.get(name)?),
+                None => return None,
+            };
         }
         None
+    }
+
+    /// A color state list's default color, as `ColorStateList.getDefaultColor`:
+    /// the first item without states, else the first item; its
+    /// `android:alpha` multiplies the color's. `#AARRGGBB`.
+    fn default_color(&self, list: &str) -> Option<String> {
+        const ANDROID: &str = "http://schemas.android.com/apk/res/android";
+        let doc = roxmltree::Document::parse(list).ok()?;
+        let items: Vec<_> = doc.root_element().children().filter(|n| n.has_tag_name("item")).collect();
+        let stateless = |n: &roxmltree::Node| !n.attributes().any(|a| a.name().starts_with("state_"));
+        let item = items.iter().find(|n| stateless(n)).or(items.first())?;
+        let color = crate::domain::android_resources::parse_color(&self.resolve(item.attribute((ANDROID, "color"))?)?)?;
+        let alpha = match item.attribute((ANDROID, "alpha")).or_else(|| item.attributes().find(|a| a.name() == "alpha").map(|a| a.value())) {
+            Some(a) => self.resolve(a)?.trim().parse::<f32>().ok()?.clamp(0., 1.),
+            None => 1.,
+        };
+        let a = ((color & 0xFF) as f32 * alpha).round() as u32;
+        Some(format!("#{a:02X}{:06X}", color >> 8))
     }
 }
 
@@ -177,5 +207,12 @@ mod tests {
         assert_eq!(library.resolve("@color/brand_alias").as_deref(), Some("#6200EE"));
         assert_eq!(library.resolve("@dimen/corner").as_deref(), Some("4dp"));
         assert_eq!(library.resolve("@color/missing"), None);
+        // A color state list: the item without states, its alpha applied.
+        library.add(r#"<resources><item type="dimen" format="float" name="emphasis">0.5</item><color name="on_variant">#FF49454F</color></resources>"#);
+        let ns = r#"xmlns:android="http://schemas.android.com/apk/res/android""#;
+        library.add_color_list("secondary_text", &format!(r#"<selector {ns}><item android:state_enabled="false" android:color="@color/brand_alias"/><item android:alpha="@dimen/emphasis" android:color="@color/on_variant"/></selector>"#));
+        assert_eq!(library.resolve("@color/secondary_text").as_deref(), Some("#8049454F"));
+        library.add_color_list("states_only", &format!(r##"<selector {ns}><item android:state_checked="true" android:color="#123456"/></selector>"##));
+        assert_eq!(library.resolve("@color/states_only").as_deref(), Some("#FF123456"));
     }
 }
