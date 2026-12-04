@@ -256,6 +256,27 @@ fn extract_fold_ranges_in_range(
     for child in root.named_children(&mut cursor) {
         collect(child, &byte_range, &mut ranges);
     }
+    // Junction: a run of top-level imports folds as one, like IntelliJ's
+    // import list. Java has a node per import, nothing around them
+    // (Kotlin's `import_list` is already a node).
+    let mut run: Option<(tree_sitter::Node, tree_sitter::Node)> = None;
+    let mut flush = |run: Option<(tree_sitter::Node, tree_sitter::Node)>, ranges: &mut Vec<FoldRange>| {
+        if let Some((first, last)) = run {
+            let (start, end) = (first.start_position().row, last.end_position().row);
+            if end.saturating_sub(start) >= 2 && last.end_byte() > byte_range.start && first.start_byte() < byte_range.end {
+                ranges.push(FoldRange::new(start, end));
+            }
+        }
+    };
+    let mut cursor = root.walk();
+    for child in root.named_children(&mut cursor) {
+        if child.kind() == "import_declaration" {
+            run = Some((run.map_or(child, |(first, _)| first), child));
+        } else {
+            flush(run.take(), &mut ranges);
+        }
+    }
+    flush(run, &mut ranges);
     ranges.sort_by_key(|range| range.start_line);
     ranges.dedup_by_key(|range| range.start_line);
     ranges
