@@ -29,9 +29,50 @@ impl InputBaseState<EditorMode> {
         window: &mut Window,
         cx: &mut Context<InputBaseState<EditorMode>>,
     ) {
-        if self.selecting {
+        if self.selecting || self.extras.hover_pinned {
             return;
         }
+        self.request_hover(offset, true, window, cx);
+    }
+
+    /// Shows the hover for `offset` right away and keeps it open until a
+    /// click, blur or [`Self::clear_hover_state`]: the keyboard's
+    /// Quick Documentation. Pointer moves leave it be.
+    pub fn show_hover_at(
+        &mut self,
+        offset: usize,
+        window: &mut Window,
+        cx: &mut Context<InputBaseState<EditorMode>>,
+    ) {
+        if self.extras.lsp.hover_provider.is_none() {
+            return;
+        }
+        // A pointer hover over another symbol gives way.
+        if self
+            .extras
+            .hover_popover
+            .as_ref()
+            .is_some_and(|popover| !popover.symbol_range.contains(&offset))
+        {
+            self.extras.hover_popover = None;
+            cx.notify();
+        }
+        self.extras.hover_pinned = true;
+        self.request_hover(offset, false, window, cx);
+    }
+
+    /// Whether the hover was asked for from the keyboard.
+    pub fn is_hover_pinned(&self) -> bool {
+        self.extras.hover_pinned
+    }
+
+    fn request_hover(
+        &mut self,
+        offset: usize,
+        delay: bool,
+        window: &mut Window,
+        cx: &mut Context<InputBaseState<EditorMode>>,
+    ) {
 
         let Some(provider) = self.extras.lsp.hover_provider.clone() else {
             return;
@@ -46,7 +87,7 @@ impl InputBaseState<EditorMode> {
         let text = self.text.clone();
         let mut symbol_range = self.text.word_range(offset).unwrap_or(offset..offset);
         let editor = cx.entity();
-        let should_delay = self.extras.hover_popover.is_none();
+        let should_delay = delay && self.extras.hover_popover.is_none();
         // Ask the provider only after the delay: every mouse move replaces this
         // task, so positions the pointer merely passes over never reach it.
         self.extras.lsp._hover_task = cx.spawn_in(window, async move |this, cx| {
@@ -76,6 +117,8 @@ impl InputBaseState<EditorMode> {
                     }
                     None => {
                         editor.extras.hover_popover = None;
+                        // Nothing to keep open: the pointer hovers again.
+                        editor.extras.hover_pinned = false;
                     }
                 }
                 cx.notify();
@@ -114,6 +157,7 @@ impl InputBaseState<EditorMode> {
             !self.extras.hover_definition.is_empty() || self.extras.hover_popover.is_some();
         self.extras.hover_definition.clear();
         self.extras.hover_popover = None;
+        self.extras.hover_pinned = false;
         self.extras.lsp._hover_task = Task::ready(Ok(()));
         if changed {
             cx.notify();

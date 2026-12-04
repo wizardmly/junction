@@ -257,7 +257,7 @@ impl Element for Popover {
         let trigger_bounds = self.trigger_bounds(cx).unwrap_or(bounds);
         let keep_open_region = trigger_bounds.union(&bounds);
         window.on_mouse_event(move |event: &MouseMoveEvent, _, _, cx| {
-            if !keep_open_region.contains(&event.position) {
+            if !keep_open_region.contains(&event.position) && !editor.read(cx).is_hover_pinned() {
                 let _ = editor.update(cx, |editor, cx| {
                     editor.clear_hover_state(cx);
                 });

@@ -95,6 +95,15 @@ impl InputModeKind for EditorMode {
         state.clear_hover_state(cx);
     }
 
+    fn pointer_left(
+        state: &mut InputBaseState<Self>,
+        cx: &mut gpui::Context<InputBaseState<Self>>,
+    ) {
+        if !state.extras.hover_pinned {
+            state.clear_hover_state(cx);
+        }
+    }
+
     fn on_text_typed(
         state: &mut InputBaseState<Self>,
         range: &std::ops::Range<usize>,
