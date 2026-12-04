@@ -326,10 +326,96 @@ fn is_body(kind: &str) -> bool {
     matches!(kind, "compound_statement" | "block" | "function_body" | "statement_block" | "statements" | "lambda_literal")
 }
 
+/// Parses `text`. A big file parsed a moment ago (the same text again, or
+/// it with a small edit, as while typing) reuses that tree: the same text
+/// gets it back, an edit is parsed incrementally from it.
 pub fn parse(lang: Lang, text: &str) -> Option<Tree> {
     let mut parser = Parser::new();
     parser.set_language(&lang.grammar()).ok()?;
-    parser.parse(text, None)
+    if text.len() < RECENT_MIN {
+        return parser.parse(text, None);
+    }
+    let old = recent_tree(lang, text);
+    if let Some((tree, None)) = &old {
+        return Some(tree.clone());
+    }
+    let tree = parser.parse(text, old.as_ref().map(|(t, _)| t))?;
+    remember_tree(lang, text, &tree);
+    Some(tree)
+}
+
+/// Files smaller than this parse fast enough to not be worth the copy.
+const RECENT_MIN: usize = 16 * 1024;
+/// An edit bigger than this parses from scratch.
+const RECENT_EDIT_MAX: usize = 4 * 1024;
+
+type Recent = Vec<(Lang, String, Tree)>;
+
+fn recent() -> &'static std::sync::Mutex<Recent> {
+    static RECENT: std::sync::OnceLock<std::sync::Mutex<Recent>> = std::sync::OnceLock::new();
+    RECENT.get_or_init(Default::default)
+}
+
+/// A recent tree of this text (no edit), or of a text it differs from by
+/// one small edit, that edit already applied to a copy of the tree.
+fn recent_tree(lang: Lang, text: &str) -> Option<(Tree, Option<tree_sitter::InputEdit>)> {
+    let recent = recent().lock().ok()?;
+    for (l, old, tree) in recent.iter().rev() {
+        if *l != lang || old.len().abs_diff(text.len()) > RECENT_EDIT_MAX {
+            continue;
+        }
+        if old == text {
+            return Some((tree.clone(), None));
+        }
+        let Some(edit) = edit_between(old, text) else { continue };
+        let mut tree = tree.clone();
+        tree.edit(&edit);
+        return Some((tree, Some(edit)));
+    }
+    None
+}
+
+fn remember_tree(lang: Lang, text: &str, tree: &Tree) {
+    const KEEP: usize = 4;
+    let Ok(mut recent) = recent().lock() else { return };
+    // The text this one was edited from is done with.
+    recent.retain(|(l, old, _)| !(*l == lang && old.len().abs_diff(text.len()) <= RECENT_EDIT_MAX && edit_between(old, text).is_some()));
+    if recent.len() >= KEEP {
+        recent.remove(0);
+    }
+    recent.push((lang, text.to_owned(), tree.clone()));
+}
+
+/// The one edit that turns `old` into `new`: the bytes between their
+/// common prefix and suffix, when that's small.
+fn edit_between(old: &str, new: &str) -> Option<tree_sitter::InputEdit> {
+    let (a, b) = (old.as_bytes(), new.as_bytes());
+    let mut start = a.iter().zip(b).take_while(|(x, y)| x == y).count();
+    // On a char boundary in both.
+    while !(old.is_char_boundary(start) && new.is_char_boundary(start)) {
+        start -= 1;
+    }
+    let max_suffix = a.len().min(b.len()) - start;
+    let mut suffix = a.iter().rev().zip(b.iter().rev()).take(max_suffix).take_while(|(x, y)| x == y).count();
+    while !(old.is_char_boundary(a.len() - suffix) && new.is_char_boundary(b.len() - suffix)) {
+        suffix -= 1;
+    }
+    let (old_end, new_end) = (a.len() - suffix, b.len() - suffix);
+    if old_end - start > RECENT_EDIT_MAX || new_end - start > RECENT_EDIT_MAX {
+        return None;
+    }
+    let point = |text: &str, at: usize| {
+        let before = &text.as_bytes()[..at];
+        let row = memchr_count(before);
+        let column = at - before.iter().rposition(|c| *c == b'\n').map_or(0, |i| i + 1);
+        tree_sitter::Point { row, column }
+    };
+    let start_position = point(new, start);
+    Some(tree_sitter::InputEdit { start_byte: start, old_end_byte: old_end, new_end_byte: new_end, start_position, old_end_position: point(old, old_end), new_end_position: point(new, new_end) })
+}
+
+fn memchr_count(bytes: &[u8]) -> usize {
+    bytes.iter().filter(|c| **c == b'\n').count()
 }
 
 pub fn extract(lang: Lang, text: &str) -> Vec<Symbol> {
@@ -767,6 +853,32 @@ pub fn same_member(from_lang: Lang, from: &str, line: u32, to_lang: Lang, to: &s
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reparses_a_recent_big_file_incrementally() {
+        let fresh = |lang: Lang, text: &str| {
+            let mut parser = Parser::new();
+            parser.set_language(&lang.grammar()).unwrap();
+            parser.parse(text, None).unwrap().root_node().to_sexp()
+        };
+        let body: String = (0..800).map(|i| format!("    fun f{i}(x: Int): Int = x + {i}\n")).collect();
+        let text = format!("class A {{\n{body}}}\n");
+        assert!(text.len() > RECENT_MIN);
+        assert_eq!(parse(Lang::Kotlin, &text).unwrap().root_node().to_sexp(), fresh(Lang::Kotlin, &text));
+        // The same text, then edits: typed, deleted, a multi-byte char, a new line.
+        let edits = [text.replacen("x + 400", "x + 4000", 1), text.replacen("x + 400", "x + 40", 1), text.replacen("f12(", "fé12(", 1), text.replacen("f12(x: Int): Int = x + 12\n", "f12(x: Int): Int =\n        x + 12\n    val y = 1\n", 1), text.clone()];
+        for edited in edits {
+            let tree = parse(Lang::Kotlin, &edited).unwrap();
+            assert_eq!(tree.root_node().to_sexp(), fresh(Lang::Kotlin, &edited));
+            assert_eq!(tree.root_node().end_byte(), edited.len());
+            let names = extract_from(Lang::Kotlin, &edited, &tree).len();
+            assert_eq!(names, extract(Lang::Kotlin, &edited).len());
+        }
+        let edit = edit_between("ab\ncd\nef", "ab\ncXd\nef").unwrap();
+        assert_eq!((edit.start_byte, edit.old_end_byte, edit.new_end_byte), (4, 4, 5));
+        assert_eq!((edit.start_position.row, edit.start_position.column), (1, 1));
+        assert!(edit_between(&"a".repeat(10_000), "b").is_none());
+    }
 
     fn names(lang: Lang, src: &str) -> Vec<String> {
         extract(lang, src)
