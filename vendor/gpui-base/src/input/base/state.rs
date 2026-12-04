@@ -2461,7 +2461,7 @@ impl<M: InputModeKind> InputBaseState<M> {
 
         if !within_bounds {
             // Clear hover when mouse leaves the input
-            M::clear_hover_state(self, cx);
+            M::pointer_left(self, cx);
             return;
         }
 

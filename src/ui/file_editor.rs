@@ -18,6 +18,7 @@ mod vector_preview;
 mod merged_manifest;
 mod parameter_info;
 mod import_hint;
+mod quick_doc;
 mod in_place;
 mod overrides;
 mod problems;
@@ -73,6 +74,7 @@ actions!(
         ReformatFile,
         RearrangeCode,
         ParameterInfo,
+        QuickDocumentation,
         IntroduceVariable,
         IntroduceConstant,
         ExtractMethod,
@@ -140,6 +142,7 @@ pub fn init(cx: &mut gpui_kit::App) {
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-alt-l" } else { "ctrl-alt-l" }, ReformatCode, Some(CONTEXT)),
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-alt-shift-l" } else { "ctrl-alt-shift-l" }, ReformatFile, Some(CONTEXT)),
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-p" } else { "ctrl-p" }, ParameterInfo, Some(CONTEXT)),
+        KeyBinding::new(if cfg!(target_os = "macos") { "f1" } else { "ctrl-q" }, QuickDocumentation, Some(CONTEXT)),
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-alt-v" } else { "ctrl-alt-v" }, IntroduceVariable, Some(CONTEXT)),
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-alt-c" } else { "ctrl-alt-c" }, IntroduceConstant, Some(CONTEXT)),
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-alt-m" } else { "ctrl-alt-m" }, ExtractMethod, Some(CONTEXT)),
@@ -474,6 +477,8 @@ pub struct FileEditor {
     resource_folds: resource_folds::ResourceFolds,
     /// Parameter Info (Ctrl+P) shown, and its lookup or autopopup.
     parameter_info: Option<parameter_info::ParameterInfo>,
+    /// The caret Quick Documentation (Ctrl+Q) was asked at, while it shows.
+    quick_doc_caret: Option<usize>,
     parameter_task: Option<gpui_kit::Task<()>>,
     /// The auto-import hint over a class name on the caret's line, the
     /// look for one after a pause (and what it was for: text length and
@@ -759,6 +764,7 @@ impl FileEditor {
         });
         let subscriptions = vec![settings, bookmarks, cx.observe(&state, |this, _, cx| {
             this.follow_import_hint(cx);
+            this.follow_quick_doc(cx);
             this.follow_resource_folds(cx);
         }), cx.subscribe(&state, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
@@ -840,6 +846,7 @@ impl FileEditor {
             previews_task: None,
             resource_folds: Default::default(),
             parameter_info: None,
+            quick_doc_caret: None,
             parameter_task: None,
             import_hint: None,
             import_hint_task: None,
@@ -3665,11 +3672,12 @@ impl Render for FileEditor {
             .capture_action(cx.listener(|this, _: &gpui_kit::component::input::Escape, _, cx| {
                 if this.template_escape(cx) {
                     cx.stop_propagation();
-                } else if !this.state.read(cx).is_completion_menu_open(cx) && (this.close_parameter_info(cx) || this.dismiss_import_hint(cx)) {
+                } else if !this.state.read(cx).is_completion_menu_open(cx) && (this.close_quick_doc(cx) || this.close_parameter_info(cx) || this.dismiss_import_hint(cx)) {
                     cx.stop_propagation();
                 }
             }))
             .on_action(cx.listener(|this, _: &ParameterInfo, window, cx| this.show_parameter_info(true, window, cx)))
+            .on_action(cx.listener(|this, _: &QuickDocumentation, window, cx| this.show_quick_doc(window, cx)))
             .on_action(cx.listener(|this, _: &overrides::OverrideMethods, window, cx| this.override_methods(false, window, cx)))
             .on_action(cx.listener(|this, _: &overrides::ImplementMethods, window, cx| this.override_methods(true, window, cx)))
             .on_action(cx.listener(Self::save))
