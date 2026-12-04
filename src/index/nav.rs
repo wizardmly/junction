@@ -990,7 +990,7 @@ pub fn comments_and_strings(text: &str, lang: Lang) -> Vec<std::ops::Range<usize
                 if j >= b.len() {
                     break;
                 }
-                if triple && text[j..].starts_with(&text[i..i + 3]) {
+                if triple && b[j..].starts_with(&b[i..i + 3]) {
                     j += 3;
                     break;
                 }
@@ -1547,6 +1547,10 @@ mod tests {
         let rust = "fn f<'a>(x: &'a str) -> char { 'x' }";
         let parts: Vec<&str> = comments_and_strings(rust, Lang::Rust).iter().map(|r| &rust[r.clone()]).collect();
         assert_eq!(parts, ["'x'"]);
+        // Multi-byte characters inside a triple-quoted string (a panic once).
+        let emoji = "val s = \"\"\"\n  \u{1F44D} ok\n\"\"\"\nval t = \"\u{1F44D}\" // \u{1F44D}";
+        let parts: Vec<&str> = comments_and_strings(emoji, Lang::Kotlin).iter().map(|r| &emoji[r.clone()]).collect();
+        assert_eq!(parts, ["\"\"\"\n  \u{1F44D} ok\n\"\"\"", "\"\u{1F44D}\"", "// \u{1F44D}"]);
     }
 
     #[test]
