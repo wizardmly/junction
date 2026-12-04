@@ -917,8 +917,25 @@ impl<M: InputModeKind> InputBaseState<M> {
     ) {
         if self.mode.is_folding() {
             self.display_map.set_fold_candidates(candidates);
+            // The background parse is the tree's first: fold by default now.
+            self.apply_default_folds();
+            self.default_folds.clear();
         }
         cx.notify();
+    }
+
+    /// Junction: folds the [`Self::fold_by_default`] ranges once the text
+    /// has fold ranges; until then (a big file still parsing in the
+    /// background) they wait.
+    fn apply_default_folds(&mut self) {
+        if self.default_folds.is_empty() || self.display_map.fold_candidates().is_empty() {
+            return;
+        }
+        for line in std::mem::take(&mut self.default_folds) {
+            if self.display_map.fold_candidates().iter().any(|f| f.start_line == line) {
+                self.display_map.set_folded(line, true);
+            }
+        }
     }
 
     #[inline]
@@ -3945,22 +3962,18 @@ impl<M: InputModeKind> InputBaseState<M> {
             return;
         }
 
-        let Some(highlighter_rc) = self.mode.highlighter() else {
-            return;
+        let fold_ranges = {
+            let Some(highlighter_rc) = self.mode.highlighter() else {
+                return;
+            };
+            let highlighter = highlighter_rc.borrow();
+            let Some(highlighter) = highlighter.as_ref() else {
+                return;
+            };
+            highlighter.fold_ranges(&self.text)
         };
-
-        let highlighter = highlighter_rc.borrow();
-        let Some(highlighter) = highlighter.as_ref() else {
-            return;
-        };
-
-        let fold_ranges = highlighter.fold_ranges(&self.text);
         self.display_map.set_fold_candidates(fold_ranges);
-        for line in std::mem::take(&mut self.default_folds) {
-            if self.display_map.fold_candidates().iter().any(|f| f.start_line == line) {
-                self.display_map.set_folded(line, true);
-            }
-        }
+        self.apply_default_folds();
     }
 
     /// Incrementally update fold candidates after a text edit.
