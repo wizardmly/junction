@@ -91,7 +91,8 @@ cargo test                               # 单元测试
 ```sh
 JUNCTION_BENCH=<repo> cargo test --release bench_backend -- --ignored --nocapture
 # 其他：bench_index_stages, bench_symbol_search, bench_diff_switch, bench_gutter,
-#       bench_index_load, bench_libraries, bench_multi_root_log
+#       bench_index_load, bench_libraries, bench_multi_root_log,
+#       bench_completion（大文件里连续打字时补全的耗时，要 JUNCTION_BENCH_FILE / JUNCTION_BENCH_AT）
 JUNCTION_PROBE=<repo> cargo test probe_project -- --ignored --nocapture   # 也有 probe_jumps
 ```
 
