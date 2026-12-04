@@ -5,7 +5,7 @@ features: "性能"
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/perf-idle-redraw
-pr:
+pr: 358
 claimed: 2026-12-04
 files:
   - src/ui/device_manager/mod.rs
