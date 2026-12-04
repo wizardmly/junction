@@ -5,7 +5,7 @@ features: "体验"
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/fix-usages-emoji-panic
-pr:
+pr: 361
 claimed: 2026-12-04
 files:
   - src/index/nav.rs
