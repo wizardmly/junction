@@ -5,7 +5,7 @@ features: "体验"
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-completion-popup-edge
-pr:
+pr: 359
 claimed: 2026-12-04
 files:
   - vendor/gpui-component/src/input/popovers/completion_menu.rs
