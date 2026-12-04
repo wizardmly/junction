@@ -4,7 +4,7 @@ use gpui::{
     Action, AnyElement, App, AppContext, Context, DismissEvent, Empty, Entity, EventEmitter,
     Half as _, HighlightStyle, InteractiveElement as _, IntoElement, ParentElement, Pixels, Point,
     Render, RenderOnce, SharedString, Styled, StyledText, Subscription, WeakEntity, Window,
-    deferred, div, prelude::FluentBuilder, px, relative,
+    anchored, deferred, div, prelude::FluentBuilder, px, relative,
 };
 use lsp_types::CompletionItem;
 
@@ -387,17 +387,17 @@ impl Render for CompletionMenu {
             return Empty.into_any_element();
         };
         let configured_max = editor.read(cx).lsp().completion_menu.max_width;
-        let max_width = configured_max.min(window.bounds().size.width - pos.x);
         let abs_pos = editor.read(cx).input_bounds().origin + pos;
+        // Junction: as wide as the window allows; near its right edge the
+        // menu moves left to stay inside (IntelliJ's lookup does).
+        let max_width = configured_max.min(window.bounds().size.width - px(16.));
         let vertical_layout =
             abs_pos.x + configured_max + POPOVER_GAP + configured_max + POPOVER_GAP
                 > window.bounds().size.width;
 
         deferred(
+            anchored().position(abs_pos).snap_to_window_with_margin(px(8.)).child(
             div()
-                .absolute()
-                .left(pos.x)
-                .top(pos.y)
                 .flex()
                 .flex_row()
                 .gap(POPOVER_GAP)
@@ -430,6 +430,7 @@ impl Render for CompletionMenu {
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                     this.dismiss(cx);
                 })),
+            ),
         )
         // Junction: above a dialog the editor is in (Evaluate Expression).
         .with_priority(gpui_base::POPUP_PRIORITY)

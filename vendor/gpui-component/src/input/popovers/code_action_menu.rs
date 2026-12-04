@@ -3,7 +3,7 @@ use std::rc::Rc;
 use gpui::{
     Action, AnyElement, App, AppContext, Context, DismissEvent, Empty, Entity, EventEmitter,
     Half as _, InteractiveElement as _, IntoElement, ParentElement, Pixels, Point, Render,
-    RenderOnce, Styled, StyledText, Subscription, WeakEntity, Window, deferred, div,
+    RenderOnce, Styled, StyledText, Subscription, WeakEntity, Window, anchored, deferred, div,
     prelude::FluentBuilder, px, relative,
 };
 pub(crate) use gpui_base::input::CodeActionItem;
@@ -312,19 +312,23 @@ impl Render for CodeActionMenu {
             return Empty.into_any_element();
         };
 
-        let max_width = MAX_MENU_WIDTH.min(window.bounds().size.width - pos.x);
+        // Junction: kept inside the window (moved left near its right edge).
+        let max_width = MAX_MENU_WIDTH.min(window.bounds().size.width - px(16.));
+        let Some(state) = self.state.upgrade() else {
+            return Empty.into_any_element();
+        };
+        let abs_pos = state.read(cx).input_bounds().origin + pos;
 
         deferred(
+            anchored().position(abs_pos).snap_to_window_with_margin(px(8.)).child(
             editor_popover("code-action-menu", cx)
-                .absolute()
-                .left(pos.x)
-                .top(pos.y)
                 .max_w(max_width)
                 .min_w(px(120.))
                 .child(List::new(&self.list).max_h(MAX_MENU_HEIGHT))
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                     this.hide(cx);
                 })),
+            ),
         )
         // Junction: above a dialog the editor is in.
         .with_priority(gpui_base::POPUP_PRIORITY)
