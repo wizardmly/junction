@@ -115,7 +115,7 @@ impl Page {
             Page::EditorGeneral => &["Soft-wrap", "Show line numbers", "Show whitespaces", "Show indent guides", "Appearance", "Diff", "Merge", "Console", "Override console cycle buffer size"],
             Page::CodeEditing => &["Code Editing", "Refactorings", "Specify refactoring options", "In modal dialogs", "In the editor"],
             Page::AutoImport => &["Auto Import", "Java", "Kotlin", "Optimize imports on the fly", "Imports"],
-            Page::CodeFolding => &["Code Folding", "Fold", "Collapse", "Android", "String References", "Strings"],
+            Page::CodeFolding => &["Code Folding", "Fold", "Collapse", "Fold by default", "File header", "Imports", "Android", "String References", "Strings"],
             Page::EditorFont => &["Font", "Size", "Line height"],
             Page::GutterIcons => &["Gutter", "Icons", "Bookmarks", "Implemented", "Overridden"],
             Page::EditorTabs => &["Tabs", "Close button", "Mark modified", "Tab limit", "Preview tab"],
@@ -1645,6 +1645,9 @@ impl SettingsView {
         let d = &self.draft.diff;
         v_flex()
             .gap_2()
+            .child(self.section("Fold by default", cx))
+            .child(self.check("settings-fold-file-header", "File header", d.fold_file_header, query, |s, v| s.diff.fold_file_header = v, cx))
+            .child(self.check("settings-fold-imports", "Imports", d.fold_imports, query, |s, v| s.diff.fold_imports = v, cx))
             .child(self.section("Android", cx))
             .child(self.check("settings-fold-android-strings", "String References", d.fold_android_strings, query, |s, v| s.diff.fold_android_strings = v, cx))
             .child(self.note("R.string.x, getString(R.string.x, …) and @string/x are shown as their values; the caret's line shows the code", cx))

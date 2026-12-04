@@ -10,6 +10,7 @@ pub mod android_resources;
 pub mod modules;
 pub mod android_theme;
 pub mod path_length;
+pub mod default_folds;
 pub mod ansi;
 pub mod editorconfig;
 pub mod excluded_folders;

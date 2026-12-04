@@ -280,6 +280,11 @@ pub struct DiffSettings {
     /// Editor › General › Code Folding › Android: String References
     /// (shown as their values, on by default like AS).
     pub fold_android_strings: bool,
+    /// Editor › General › Code Folding › Fold by default: File header
+    /// (on by default, like IntelliJ).
+    pub fold_file_header: bool,
+    /// The same for Imports.
+    pub fold_imports: bool,
 }
 
 impl Default for DiffSettings {
@@ -302,6 +307,8 @@ impl Default for DiffSettings {
             optimize_imports_kotlin: false,
             refactor_in_editor: true,
             fold_android_strings: true,
+            fold_file_header: true,
+            fold_imports: true,
         }
     }
 }
@@ -366,9 +373,11 @@ impl Breadcrumbs {
 }
 
 impl DiffSettings {
-    fn fields(&mut self) -> [(&'static str, &mut bool); 13] {
+    fn fields(&mut self) -> [(&'static str, &mut bool); 15] {
         [
             ("diff_fold_android_strings", &mut self.fold_android_strings),
+            ("diff_fold_file_header", &mut self.fold_file_header),
+            ("diff_fold_imports", &mut self.fold_imports),
             ("diff_refactor_in_editor", &mut self.refactor_in_editor),
             ("diff_optimize_imports_java", &mut self.optimize_imports_java),
             ("diff_optimize_imports_kotlin", &mut self.optimize_imports_kotlin),
