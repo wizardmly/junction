@@ -215,6 +215,10 @@ impl DeviceManager {
     }
 
     fn apply_scan(&mut self, tools: Tools, devices: Vec<Device>, error: Option<String>, cx: &mut Context<Self>) {
+        // The scan repeats every couple of seconds: redraw only on a change.
+        let paths = |t: &Tools| (t.sdk.clone(), t.adb.as_ref().map(|a| a.path.clone()), t.emulator.clone());
+        let before = (paths(&self.tools), self.adb_error.clone(), self.loaded, self.transitions.len(), self.selected.clone(), self.details.is_some());
+        let changed_devices = self.devices != devices;
         self.tools = tools;
         self.adb_error = error;
         self.loaded = true;
@@ -233,10 +237,12 @@ impl DeviceManager {
         if self.details.as_ref().is_some_and(|d| !devices.iter().any(|x| x.id == d.id)) {
             self.details = None;
         }
-        if self.devices != devices {
+        if changed_devices {
             self.devices = devices;
         }
-        cx.notify();
+        if changed_devices || before != (paths(&self.tools), self.adb_error.clone(), self.loaded, self.transitions.len(), self.selected.clone(), self.details.is_some()) {
+            cx.notify();
+        }
     }
 
     fn device(&self, id: &str) -> Option<&Device> {
