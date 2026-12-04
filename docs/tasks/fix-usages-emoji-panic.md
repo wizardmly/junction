@@ -18,3 +18,4 @@ files:
 ## 进度
 
 - 2026-12-04：三引号结尾的比较改成按字节比（`b[j..].starts_with(&b[i..i + 3])`）。`nav::tests::lexes_comments_and_strings` 加了三引号字符串、普通字符串和行注释里有 emoji 的例子；改之前这个测试 panic，改之后通过。
+- 同一天：`bench_backend` 在 Signal-Android 上对 `SignalDatabase.messages` 做 Find Usages：修复前 2.7 秒、796 处（panic 打印调用栈花掉大部分时间，崩掉的文件里的用处丢了），修复后 0.16 秒、824 处。
