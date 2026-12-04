@@ -41,6 +41,14 @@ fn bench_backend() {
         time("graph check vs eager layout", || git::graph::reference::assert_same(&all[..all.len().min(n.parse().unwrap())]));
     }
     time("graph rows (long edges hidden)", || graph.rows(graph.len() / 2..graph.len() / 2 + 60, false));
+    {
+        // Lanes per row on the first 5000 rows, as drawn by default.
+        let mut widths: Vec<usize> = graph.rows(0..graph.len().min(5000), false).iter().map(|r| r.width).collect();
+        widths.sort_unstable();
+        if let Some(&max) = widths.last() {
+            println!("  graph widths: median {} p90 {} max {max}", widths[widths.len() / 2], widths[widths.len() * 9 / 10]);
+        }
+    }
     drop((graph, all));
     }
     time("status", || git::status::WorkingTreeStatus::load(&repository).unwrap());

@@ -210,7 +210,8 @@ impl GraphLayout {
     }
 
     /// The rows in `range`, with long edges cut into arrows unless
-    /// `long_edges` (View Options › Show Long Edges).
+    /// `long_edges` (View Options › Show Long Edges), each row's lanes
+    /// placed side by side ([`compact`]).
     pub fn rows(&self, range: std::ops::Range<usize>, long_edges: bool) -> Vec<GraphRow> {
         let range = range.start.min(self.len())..range.end.min(self.len());
         if range.is_empty() {
@@ -227,7 +228,9 @@ impl GraphLayout {
         let mut out = Vec::with_capacity(range.len());
         for row in checkpoint * CHECKPOINT..range.end {
             if row >= range.start {
-                out.push(self.draw(row, &lanes, long_edges));
+                let mut drawn = self.draw(row, &lanes, long_edges);
+                compact(&mut drawn);
+                out.push(drawn);
             }
             for event in self.events(row) {
                 if matches!(event.kind, EventKind::Close | EventKind::Moved) {
@@ -287,7 +290,21 @@ impl GraphLayout {
             passing.push((ix, segment, bottom));
         }
         for event in events.iter().filter(|e| e.kind == EventKind::Parent) {
-            lines.push(GraphLine { half: Half::Bottom, from_lane: node_lane, to_lane: event.to as usize, color: event.color as usize });
+            let to = event.to as usize;
+            // Joining a lane that is cut below this row: the edge would end
+            // in mid-air, so it becomes an arrow to the parent instead.
+            if !long_edges && event.segment == NO_SEGMENT {
+                let segment = lanes.get(to).copied().filter(|&s| s != NO_SEGMENT).map(|s| self.segments[s as usize]);
+                if let Some((first, last)) = segment.and_then(|s| s.long_run(self.len())) {
+                    if first <= row && row < last {
+                        cut = true;
+                        let target = (last + 1).min(self.len() - 1);
+                        arrows.push(EdgeArrow { lane: to, down: true, color: event.color as usize, target });
+                        continue;
+                    }
+                }
+            }
+            lines.push(GraphLine { half: Half::Bottom, from_lane: node_lane, to_lane: to, color: event.color as usize });
         }
         for (ix, segment, bottom) in passing {
             match events.iter().find(|e| e.kind == EventKind::Moved && e.from as usize == ix) {
@@ -307,6 +324,44 @@ impl GraphLayout {
         }
         GraphRow { node_lane, node_color: node.color as usize, lines, arrows, width }
     }
+}
+
+/// Places a row's lanes side by side, as IntelliJ positions a row's
+/// visible elements: lanes nothing is drawn in (cut long edges, lanes freed
+/// above) take no room. The row's top edge, middle and bottom edge are
+/// ranked separately; the next row's top edge has the same lanes as this
+/// row's bottom edge, so the edges still meet.
+pub fn compact(row: &mut GraphRow) {
+    let ranked = |mut lanes: Vec<usize>| {
+        lanes.sort_unstable();
+        lanes.dedup();
+        lanes
+    };
+    let top = ranked(row.lines.iter().filter(|l| l.half == Half::Top).map(|l| l.from_lane).collect());
+    let bottom = ranked(row.lines.iter().filter(|l| l.half == Half::Bottom).map(|l| l.to_lane).collect());
+    let middle = ranked(
+        row.lines
+            .iter()
+            .map(|l| if l.half == Half::Top { l.to_lane } else { l.from_lane })
+            .chain(row.arrows.iter().map(|a| a.lane))
+            .chain([row.node_lane])
+            .collect(),
+    );
+    let rank = |lanes: &[usize], lane: usize| lanes.binary_search(&lane).unwrap_or(0);
+    row.arrows.sort_by_key(|a| (a.lane, !a.down));
+    row.arrows.dedup_by_key(|a| (a.lane, a.down));
+    for line in &mut row.lines {
+        let (from, to) = match line.half {
+            Half::Top => (rank(&top, line.from_lane), rank(&middle, line.to_lane)),
+            Half::Bottom => (rank(&middle, line.from_lane), rank(&bottom, line.to_lane)),
+        };
+        (line.from_lane, line.to_lane) = (from, to);
+    }
+    for arrow in &mut row.arrows {
+        arrow.lane = rank(&middle, arrow.lane);
+    }
+    row.node_lane = rank(&middle, row.node_lane);
+    row.width = top.len().max(middle.len()).max(bottom.len());
 }
 
 fn set_lane(lanes: &mut Vec<u32>, lane: usize, segment: u32) {
@@ -467,6 +522,14 @@ pub(crate) mod reference {
                     }
                     rows[end].lines.retain(|l| !is(l, Half::Top));
                     rows[end].arrows.push(EdgeArrow { lane, down: false, color, target: start.saturating_sub(1) });
+                    // A commit joining the lane where it is cut below gets an arrow instead.
+                    for row in &mut rows[start..end] {
+                        let joins = |l: &GraphLine| l.half == Half::Bottom && l.to_lane == lane && l.from_lane != lane;
+                        for join in row.lines.iter().filter(|l| joins(l)).copied().collect::<Vec<_>>() {
+                            row.arrows.push(EdgeArrow { lane, down: true, color: join.color, target: (end + 1).min(self.rows.len() - 1) });
+                        }
+                        row.lines.retain(|l| !joins(l));
+                    }
                     changed[start..=end].iter_mut().for_each(|c| *c = true);
                 }
             }
@@ -494,11 +557,37 @@ pub(crate) mod reference {
         let hidden = reference.hide_long_edges();
         let layout = GraphLayout::build(commits);
         assert_eq!(layout.len(), reference.rows.len());
+        // Compacting relies on it: a row's bottom edge has the lanes of the
+        // next row's top edge.
+        for rows in [&reference.rows, &hidden.rows] {
+            for (ix, pair) in rows.windows(2).enumerate() {
+                assert_eq!(edge_lanes(&pair[0], Half::Bottom), edge_lanes(&pair[1], Half::Top), "between rows {ix} and {}", ix + 1);
+            }
+        }
+        let compacted = |rows: &[GraphRow]| -> Vec<GraphRow> {
+            rows.iter().cloned().map(|mut row| {
+                compact(&mut row);
+                row
+            }).collect()
+        };
         for start in (0..commits.len()).step_by(97) {
             let end = (start + 150).min(commits.len());
-            assert_eq!(layout.rows(start..end, true), reference.rows[start..end], "rows {start}..{end}");
-            assert_eq!(layout.rows(start..end, false), hidden.rows[start..end], "rows {start}..{end} without long edges");
+            assert_eq!(layout.rows(start..end, true), compacted(&reference.rows[start..end]), "rows {start}..{end}");
+            assert_eq!(layout.rows(start..end, false), compacted(&hidden.rows[start..end]), "rows {start}..{end} without long edges");
         }
+    }
+
+    /// The lanes at a row's top or bottom edge.
+    fn edge_lanes(row: &GraphRow, half: Half) -> Vec<usize> {
+        let mut lanes: Vec<usize> = row
+            .lines
+            .iter()
+            .filter(|l| l.half == half)
+            .map(|l| if half == Half::Top { l.from_lane } else { l.to_lane })
+            .collect();
+        lanes.sort_unstable();
+        lanes.dedup();
+        lanes
     }
 }
 
@@ -577,6 +666,26 @@ mod tests {
         // The fork and the join are drawn as before.
         assert_eq!(hidden.rows[1], layout.rows[1]);
         assert_eq!(hidden.rows[join], layout.rows[join]);
+    }
+
+    #[test]
+    fn lanes_nothing_is_drawn_in_take_no_room() {
+        let line = |half, from_lane, to_lane| GraphLine { half, from_lane, to_lane, color: 0 };
+        // Lanes 1, 2 and 4 are free in this row: lane 0 passes, the node
+        // sits in lane 3 and merges into lane 5, which goes on down.
+        let mut row = GraphRow {
+            node_lane: 3,
+            node_color: 0,
+            lines: vec![line(Half::Top, 0, 0), line(Half::Top, 3, 3), line(Half::Bottom, 0, 0), line(Half::Bottom, 3, 5), line(Half::Top, 5, 5), line(Half::Bottom, 5, 5)],
+            arrows: vec![EdgeArrow { lane: 7, down: true, color: 0, target: 40 }],
+            width: 8,
+        };
+        compact(&mut row);
+        assert_eq!(row.node_lane, 1);
+        assert_eq!(row.arrows[0].lane, 3);
+        assert!(row.lines.contains(&line(Half::Bottom, 1, 1)), "the merge ends where lane 5 now is at the bottom edge");
+        assert!(row.lines.contains(&line(Half::Top, 2, 2)));
+        assert_eq!(row.width, 4);
     }
 
     #[test]
