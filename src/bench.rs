@@ -290,3 +290,37 @@ fn bench_android() {
     }
 }
 
+
+/// Completion's cost in a big file:
+/// `JUNCTION_BENCH=<repo> JUNCTION_BENCH_FILE=<file> JUNCTION_BENCH_AT=<needle>`
+/// (completes just after the first occurrence of the needle).
+#[test]
+#[ignore]
+fn bench_completion() {
+    use crate::infra::index_code_model::IndexCodeModel;
+    use crate::domain::completion::CodeModel;
+    use crate::usecase::complete_code;
+    let root = PathBuf::from(std::env::var("JUNCTION_BENCH").expect("JUNCTION_BENCH"));
+    let file = std::env::var("JUNCTION_BENCH_FILE").expect("JUNCTION_BENCH_FILE");
+    let needle = std::env::var("JUNCTION_BENCH_AT").expect("JUNCTION_BENCH_AT");
+    let mut idx = time("index load", || index::store::ProjectIndex::load(&root));
+    time("index update", || idx.update(&|_, _| {}));
+    let text = std::fs::read_to_string(root.join(&file)).unwrap();
+    let offset = text.find(&needle).unwrap() + needle.len();
+    let lang = index::service::CodeIndex::lang_of(&file, &text).unwrap();
+    let model = IndexCodeModel::new(&idx, lang, &file);
+    time("parse", || index::symbols::parse(lang, &text));
+    time("context", || model.context(&text, offset));
+    time("locals", || model.locals(&text, offset).len());
+    time("file symbols", || model.file_symbols(&text, offset).len());
+    time("declarations", || model.declarations(&needle, 200).len());
+    // As typing: each completion on the text with one more character.
+    let mut text = text;
+    let mut offset = offset;
+    for _ in 0..4 {
+        let n = time("complete", || complete_code::complete(&model, &text, offset, false, IndexCodeModel::import_style(lang)).items.len());
+        println!("  {n} items");
+        text.insert(offset, 'o');
+        offset += 1;
+    }
+}

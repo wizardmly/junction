@@ -194,8 +194,14 @@ fn collect<'t>(node: Node<'t>, word: &str, text: &str, out: &mut Vec<Node<'t>>) 
 /// it is a parameter). For completion.
 pub fn visible(lang: Lang, text: &str, offset: usize) -> Vec<(String, bool)> {
     let Some(tree) = symbols::parse(lang, text) else { return Vec::new() };
+    // Only locals whose scope holds `offset` count, so only the outermost
+    // such scopes need walking, not the whole file.
+    let mut scopes: Vec<Node> = Vec::new();
+    outer_scopes(tree.root_node(), offset, &mut scopes);
     let mut idents: Vec<Node> = Vec::new();
-    collect_all(tree.root_node(), &mut idents);
+    for scope in scopes {
+        collect_all(scope, &mut idents);
+    }
     // (scope size, name, parameter): smaller scopes are nearer.
     let mut found: Vec<(usize, String, bool)> = Vec::new();
     for ident in idents {
@@ -216,6 +222,21 @@ pub fn visible(lang: Lang, text: &str, offset: usize) -> Vec<(String, bool)> {
     found.sort_by_key(|f| f.0);
     let mut seen = std::collections::HashSet::new();
     found.into_iter().filter(|f| seen.insert(f.1.clone())).map(|(_, name, param)| (name, param)).collect()
+}
+
+/// The outermost scopes (not a class's) holding `offset`, ends included.
+fn outer_scopes<'t>(node: Node<'t>, offset: usize, out: &mut Vec<Node<'t>>) {
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        if child.start_byte() > offset || child.end_byte() < offset {
+            continue;
+        }
+        if is_scope(child.kind()) && !matches!(child.kind(), "class_declaration" | "class_body") {
+            out.push(child);
+        } else {
+            outer_scopes(child, offset, out);
+        }
+    }
 }
 
 fn collect_all<'t>(node: Node<'t>, out: &mut Vec<Node<'t>>) {
