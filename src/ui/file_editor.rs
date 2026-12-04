@@ -18,6 +18,7 @@ mod vector_preview;
 mod merged_manifest;
 mod parameter_info;
 mod import_hint;
+mod folds;
 mod quick_doc;
 mod in_place;
 mod overrides;
@@ -479,6 +480,8 @@ pub struct FileEditor {
     parameter_info: Option<parameter_info::ParameterInfo>,
     /// The caret Quick Documentation (Ctrl+Q) was asked at, while it shows.
     quick_doc_caret: Option<usize>,
+    /// The caret last seen by `follow_folds`.
+    fold_caret: usize,
     parameter_task: Option<gpui_kit::Task<()>>,
     /// The auto-import hint over a class name on the caret's line, the
     /// look for one after a pause (and what it was for: text length and
@@ -727,6 +730,8 @@ impl FileEditor {
         let initial = content.clone();
         // Settings › Editor › General: line numbers, whitespaces, indent guides, soft wrap.
         let view = crate::settings::Settings::get(cx).diff.clone();
+        // Code Folding › Fold by default: the file header and the imports.
+        let default_folds = crate::domain::default_folds::default_fold_lines(&initial, view.fold_file_header, view.fold_imports);
         let state = cx.new(|cx| {
             EditorState::new(window, cx)
                 .language(language)
@@ -736,6 +741,7 @@ impl FileEditor {
                 .soft_wrap(view.soft_wrap)
                 .searchable(true)
                 .default_value(initial)
+                .fold_by_default(default_folds)
         });
         let settings_state = state.clone();
         let mut shown = view;
@@ -765,6 +771,7 @@ impl FileEditor {
         let subscriptions = vec![settings, bookmarks, cx.observe(&state, |this, _, cx| {
             this.follow_import_hint(cx);
             this.follow_quick_doc(cx);
+            this.follow_folds(cx);
             this.follow_resource_folds(cx);
         }), cx.subscribe(&state, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
@@ -847,6 +854,7 @@ impl FileEditor {
             resource_folds: Default::default(),
             parameter_info: None,
             quick_doc_caret: None,
+            fold_caret: 0,
             parameter_task: None,
             import_hint: None,
             import_hint_task: None,
