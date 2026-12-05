@@ -1255,11 +1255,34 @@ fn intellij_matching() {
 /// symbols count with `libraries` ("Include non-project items"), or when
 /// the project has no match, as in IntelliJ.
 pub fn search_symbols(index: &ProjectIndex, query: &str, types_only: bool, libraries: bool, limit: usize) -> Vec<SymbolMatch> {
-    let found = symbols_matching(index, query, types_only, libraries, limit);
-    if found.is_empty() && !libraries { symbols_matching(index, query, types_only, true, limit) } else { found }
+    // A qualified name (`ui.NiaApp`, `com.x.Foo` from a stack trace,
+    // `Outer.Inner`): its last part is the name, the rest its package
+    // or containers, as IntelliJ's Go to Class matches qualified names.
+    let query = query.trim();
+    let (qualifier, name) = match query.rsplit_once('.') {
+        Some((q, n)) if !n.is_empty() && q.split('.').all(|p| !p.is_empty() && p.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '$')) => (q.split('.').collect::<Vec<_>>(), n),
+        _ => (Vec::new(), query),
+    };
+    let found = symbols_matching(index, name, &qualifier, types_only, libraries, limit);
+    if found.is_empty() && !libraries { symbols_matching(index, name, &qualifier, types_only, true, limit) } else { found }
 }
 
-fn symbols_matching(index: &ProjectIndex, query: &str, types_only: bool, libraries: bool, limit: usize) -> Vec<SymbolMatch> {
+/// The qualifier's parts match the starts of the symbol's last folders
+/// (its package, by the JVM convention) and containers, one for one:
+/// `ui`, `nowinandroid.ui` and `c.g.s.a.n.ui` qualify a class in
+/// `com/google/samples/apps/nowinandroid/ui/`, `nowinandroid.ui` not one
+/// in `nowinandroid/core/ui/`.
+pub fn qualifier_matches(qualifier: &[&str], path: &str, container: Option<&str>) -> bool {
+    if qualifier.is_empty() {
+        return true;
+    }
+    let folders = path.rsplit_once(['/', '\\']).map_or("", |(dir, _)| dir);
+    let parts: Vec<&str> = folders.split(['/', '\\']).chain(container.into_iter().flat_map(|c| c.split(['.', ':']))).filter(|p| !p.is_empty()).collect();
+    let starts = |part: &str, q: &str| part.len() >= q.len() && part[..q.len()].eq_ignore_ascii_case(q) && part.is_char_boundary(q.len());
+    parts.len() >= qualifier.len() && parts[parts.len() - qualifier.len()..].iter().zip(qualifier).all(|(part, q)| starts(part, q))
+}
+
+fn symbols_matching(index: &ProjectIndex, query: &str, qualifier: &[&str], types_only: bool, libraries: bool, limit: usize) -> Vec<SymbolMatch> {
     let query = query.trim();
     if query.is_empty() {
         return Vec::new();
@@ -1311,7 +1334,7 @@ fn symbols_matching(index: &ProjectIndex, query: &str, types_only: bool, librari
             }
         }
         for (p, e, s) in index.symbols_named(name) {
-            if (types_only && !s.kind.is_type()) || s.decl && types_only || !libraries && ProjectIndex::is_external(p) {
+            if (types_only && !s.kind.is_type()) || s.decl && types_only || !libraries && ProjectIndex::is_external(p) || !qualifier_matches(qualifier, p, s.container.as_deref()) {
                 continue;
             }
             // Library items follow the project's, as with IntelliJ's
@@ -1373,6 +1396,38 @@ pub fn search_files(index: &ProjectIndex, query: &str, libraries: bool, limit: u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn matches_qualified_names() {
+        let path = "app/src/main/kotlin/com/google/samples/apps/nowinandroid/ui/NiaAppState.kt";
+        for q in [&["ui"][..], &["nowinandroid", "ui"], &["com", "google", "samples", "apps", "nowinandroid", "ui"], &["c", "g", "s", "a", "n", "ui"], &["UI"]] {
+            assert!(qualifier_matches(q, path, None), "{q:?}");
+        }
+        for q in [&["nowinandroid"][..], &["ui", "nowinandroid"], &["core", "ui"], &["google", "ui"], &["x"]] {
+            assert!(!qualifier_matches(q, path, None), "{q:?}");
+        }
+        // Nested classes: the containers come last.
+        assert!(qualifier_matches(&["NiaAppState"], path, Some("NiaAppState")));
+        assert!(qualifier_matches(&["ui", "NiaAppState"], path, Some("NiaAppState")));
+        assert!(!qualifier_matches(&["ui"], path, Some("NiaAppState")));
+        assert!(qualifier_matches(&[], path, None));
+
+        let index = {
+            let mut index = ProjectIndex::default();
+            for (path, text) in [(path, "package com.google.samples.apps.nowinandroid.ui\nclass NiaAppState {\n  class Inner\n}\n"), ("core/ui/src/main/kotlin/com/google/samples/apps/nowinandroid/core/ui/NiaAppState.kt", "class NiaAppState\n")] {
+                let entry = super::super::store::FileEntry { lang: Lang::Kotlin, mtime: 0, size: 0, symbols: super::super::symbols::extract(Lang::Kotlin, text), bridges: Vec::new() };
+                index.insert_for_test(path, entry);
+            }
+            index
+        };
+        let found = |q: &str| search_symbols(&index, q, true, false, 10).into_iter().map(|m| m.target.path).collect::<Vec<_>>();
+        assert_eq!(found("NiaAppState").len(), 2);
+        assert_eq!(found("nowinandroid.ui.NiaAppState"), [path]);
+        assert_eq!(found("com.google.samples.apps.nowinandroid.ui.NiaApp"), [path]);
+        assert_eq!(found("core.ui.NiaAppState").len(), 1);
+        assert_eq!(found("NiaAppState.Inner"), [path]);
+        assert!(found("feature.NiaAppState").is_empty());
+    }
 
     #[test]
     fn kotlin_soft_keywords_are_not_names() {
