@@ -20,6 +20,8 @@ mod parameter_info;
 mod import_hint;
 mod folds;
 mod quick_doc;
+mod show_usages;
+pub(crate) use show_usages::LABEL as SHOW_USAGES_LABEL;
 mod in_place;
 mod overrides;
 mod problems;
@@ -76,6 +78,7 @@ actions!(
         RearrangeCode,
         ParameterInfo,
         QuickDocumentation,
+        ShowUsages,
         IntroduceVariable,
         IntroduceConstant,
         ExtractMethod,
@@ -144,6 +147,7 @@ pub fn init(cx: &mut gpui_kit::App) {
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-alt-shift-l" } else { "ctrl-alt-shift-l" }, ReformatFile, Some(CONTEXT)),
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-p" } else { "ctrl-p" }, ParameterInfo, Some(CONTEXT)),
         KeyBinding::new(if cfg!(target_os = "macos") { "f1" } else { "ctrl-q" }, QuickDocumentation, Some(CONTEXT)),
+        KeyBinding::new(show_usages::KEYSTROKE, ShowUsages, Some(CONTEXT)),
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-alt-v" } else { "ctrl-alt-v" }, IntroduceVariable, Some(CONTEXT)),
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-alt-c" } else { "ctrl-alt-c" }, IntroduceConstant, Some(CONTEXT)),
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-alt-m" } else { "ctrl-alt-m" }, ExtractMethod, Some(CONTEXT)),
@@ -210,6 +214,8 @@ pub enum FileEditorEvent {
     ChooseTargets { title: String, targets: Vec<crate::index::nav::Target>, at: Point<Pixels> },
     /// Find Usages of the identifier at a byte offset of this text.
     FindUsages { text: String, offset: usize },
+    /// Show Usages (Ctrl+Alt+F7): the same usages in a popup at `at`.
+    ShowUsages { text: String, offset: usize, at: Option<Point<Pixels>> },
     /// Refactor › Rename (Shift+F6) of the identifier at this offset.
     Rename { text: String, offset: usize },
     /// A refactoring's preview in the Find tool window (Safe Delete's
@@ -3686,6 +3692,7 @@ impl Render for FileEditor {
             }))
             .on_action(cx.listener(|this, _: &ParameterInfo, window, cx| this.show_parameter_info(true, window, cx)))
             .on_action(cx.listener(|this, _: &QuickDocumentation, window, cx| this.show_quick_doc(window, cx)))
+            .on_action(cx.listener(|this, _: &ShowUsages, _, cx| this.show_usages(cx)))
             .on_action(cx.listener(|this, _: &overrides::OverrideMethods, window, cx| this.override_methods(false, window, cx)))
             .on_action(cx.listener(|this, _: &overrides::ImplementMethods, window, cx| this.override_methods(true, window, cx)))
             .on_action(cx.listener(Self::save))

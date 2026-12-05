@@ -115,6 +115,10 @@ impl Workspace {
                     Self::nav_hint("Cannot find declaration to go to", window, cx);
                 }
             }
+            FileEditorEvent::ShowUsages { text, offset, at } => {
+                let Some(path) = self.editor().map(|e| e.read(cx).path().to_owned()) else { return };
+                self.show_usages_popup(path, text.clone(), *offset, *at, window, cx);
+            }
             FileEditorEvent::FindUsages { text, offset } => {
                 let Some(path) = self.editor().map(|e| e.read(cx).path().to_owned()) else { return };
                 let (index, text, offset) = (self.code_index.clone(), text.clone(), *offset);
