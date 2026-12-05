@@ -86,7 +86,7 @@ pub fn choose_target(
         }
         None => 640.,
     };
-    let picker = Picker { title, items, indents: vec![0; n], locations, rich: Vec::new(), on_find: None, filterable: false, width, at };
+    let picker = Picker { title, items, indents: vec![0; n], locations, rich: Vec::new(), on_find: None, filterable: false, width, at, selected: 0 };
     open_picker(picker, on_pick, window, cx);
 }
 
@@ -130,7 +130,7 @@ pub fn choose_symbol(
         .map(|r| (r.name.chars().count() + r.package.as_ref().map_or(0, |p| p.chars().count() + 3)) as f32 * 8.2 + r.location.chars().count().min(80) as f32 * 7. + 110.)
         .fold(title.chars().count() as f32 * 7.8 + 90., f32::max)
         .clamp(360., 980.);
-    let picker = Picker { title: title.into(), items, indents: vec![0; n], locations: Vec::new(), rich: rows, on_find: Some(on_find), filterable: false, width, at };
+    let picker = Picker { title: title.into(), items, indents: vec![0; n], locations: Vec::new(), rich: rows, on_find: Some(on_find), filterable: false, width, at, selected: 0 };
     open_picker(picker, on_pick, window, cx);
 }
 
@@ -282,7 +282,21 @@ pub fn pick_from_list(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let picker = Picker { title: title.into(), items, indents, locations: Vec::new(), rich: Vec::new(), on_find: None, filterable: true, width: 560., at: None };
+    pick_from_list_at(title, items, indents, 0, on_pick, window, cx);
+}
+
+/// As [`pick_from_list`], with `selected` as the row selected on open.
+pub fn pick_from_list_at(
+    title: &'static str,
+    items: Vec<FoundItem>,
+    indents: Vec<usize>,
+    selected: usize,
+    on_pick: Rc<dyn Fn(Target, &mut Window, &mut App)>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let selected = selected.min(items.len().saturating_sub(1));
+    let picker = Picker { title: title.into(), items, indents, locations: Vec::new(), rich: Vec::new(), on_find: None, filterable: true, width: 560., at: None, selected };
     open_picker(picker, on_pick, window, cx);
 }
 
@@ -298,10 +312,12 @@ struct Picker {
     filterable: bool,
     width: f32,
     at: Option<gpui_kit::Point<gpui_kit::Pixels>>,
+    /// The row selected when the popup opens.
+    selected: usize,
 }
 
 fn open_picker(picker: Picker, on_pick: Rc<dyn Fn(Target, &mut Window, &mut App)>, window: &mut Window, cx: &mut App) {
-    let Picker { title, items, indents, locations, rich, on_find, filterable, width, at } = picker;
+    let Picker { title, items, indents, locations, rich, on_find, filterable, width, at, selected } = picker;
     let view = cx.new(|cx| {
         let mut subscriptions = Vec::new();
         let input = filterable.then(|| {
@@ -314,7 +330,7 @@ fn open_picker(picker: Picker, on_pick: Rc<dyn Fn(Target, &mut Window, &mut App)
             input
         });
         let shown = (0..items.len()).collect();
-        ListPicker { items, shown, input, focus: cx.focus_handle(), selected: 0, on_pick, indents, locations, rich, scroll: ScrollHandle::new(), _subscriptions: subscriptions }
+        ListPicker { items, shown, input, focus: cx.focus_handle(), selected, on_pick, indents, locations, rich, scroll: ScrollHandle::new(), _subscriptions: subscriptions }
     });
     // Enter reaches the dialog as its Confirm: open the selected row (the
     // pick closes the dialog itself, before the target opens and takes focus).
