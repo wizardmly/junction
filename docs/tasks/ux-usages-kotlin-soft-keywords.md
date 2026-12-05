@@ -5,7 +5,7 @@ features: [Find Usages（Alt+F7）, Show Usages, Rename]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-usages-kotlin-soft-keywords
-pr:
+pr: 368
 claimed: 2026-12-05
 files: [src/index/nav.rs]
 ---
