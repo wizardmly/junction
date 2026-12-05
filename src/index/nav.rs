@@ -1216,7 +1216,11 @@ fn combine<T: PartialEq>(q: &[T], lower: &[T], starts: &[bool]) -> Option<i32> {
                 continue;
             }
             *budget -= 1;
-            let here = if contiguous { 6 } else { 10 } + if i == qi { 3 } else { 0 };
+            // Leaving a run that could go on, to match a later word start
+            // (`AppState`'s `te` on `NiaAppStateTest`'s `Test`), earns no
+            // start bonus: the unbroken match ranks first, as in IntelliJ.
+            let broke_run = !contiguous && prev.is_some_and(|p| lower.get(p + 1) == Some(&q[qi]));
+            let here = if contiguous { 6 } else if broke_run { 2 } else { 10 } + if i == qi { 3 } else { 0 };
             if let Some(rest) = walk(q, qi + 1, lower, starts, i + 1, Some(i), budget) {
                 let total = here + rest;
                 if best.is_none_or(|b| total > b) {
@@ -1249,6 +1253,11 @@ fn intellij_matching() {
     assert!(fuzzy_score("findv", "find_view.rs").is_some());
     assert!(fuzzy_score("earch", "research").is_some());
     assert!(fuzzy_score("Main", "MainActivity").unwrap() > fuzzy_score("Main", "DomainModel").unwrap_or(-100));
+    // The shorter name with the unbroken match first.
+    assert!(fuzzy_score("AppState", "NiaAppState").unwrap() > fuzzy_score("AppState", "NiaAppStateTest").unwrap());
+    assert!(fuzzy_score("State", "NiaAppState").unwrap() > fuzzy_score("State", "NiaAppStateTest").unwrap());
+    // Humps still beat a match broken inside a word.
+    assert!(fuzzy_score("NAS", "NiaAppState").unwrap() > fuzzy_score("NAS", "NavigationState").unwrap());
 }
 
 /// Go to Symbol (or Go to Class with `types_only`), best first. Library
