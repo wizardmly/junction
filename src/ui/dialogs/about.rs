@@ -115,6 +115,7 @@ pub const KEYMAP: &[(&str, &str, &str, &str)] = &[
     ("Editor", "Next / Previous Change", "Ctrl+Alt+Shift+Down / Up", "⌃⌥⇧↓ / ↑"),
     ("Editor", "Go to Declaration", "Ctrl+B", "⌘B"),
     ("Editor", "Find Usages", "Alt+F7", "⌥F7"),
+    ("Editor", "Show Usages", crate::ui::file_editor::SHOW_USAGES_LABEL, "⌥⌘F7"),
     ("Editor", "Find / Replace", "Ctrl+F / Ctrl+R", "⌘F / ⌘R"),
     ("Editor", "Find Next / Previous", "F3 / Shift+F3", "⌘G / ⇧⌘G"),
     ("Editor", "Show Context Actions (spelling)", "Alt+Enter", "⌥↩"),

@@ -260,6 +260,14 @@ pub trait InputModeKind: sealed::Sealed + Sized + 'static {
     ) {
     }
 
+    /// Drops hover state when the pointer leaves the input.
+    fn pointer_left(
+        state: &mut InputBaseState<Self>,
+        cx: &mut gpui::Context<InputBaseState<Self>>,
+    ) {
+        Self::clear_hover_state(state, cx);
+    }
+
     /// Offers freshly typed text to the completion engine.
     fn on_text_typed(
         _state: &mut InputBaseState<Self>,
@@ -357,6 +365,8 @@ pub struct EditorExtras {
     pub(crate) inline_completion: InlineCompletion,
     pub(crate) context_menu_content: ContextMenuContent,
     pub(crate) hover_popover: Option<HoverPopoverState>,
+    /// The hover was asked for from the keyboard: the pointer leaves it be.
+    pub(crate) hover_pinned: bool,
     pub(crate) hover_definition: HoverDefinition,
     pub(crate) context_menu_task: Task<anyhow::Result<()>>,
 }
@@ -370,6 +380,7 @@ impl Default for EditorExtras {
             inline_completion: InlineCompletion::default(),
             context_menu_content: ContextMenuContent::default(),
             hover_popover: None,
+            hover_pinned: false,
             hover_definition: HoverDefinition::default(),
             context_menu_task: Task::ready(Ok(())),
         }

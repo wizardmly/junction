@@ -18,6 +18,10 @@ mod vector_preview;
 mod merged_manifest;
 mod parameter_info;
 mod import_hint;
+mod folds;
+mod quick_doc;
+mod show_usages;
+pub(crate) use show_usages::LABEL as SHOW_USAGES_LABEL;
 mod in_place;
 mod overrides;
 mod problems;
@@ -73,6 +77,8 @@ actions!(
         ReformatFile,
         RearrangeCode,
         ParameterInfo,
+        QuickDocumentation,
+        ShowUsages,
         IntroduceVariable,
         IntroduceConstant,
         ExtractMethod,
@@ -140,6 +146,8 @@ pub fn init(cx: &mut gpui_kit::App) {
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-alt-l" } else { "ctrl-alt-l" }, ReformatCode, Some(CONTEXT)),
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-alt-shift-l" } else { "ctrl-alt-shift-l" }, ReformatFile, Some(CONTEXT)),
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-p" } else { "ctrl-p" }, ParameterInfo, Some(CONTEXT)),
+        KeyBinding::new(if cfg!(target_os = "macos") { "f1" } else { "ctrl-q" }, QuickDocumentation, Some(CONTEXT)),
+        KeyBinding::new(show_usages::KEYSTROKE, ShowUsages, Some(CONTEXT)),
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-alt-v" } else { "ctrl-alt-v" }, IntroduceVariable, Some(CONTEXT)),
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-alt-c" } else { "ctrl-alt-c" }, IntroduceConstant, Some(CONTEXT)),
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-alt-m" } else { "ctrl-alt-m" }, ExtractMethod, Some(CONTEXT)),
@@ -206,6 +214,8 @@ pub enum FileEditorEvent {
     ChooseTargets { title: String, targets: Vec<crate::index::nav::Target>, at: Point<Pixels> },
     /// Find Usages of the identifier at a byte offset of this text.
     FindUsages { text: String, offset: usize },
+    /// Show Usages (Ctrl+Alt+F7): the same usages in a popup at `at`.
+    ShowUsages { text: String, offset: usize, at: Option<Point<Pixels>> },
     /// Refactor › Rename (Shift+F6) of the identifier at this offset.
     Rename { text: String, offset: usize },
     /// A refactoring's preview in the Find tool window (Safe Delete's
@@ -474,6 +484,10 @@ pub struct FileEditor {
     resource_folds: resource_folds::ResourceFolds,
     /// Parameter Info (Ctrl+P) shown, and its lookup or autopopup.
     parameter_info: Option<parameter_info::ParameterInfo>,
+    /// The caret Quick Documentation (Ctrl+Q) was asked at, while it shows.
+    quick_doc_caret: Option<usize>,
+    /// The caret last seen by `follow_folds`.
+    fold_caret: usize,
     parameter_task: Option<gpui_kit::Task<()>>,
     /// The auto-import hint over a class name on the caret's line, the
     /// look for one after a pause (and what it was for: text length and
@@ -722,6 +736,8 @@ impl FileEditor {
         let initial = content.clone();
         // Settings › Editor › General: line numbers, whitespaces, indent guides, soft wrap.
         let view = crate::settings::Settings::get(cx).diff.clone();
+        // Code Folding › Fold by default: the file header and the imports.
+        let default_folds = crate::domain::default_folds::default_fold_lines(&initial, view.fold_file_header, view.fold_imports);
         let state = cx.new(|cx| {
             EditorState::new(window, cx)
                 .language(language)
@@ -731,6 +747,7 @@ impl FileEditor {
                 .soft_wrap(view.soft_wrap)
                 .searchable(true)
                 .default_value(initial)
+                .fold_by_default(default_folds)
         });
         let settings_state = state.clone();
         let mut shown = view;
@@ -759,6 +776,8 @@ impl FileEditor {
         });
         let subscriptions = vec![settings, bookmarks, cx.observe(&state, |this, _, cx| {
             this.follow_import_hint(cx);
+            this.follow_quick_doc(cx);
+            this.follow_folds(cx);
             this.follow_resource_folds(cx);
         }), cx.subscribe(&state, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
@@ -840,6 +859,8 @@ impl FileEditor {
             previews_task: None,
             resource_folds: Default::default(),
             parameter_info: None,
+            quick_doc_caret: None,
+            fold_caret: 0,
             parameter_task: None,
             import_hint: None,
             import_hint_task: None,
@@ -1559,7 +1580,8 @@ impl FileEditor {
             };
             // IntelliJ's duplicates: the same code elsewhere in the file can
             // become the call too.
-            let duplicates = crate::index::extract_method::duplicates(lang, &text, &plan, request.is_static);
+            // With a parameter not passed, a duplicate's value for it would be lost.
+            let duplicates = if request.skipped.is_empty() { crate::index::extract_method::duplicates(lang, &text, &plan, request.is_static) } else { Vec::new() };
             if duplicates.is_empty() {
                 return apply(&[], window, cx);
             }
@@ -2045,11 +2067,15 @@ impl FileEditor {
             let last = first + text[decl.lines.clone()].trim_end_matches('\n').matches('\n').count() as u32;
             let mut mentions = mentions.await;
             mentions.retain(|o| !(o.path == path && (first..=last).contains(&o.line)));
-            let uses: Vec<String> = usages
+            // Imports and plain field writes go with it (IntelliJ's safe usages).
+            let (safe, unsafe_uses): (Vec<_>, Vec<_>) = usages
                 .into_iter()
                 .filter(|u| u.group != "Declarations" && !(u.path == path && (first..=last).contains(&u.line)))
-                .map(|u| format!("{}:{}", u.path, u.line + 1))
-                .collect();
+                .partition(|u| crate::index::safe_delete::safe_use(decl.kind, &decl.name, &u.text).is_some());
+            let uses: Vec<String> = unsafe_uses.iter().map(|u| format!("{}:{}", u.path, u.line + 1)).collect();
+            let imports = safe.iter().filter(|u| crate::index::safe_delete::safe_use(decl.kind, &decl.name, &u.text) == Some(crate::index::safe_delete::SafeUse::Import)).count();
+            let assignments = safe.len() - imports;
+            let safe: Vec<(String, u32, String)> = safe.into_iter().map(|u| (u.path, u.line, u.text)).collect();
             this.update_in(cx, |_, window, cx| {
                 let editor = cx.entity().downgrade();
                 // The file's only class goes with its file, as IntelliJ's.
@@ -2057,12 +2083,35 @@ impl FileEditor {
                 rest.replace_range(decl.lines.clone(), "");
                 let file_goes = matches!(decl.kind, "Class" | "Object") && crate::index::safe_delete::only_header(&rest);
                 let delete: std::rc::Rc<dyn Fn(&mut Window, &mut gpui_kit::App)> = {
-                    let (editor, text, lines) = (editor.clone(), text.clone(), decl.lines.clone());
+                    let (editor, text, lines, safe, kind, name, own) = (editor.clone(), text.clone(), decl.lines.clone(), safe.clone(), decl.kind, decl.name.clone(), path.clone());
                     std::rc::Rc::new(move |window, cx| {
                         editor
                             .update(cx, |this, cx| {
+                                use crate::index::safe_delete::{line_range, safe_use, without};
                                 if this.text(cx) != text {
                                     return Self::hint(TITLE, "The file changed; try again", window, cx);
+                                }
+                                // A safe use's line, if it still holds it.
+                                let line_of = |text: &str, line: u32, was: &str| line_range(text, line).filter(|r| text[r.clone()].trim() == was.trim() && safe_use(kind, &name, was).is_some());
+                                // The other files' safe uses, from disk.
+                                let root = this.code_index.as_ref().and_then(|i| i.read(cx).root().map(|r| r.to_path_buf()));
+                                let mut others: Vec<&str> = safe.iter().map(|(p, _, _)| p.as_str()).filter(|p| *p != own).collect();
+                                others.sort();
+                                others.dedup();
+                                let mut written = Vec::new();
+                                if let Some(root) = root {
+                                    use crate::domain::project_files::ProjectFiles;
+                                    let files = crate::infra::project_files::DiskFiles { root, repository: None };
+                                    for other in others {
+                                        let Ok(old) = files.read(other) else { continue };
+                                        let ranges: Vec<_> = safe.iter().filter(|(p, _, _)| p == other).filter_map(|(_, l, was)| line_of(&old, *l, was)).collect();
+                                        if !ranges.is_empty() && files.write(other, &without(&old, ranges)).is_ok() {
+                                            written.push(other.to_owned());
+                                        }
+                                    }
+                                }
+                                if !written.is_empty() {
+                                    cx.emit(FileEditorEvent::FilesWritten(written));
                                 }
                                 if file_goes {
                                     if let Err(e) = std::fs::remove_file(this.repository.root().join(&this.own)) {
@@ -2072,9 +2121,19 @@ impl FileEditor {
                                     cx.emit(FileEditorEvent::Deleted);
                                     return;
                                 }
-                                let mut new = text.clone();
-                                new.replace_range(lines.clone(), "");
-                                this.replace_text(&text, &new, lines.start.min(new.len()), window, cx);
+                                let assignments: Vec<_> = safe.iter().filter(|(p, _, _)| *p == own).filter_map(|(_, l, was)| line_of(&text, *l, was)).collect();
+                                // The caret where the declaration was.
+                                let before: usize = assignments.iter().filter(|r| r.end <= lines.start).map(|r| r.len()).sum();
+                                let mut ranges = assignments.clone();
+                                ranges.push(lines.clone());
+                                let new = without(&text, ranges.clone());
+                                this.replace_text(&text, &new, (lines.start - before).min(new.len()), window, cx);
+                                // A constructor parameter that only set it: offered for deletion next, as IntelliJ.
+                                if let Some((lang, style)) = this.jvm_style().filter(|_| kind == "Field") {
+                                    if let Some((signature, ix)) = crate::index::safe_delete::freed_parameter(lang, &text, &new, &assignments, &ranges) {
+                                        this.safe_delete_parameter(lang, style, new, signature, ix, window, cx);
+                                    }
+                                }
                             })
                             .ok();
                     })
@@ -2091,7 +2150,17 @@ impl FileEditor {
                 }
                 if uses.is_empty() {
                     let file = path.rsplit('/').next().unwrap_or(&path);
-                    let message = if file_goes { format!("Delete {what}? Its file {file} is deleted too.") } else { format!("Delete {what}?") };
+                    let mut message = if file_goes { format!("Delete {what}? Its file {file} is deleted too.") } else { format!("Delete {what}?") };
+                    let plural = |n: usize, one: &str| format!("{n} {one}{}", if n == 1 { "" } else { "s" });
+                    let going = match (imports, assignments) {
+                        (0, 0) => String::new(),
+                        (i, 0) => plural(i, "import"),
+                        (0, a) => plural(a, "assignment"),
+                        (i, a) => format!("{} and {}", plural(i, "import"), plural(a, "assignment")),
+                    };
+                    if !going.is_empty() {
+                        message.push_str(&format!(" {going} {} with it.", if imports + assignments == 1 { "goes" } else { "go" }));
+                    }
                     crate::ui::dialogs::choose(TITLE, message, Vec::new(), "Cancel", vec![("Delete", delete)], window, cx);
                     return;
                 }
@@ -3617,11 +3686,13 @@ impl Render for FileEditor {
             .capture_action(cx.listener(|this, _: &gpui_kit::component::input::Escape, _, cx| {
                 if this.template_escape(cx) {
                     cx.stop_propagation();
-                } else if !this.state.read(cx).is_completion_menu_open(cx) && (this.close_parameter_info(cx) || this.dismiss_import_hint(cx)) {
+                } else if !this.state.read(cx).is_completion_menu_open(cx) && (this.close_quick_doc(cx) || this.close_parameter_info(cx) || this.dismiss_import_hint(cx)) {
                     cx.stop_propagation();
                 }
             }))
             .on_action(cx.listener(|this, _: &ParameterInfo, window, cx| this.show_parameter_info(true, window, cx)))
+            .on_action(cx.listener(|this, _: &QuickDocumentation, window, cx| this.show_quick_doc(window, cx)))
+            .on_action(cx.listener(|this, _: &ShowUsages, _, cx| this.show_usages(cx)))
             .on_action(cx.listener(|this, _: &overrides::OverrideMethods, window, cx| this.override_methods(false, window, cx)))
             .on_action(cx.listener(|this, _: &overrides::ImplementMethods, window, cx| this.override_methods(true, window, cx)))
             .on_action(cx.listener(Self::save))

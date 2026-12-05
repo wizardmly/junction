@@ -496,6 +496,9 @@ pub struct InputBaseState<M: InputModeKind> {
     ///
     /// If true, will call some update (for example LSP, Syntax Highlight) before render.
     _pending_update: bool,
+    /// Junction: start lines of the ranges folded once the text's fold
+    /// ranges are known (IntelliJ's Code Folding › Fold by default).
+    default_folds: Vec<usize>,
     /// A flag to indicate if we should ignore the next completion event.
     pub(super) silent_replace_text: bool,
     /// A flag to indicate if we should emit InputEvents.
@@ -799,6 +802,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             emit_events: true,
             _subscriptions,
             _pending_update: false,
+            default_folds: Vec::new(),
             cursor_line_end_affinity: false,
             auto_scroll: AutoScroll::default(),
         }
@@ -913,8 +917,25 @@ impl<M: InputModeKind> InputBaseState<M> {
     ) {
         if self.mode.is_folding() {
             self.display_map.set_fold_candidates(candidates);
+            // The background parse is the tree's first: fold by default now.
+            self.apply_default_folds();
+            self.default_folds.clear();
         }
         cx.notify();
+    }
+
+    /// Junction: folds the [`Self::fold_by_default`] ranges once the text
+    /// has fold ranges; until then (a big file still parsing in the
+    /// background) they wait.
+    fn apply_default_folds(&mut self) {
+        if self.default_folds.is_empty() || self.display_map.fold_candidates().is_empty() {
+            return;
+        }
+        for line in std::mem::take(&mut self.default_folds) {
+            if self.display_map.fold_candidates().iter().any(|f| f.start_line == line) {
+                self.display_map.set_folded(line, true);
+            }
+        }
     }
 
     #[inline]
@@ -1279,6 +1300,14 @@ impl<M: InputModeKind> InputBaseState<M> {
         // Note: We can't call display_map.set_text here because it needs cx.
         // The text will be set during prepare_if_need in element.rs
         self._pending_update = true;
+        self
+    }
+
+    /// Junction: folds the ranges starting at these lines as soon as the
+    /// text's fold ranges are known (IntelliJ's Fold by default: the file
+    /// header, the imports). A line no range starts at is left alone.
+    pub fn fold_by_default(mut self, lines: Vec<usize>) -> Self {
+        self.default_folds = lines;
         self
     }
 
@@ -2461,7 +2490,7 @@ impl<M: InputModeKind> InputBaseState<M> {
 
         if !within_bounds {
             // Clear hover when mouse leaves the input
-            M::clear_hover_state(self, cx);
+            M::pointer_left(self, cx);
             return;
         }
 
@@ -3933,17 +3962,18 @@ impl<M: InputModeKind> InputBaseState<M> {
             return;
         }
 
-        let Some(highlighter_rc) = self.mode.highlighter() else {
-            return;
+        let fold_ranges = {
+            let Some(highlighter_rc) = self.mode.highlighter() else {
+                return;
+            };
+            let highlighter = highlighter_rc.borrow();
+            let Some(highlighter) = highlighter.as_ref() else {
+                return;
+            };
+            highlighter.fold_ranges(&self.text)
         };
-
-        let highlighter = highlighter_rc.borrow();
-        let Some(highlighter) = highlighter.as_ref() else {
-            return;
-        };
-
-        let fold_ranges = highlighter.fold_ranges(&self.text);
         self.display_map.set_fold_candidates(fold_ranges);
+        self.apply_default_folds();
     }
 
     /// Incrementally update fold candidates after a text edit.

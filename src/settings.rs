@@ -90,6 +90,8 @@ pub struct Settings {
     pub commit_group_by_module: bool,
     pub commit_group_by_repository: bool,
     pub commit_show_ignored: bool,
+    /// Breakpoints dialog › Group by File.
+    pub breakpoints_group_by_file: bool,
     /// Languages & Frameworks: ask language servers first for navigation.
     pub use_language_servers: bool,
     /// Build, Execution, Deployment › Compiler › "Compile on save": saving
@@ -278,6 +280,11 @@ pub struct DiffSettings {
     /// Editor › General › Code Folding › Android: String References
     /// (shown as their values, on by default like AS).
     pub fold_android_strings: bool,
+    /// Editor › General › Code Folding › Fold by default: File header
+    /// (on by default, like IntelliJ).
+    pub fold_file_header: bool,
+    /// The same for Imports.
+    pub fold_imports: bool,
 }
 
 impl Default for DiffSettings {
@@ -300,6 +307,8 @@ impl Default for DiffSettings {
             optimize_imports_kotlin: false,
             refactor_in_editor: true,
             fold_android_strings: true,
+            fold_file_header: true,
+            fold_imports: true,
         }
     }
 }
@@ -364,9 +373,11 @@ impl Breadcrumbs {
 }
 
 impl DiffSettings {
-    fn fields(&mut self) -> [(&'static str, &mut bool); 13] {
+    fn fields(&mut self) -> [(&'static str, &mut bool); 15] {
         [
             ("diff_fold_android_strings", &mut self.fold_android_strings),
+            ("diff_fold_file_header", &mut self.fold_file_header),
+            ("diff_fold_imports", &mut self.fold_imports),
             ("diff_refactor_in_editor", &mut self.refactor_in_editor),
             ("diff_optimize_imports_java", &mut self.optimize_imports_java),
             ("diff_optimize_imports_kotlin", &mut self.optimize_imports_kotlin),
@@ -464,6 +475,7 @@ impl Default for Settings {
             commit_group_by_module: false,
             commit_group_by_repository: true,
             commit_show_ignored: false,
+            breakpoints_group_by_file: false,
         }
     }
 }
@@ -680,6 +692,7 @@ impl Settings {
                 "commit_group_by_module" => settings.commit_group_by_module = flag,
                 "commit_group_by_root" => settings.commit_group_by_repository = flag,
                 "commit_show_ignored" => settings.commit_show_ignored = flag,
+                "breakpoints_group_by_file" => settings.breakpoints_group_by_file = flag,
                 "update_clean" => settings.update_shelve = value == "shelve",
                 "sync_branches" => settings.sync_branches = flag,
                 "update_dialog" => settings.update_dialog = flag,
@@ -775,9 +788,10 @@ impl Settings {
             }
         ));
         text.push_str(&format!(
-            "commit_group_by_directory={}\ncommit_show_ignored={}\nupdate_clean={}\nsync_branches={}\nupdate_dialog={}\n",
+            "commit_group_by_directory={}\ncommit_show_ignored={}\nbreakpoints_group_by_file={}\nupdate_clean={}\nsync_branches={}\nupdate_dialog={}\n",
             self.commit_group_by_directory,
             self.commit_show_ignored,
+            self.breakpoints_group_by_file,
             if self.update_shelve { "shelve" } else { "stash" },
             self.sync_branches,
             self.update_dialog

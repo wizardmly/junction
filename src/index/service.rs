@@ -285,6 +285,9 @@ impl CodeIndex {
                 // `dirty`: it differs from the cache on disk. Loading an
                 // up-to-date cache is the first, not the second: rewriting
                 // it took seconds at every start on big projects.
+                // Building or loading the whole index frees a lot of
+                // temporary memory; hand it back to the system after.
+                let mut heavy = fresh.is_some();
                 let (changed, dirty) = match fresh.as_mut() {
                     Some(fresh) => {
                         let dirty = fresh.update(&|done, total| {
@@ -340,6 +343,10 @@ impl CodeIndex {
                     index.write().unwrap().external = Arc::new(external);
                     content.store(true, std::sync::atomic::Ordering::Relaxed);
                     phase.store(false, std::sync::atomic::Ordering::Relaxed);
+                    heavy = true;
+                }
+                if heavy {
+                    release_freed_memory();
                 }
             });
             // Forward progress until the work finishes.
@@ -1345,4 +1352,18 @@ fn rebuild_resources(root: &Path, resources: &RwLock<crate::usecase::android_res
     }
     let table = crate::usecase::android_resources::ResourceTable::build(&folders);
     *resources.write().unwrap() = table;
+}
+
+/// Returns the heap's free pages to the system. glibc keeps what a big
+/// job freed (parse trees, file texts) as part of the process: after the
+/// first indexing of a large project that was a third of its memory.
+fn release_freed_memory() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        unsafe extern "C" {
+            fn malloc_trim(pad: usize) -> i32;
+        }
+        // SAFETY: malloc_trim only releases free heap memory.
+        unsafe { malloc_trim(0) };
+    }
 }

@@ -348,9 +348,12 @@ impl Workspace {
     /// Recent Files (Ctrl+E).
     pub(super) fn recent_files_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let current = self.editor().map(|e| e.read(cx).path().to_owned());
-        // IntelliJ preselects the previous file, so Ctrl+E Enter switches back.
-        let mut files: Vec<String> = self.recent_files.iter().filter(|p| Some(*p) != current.as_ref()).cloned().collect();
-        files.extend(current);
+        // Most recent first, the current file on top as in IntelliJ's
+        // Switcher, which then preselects the previous file so Ctrl+E Enter
+        // switches back.
+        let mut files: Vec<String> = current.iter().cloned().collect();
+        files.extend(self.recent_files.iter().filter(|p| Some(*p) != current.as_ref()).cloned());
+        let selected = usize::from(current.is_some());
         let items = files
             .into_iter()
             .map(|path| {
@@ -372,17 +375,13 @@ impl Workspace {
             })
             .collect::<Vec<_>>();
         let n = items.len();
-        let on_pick = self.picker_callback(cx);
-        let recent: Vec<String> = self.recent_files.to_vec();
         let workspace = cx.entity().downgrade();
         // Re-opening a recent file keeps its last caret: open without a position.
         let open_plain: Rc<dyn Fn(crate::index::nav::Target, &mut Window, &mut gpui_kit::App)> = Rc::new(move |target, window, cx| {
-            let _ = &recent;
             let path = target.path.clone();
             workspace.update(cx, |this, cx| this.open_file(path, None, window, cx)).ok();
         });
-        let _ = on_pick;
-        crate::ui::navigate::pick_from_list("Recent Files", items, vec![0; n], open_plain, window, cx);
+        crate::ui::navigate::pick_from_list_at("Recent Files", items, vec![0; n], selected, open_plain, window, cx);
     }
 
     /// File Structure (Ctrl+F12): the current file's declarations.

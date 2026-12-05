@@ -699,6 +699,9 @@ fn usages_in_file(root: &Path, path: &str, entry: &super::store::FileEntry, hits
     let skip = comments_and_strings(&source, entry.lang);
     let mut out = Vec::new();
     for (line0, byte_col, text) in hits {
+        if entry.lang == Lang::Kotlin && kotlin_soft_keyword(text, *byte_col, word) {
+            continue;
+        }
         if let Some(start) = starts.get(*line0 as usize) {
             let at = start + byte_col;
             if skip.binary_search_by(|r| if r.end <= at { std::cmp::Ordering::Less } else if r.start > at { std::cmp::Ordering::Greater } else { std::cmp::Ordering::Equal }).is_ok() {
@@ -711,6 +714,37 @@ fn usages_in_file(root: &Path, path: &str, entry: &super::store::FileEntry, hits
         out.push(Usage { path: path.to_owned(), line: *line0, col, text: text.trim().to_owned(), group });
     }
     out
+}
+
+/// Kotlin soft keywords spelled like a name, at byte `at` of `line`: an
+/// annotation's use-site target (`@get:Rule`, `@field:Json`) and a
+/// property's accessor (`get() = …`, `set(value) { … }`, `private set`).
+/// Neither refers to a symbol of that name.
+pub fn kotlin_soft_keyword(line: &str, at: usize, word: &str) -> bool {
+    let (Some(before), Some(after)) = (line.get(..at), line.get(at + word.len()..)) else { return false };
+    if before.ends_with('@') && after.starts_with(':') {
+        return true;
+    }
+    if word != "get" && word != "set" {
+        return false;
+    }
+    let before = before.trim_end();
+    // An accessor follows its property's declaration or its own modifiers.
+    const MODIFIERS: [&str; 9] = ["private", "protected", "internal", "public", "override", "open", "final", "inline", "external"];
+    let last = before.rsplit(char::is_whitespace).next().unwrap_or("");
+    let modified = MODIFIERS.contains(&last) || last.starts_with('@') && !last.contains('(');
+    let declared = before.split_whitespace().any(|t| t == "val" || t == "var");
+    if !(before.is_empty() || modified || declared) || before.ends_with(['.', ':', '?']) {
+        return false;
+    }
+    let after = after.trim_start();
+    let Some(params) = after.strip_prefix('(') else {
+        // `private set`: no body.
+        return modified && (after.is_empty() || after.starts_with("//"));
+    };
+    let Some(close) = params.find(')') else { return false };
+    let rest = params[close + 1..].trim_start();
+    rest.starts_with('{') || rest.starts_with(':') || rest.starts_with('=') && !rest.starts_with("==")
 }
 
 /// Every whole-word occurrence of `word` in the project's indexed files,
@@ -894,6 +928,9 @@ pub fn occurrences_in(path: &str, text: &str, lang: Lang, word: &str) -> Vec<cra
             if before.is_some_and(is_word_char) && !template || after.is_some_and(is_word_char) {
                 continue;
             }
+            if lang == Lang::Kotlin && kotlin_soft_keyword(line, at, word) {
+                continue;
+            }
             let offset = start + at;
             let code = !skip.iter().any(|r| r.start <= offset && offset < r.end);
             let col = line[..at].encode_utf16().count() as u32;
@@ -990,7 +1027,7 @@ pub fn comments_and_strings(text: &str, lang: Lang) -> Vec<std::ops::Range<usize
                 if j >= b.len() {
                     break;
                 }
-                if triple && text[j..].starts_with(&text[i..i + 3]) {
+                if triple && b[j..].starts_with(&b[i..i + 3]) {
                     j += 3;
                     break;
                 }
@@ -1338,6 +1375,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn kotlin_soft_keywords_are_not_names() {
+        let at = |line: &str, word: &str| kotlin_soft_keyword(line, line.find(word).unwrap(), word);
+        // Use-site targets.
+        assert!(at("    @get:Rule(order = 0)", "get"));
+        assert!(at("@field:Json(name = \"id\") val id: String", "field"));
+        assert!(at("@file:JvmName(\"Utils\")", "file"));
+        // Accessors.
+        assert!(at("    get() = field.trim()", "get"));
+        assert!(at("    get(): Int {", "get"));
+        assert!(at("    set(value) {", "set"));
+        assert!(at("    private set", "set"));
+        assert!(at("    internal set // only here", "set"));
+        assert!(at("    @Inject set", "set"));
+        assert!(at("val shouldDisableDynamicTheming: Boolean get() = true", "get"));
+        assert!(at("    override val size get() = list.size", "get"));
+        // Calls and references stay usages.
+        assert!(!at("lazyStats.get().isTrackingEnabled = true", "get"));
+        assert!(!at("val x = map.get(key)", "get"));
+        assert!(!at("    return get()", "get"));
+        assert!(!at("if (cache.get() == null) {", "get"));
+        assert!(!at("val f = Lazy<Int>::get", "get"));
+        assert!(!at("    set(key, value)", "set"));
+        assert!(!at("    get()", "get"));
+        assert!(!at("@Rule val rule = Rule()", "Rule"));
+        assert!(!at("val set = mutableSetOf<Int>()", "set"));
+        assert!(!at("    set", "set"));
+    }
+
+    #[test]
     fn finds_rename_occurrences() {
         let text = "class Calc {\n  // Calc adds\n  fun make() = Calc() + \"Calc $Calc\" + Calcs\n}\n";
         let found: Vec<(u32, u32, bool)> = occurrences_in("Calc.kt", text, Lang::Kotlin, "Calc").iter().map(|o| (o.line, o.col, o.code)).collect();
@@ -1547,6 +1613,10 @@ mod tests {
         let rust = "fn f<'a>(x: &'a str) -> char { 'x' }";
         let parts: Vec<&str> = comments_and_strings(rust, Lang::Rust).iter().map(|r| &rust[r.clone()]).collect();
         assert_eq!(parts, ["'x'"]);
+        // Multi-byte characters inside a triple-quoted string (a panic once).
+        let emoji = "val s = \"\"\"\n  \u{1F44D} ok\n\"\"\"\nval t = \"\u{1F44D}\" // \u{1F44D}";
+        let parts: Vec<&str> = comments_and_strings(emoji, Lang::Kotlin).iter().map(|r| &emoji[r.clone()]).collect();
+        assert_eq!(parts, ["\"\"\"\n  \u{1F44D} ok\n\"\"\"", "\"\u{1F44D}\"", "// \u{1F44D}"]);
     }
 
     #[test]
