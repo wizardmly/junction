@@ -5,7 +5,7 @@ features: [Recent Files（Ctrl+E）]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-recent-files-order
-pr:
+pr: 366
 claimed: 2026-12-05
 files: [src/ui/navigate.rs, src/ui/workspace/navigation.rs]
 ---
