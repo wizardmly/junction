@@ -5,7 +5,7 @@ features: [Search Everywhere（双击 Shift）, Go to File / Class / Symbol]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-goto-class-qualified
-pr:
+pr: 369
 claimed: 2026-12-05
 files: [src/index/nav.rs]
 ---
