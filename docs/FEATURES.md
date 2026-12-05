@@ -246,6 +246,7 @@
 | 编辑器 gutter 实现/覆盖图标 | M9 | ✅（行号与折叠图标之间，IntelliJ 官方图标：接口/抽象成员有实现时绿色 I↓，类有子类、方法被覆盖时蓝色 O↓，实现接口成员绿色 I↑，覆盖父类成员蓝色 O↑；点击一个目标直接跳，多个在鼠标处弹出 Choose Implementation / Subclass / Super Method 列表；继承关系来自索引：Java/Kotlin/Swift/Dart/TS/JS/Python/C++/ObjC 的父类型列表、Rust `impl Trait for T`，可传递；Java/Kotlin 里有同名类型时按文件的 import、包、`.*` 导入和 `Job.Factory` 这种带外层类名的写法认出指的是哪个，其他语言按简单名匹配；编辑后自动刷新） |
 | Quick Documentation（悬停） | M7 | ✅（LSP hover，否则显示声明行与位置；Ctrl+Q（macOS F1）在光标处立刻打开，鼠标移动不关，Esc / 点别处 / 移动光标 / 打字关闭。Linux 实测） |
 | Find Usages（Alt+F7） | M7 | ✅（Find 工具窗口，按类别 › 文件 › 行分组；索引 + git grep，注释和字符串字面量里的文本不算（Kotlin / Dart 的 `$x`、Swift 的 `\(x)` 插值算代码），LSP references 标记“verified”；桥接两侧都列出；结果行高亮命中词，同名文件显示目录，右侧 Preview Source 预览选中结果；编辑器里也可 Ctrl+Alt+↓ / ↑ 跳到下一处 / 上一处；2026-10-29 起 Java / Kotlin 没有语言服务器时也只列这个符号的：每处按 Go to Declaration 的解析判断，别的类的同名成员、同名参数 / 局部变量、它们的声明、看不到的模块里的同名类都不列（同 Rename 的语义匹配），父类 / 子类的同名成员照常列。Linux 实测：`Cart.total` 和 `Till.total` 同名，在 `Cart.total` 上 Alt+F7 只列出声明和 `cart.total(10.0, 3)` 两处，`till.total(…)`、`Till` 的声明和局部变量 `total` 不再出现） |
+| Show Usages（Ctrl+Alt+F7，macOS ⌥⌘F7，Linux Ctrl+Alt+7） | M7 | ✅（2026-12-05：光标在声明或任意用处上，在光标下方弹出 “Usages of X   N usages” 列表，和在声明上 Ctrl+B 的弹窗相同；只有一处时直接跳过去；Linux 用 IntelliJ “Default for XWin” keymap 的 Ctrl+Alt+7，因为 X 把 Ctrl+Alt+F7 当成切换终端；Find Action 和 Help › Keyboard Shortcuts 里也有。Linux 实测，Windows / macOS 需真机验证） |
 | Go to File / Class / Symbol（Ctrl+Shift+N / Ctrl+N / Ctrl+Alt+Shift+N） | M7 | ✅（打开 Search Everywhere 对应标签，见第 12 节） |
 | Navigate Back / Forward（Ctrl+Alt+← / →） | M7 | ✅ |
 | Project 工具窗口（Alt+1）、Select in Project View（Alt+F1） | M7 | ✅ |
