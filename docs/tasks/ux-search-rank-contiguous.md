@@ -5,7 +5,7 @@ features: [Search Everywhere（双击 Shift）]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-search-rank-contiguous
-pr:
+pr: 370
 claimed: 2026-12-05
 files: [src/index/nav.rs]
 ---
