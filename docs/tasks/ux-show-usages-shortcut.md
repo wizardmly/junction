@@ -5,7 +5,7 @@ features: [Show Usages]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-show-usages-shortcut
-pr:
+pr: 367
 claimed: 2026-12-05
 files: [src/ui/file_editor/show_usages.rs, src/ui/file_editor.rs, src/ui/workspace/files.rs, src/ui/workspace/search.rs, src/ui/dialogs/about.rs]
 ---
