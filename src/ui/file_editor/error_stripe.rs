@@ -10,6 +10,8 @@ use std::rc::Rc;
 
 use gpui_kit::component::input::RopeExt as _;
 use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::component::{Icon, Sizable as _, h_flex};
 use gpui_kit::{
     Bounds, Context, Hsla, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Pixels, StatefulInteractiveElement as _, Styled as _,
     canvas, div, fill, point, px, relative, size,
@@ -18,8 +20,11 @@ use gpui_kit::{
 use super::FileEditor;
 use crate::domain::diagnostics::Severity;
 use crate::theme::ActivePalette as _;
+use crate::ui::as_icons as icons;
 
 pub const WIDTH: f32 = 10.;
+/// The stripe's marks start this far down, under the inspection widget.
+const TOP: f32 = 22.;
 /// A click this close (in pixels) to a mark goes to the mark's line.
 const SNAP: f32 = 4.;
 
@@ -95,8 +100,15 @@ impl FileEditor {
             tips.push((line, color, if w { "Write usage" } else { "Usage" }.into()));
         }
         // Problems last, so they're painted over the rest.
+        let (mut errors, mut warnings) = (0usize, 0usize);
         for p in self.problems() {
-            let (color, kind) = if p.severity == Severity::Error { (error, "Error") } else { (warning, "Warning") };
+            let (color, kind) = if p.severity == Severity::Error {
+                errors += 1;
+                (error, "Error")
+            } else {
+                warnings += 1;
+                (warning, "Warning")
+            };
             marks.push((p.start.line, color));
             tips.push((p.start.line, color, format!("{kind}: {}", p.message)));
         }
@@ -120,12 +132,13 @@ impl FileEditor {
         });
         let bounds: Rc<Cell<Bounds<Pixels>>> = Rc::default();
         let at = bounds.clone();
-        div()
-            .id("editor-error-stripe")
-            .relative()
-            .w(px(WIDTH))
-            .h_full()
-            .flex_shrink_0()
+        let marks_area = div()
+            .id("editor-error-stripe-marks")
+            .absolute()
+            .top(px(TOP))
+            .bottom_0()
+            .left_0()
+            .right_0()
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, e: &MouseDownEvent, window, cx| {
@@ -155,7 +168,45 @@ impl FileEditor {
                 )
                 .size_full(),
             )
-            .children(hover)
+            .children(hover);
+        div().id("editor-error-stripe").relative().w(px(WIDTH)).h_full().flex_shrink_0().child(marks_area).child(self.render_traffic_light(errors, warnings, cx))
+    }
+
+    /// IntelliJ's inspection widget above the stripe: an icon and a count
+    /// for errors and for warnings, or a check when there are none. A click
+    /// opens the Problems tool window.
+    fn render_traffic_light(&self, errors: usize, warnings: usize, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let palette = cx.palette();
+        let item = |icon: icons::AsIcon, count: usize| h_flex().gap_0p5().child(Icon::new(icon).xsmall()).child(count.to_string());
+        let summary = match (errors, warnings) {
+            (0, 0) => "No problems found".to_owned(),
+            _ => [(errors, "error"), (warnings, "warning")]
+                .iter()
+                .filter(|(n, _)| *n > 0)
+                .map(|(n, what)| format!("{n} {what}{}", if *n == 1 { "" } else { "s" }))
+                .collect::<Vec<_>>()
+                .join(", "),
+        };
+        h_flex()
+            .id("editor-traffic-light")
+            .absolute()
+            .top(px(2.))
+            .right(px(2.))
+            .h(px(TOP - 4.))
+            .px_1()
+            .gap_1p5()
+            .rounded_sm()
+            .text_xs()
+            .text_color(palette.text_secondary)
+            .bg(palette.panel)
+            .hover(|s| s.bg(palette.hover))
+            .cursor_pointer()
+            .when(errors > 0, |el| el.child(item(icons::STATUS_ERROR, errors)))
+            .when(warnings > 0, |el| el.child(item(icons::STATUS_WARNING, warnings)))
+            .when(errors == 0 && warnings == 0, |el| el.child(Icon::new(icons::STATUS_SUCCESS).xsmall()))
+            .tooltip(move |window, cx| Tooltip::new(format!("{summary}. Click to open Problems")).build(window, cx))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(crate::ui::workspace::ToggleProblemsWindow), cx))
     }
 }
 
