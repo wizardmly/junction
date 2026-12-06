@@ -141,6 +141,7 @@ actions!(
 mod tabs;
 use crate::domain::navigation_history as history;
 mod chrome;
+mod empty_editor;
 mod events;
 mod files;
 mod menu;

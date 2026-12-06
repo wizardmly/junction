@@ -201,8 +201,9 @@ impl ToolWindows {
         add_missing(&mut order);
         order.dedup_by_key(|(w, _)| *w);
         let mut this = Self { order, open: [None; 3], hidden_all: None };
-        this.open(ToolWindow::Commit);
-        this.open(ToolWindow::Git);
+        // A project opened the first time shows the Project tool window
+        // only, as Android Studio does; later the session restores its own.
+        this.open(ToolWindow::Project);
         this
     }
 
