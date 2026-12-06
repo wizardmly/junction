@@ -2,16 +2,17 @@
 //! bar with a mark for each line that has an error or warning, for each
 //! highlighted usage of the element at the caret, for each match of the
 //! open Find bar and for each bookmark, at its place in the file; thin marks down its left edge
-//! show the lines changed since the last commit. Clicking a mark (or
-//! anywhere) goes to that line.
+//! show the lines changed since the last commit. Hovering a mark shows its
+//! line and what is there; clicking a mark (or anywhere) goes to that line.
 
 use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui_kit::component::input::RopeExt as _;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
-    Bounds, Context, Hsla, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Pixels, Styled as _, canvas, div, fill, point, px,
-    size,
+    Bounds, Context, Hsla, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Pixels, StatefulInteractiveElement as _, Styled as _,
+    canvas, div, fill, point, px, relative, size,
 };
 
 use super::FileEditor;
@@ -54,17 +55,26 @@ impl FileEditor {
         };
         // VCS changes as thin marks spanning their lines, like IntelliJ's
         // line status tracker.
-        let changes: Vec<(u32, u32, Hsla)> = self
-            .hunks
-            .iter()
-            .map(|h| {
-                let color = if h.new.is_empty() { deleted } else if h.old.is_empty() { added } else { modified };
-                (h.new.start as u32, h.new.end.max(h.new.start + 1) as u32, color)
-            })
-            .collect();
+        let mut changes: Vec<(u32, u32, Hsla)> = Vec::new();
+        let mut tips: Vec<(u32, Hsla, String)> = Vec::new();
+        for h in &self.hunks {
+            let (color, what) = if h.new.is_empty() {
+                (deleted, "Deleted lines")
+            } else if h.old.is_empty() {
+                (added, "Added lines")
+            } else {
+                (modified, "Modified lines")
+            };
+            changes.push((h.new.start as u32, h.new.end.max(h.new.start + 1) as u32, color));
+            tips.push((h.new.start as u32, color, what.into()));
+        }
         let mut marks: Vec<(u32, Hsla)> = Vec::new();
         if let Some(file) = self.bookmark_file() {
-            marks.extend(crate::bookmarks::Bookmarks::get(cx).of_file(&file).filter_map(|b| b.place()).map(|line| (line, bookmark)));
+            for b in crate::bookmarks::Bookmarks::get(cx).of_file(&file) {
+                let Some(line) = b.place() else { continue };
+                marks.push((line, bookmark));
+                tips.push((line, bookmark, b.mnemonic.map_or("Bookmark".into(), |m| format!("Bookmark {m}"))));
+            }
         }
         let find = self.find.read(cx);
         if find.open {
@@ -74,18 +84,45 @@ impl FileEditor {
                 let line = rope.offset_to_point(m.start.min(len)).row as u32;
                 if last != Some(line) {
                     marks.push((line, found));
+                    tips.push((line, found, "Search result".into()));
                     last = Some(line);
                 }
             }
         }
-        marks.extend(self.caret_usages.lines.iter().map(|&(line, w)| (line, if w { write } else { read })));
+        for &(line, w) in &self.caret_usages.lines {
+            let color = if w { write } else { read };
+            marks.push((line, color));
+            tips.push((line, color, if w { "Write usage" } else { "Usage" }.into()));
+        }
         // Problems last, so they're painted over the rest.
-        marks.extend(self.problems().into_iter().map(|p| (p.start.line, if p.severity == Severity::Error { error } else { warning })));
+        for p in self.problems() {
+            let (color, kind) = if p.severity == Severity::Error { (error, "Error") } else { (warning, "Warning") };
+            marks.push((p.start.line, color));
+            tips.push((p.start.line, color, format!("{kind}: {}", p.message)));
+        }
         let lines_of: Vec<u32> = marks.iter().map(|(l, _)| *l).chain(changes.iter().map(|(l, _, _)| *l)).collect();
+        let slots = buckets(tips.iter().map(|(l, _, _)| *l), lines);
+        let tips = Rc::new(tips);
+        let hover = slots.into_iter().map(|(slot, ixs)| {
+            let (tips, rope) = (tips.clone(), rope.clone());
+            div()
+                .id(("error-stripe-tip", slot as usize))
+                .absolute()
+                .left_0()
+                .w_full()
+                .top(relative(slot as f32 / SLOTS as f32))
+                .h(relative(1. / SLOTS as f32))
+                .min_h(px(4.))
+                .tooltip(move |window, cx| {
+                    let (tips, rope, ixs) = (tips.clone(), rope.clone(), ixs.clone());
+                    Tooltip::element(move |_, cx| tip_content(&tips, &ixs, &rope, cx)).build(window, cx)
+                })
+        });
         let bounds: Rc<Cell<Bounds<Pixels>>> = Rc::default();
         let at = bounds.clone();
         div()
             .id("editor-error-stripe")
+            .relative()
             .w(px(WIDTH))
             .h_full()
             .flex_shrink_0()
@@ -118,7 +155,49 @@ impl FileEditor {
                 )
                 .size_full(),
             )
+            .children(hover)
     }
+}
+
+/// The tooltip for the marks `ixs` of `tips`: per line (at most a few),
+/// the line's number and text, then a row for each mark on it.
+fn tip_content(tips: &[(u32, Hsla, String)], ixs: &[usize], rope: &gpui_kit::component::input::Rope, cx: &gpui_kit::App) -> impl IntoElement + use<> {
+    let muted = cx.palette().text_secondary;
+    let mut lines: Vec<u32> = ixs.iter().map(|&ix| tips[ix].0).collect();
+    lines.sort_unstable();
+    lines.dedup();
+    let more = lines.len().saturating_sub(MAX_TIP_LINES);
+    lines.truncate(MAX_TIP_LINES);
+    let mut col = div().flex().flex_col().gap_1().max_w(px(520.));
+    for line in lines {
+        let text: String = if (line as usize) < rope.lines_len() { rope.slice_line(line as usize).to_string() } else { String::new() };
+        let text = text.trim();
+        let text: String = if text.chars().count() > 80 { format!("{}…", text.chars().take(80).collect::<String>()) } else { text.to_string() };
+        col = col.child(div().flex().gap_2().child(div().text_color(muted).child(format!("{}", line + 1))).child(text));
+        for &ix in ixs.iter().filter(|&&ix| tips[ix].0 == line) {
+            let (_, color, what) = &tips[ix];
+            col = col.child(div().flex().items_center().gap_2().pl_2().child(div().size(px(8.)).flex_shrink_0().bg(*color)).child(what.clone()));
+        }
+    }
+    if more > 0 {
+        col = col.child(div().text_color(muted).child(format!("{more} more lines")));
+    }
+    col
+}
+
+/// How many hover slots the stripe is cut into.
+const SLOTS: u32 = 200;
+const MAX_TIP_LINES: usize = 4;
+
+/// The marks on `lines` grouped by hover slot: the slot of a mark on line
+/// `l` of a file with `lines` lines is `l * SLOTS / lines`. Ordered by slot.
+pub fn buckets(marks: impl Iterator<Item = u32>, lines: u32) -> Vec<(u32, Vec<usize>)> {
+    let mut by: std::collections::BTreeMap<u32, Vec<usize>> = std::collections::BTreeMap::new();
+    for (ix, line) in marks.enumerate() {
+        let slot = (line as u64 * SLOTS as u64 / lines.max(1) as u64).min(SLOTS as u64 - 1) as u32;
+        by.entry(slot).or_default().push(ix);
+    }
+    by.into_iter().collect()
 }
 
 #[cfg(test)]
@@ -133,5 +212,13 @@ mod tests {
         assert_eq!(line_at(120., 200., 100, &[50, 90]), 60);
         assert_eq!(line_at(500., 200., 100, &[]), 99);
         assert_eq!(line_at(0., 200., 0, &[]), 0);
+    }
+
+    #[test]
+    fn marks_group_into_hover_slots() {
+        // 1000 lines in 200 slots: five lines a slot.
+        assert_eq!(buckets([0, 4, 5, 999].into_iter(), 1000), vec![(0, vec![0, 1]), (1, vec![2]), (199, vec![3])]);
+        // Past the end (a stale mark) lands in the last slot.
+        assert_eq!(buckets([12].into_iter(), 10), vec![(199, vec![0])]);
     }
 }
