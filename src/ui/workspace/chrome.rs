@@ -34,6 +34,7 @@ impl Workspace {
                             Front::Translations if self.translations.is_some() => el.child(crate::ui::common::cached(&self.translations.as_ref().unwrap().0)),
                             Front::Apk if self.apk.is_some() => el.child(crate::ui::common::cached(self.apk.as_ref().unwrap())),
                             Front::Merge if self.merge.is_some() => el.child(crate::ui::common::cached(&self.merge.as_ref().unwrap().0)),
+                            _ if self.diff.read(cx).title().is_none() => el.child(self.render_empty_editor(cx)),
                             _ => el.child(crate::ui::common::cached(&self.diff)),
                         }
                     }),
