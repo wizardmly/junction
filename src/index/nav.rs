@@ -916,10 +916,35 @@ pub fn mark_other_symbols(index: &ProjectIndex, root: &Path, declaration: &str, 
 
 /// The whole-word occurrences of `word` in one file's text.
 pub fn occurrences_in(path: &str, text: &str, lang: Lang, word: &str) -> Vec<crate::domain::rename::Occurrence> {
+    let mut lines = text.split('\n').enumerate();
+    let mut line_start = 0;
+    let mut current = lines.next();
+    occurrence_ranges(text, lang, word)
+        .into_iter()
+        .filter_map(|(range, code)| {
+            // Walk the lines alongside the (ordered) ranges.
+            while let Some((_, line)) = current {
+                if range.start <= line_start + line.len() {
+                    break;
+                }
+                line_start += line.len() + 1;
+                current = lines.next();
+            }
+            let (n, line) = current?;
+            let at = range.start - line_start;
+            let col = line[..at].encode_utf16().count() as u32;
+            Some(crate::domain::rename::Occurrence { path: path.to_owned(), line: n as u32, col, text: line.trim().to_owned(), code, other: None })
+        })
+        .collect()
+}
+
+/// The byte ranges of the whole-word occurrences of `word` in `text`, in
+/// order, each with whether it is in code (not a comment or string).
+pub fn occurrence_ranges(text: &str, lang: Lang, word: &str) -> Vec<(std::ops::Range<usize>, bool)> {
     let skip = comments_and_strings(text, lang);
     let mut out = Vec::new();
     let mut start = 0;
-    for (n, line) in text.split('\n').enumerate() {
+    for line in text.split('\n') {
         for (at, _) in line.match_indices(word) {
             let before = line[..at].chars().next_back();
             let after = line[at + word.len()..].chars().next();
@@ -932,9 +957,10 @@ pub fn occurrences_in(path: &str, text: &str, lang: Lang, word: &str) -> Vec<cra
                 continue;
             }
             let offset = start + at;
-            let code = !skip.iter().any(|r| r.start <= offset && offset < r.end);
-            let col = line[..at].encode_utf16().count() as u32;
-            out.push(crate::domain::rename::Occurrence { path: path.to_owned(), line: n as u32, col, text: line.trim().to_owned(), code, other: None });
+            // `skip` is ordered, so the one that could hold it is found by bisection.
+            let i = skip.partition_point(|r| r.end <= offset);
+            let code = !skip.get(i).is_some_and(|r| r.start <= offset);
+            out.push((offset..offset + word.len(), code));
         }
         start += line.len() + 1;
     }

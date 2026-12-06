@@ -28,6 +28,7 @@ mod in_place;
 mod overrides;
 mod problems;
 mod test_marks;
+mod caret_usages;
 
 use std::cell::RefCell;
 use crate::ui::as_icons as icons;
@@ -501,6 +502,7 @@ pub struct FileEditor {
     import_hint: Option<import_hint::ImportHint>,
     import_hint_task: Option<gpui_kit::Task<()>>,
     import_hint_key: (usize, usize),
+    caret_usages: caret_usages::CaretUsages,
     import_hint_dismissed: Vec<String>,
     /// The test classes and methods of a test file, for the gutter's run
     /// icons, and the popup a click on one opens.
@@ -785,6 +787,7 @@ impl FileEditor {
             this.follow_quick_doc(cx);
             this.follow_folds(cx);
             this.follow_resource_folds(cx);
+            this.follow_caret_usages(cx);
         }), cx.subscribe(&state, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 // IntelliJ closes the change popup on typing.
@@ -871,6 +874,7 @@ impl FileEditor {
             import_hint: None,
             import_hint_task: None,
             import_hint_key: (0, 0),
+            caret_usages: Default::default(),
             import_hint_dismissed: Vec::new(),
             test_marks: Vec::new(),
             test_marks_task: None,
