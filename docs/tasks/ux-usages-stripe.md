@@ -5,7 +5,7 @@ features: [编辑器 error stripe]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-usages-stripe
-pr:
+pr: 380
 claimed: 2026-12-06
 files: [src/ui/file_editor/error_stripe.rs, src/ui/file_editor/caret_usages.rs, src/ui/file_editor.rs]
 ---
