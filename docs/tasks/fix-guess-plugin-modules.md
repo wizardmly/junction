@@ -5,7 +5,7 @@ features: [标题栏运行配置下拉]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/fix-guess-plugin-modules
-pr:
+pr: 395
 claimed: 2026-12-06
 files: [src/infra/gradle_sync.rs]
 ---
