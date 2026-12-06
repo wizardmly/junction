@@ -201,6 +201,11 @@ impl Workspace {
                     editor.update(cx, |e, cx| e.quick_definition(window, cx));
                 }
             })),
+            ("Highlight Usages in File", if cfg!(target_os = "macos") { "⇧⌘F7" } else { "Ctrl+Shift+F7" }, op(|this, window, cx| {
+                if let Some(editor) = this.editor().cloned() {
+                    editor.update(cx, |e, cx| e.highlight_usages_in_file(window, cx));
+                }
+            })),
             ("Go to Implementation(s)", "Ctrl+Alt+B", op(|this, window, cx| {
                 if let Some(editor) = this.editor().cloned() {
                     editor.update(cx, |e, cx| e.goto_implementation(window, cx));

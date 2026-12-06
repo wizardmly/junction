@@ -3,11 +3,16 @@
 //! the caret stops on an identifier, its occurrences in the file get a
 //! background, writes (declarations, assignments) in another color than
 //! reads. Typing clears them; comments and strings don't count.
+//!
+//! Also Highlight Usages in File (Ctrl+Shift+F7, ⇧⌘F7 on macOS): the same
+//! occurrences in IntelliJ's search-result colors, kept while the caret
+//! moves; F3 / Shift+F3 go from one to the next, Esc (or Ctrl+Shift+F7 on
+//! one of them again) removes them, as does typing.
 
 use std::ops::Range;
 
 use gpui_kit::component::input::{RangeDecoration, RangeDecorationCollection, RangeDecorationStyle};
-use gpui_kit::{Context, Hsla, Task};
+use gpui_kit::{Context, Hsla, Task, Window};
 
 use super::FileEditor;
 use crate::index::lang::Lang;
@@ -39,6 +44,8 @@ pub(crate) struct CaretUsages {
     /// The highlighted ranges, while the text they were found in is unchanged.
     ranges: Vec<Range<usize>>,
     text_len: usize,
+    /// Highlight Usages in File's: kept until Esc or an edit.
+    pinned: bool,
 }
 
 /// The occurrences of the identifier at `caret`, each with whether it's a
@@ -93,6 +100,10 @@ impl FileEditor {
         }
         usages.key = key;
         let edited = usages.text_len != key.0;
+        if usages.pinned && !edited {
+            return;
+        }
+        usages.pinned = false;
         // Still on one of the highlighted names: nothing changes.
         if !edited && usages.ranges.iter().any(|r| r.start <= key.1 && key.1 <= r.end) {
             return;
@@ -114,16 +125,25 @@ impl FileEditor {
     }
 
     fn show_caret_usages(&mut self, cx: &mut Context<Self>) {
+        if self.caret_usages.pinned {
+            return;
+        }
+        self.paint_usages(false, cx);
+    }
+
+    /// Finds and paints the usages at the caret; how many.
+    fn paint_usages(&mut self, search: bool, cx: &mut Context<Self>) -> usize {
         let (text, caret) = {
             let state = self.state.read(cx);
             (state.value().to_string(), state.cursor())
         };
-        let Some(lang) = CodeIndex::lang_of(&self.path, &text) else { return };
+        let Some(lang) = CodeIndex::lang_of(&self.path, &text) else { return 0 };
         if text.len() > MAX_TEXT {
-            return;
+            return 0;
         }
         let found = usages_at(&text, lang, caret);
-        let (read, write) = colors(cx);
+        let count = found.len();
+        let (read, write) = colors(search, cx);
         let decorations: Vec<RangeDecoration> = found
             .iter()
             .map(|(r, w)| RangeDecoration::new(r.clone()).with_style(RangeDecorationStyle::Fill).with_color(if *w { write } else { read }))
@@ -134,15 +154,71 @@ impl FileEditor {
             Some(shown) => shown.set(decorations, cx),
             None => self.caret_usages.shown = Some(self.state.update(cx, |e, cx| e.create_range_decorations_collection(decorations, cx))),
         }
+        count
+    }
+
+    /// Highlight Usages in File (Ctrl+Shift+F7); again on one of them
+    /// removes them.
+    pub(crate) fn highlight_usages_in_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let caret = self.state.read(cx).cursor();
+        if self.caret_usages.pinned && self.caret_usages.ranges.iter().any(|r| r.start <= caret && caret <= r.end) {
+            self.clear_pinned_usages(cx);
+            return;
+        }
+        self.caret_usages.task = None;
+        if self.paint_usages(true, cx) == 0 {
+            self.caret_usages.pinned = false;
+            Self::hint("Highlight Usages in File", "No usages found", window, cx);
+            return;
+        }
+        self.caret_usages.pinned = true;
+    }
+
+    /// Esc: removes Highlight Usages in File's highlighting; whether there was any.
+    pub(super) fn clear_pinned_usages(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.caret_usages.pinned {
+            return false;
+        }
+        self.caret_usages.pinned = false;
+        self.clear_caret_usages(cx);
+        true
+    }
+
+    /// F3 / Shift+F3 while usages are highlighted: the caret to the next /
+    /// previous one, round the end; whether it moved.
+    pub(super) fn step_pinned_usages(&mut self, forward: bool, cx: &mut Context<Self>) -> bool {
+        let usages = &self.caret_usages;
+        if !usages.pinned || usages.ranges.is_empty() {
+            return false;
+        }
+        let caret = self.state.read(cx).cursor();
+        let next = if forward {
+            usages.ranges.iter().find(|r| r.start > caret).or(usages.ranges.first())
+        } else {
+            usages.ranges.iter().rev().find(|r| r.end < caret).or(usages.ranges.last())
+        };
+        let Some(next) = next.cloned() else { return false };
+        // The usage stays selected, as IntelliJ shows it.
+        self.state.update(cx, |s, cx| s.set_selected_range(next.clone(), cx));
+        // The caret move must not count as leaving the highlighting.
+        self.caret_usages.key = (self.caret_usages.text_len, self.state.read(cx).cursor());
+        true
     }
 }
 
 /// IntelliJ's IDENTIFIER_UNDER_CARET / WRITE_IDENTIFIER_UNDER_CARET
 /// backgrounds in its Dark and Light schemes.
-fn colors(cx: &gpui_kit::App) -> (Hsla, Hsla) {
+/// With `search`, SEARCH_RESULT / WRITE_SEARCH_RESULT, Highlight Usages
+/// in File's.
+fn colors(search: bool, cx: &gpui_kit::App) -> (Hsla, Hsla) {
     use crate::theme::ActivePalette as _;
     let rgb = |hex: u32| -> Hsla { gpui_kit::rgb(hex).into() };
-    if cx.palette().dark { (rgb(0x373b39), rgb(0x402f33)) } else { (rgb(0xedebfc), rgb(0xfce8f4)) }
+    match (search, cx.palette().dark) {
+        (false, true) => (rgb(0x373b39), rgb(0x402f33)),
+        (false, false) => (rgb(0xedebfc), rgb(0xfce8f4)),
+        (true, true) => (rgb(0x2d543f), rgb(0x66313f)),
+        (true, false) => (rgb(0xccccff), rgb(0xffcdff)),
+    }
 }
 
 #[cfg(test)]
