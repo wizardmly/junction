@@ -361,7 +361,7 @@ Android Studio 的 Make Project、Run 'app'、Stop，以及 Build、Run、Build 
 
 | 功能 | 状态 |
 |---|---|
-| 标题栏（Gradle 项目才显示）：Make Project 锤子、设备下拉（在线设备 + 可启动的模拟器）、运行配置下拉（每个 application 模块一个，名字同 AS）、Run（运行中变 Rerun）、Stop（只在有东西可停时出现）、Sync | ✅（选的设备记住；选了没开的模拟器会先启动并等它上线） |
+| 标题栏（Gradle 项目才显示）：Make Project 锤子、设备下拉（在线设备 + 可启动的模拟器）、运行配置下拉（每个 application 模块一个，名字同 AS）、Run（运行中变 Rerun）、Stop（只在有东西可停时出现）、Sync | ✅（选的设备记住；选了没开的模拟器会先启动并等它上线；还没同步过 Gradle 时按构建文件猜模块类型，build-logic 这类 convention plugin 构建（`kotlin-dsl`、`java-gradle-plugin`、`gradlePlugin { }`）不再被当成 application 列进下拉（2026-12-06，nowinandroid 实测）） |
 | Make Project（Ctrl+F9 / ⌘F9）：所有模块按当前变体 `:m:assemble<Variant>`，JVM 模块 `:m:assemble` | ✅ |
 | Run 'app'（Shift+F10 / ⌃R）：`:app:assemble<Variant>` → 读 `build/outputs/apk/**/output-metadata.json` 得 applicationId 和 APK → `adb install -r -t`（多 APK 用 install-multiple）→ `am force-stop` → `cmd package resolve-activity` 找启动 Activity（TV 应用找 LEANBACK_LAUNCHER）→ `am start` → `pidof` | ✅ |
 | Run 窗口（Alt+4）：AS 的输出 “Launching 'app' on …”、“Install successfully finished in …”、`$ adb shell am start …`、“Connected to process … on device …”；安装失败显示 `INSTALL_FAILED_…` 原因；Rerun / Stop | ✅ |

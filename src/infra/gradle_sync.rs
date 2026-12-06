@@ -188,6 +188,12 @@ fn is_unapplied_plugin(line: &str) -> bool {
     compact.contains("applyfalse") || compact.contains("apply(false)")
 }
 
+/// A build of Gradle plugins: `kotlin-dsl`, `java-gradle-plugin`, or a
+/// `gradlePlugin { }` block.
+fn is_plugin_build(text: &str) -> bool {
+    text.contains("`kotlin-dsl`") || text.contains("java-gradle-plugin") || text.lines().any(|l| l.trim_start().starts_with("gradlePlugin {") || l.trim_start().starts_with("gradlePlugin{"))
+}
+
 /// The modules of a build that was never synced: each directory with a
 /// build file under the build root, typed by the plugins it names.
 pub fn guess_modules(root: &Path, build_root: &Path, files: &[String]) -> Vec<ModuleInfo> {
@@ -203,7 +209,12 @@ pub fn guess_modules(root: &Path, build_root: &Path, files: &[String]) -> Vec<Mo
             // A root build file declares the plugins for its modules with
             // `apply false`: those don't make it one.
             let text: String = text.lines().filter(|l| !is_unapplied_plugin(l)).collect::<Vec<_>>().join("\n");
-            let kind = if text.contains("com.android.application") || text.contains("android.application") {
+            let kind = if is_plugin_build(&text) {
+                // A convention plugin build (build-logic) names the plugins
+                // it registers, "…android.application" among them: it is
+                // JVM code, not an app.
+                ModuleType::Jvm
+            } else if text.contains("com.android.application") || text.contains("android.application") {
                 ModuleType::Application
             } else if text.contains("com.android.") || text.contains("android.library") {
                 ModuleType::AndroidLibrary
@@ -309,6 +320,24 @@ BUILD SUCCESSFUL in 2s
         std::fs::write(dir.join("build.gradle.kts"), "plugins {\n    alias(libs.plugins.android.application) apply false\n    id(\"com.android.library\") apply (false)\n}\n").unwrap();
         std::fs::write(dir.join("app/build.gradle.kts"), "plugins {\n    alias(libs.plugins.android.application)\n}\n").unwrap();
         let files: Vec<String> = vec!["build.gradle.kts".into(), "app/build.gradle.kts".into()];
+        let modules = guess_modules(&dir, &dir, &files);
+        let apps: Vec<&str> = modules.iter().filter(|m| m.kind == ModuleType::Application).map(|m| m.path.as_str()).collect();
+        assert_eq!(apps, [":app"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_convention_plugin_build_is_no_app() {
+        let dir = std::env::temp_dir().join(format!("junction-guess-conv-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("app")).unwrap();
+        std::fs::create_dir_all(dir.join("build-logic/convention")).unwrap();
+        std::fs::write(dir.join("app/build.gradle.kts"), "plugins {\n    alias(libs.plugins.nowinandroid.android.application)\n}\n").unwrap();
+        std::fs::write(
+            dir.join("build-logic/convention/build.gradle.kts"),
+            "plugins {\n    `kotlin-dsl`\n}\ngradlePlugin {\n    plugins {\n        register(\"androidApplication\") {\n            id = libs.plugins.nowinandroid.android.application.asProvider().get().pluginId\n        }\n    }\n}\n",
+        )
+        .unwrap();
+        let files: Vec<String> = vec!["app/build.gradle.kts".into(), "build-logic/convention/build.gradle.kts".into()];
         let modules = guess_modules(&dir, &dir, &files);
         let apps: Vec<&str> = modules.iter().filter(|m| m.kind == ModuleType::Application).map(|m| m.path.as_str()).collect();
         assert_eq!(apps, [":app"]);
