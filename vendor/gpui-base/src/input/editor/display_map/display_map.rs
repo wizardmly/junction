@@ -134,6 +134,14 @@ impl DisplayMap {
         self.rebuild_fold_projection();
     }
 
+    /// Junction: [`Self::set_fold_candidates`] for the syntax tree of `text`,
+    /// keeping a declaration's `{ }` body rather than the whole declaration
+    /// (see `prefer_brace_bodies`). `text` is the editor's: the wrap map may
+    /// not have it yet when the first parse comes in.
+    pub fn set_fold_candidates_in(&mut self, text: &Rope, candidates: Vec<FoldRange>) {
+        self.set_fold_candidates(super::prefer_brace_bodies(text, candidates));
+    }
+
     /// Set a fold at the given start_line (must be in candidates)
     pub fn set_folded(&mut self, start_line: usize, folded: bool) {
         self.fold_map.set_folded(start_line, folded);
@@ -168,6 +176,36 @@ impl DisplayMap {
     #[inline]
     pub fn fold_candidates(&self) -> &[FoldRange] {
         self.fold_map.candidates()
+    }
+
+    /// Junction: the folded range starting on `start_line` and its placeholder,
+    /// when it collapses into one.
+    pub(crate) fn collapsed_fold_at(&self, start_line: usize) -> Option<(FoldRange, super::FoldPlaceholder)> {
+        let fold = *self.fold_map.folded_ranges().iter().find(|f| f.start_line == start_line)?;
+        Some((fold, super::fold_placeholder(self.text(), &fold)?))
+    }
+
+    /// Junction: the text a collapsed fold stands in for, as offsets: from
+    /// where the placeholder starts on the first line to where the last line
+    /// goes on after it.
+    pub(crate) fn collapsed_span(&self, fold: &FoldRange, placeholder: &super::FoldPlaceholder) -> Range<usize> {
+        let text = self.text();
+        text.line_start_offset(fold.start_line) + placeholder.start
+            ..text.line_start_offset(fold.end_line) + placeholder.end
+    }
+
+    /// Junction: the outermost collapsed fold whose hidden text strictly
+    /// contains `offset`; a caret there would be inside the placeholder.
+    pub(crate) fn collapsed_span_containing(&self, offset: usize) -> Option<Range<usize>> {
+        self.fold_map
+            .folded_ranges()
+            .iter()
+            .filter_map(|fold| {
+                let placeholder = super::fold_placeholder(self.text(), fold)?;
+                Some(self.collapsed_span(fold, &placeholder))
+            })
+            .filter(|span| span.start < offset && offset < span.end)
+            .max_by_key(|span| span.len())
     }
 
     /// Clear all folds
@@ -213,7 +251,7 @@ impl DisplayMap {
             .offset_to_point(edit_byte_range.end.min(new_text.len()))
             .row;
 
-        let new_candidates = extract_fold_ranges(edit_byte_range, new_text);
+        let new_candidates = super::prefer_brace_bodies(new_text, extract_fold_ranges(edit_byte_range, new_text));
         self.fold_map
             .merge_candidates_for_edit(new_start_line, new_end_line, new_candidates);
     }

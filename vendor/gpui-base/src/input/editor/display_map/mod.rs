@@ -12,6 +12,8 @@ mod inline_line;
 pub(crate) use inline_line::{InlineFragment, InputLine};
 mod fold_map;
 mod folding;
+mod fold_placeholder;
+pub(crate) use fold_placeholder::{FoldPlaceholder, fold_placeholder, prefer_brace_bodies};
 mod text_wrapper;
 mod wrap_map;
 
