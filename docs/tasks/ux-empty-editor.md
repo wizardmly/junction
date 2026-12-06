@@ -5,7 +5,7 @@ features: [空编辑区和首次打开的布局]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-empty-editor
-pr:
+pr: 387
 claimed: 2026-12-06
 files: [src/ui/workspace/empty_editor.rs, src/ui/workspace/chrome.rs, src/ui/workspace/mod.rs, src/ui/tool_windows.rs]
 ---
