@@ -193,7 +193,8 @@ pub fn indent_unit(text: &str) -> String {
     if text.lines().any(|l| l.starts_with('\t')) {
         return "\t".into();
     }
-    let smallest = text.lines().filter(|l| !l.trim().is_empty()).map(|l| l.len() - l.trim_start_matches(' ').len()).filter(|n| *n > 0).min();
+    // ` * ` inside a block comment is no indentation step.
+    let smallest = text.lines().filter(|l| !l.trim().is_empty() && !l.trim_start().starts_with('*')).map(|l| l.len() - l.trim_start_matches(' ').len()).filter(|n| *n > 0).min();
     " ".repeat(smallest.unwrap_or(4))
 }
 
@@ -460,6 +461,11 @@ mod tests {
         let (out, selected) = apply(text, &s);
         assert_eq!(selected, "item in items");
         assert_eq!(s.stops.iter().map(|r| &out[r.clone()]).collect::<Vec<_>>(), ["item", "items"]);
+    }
+
+    #[test]
+    fn indent_unit_skips_block_comment_stars() {
+        assert_eq!(indent_unit("/*\n * License\n */\nclass A {\n    fun f() = 1\n}\n"), "    ");
     }
 
     #[test]

@@ -1,0 +1,469 @@
+//! Complete Current Statement (IntelliJ's Ctrl+Shift+Enter, ⇧⌘Enter on
+//! macOS) for Java and Kotlin, after IntelliJ's smart-enter fixers but on
+//! the caret's line: closes the line's open parentheses, brackets and
+//! string; adds Java's `;` and a switch label's `:`; gives `if` / `while` /
+//! `for` / `switch` / `when` / `catch` their parentheses and braces, `else`
+//! / `try` / `finally` / `do` / `init`, functions and classes a body. When
+//! it fixed something the caret goes to the end of the statement (or into
+//! the new block or empty condition); when there was nothing to fix it
+//! starts a new line after the statement, as IntelliJ does.
+
+use crate::domain::imports::ImportStyle;
+use crate::domain::line_edit::{Edited, line_end, line_start};
+
+/// Keywords that take a parenthesized condition and a block.
+const CONDITIONS_JAVA: &[&str] = &["if", "while", "for", "switch", "catch", "synchronized"];
+const CONDITIONS_KOTLIN: &[&str] = &["if", "while", "for", "when", "catch"];
+/// Keywords followed directly by a block.
+const BLOCKS_JAVA: &[&str] = &["try", "finally", "do", "static"];
+const BLOCKS_KOTLIN: &[&str] = &["try", "finally", "do", "init"];
+const TYPES: &[&str] = &["class", "interface", "object", "enum", "record"];
+
+pub fn complete(style: ImportStyle, text: &str, caret: usize, unit: &str) -> Edited {
+    let kotlin = style == ImportStyle::Kotlin;
+    let start = line_start(text, caret);
+    let end = line_end(text, caret);
+    let line = &text[start..end];
+    let indent = &line[..line.len() - line.trim_start().len()];
+    let code_len = code_end(line);
+    let code = line[..code_len].trim();
+    let comment = line[code_len..].trim_end();
+    let comment = if comment.is_empty() { String::new() } else { format!(" {}", comment.trim_start()) };
+    let ctx = Ctx { text, start, end, indent, unit, comment, kotlin };
+    if code.is_empty() || code.starts_with("/*") || code.starts_with('*') || code.starts_with('@') && !code.contains(' ') {
+        return ctx.new_line_after(line.trim_end());
+    }
+    ctx.statement(code)
+}
+
+struct Ctx<'a> {
+    text: &'a str,
+    start: usize,
+    end: usize,
+    indent: &'a str,
+    unit: &'a str,
+    comment: String,
+    kotlin: bool,
+}
+
+impl Ctx<'_> {
+    fn statement(&self, code: &str) -> Edited {
+        // `} else …`, `} catch …`: the closing brace stays in front.
+        let (prefix, rest) = match code.strip_prefix('}') {
+            Some(rest) => ("} ", rest.trim_start()),
+            None => ("", code),
+        };
+        let word = first_word(rest);
+        if word == "else" {
+            let after = rest["else".len()..].trim_start();
+            return match first_word(after) {
+                "if" => self.condition(&format!("{prefix}else "), "if", after["if".len()..].trim_start()),
+                _ => self.bare_block(prefix, "else", after),
+            };
+        }
+        let (conditions, blocks) = if self.kotlin { (CONDITIONS_KOTLIN, BLOCKS_KOTLIN) } else { (CONDITIONS_JAVA, BLOCKS_JAVA) };
+        // `do { … } while (x` ends a statement rather than opening a block.
+        if !(word == "while" && !prefix.is_empty()) && conditions.contains(&word) {
+            return self.condition(prefix, word, rest[word.len()..].trim_start());
+        }
+        if blocks.contains(&word) && (word != "static" || rest[word.len()..].trim().is_empty() || rest.ends_with('{')) {
+            return self.bare_block(prefix, word, rest[word.len()..].trim_start());
+        }
+        let words: Vec<&str> = rest.split_whitespace().collect();
+        let declares = |w: &str| words.iter().take_while(|x| !x.contains('(')).any(|x| *x == w || x.starts_with(&format!("{w}<")));
+        if self.kotlin && declares("fun") {
+            return self.function(&format!("{prefix}{rest}"), words.contains(&"abstract") || words.contains(&"external") || self.in_interface());
+        }
+        if words.iter().take_while(|x| !x.contains(['(', '=', ':'])).any(|w| TYPES.contains(w)) && !rest.contains('=') {
+            return self.class(&format!("{prefix}{rest}"));
+        }
+        if !self.kotlin && java_method(rest) {
+            let bodiless = words.contains(&"abstract") || words.contains(&"native") || self.in_interface() && !words.contains(&"default") && !words.contains(&"static");
+            return self.function(&format!("{prefix}{rest}"), bodiless);
+        }
+        self.simple(&format!("{prefix}{rest}"))
+    }
+
+    /// `if (cond) {`, with the parentheses and block it lacks.
+    fn condition(&self, prefix: &str, word: &str, after: &str) -> Edited {
+        let (cond, tail) = match after.strip_prefix('(') {
+            Some(inside) => match matching_paren(inside) {
+                Some(close) => (inside[..close].trim().to_owned(), inside[close + 1..].trim_start()),
+                None => (close_open(inside.trim_end()).0, ""),
+            },
+            None if after.ends_with('{') => (after[..after.len() - 1].trim().to_owned(), "{"),
+            None => (after.trim().to_owned(), ""),
+        };
+        if self.kotlin && word == "when" && cond.is_empty() && !after.starts_with('(') {
+            return self.bare_block(prefix, word, tail);
+        }
+        let header = format!("{prefix}{word} ({cond})");
+        if cond.is_empty() {
+            // The caret goes into the empty condition.
+            let before = format!("{}{prefix}{word} (", self.indent);
+            let closed = tail == "{" && self.brace_closed();
+            let after = if tail.is_empty() || tail == "{" {
+                if closed { format!(") {{{}", self.comment) } else { format!(") {{{}\n{}}}", self.comment, self.indent) }
+            } else {
+                format!(") {tail}{}", self.comment)
+            };
+            return self.replace(&before, &after);
+        }
+        self.body(&header, tail)
+    }
+
+    /// `try {`, `else {`, `init {`.
+    fn bare_block(&self, prefix: &str, word: &str, after: &str) -> Edited {
+        self.body(&format!("{prefix}{word}"), after)
+    }
+
+    /// After a header: a new block, into an existing one, or (a one-line
+    /// body such as `if (x) return`) a new line.
+    fn body(&self, header: &str, tail: &str) -> Edited {
+        match tail {
+            "" => self.block(header),
+            "{" => self.open_brace(&format!("{header} {{")),
+            _ => {
+                let closed = close_open(tail);
+                let tail = if !self.kotlin && closed.1 { self.semicolon(&closed.0) } else { closed.0 };
+                self.new_line_after(&format!("{}{header} {tail}{}", self.indent, self.comment))
+            }
+        }
+    }
+
+    fn function(&self, code: &str, bodiless: bool) -> Edited {
+        let (code, params_closed) = match code.find('(') {
+            Some(open) => match matching_paren(&code[open + 1..]) {
+                Some(close) => (code.to_owned(), code[open + 1 + close + 1..].trim_start().to_owned()),
+                None => (close_open(code).0, String::new()),
+            },
+            // `fun Int.other` takes `()`.
+            None if !code.contains(['=', '{', ':']) => (format!("{code}()"), String::new()),
+            None => (code.to_owned(), String::new()),
+        };
+        let tail = if code.contains('(') { params_closed } else { String::new() };
+        // An expression body, or one already there.
+        if tail.contains('=') || tail.contains('}') {
+            return self.new_line_after(&format!("{}{code}{}", self.indent, self.comment));
+        }
+        if code.ends_with('{') {
+            return self.open_brace(&code);
+        }
+        if bodiless {
+            let code = if self.kotlin { code } else { self.semicolon(&code) };
+            return self.new_line_after(&format!("{}{code}{}", self.indent, self.comment));
+        }
+        self.block(&code)
+    }
+
+    fn class(&self, code: &str) -> Edited {
+        let code = close_open(code).0;
+        if code.ends_with('{') {
+            return self.open_brace(&code);
+        }
+        if code.contains('{') {
+            return self.new_line_after(&format!("{}{code}{}", self.indent, self.comment));
+        }
+        self.block(&code)
+    }
+
+    /// A plain statement: close what's open, Java's `;`; the caret at its
+    /// end when anything changed, else on a new line.
+    fn simple(&self, code: &str) -> Edited {
+        if code.ends_with('{') {
+            return self.open_brace(code);
+        }
+        let continues = self.next_line().is_some_and(|l| {
+            let l = l.trim_start();
+            l.starts_with([')', ']', '.', '?', ':', '+', '-', '*', '/', '|', '&']) || l.starts_with("->")
+        });
+        let open_at_end = code.ends_with(['(', '[', ',']);
+        if continues || open_at_end {
+            return self.new_line_after(&self.text[self.start..self.end]);
+        }
+        let (mut fixed, mut modified) = close_open(code);
+        if !self.kotlin {
+            let label = (fixed.starts_with("case ") || fixed == "default") && !fixed.ends_with(':') && !fixed.contains("->");
+            if label {
+                fixed.push(':');
+                modified = true;
+            } else if needs_semicolon(&fixed) {
+                fixed.push(';');
+                modified = true;
+            }
+        }
+        if fixed.ends_with('{') {
+            return self.open_brace(&fixed);
+        }
+        if modified {
+            return self.replace(&format!("{}{fixed}", self.indent), &self.comment);
+        }
+        self.new_line_after(&format!("{}{fixed}{}", self.indent, self.comment))
+    }
+
+    fn semicolon(&self, code: &str) -> String {
+        if needs_semicolon(code) { format!("{code};") } else { code.to_owned() }
+    }
+
+    /// `header {`, a blank line in it with the caret, and `}`.
+    fn block(&self, header: &str) -> Edited {
+        let before = format!("{}{header} {{{}\n{}{}", self.indent, self.comment, self.indent, self.unit);
+        self.replace(&before, &format!("\n{}}}", self.indent))
+    }
+
+    /// A line ending in `{`: a new first line in the block, closing it
+    /// first when the block has no `}` yet.
+    fn open_brace(&self, line: &str) -> Edited {
+        let before = format!("{}{line}{}\n{}{}", self.indent, self.comment, self.indent, self.unit);
+        if self.brace_closed() {
+            return self.replace(&before, "");
+        }
+        self.replace(&before, &format!("\n{}}}", self.indent))
+    }
+
+    /// Whether the block opened at the end of the line is closed: the next
+    /// line not deeper than this one is a `}` at the same indentation.
+    fn brace_closed(&self) -> bool {
+        let depth = self.indent.len();
+        for l in self.text[self.end..].split('\n').skip(1) {
+            if l.trim().is_empty() {
+                continue;
+            }
+            let d = l.len() - l.trim_start().len();
+            if d > depth {
+                continue;
+            }
+            return d == depth && l.trim_start().starts_with('}');
+        }
+        false
+    }
+
+    fn next_line(&self) -> Option<&str> {
+        self.text[self.end..].split('\n').skip(1).find(|l| !l.trim().is_empty())
+    }
+
+    /// Whether the enclosing type is an interface: the first line above that
+    /// is less indented and opens a block.
+    fn in_interface(&self) -> bool {
+        let depth = self.indent.len();
+        self.text[..self.start]
+            .lines()
+            .rev()
+            .filter(|l| !l.trim().is_empty())
+            .find(|l| l.len() - l.trim_start().len() < depth && l.trim_end().ends_with('{'))
+            .is_some_and(|l| l.split_whitespace().any(|w| w == "interface"))
+    }
+
+    /// The line replaced by `before` + `after`, the caret between them.
+    fn replace(&self, before: &str, after: &str) -> Edited {
+        let mut text = String::with_capacity(self.text.len() + before.len() + after.len());
+        text.push_str(&self.text[..self.start]);
+        text.push_str(before);
+        text.push_str(after);
+        text.push_str(&self.text[self.end..]);
+        let caret = self.start + before.len();
+        Edited { text, selection: caret..caret }
+    }
+
+    /// The line as `line`, and a new line after it at its indentation
+    /// (deeper after an opening bracket).
+    fn new_line_after(&self, line: &str) -> Edited {
+        let deeper = line[..code_end(line)].trim_end().ends_with(['{', '(', '[']);
+        let before = format!("{line}\n{}{}", self.indent, if deeper { self.unit } else { "" });
+        self.replace(&before, "")
+    }
+}
+
+fn first_word(s: &str) -> &str {
+    let end = s.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(s.len());
+    &s[..end]
+}
+
+/// Where a `//` comment starts on the line, outside strings; the line's
+/// length when there is none.
+fn code_end(line: &str) -> usize {
+    let b = line.as_bytes();
+    let mut quote = None;
+    let mut i = 0;
+    while i < b.len() {
+        match (quote, b[i]) {
+            (Some(_), b'\\') => i += 1,
+            (Some(q), c) if c == q => quote = None,
+            (None, b'"' | b'\'') => quote = Some(b[i]),
+            (None, b'/') if b.get(i + 1) == Some(&b'/') => return i,
+            _ => {}
+        }
+        i += 1;
+    }
+    line.len()
+}
+
+/// The offset of the `)` closing a `(` just before `s`, if on this line.
+fn matching_paren(s: &str) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut quote = None;
+    let b = s.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        match (quote, b[i]) {
+            (Some(_), b'\\') => i += 1,
+            (Some(q), c) if c == q => quote = None,
+            (None, b'"' | b'\'') => quote = Some(b[i]),
+            (None, b'(') => depth += 1,
+            (None, b')') if depth == 0 => return Some(i),
+            (None, b')') => depth -= 1,
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+/// `code` with its unclosed string, brackets and parentheses closed, and
+/// whether anything was added.
+fn close_open(code: &str) -> (String, bool) {
+    let b = code.as_bytes();
+    let mut stack = Vec::new();
+    let mut quote = None;
+    let mut i = 0;
+    while i < b.len() {
+        match (quote, b[i]) {
+            (Some(_), b'\\') => i += 1,
+            (Some(q), c) if c == q => quote = None,
+            (None, b'"' | b'\'') => quote = Some(b[i]),
+            (None, b'(') => stack.push(')'),
+            (None, b'[') => stack.push(']'),
+            (None, b')' | b']') => {
+                stack.pop();
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    let mut out = code.to_owned();
+    if let Some(q) = quote {
+        out.push(q as char);
+    }
+    while let Some(c) = stack.pop() {
+        out.push(c);
+    }
+    let modified = out.len() != code.len();
+    (out, modified)
+}
+
+/// A Java statement that should end in `;`.
+fn needs_semicolon(code: &str) -> bool {
+    let ends = [";", "{", "}", ",", "(", "[", "+", "-", "*", "/", "&&", "||", "=", ".", "?", ":", "->", "&", "|"];
+    !ends.iter().any(|e| code.ends_with(e)) || code.ends_with("++") || code.ends_with("--")
+}
+
+/// A Java method or constructor declaration: a type (or modifiers) and a
+/// name before the parameters, not a call or assignment.
+fn java_method(code: &str) -> bool {
+    let Some(open) = code.find('(') else { return false };
+    let head = &code[..open];
+    if head.contains(['=', '.']) || head.trim().is_empty() {
+        return false;
+    }
+    // Generic types: `Map<K, V> name(`.
+    let mut depth = 0;
+    let flat: String = head
+        .chars()
+        .filter(|c| {
+            match c {
+                '<' => depth += 1,
+                '>' => depth -= 1,
+                _ => {}
+            }
+            depth == 0 && *c != '>'
+        })
+        .collect();
+    let words: Vec<&str> = flat.split_whitespace().filter(|w| !w.starts_with('@')).collect();
+    words.len() >= 2 && !["return", "new", "throw", "else", "case", "assert", "yield", "await"].contains(&words[0])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `|` marks the caret, before and after.
+    fn check(style: ImportStyle, before: &str, after: &str) {
+        let caret = before.find('|').unwrap();
+        let text = before.replacen('|', "", 1);
+        let got = complete(style, &text, caret, "    ");
+        let mut shown = got.text.clone();
+        shown.insert(got.selection.start, '|');
+        assert_eq!(shown, after, "\nbefore:\n{before}");
+    }
+
+    fn kt(before: &str, after: &str) {
+        check(ImportStyle::Kotlin, before, after);
+    }
+
+    fn java(before: &str, after: &str) {
+        check(ImportStyle::Java, before, after);
+    }
+
+    #[test]
+    fn kotlin_conditions() {
+        kt("if |\n", "if (|) {\n}\n");
+        kt("if|\n\nreturn true\n", "if (|) {\n}\n\nreturn true\n");
+        kt("if (|\n", "if (|) {\n}\n");
+        kt("if (true|) {\n}\n", "if (true) {\n    |\n}\n");
+        kt("if (true) {|\n", "if (true) {\n    |\n}\n");
+        kt("if (true|) {\n    println()\n}\n", "if (true) {\n    |\n    println()\n}\n");
+        kt("if (true) |println()\n", "if (true) println()\n|\n");
+        kt("if (x > 1|\n", "if (x > 1) {\n    |\n}\n");
+        kt("while |\n", "while (|) {\n}\n");
+        kt("for |\n", "for (|) {\n}\n");
+        kt("when |\n", "when {\n    |\n}\n");
+        kt("when (true|) {\n}\n", "when (true) {\n    |\n}\n");
+        kt("    if (a) {\n    } else|\n", "    if (a) {\n    } else {\n        |\n    }\n");
+        kt("if (a) {\n} else println()|\n", "if (a) {\n} else println()\n|\n");
+        kt("if (a) {\n} else if (b|\n", "if (a) {\n} else if (b) {\n    |\n}\n");
+        kt("try|\n", "try {\n    |\n}\n");
+        kt("try {\n} catch|\n", "try {\n} catch (|) {\n}\n");
+    }
+
+    #[test]
+    fn kotlin_declarations() {
+        kt("fun test|()\n", "fun test() {\n    |\n}\n");
+        kt("fun (p: Int, s: String|\n", "fun (p: Int, s: String) {\n    |\n}\n");
+        kt("class Some {\n    abstract fun (|p: Int)\n}\n", "class Some {\n    abstract fun (p: Int)\n    |\n}\n");
+        kt("class Some {\n    fun test(|p: Int) = 1\n}\n", "class Some {\n    fun test(p: Int) = 1\n    |\n}\n");
+        kt("fun Int.other|\n", "fun Int.other() {\n    |\n}\n");
+        kt("fun test(){|}\n", "fun test(){}\n|\n");
+        kt("class Foo|\n", "class Foo {\n    |\n}\n");
+        kt("interface Repo {\n    suspend fun load(id: String|\n}\n", "interface Repo {\n    suspend fun load(id: String)\n    |\n}\n");
+    }
+
+    #[test]
+    fn kotlin_statements() {
+        kt("fun t() {\n    foo(1|\n}\n", "fun t() {\n    foo(1)|\n}\n");
+        kt("fun t() {\n    foo(1)|\n}\n", "fun t() {\n    foo(1)\n    |\n}\n");
+        kt("val s = listOf(\"a|\n", "val s = listOf(\"a\")|\n");
+        kt("fun foo() {}\n|", "fun foo() {}\n\n|");
+        kt("foo(a, // why|\n", "foo(a, // why\n|\n");
+        kt("items.forEach {|\n", "items.forEach {\n    |\n}\n");
+        kt("foo(1| // one\n", "foo(1)| // one\n");
+        kt("call(\n    a,|\n    b\n)\n", "call(\n    a,\n    |\n    b\n)\n");
+    }
+
+    #[test]
+    fn java_statements() {
+        java("    System.out.println(\"x\"|\n", "    System.out.println(\"x\");|\n");
+        java("    int x = 1|\n", "    int x = 1;|\n");
+        java("    int x = 1;|\n", "    int x = 1;\n    |\n");
+        java("    return x|\n", "    return x;|\n");
+        java("    if (x|\n", "    if (x) {\n        |\n    }\n");
+        java("    for (int i = 0; i < n; i++|\n", "    for (int i = 0; i < n; i++) {\n        |\n    }\n");
+        java("    void run|()\n", "    void run() {\n        |\n    }\n");
+        java("    public Foo(int x|\n", "    public Foo(int x) {\n        |\n    }\n");
+        java("interface A {\n    void run(|\n}\n", "interface A {\n    void run();\n    |\n}\n");
+        java("    case 1|\n", "    case 1:|\n");
+        java("    do {\n    } while (x|\n", "    do {\n    } while (x);|\n");
+        java("    foo(a,\n        b|\n    );\n", "    foo(a,\n        b\n        |\n    );\n");
+        java("class Foo|\n", "class Foo {\n    |\n}\n");
+        java("    @Override|\n", "    @Override\n    |\n");
+    }
+}

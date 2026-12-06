@@ -3,7 +3,8 @@
 //! Ctrl+Shift+/), Move Line Up / Down (Alt+Shift+↑/↓), Extend / Shrink
 //! Selection (Ctrl+W, Ctrl+Shift+W), Move Statement Up / Down
 //! (Ctrl+Shift+↑/↓), Move Element Left / Right (Ctrl+Alt+Shift+←/→), Join Lines (Ctrl+Shift+J), Start New
-//! Line (Shift+Enter) and Toggle Case (Ctrl+Shift+U). The edits are
+//! Line (Shift+Enter), Complete Current Statement (Ctrl+Shift+Enter) and
+//! Toggle Case (Ctrl+Shift+U). The edits are
 //! `domain::line_edit`'s; each is one undoable change. Also the carets of
 //! Add Selection for Next Occurrence (Alt+J), Unselect Occurrence
 //! (Shift+Alt+J) and Select All Occurrences (Ctrl+Alt+Shift+J).
@@ -16,7 +17,7 @@ use gpui_kit::{Context, KeyBinding, Window, actions};
 use super::FileEditor;
 use crate::domain::line_edit::{self, Edited};
 
-actions!(editing, [DuplicateLine, CommentLine, CommentBlock, MoveLineUp, MoveLineDown, MoveStatementUp, MoveStatementDown, MoveElementLeft, MoveElementRight, Inline, UnwrapRemove, SafeDelete, CollapseRegion, ExpandRegion, CollapseAllRegions, ExpandAllRegions, ExtendSelection, ShrinkSelection, JoinLines, StartNewLine, ToggleCase, SelectNextOccurrence, UnselectOccurrence, SelectAllOccurrences]);
+actions!(editing, [DuplicateLine, CommentLine, CommentBlock, MoveLineUp, MoveLineDown, MoveStatementUp, MoveStatementDown, MoveElementLeft, MoveElementRight, Inline, UnwrapRemove, SafeDelete, CollapseRegion, ExpandRegion, CollapseAllRegions, ExpandAllRegions, ExtendSelection, ShrinkSelection, JoinLines, StartNewLine, CompleteStatement, ToggleCase, SelectNextOccurrence, UnselectOccurrence, SelectAllOccurrences]);
 
 /// In the editor's input, over the input's own bindings for these keys.
 const INPUT: &str = "FileEditor > Input";
@@ -49,6 +50,7 @@ pub fn init(cx: &mut gpui_kit::App) {
         KeyBinding::new(if mac { "alt-down" } else { "ctrl-shift-w" }, ShrinkSelection, Some(INPUT)),
         KeyBinding::new("ctrl-shift-j", JoinLines, Some(INPUT)),
         KeyBinding::new("shift-enter", StartNewLine, Some(INPUT)),
+        KeyBinding::new(if mac { "cmd-shift-enter" } else { "ctrl-shift-enter" }, CompleteStatement, Some(INPUT)),
         KeyBinding::new(if mac { "cmd-shift-u" } else { "ctrl-shift-u" }, ToggleCase, Some(INPUT)),
         KeyBinding::new(if mac { "ctrl-g" } else { "alt-j" }, SelectNextOccurrence, Some(INPUT)),
         KeyBinding::new(if mac { "ctrl-shift-g" } else { "alt-shift-j" }, UnselectOccurrence, Some(INPUT)),
@@ -278,6 +280,23 @@ impl FileEditor {
 
     pub(super) fn start_new_line(&mut self, _: &StartNewLine, window: &mut Window, cx: &mut Context<Self>) {
         self.edit_each(true, |t, s| Some(line_edit::start_new_line(t, s)), window, cx);
+    }
+
+    /// Complete Current Statement (Ctrl+Shift+Enter): `domain::complete_statement`
+    /// in Java and Kotlin, Start New Line elsewhere.
+    pub(super) fn complete_statement(&mut self, _: &CompleteStatement, window: &mut Window, cx: &mut Context<Self>) {
+        self.complete_current_statement(window, cx);
+    }
+
+    pub(crate) fn complete_current_statement(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((_, style)) = self.jvm_style() else {
+            return self.start_new_line(&StartNewLine, window, cx);
+        };
+        self.edit_with(
+            |t, s| Some(crate::domain::complete_statement::complete(style, t, s.end, &crate::domain::surround::indent_unit(t))),
+            window,
+            cx,
+        );
     }
 
     pub(super) fn toggle_case(&mut self, _: &ToggleCase, window: &mut Window, cx: &mut Context<Self>) {
