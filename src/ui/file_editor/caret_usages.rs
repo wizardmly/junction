@@ -16,11 +16,15 @@ use gpui_kit::{Context, Hsla, Task, Window};
 
 use super::FileEditor;
 use crate::index::lang::Lang;
+use crate::index::nav;
 use crate::index::service::CodeIndex;
+use crate::index::store::ProjectIndex;
 
 const DELAY: std::time::Duration = std::time::Duration::from_millis(250);
 /// Bigger files aren't scanned on every caret move.
 const MAX_TEXT: usize = 2 << 20;
+/// More occurrences than this are shown by name, without resolving each.
+const MAX_RESOLVED: usize = 300;
 
 /// Words that are never a symbol, in the languages the index knows.
 const KEYWORDS: &[&str] = &[
@@ -88,6 +92,33 @@ fn is_write(text: &str, lang: Lang, range: &Range<usize>) -> bool {
     DECLARES.contains(&previous)
 }
 
+/// Of the textual occurrences `found`, those that are the symbol at the
+/// caret, in Java and Kotlin: a parameter's or local's uses in its scope,
+/// else what [`SameSymbol`] counts as its (not another class's member or a
+/// local of the same name). The textual ones when that can't be told.
+fn same_symbol(index: &ProjectIndex, path: &str, lang: Lang, text: &str, caret: usize, found: Vec<(Range<usize>, bool)>) -> Vec<(Range<usize>, bool)> {
+    if !matches!(lang, Lang::Java | Lang::Kotlin) || found.len() < 2 || found.len() > MAX_RESOLVED {
+        return found;
+    }
+    let Some((word, at)) = nav::word_at(text, caret) else { return found };
+    if let Some(local) = crate::index::locals::resolve(lang, text, caret).filter(|l| !l.member) {
+        let ours: std::collections::HashSet<usize> = std::iter::once(local.decl).chain(local.uses).collect();
+        return found.into_iter().filter(|(r, _)| ours.contains(&r.start)).collect();
+    }
+    let (line, col) = nav::position(text, at.start);
+    let declared_here = index.file(path).is_some_and(|e| e.symbols.iter().any(|s| s.name == word && s.line == line && s.col == col));
+    let declaration = if declared_here {
+        (path.to_owned(), line)
+    } else {
+        match nav::definitions(index, path, lang, text, at.start).into_iter().next() {
+            Some(t) => (t.path, t.line),
+            None => return found,
+        }
+    };
+    let Some(mut same) = nav::SameSymbol::new(index, &declaration.0, declaration.1, &word) else { return found };
+    found.into_iter().filter(|(r, _)| same.other_at(path, text, r.start).is_none()).collect()
+}
+
 impl FileEditor {
     /// Called on every change of the editor state: reschedules the
     /// highlight when the caret or the text moved.
@@ -128,20 +159,47 @@ impl FileEditor {
         if self.caret_usages.pinned {
             return;
         }
-        self.paint_usages(false, cx);
+        let Some(find) = self.find_usages_at_caret(cx) else { return };
+        self.caret_usages.task = Some(cx.spawn(async move |this, cx| {
+            let (len, found) = find.await;
+            this.update(cx, |this, cx| {
+                if !this.caret_usages.pinned {
+                    this.paint_usages(len, found, false, cx);
+                }
+            })
+            .ok();
+        }));
     }
 
-    /// Finds and paints the usages at the caret; how many.
-    fn paint_usages(&mut self, search: bool, cx: &mut Context<Self>) -> usize {
+    /// The usages at the caret, found off the UI thread: the text's length
+    /// they were found in, and each with whether it's a write.
+    fn find_usages_at_caret(&self, cx: &mut Context<Self>) -> Option<Task<(usize, Vec<(Range<usize>, bool)>)>> {
         let (text, caret) = {
             let state = self.state.read(cx);
             (state.value().to_string(), state.cursor())
         };
-        let Some(lang) = CodeIndex::lang_of(&self.path, &text) else { return 0 };
+        let lang = CodeIndex::lang_of(&self.path, &text)?;
         if text.len() > MAX_TEXT {
+            return None;
+        }
+        let index = self.code_index.as_ref().map(|i| i.read(cx).index.clone());
+        let path = self.path.clone();
+        Some(cx.background_executor().spawn(async move {
+            let found = usages_at(&text, lang, caret);
+            let found = match index.as_ref().and_then(|i| i.read().ok()) {
+                Some(index) => same_symbol(&index, &path, lang, &text, caret, found),
+                None => found,
+            };
+            (text.len(), found)
+        }))
+    }
+
+    /// Paints `found` (in a text of length `len`); how many.
+    fn paint_usages(&mut self, len: usize, found: Vec<(Range<usize>, bool)>, search: bool, cx: &mut Context<Self>) -> usize {
+        // Typed meanwhile: stale.
+        if self.state.read(cx).value().len() != len {
             return 0;
         }
-        let found = usages_at(&text, lang, caret);
         let count = found.len();
         let (read, write) = colors(search, cx);
         let decorations: Vec<RangeDecoration> = found
@@ -149,7 +207,7 @@ impl FileEditor {
             .map(|(r, w)| RangeDecoration::new(r.clone()).with_style(RangeDecorationStyle::Fill).with_color(if *w { write } else { read }))
             .collect();
         self.caret_usages.ranges = found.into_iter().map(|(r, _)| r).collect();
-        self.caret_usages.text_len = text.len();
+        self.caret_usages.text_len = len;
         match &self.caret_usages.shown {
             Some(shown) => shown.set(decorations, cx),
             None => self.caret_usages.shown = Some(self.state.update(cx, |e, cx| e.create_range_decorations_collection(decorations, cx))),
@@ -165,13 +223,19 @@ impl FileEditor {
             self.clear_pinned_usages(cx);
             return;
         }
-        self.caret_usages.task = None;
-        if self.paint_usages(true, cx) == 0 {
-            self.caret_usages.pinned = false;
-            Self::hint("Highlight Usages in File", "No usages found", window, cx);
-            return;
-        }
-        self.caret_usages.pinned = true;
+        let Some(find) = self.find_usages_at_caret(cx) else { return };
+        self.caret_usages.task = Some(cx.spawn_in(window, async move |this, cx| {
+            let (len, found) = find.await;
+            this.update_in(cx, |this, window, cx| {
+                if this.paint_usages(len, found, true, cx) == 0 {
+                    this.caret_usages.pinned = false;
+                    Self::hint("Highlight Usages in File", "No usages found", window, cx);
+                } else {
+                    this.caret_usages.pinned = true;
+                }
+            })
+            .ok();
+        }));
     }
 
     /// Esc: removes Highlight Usages in File's highlighting; whether there was any.
@@ -244,5 +308,28 @@ mod tests {
         assert!(usages_at(text, Lang::Kotlin, text.find("x here").unwrap()).is_empty(), "comment");
         assert!(usages_at(text, Lang::Kotlin, text.find('1').unwrap()).is_empty(), "number");
         assert_eq!(usages_at(text, Lang::Kotlin, text.find("x =").unwrap()).len(), 2);
+    }
+
+    #[test]
+    fn same_name_other_symbols_are_left_out() {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("junction-caret-usages-{}-{n}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(dir.join("ex")).unwrap();
+        std::process::Command::new("git").args(["init", "-q"]).current_dir(&dir).output().unwrap();
+        let text = "package ex\n\nclass Vm(private val id: String) {\n    private val selected = id\n    fun use(selected: Int) = selected + 1\n    fun read() = selected\n}\n\ndata class State(val selected: String)\n";
+        std::fs::write(dir.join("ex/Vm.kt"), text).unwrap();
+        let mut index = ProjectIndex::load(&dir);
+        index.update(&|_, _| {});
+        let lines = |caret: usize| -> Vec<u32> {
+            let found = same_symbol(&index, "ex/Vm.kt", Lang::Kotlin, text, caret, usages_at(text, Lang::Kotlin, caret));
+            found.iter().map(|(r, _)| nav::position(text, r.start).0).collect()
+        };
+        let member = text.find("= selected\n").unwrap() + 3;
+        assert_eq!(lines(member), [3, 5]);
+        let parameter = text.find("selected: Int").unwrap();
+        assert_eq!(lines(parameter), [4, 4]);
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
