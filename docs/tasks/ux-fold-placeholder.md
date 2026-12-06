@@ -5,7 +5,7 @@ features: [代码折叠]
 status: claimed
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-fold-placeholder
-pr:
+pr: 390
 claimed: 2026-12-06
 files: [vendor/gpui-base/src/input/editor/display_map/fold_map.rs, vendor/gpui-base/src/input/base/element.rs, vendor/gpui-base/src/input/base/state.rs]
 ---
