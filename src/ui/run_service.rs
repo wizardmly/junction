@@ -431,6 +431,7 @@ impl RunService {
     }
 
     fn launch(&mut self, debug: bool, cx: &mut Context<Self>) {
+        crate::ui::file_editor::documents::save_all_documents(cx);
         if let Some(name) = self.selected_test(cx) {
             if debug {
                 crate::ui::debug_service::DebugService::global(cx).update(cx, |d, cx| d.debug_temporary(name, cx));
@@ -664,6 +665,8 @@ impl RunService {
     }
 
     fn start_build(&mut self, title: String, tasks: Vec<String>, cx: &mut Context<Self>) -> (std::sync::mpsc::Sender<Message>, Arc<AtomicBool>) {
+        // IntelliJ saves every document before a build.
+        crate::ui::file_editor::documents::save_all_documents(cx);
         // Android Studio's first line.
         let first = format!("Executing tasks: [{}]", tasks.join(", "));
         self.build = Some(BuildLog { title, lines: vec![first.into()], problems: Vec::new(), failure: None, status: BuildStatus::Running, started: chrono::Local::now(), took: None, warnings: Vec::new() });

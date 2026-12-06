@@ -201,6 +201,7 @@ impl Workspace {
     }
 
     pub(super) fn on_commit(&mut self, _: &CommitChanges, window: &mut Window, cx: &mut Context<Self>) {
+        crate::ui::file_editor::documents::save_all_documents_now(cx);
         if !Settings::get(cx).non_modal_commit {
             return self.open_modal_commit(window, cx);
         }

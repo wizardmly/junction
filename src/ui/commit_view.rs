@@ -861,6 +861,8 @@ impl CommitView {
     }
 
     fn do_commit(&mut self, push: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // What's committed is what the editors show, as IntelliJ saves first.
+        crate::ui::file_editor::documents::save_all_documents_now(cx);
         let message = self.message.read(cx).value().trim().to_owned();
         if message.is_empty() {
             return;
