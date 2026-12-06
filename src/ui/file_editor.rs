@@ -29,6 +29,7 @@ mod overrides;
 mod problems;
 mod test_marks;
 mod caret_usages;
+mod goto_error;
 mod error_stripe;
 
 use std::cell::RefCell;
@@ -140,6 +141,7 @@ pub fn init(cx: &mut gpui_kit::App) {
     test_marks::init(cx);
     breakpoints::init(cx);
     editing::init(cx);
+    cx.bind_keys(goto_error::bindings(CONTEXT));
     cx.bind_keys([
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-s" } else { "ctrl-s" }, SaveFile, Some(CONTEXT)),
         KeyBinding::new("secondary-alt-z", RollbackLines, Some(CONTEXT)),
@@ -506,6 +508,8 @@ pub struct FileEditor {
     import_hint_task: Option<gpui_kit::Task<()>>,
     import_hint_key: (usize, usize),
     caret_usages: caret_usages::CaretUsages,
+    /// Where F2 left the caret with a problem's description showing.
+    error_popup_at: Option<gpui_kit::component::input::Position>,
     import_hint_dismissed: Vec<String>,
     /// The test classes and methods of a test file, for the gutter's run
     /// icons, and the popup a click on one opens.
@@ -791,6 +795,7 @@ impl FileEditor {
             this.follow_folds(cx);
             this.follow_resource_folds(cx);
             this.follow_caret_usages(cx);
+            this.follow_error_popup(cx);
         }), cx.subscribe(&state, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 // IntelliJ closes the change popup on typing.
@@ -878,6 +883,7 @@ impl FileEditor {
             import_hint_task: None,
             import_hint_key: (0, 0),
             caret_usages: Default::default(),
+            error_popup_at: None,
             import_hint_dismissed: Vec::new(),
             test_marks: Vec::new(),
             test_marks_task: None,
@@ -1194,19 +1200,22 @@ impl FileEditor {
 
     fn center_line(&mut self, line: usize, attempt: usize, window: &mut Window, cx: &mut Context<Self>) {
         let state = self.state.read(cx);
-        let (Some(range), Some(height)) = (state.visible_row_range(), state.line_height()) else {
+        let (Some(_), Some(height)) = (state.visible_row_range(), state.line_height()) else {
             // A file just opened isn't laid out yet: after its first frame.
             if attempt < 4 {
                 cx.on_next_frame(window, move |this, window, cx| this.center_line(line, attempt + 1, window, cx));
             }
             return;
         };
-        // The range has a row of overscan past the bottom edge.
-        let rows = range.len().saturating_sub(2).max(1);
-        if line >= range.start + 1 && line + 3 <= range.end || line < rows / 2 && range.start == 0 {
+        // In display rows: folded regions (the imports) and soft wraps
+        // make them differ from the lines.
+        let rows = ((state.input_bounds().size.height / height) as usize).max(1);
+        let row = state.display_row_of_line(line);
+        let first = (-state.scroll_offset().y / height).max(0.) as usize;
+        if row > first && row + 2 <= first + rows || row < rows / 2 && first == 0 {
             return;
         }
-        let top = line.saturating_sub(rows / 2);
+        let top = row.saturating_sub(rows / 2);
         let x = state.scroll_offset().x;
         self.state.update(cx, |state, cx| state.set_scroll_offset(gpui_kit::point(x, -(height * top as f32)), cx));
     }
@@ -3714,6 +3723,8 @@ impl Render for FileEditor {
             .on_action(cx.listener(|this, _: &GotoImplementation, window, cx| this.goto_implementation(window, cx)))
             .on_action(cx.listener(|this, _: &QuickDefinition, window, cx| this.quick_definition(window, cx)))
             .on_action(cx.listener(|this, _: &HighlightUsagesInFile, window, cx| this.highlight_usages_in_file(window, cx)))
+            .on_action(cx.listener(|this, _: &goto_error::GotoNextError, window, cx| this.goto_error(true, window, cx)))
+            .on_action(cx.listener(|this, _: &goto_error::GotoPreviousError, window, cx| this.goto_error(false, window, cx)))
             .on_action(cx.listener(|this, _: &overrides::OverrideMethods, window, cx| this.override_methods(false, window, cx)))
             .on_action(cx.listener(|this, _: &overrides::ImplementMethods, window, cx| this.override_methods(true, window, cx)))
             .on_action(cx.listener(Self::save))

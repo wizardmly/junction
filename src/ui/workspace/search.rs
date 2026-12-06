@@ -206,6 +206,16 @@ impl Workspace {
                     editor.update(cx, |e, cx| e.highlight_usages_in_file(window, cx));
                 }
             })),
+            ("Next Highlighted Error", "F2", op(|this, window, cx| {
+                if let Some(editor) = this.editor().cloned() {
+                    editor.update(cx, |e, cx| e.goto_error(true, window, cx));
+                }
+            })),
+            ("Previous Highlighted Error", "Shift+F2", op(|this, window, cx| {
+                if let Some(editor) = this.editor().cloned() {
+                    editor.update(cx, |e, cx| e.goto_error(false, window, cx));
+                }
+            })),
             ("Complete Current Statement", if cfg!(target_os = "macos") { "⇧⌘Enter" } else { "Ctrl+Shift+Enter" }, op(|this, window, cx| {
                 if let Some(editor) = this.editor().cloned() {
                     editor.update(cx, |e, cx| e.complete_current_statement(window, cx));

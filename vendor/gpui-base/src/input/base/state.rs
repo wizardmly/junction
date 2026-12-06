@@ -3055,6 +3055,12 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.last_layout.as_ref().map(|l| l.visible_range.clone())
     }
 
+    /// Junction: the first display row of a buffer line, folds and soft
+    /// wraps counted (a folded-away line's nearest visible row).
+    pub fn display_row_of_line(&self, line: usize) -> usize {
+        self.display_map.buffer_line_to_display_row(line)
+    }
+
     /// Current scroll offset of the editor viewport.
     pub fn scroll_offset(&self) -> gpui::Point<gpui::Pixels> {
         self.scroll_handle.offset()
