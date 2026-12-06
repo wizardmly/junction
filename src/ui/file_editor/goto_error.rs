@@ -1,16 +1,20 @@
 //! Next / Previous Highlighted Error (F2 / Shift+F2): moves the caret to
 //! the next problem in the file and shows its description there, as
-//! IntelliJ does.
+//! IntelliJ does; Show Error Description (Ctrl+F1, ⌘F1 on macOS) shows the
+//! description of the problem at the caret.
 
-use gpui_kit::component::input::RopeExt as _;
 use gpui_kit::{Context, KeyBinding, Window, actions};
 
 use super::FileEditor;
 
-actions!(file_editor, [GotoNextError, GotoPreviousError]);
+actions!(file_editor, [GotoNextError, GotoPreviousError, ShowErrorDescription]);
 
-pub fn bindings(context: &'static str) -> [KeyBinding; 2] {
-    [KeyBinding::new("f2", GotoNextError, Some(context)), KeyBinding::new("shift-f2", GotoPreviousError, Some(context))]
+pub fn bindings(context: &'static str) -> [KeyBinding; 3] {
+    [
+        KeyBinding::new("f2", GotoNextError, Some(context)),
+        KeyBinding::new("shift-f2", GotoPreviousError, Some(context)),
+        KeyBinding::new("secondary-f1", ShowErrorDescription, Some(context)),
+    ]
 }
 
 impl FileEditor {
@@ -25,16 +29,23 @@ impl FileEditor {
         };
         let start = problems[ix].start;
         self.go_to(start.line, start.col, window, cx);
-        // The problem's description at the caret, like hovering it.
-        self.state.update(cx, |state, cx| {
-            let text = state.text().clone();
-            let offset = text.position_to_offset(&gpui_kit::component::input::Position::new(start.line, start.col));
-            let entry = state.diagnostics().and_then(|set| set.for_offset(offset)).cloned();
-            if let Some(entry) = entry {
-                state.present_diagnostic(entry, cx);
-            }
+        self.show_error_description(cx);
+    }
+
+    /// The description of the problem at the caret (or just before it, at
+    /// a problem's end), in the popup hovering it shows; until the caret
+    /// moves. Nothing when there's no problem there, as in IntelliJ.
+    pub(crate) fn show_error_description(&mut self, cx: &mut Context<Self>) {
+        let shown = self.state.update(cx, |state, cx| {
+            let offset = state.cursor();
+            let entry = state.diagnostics().and_then(|set| set.for_offset(offset).or_else(|| offset.checked_sub(1).and_then(|o| set.for_offset(o)))).cloned();
+            let Some(entry) = entry else { return false };
+            state.present_diagnostic(entry, cx);
+            true
         });
-        self.error_popup_at = Some(self.state.read(cx).cursor_position());
+        if shown {
+            self.error_popup_at = Some(self.state.read(cx).cursor_position());
+        }
     }
 
     /// Hides the description F2 showed once the caret leaves it.

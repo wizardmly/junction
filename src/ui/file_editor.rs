@@ -3725,6 +3725,7 @@ impl Render for FileEditor {
             .on_action(cx.listener(|this, _: &HighlightUsagesInFile, window, cx| this.highlight_usages_in_file(window, cx)))
             .on_action(cx.listener(|this, _: &goto_error::GotoNextError, window, cx| this.goto_error(true, window, cx)))
             .on_action(cx.listener(|this, _: &goto_error::GotoPreviousError, window, cx| this.goto_error(false, window, cx)))
+            .on_action(cx.listener(|this, _: &goto_error::ShowErrorDescription, _, cx| this.show_error_description(cx)))
             .on_action(cx.listener(|this, _: &overrides::OverrideMethods, window, cx| this.override_methods(false, window, cx)))
             .on_action(cx.listener(|this, _: &overrides::ImplementMethods, window, cx| this.override_methods(true, window, cx)))
             .on_action(cx.listener(Self::save))
