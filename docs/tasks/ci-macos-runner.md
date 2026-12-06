@@ -5,7 +5,7 @@ features: []
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ci-macos-runner
-pr:
+pr: 386
 claimed: 2026-12-06
 files: [.github/workflows/release.yml]
 ---
