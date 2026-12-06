@@ -5,7 +5,7 @@ features: 第 1 节 Running Devices 工具窗口
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: claude/project-thread-g5ukgp
-pr:
+pr: 392
 claimed: 2026-12-06
 files:
   - src/android/text_input.rs
