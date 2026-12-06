@@ -3741,6 +3741,7 @@ impl Render for FileEditor {
             .on_action(cx.listener(Self::shrink_selection))
             .on_action(cx.listener(Self::join_lines))
             .on_action(cx.listener(Self::start_new_line))
+            .on_action(cx.listener(Self::complete_statement))
             .on_action(cx.listener(Self::toggle_case))
             .on_action(cx.listener(Self::run_to_cursor))
             .on_action(cx.listener(Self::evaluate_expression))

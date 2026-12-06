@@ -1272,6 +1272,7 @@ Linux 实测（Xvfb，`pi2` Kotlin 工程，2026-10-29）：`fun repeatIt(times:
 | Shrink Selection：按扩大的步骤退回 | Ctrl+Shift+W / ⌥↓ | ✅ |
 | Join Lines：下一行（或选中的行）接到当前行末尾，去掉缩进、用一个空格连接（括号边不加空格） | Ctrl+Shift+J | ✅ |
 | Start New Line：在当前行下面开新行并缩进（行末是 `{` 时多缩进一级） | Shift+Enter | ✅ |
+| Complete Current Statement（2026-12-06，照 IntelliJ smart enter 的测试用例）：Java / Kotlin 里补全光标所在行的语句：关上没关的括号、方括号和字符串，Java 加 `;`、`case 1` 加 `:`；`if` / `while` / `for` / `switch` / `when` / `catch` 补条件括号和代码块（条件为空时光标进括号），`else` / `try` / `finally` / `init` 补代码块，函数补 `()` 和函数体（`abstract`、接口里的、`= 表达式` 的不补，Java 的加 `;`），`class Foo` 补类体；行末已有 `{` 时在块里开新行，块没关时补 `}`。改了东西时光标停在语句末尾，没什么可补时在下一行开新行。其他语言等同 Start New Line。没做：Kotlin `when` 分支补 `-> {}`、跨多行的语句、`do … while` 的条件补全。Linux 实测 | Ctrl+Shift+Enter / ⇧⌘Enter | 🟡 |
 | Toggle Case：选区（或光标处的单词）转大写，已全大写时转小写 | Ctrl+Shift+U / ⌘⇧U | ✅ |
 | Move Statement Up / Down：光标所在行开始的整个语句 / 声明（多行的函数、类一起）和同一块里的上 / 下一个交换，中间的空行留在原处；到块的边上不动；没有语法的文件按行移动（`src/index/selection.rs::move_statement`） | Ctrl+Shift+↑/↓ / ⌘⇧↑/↓ | ✅ |
 | Move Element Left / Right：光标所在的参数、实参、列表项和同一个逗号分隔列表里的前 / 后一个交换（Kotlin 参数连默认值一起），光标跟着走；嵌套时取最里层的列表（`src/index/selection.rs::move_element`） | Ctrl+Alt+Shift+←/→ / ⌥⌘⇧←/→ | ✅ |
