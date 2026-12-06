@@ -5,7 +5,7 @@ features: [编辑器 error stripe]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-stripe-find-vcs
-pr:
+pr: 381
 claimed: 2026-12-06
 files: [src/ui/file_editor/error_stripe.rs, src/ui/find_bar.rs, src/ui/file_editor.rs]
 ---
