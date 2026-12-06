@@ -201,6 +201,11 @@ impl Workspace {
                     editor.update(cx, |e, cx| e.quick_definition(window, cx));
                 }
             })),
+            ("Complete Current Statement", if cfg!(target_os = "macos") { "⇧⌘Enter" } else { "Ctrl+Shift+Enter" }, op(|this, window, cx| {
+                if let Some(editor) = this.editor().cloned() {
+                    editor.update(cx, |e, cx| e.complete_current_statement(window, cx));
+                }
+            })),
             ("Go to Implementation(s)", "Ctrl+Alt+B", op(|this, window, cx| {
                 if let Some(editor) = this.editor().cloned() {
                     editor.update(cx, |e, cx| e.goto_implementation(window, cx));

@@ -42,6 +42,7 @@ pub mod hotswap;
 pub mod imports;
 pub mod import_function;
 pub mod line_edit;
+pub mod complete_statement;
 pub mod navigation_history;
 pub mod occurrences;
 pub mod project_files;
