@@ -964,6 +964,51 @@ impl CodeIndex {
         cx.background_spawn(async move { super::hierarchy::method_hierarchy(&index.read().unwrap(), &owner, &method) })
     }
 
+    /// Go to Implementation(s) (Ctrl+Alt+B) on the name at `offset`, a
+    /// declaration or a use of one: the popup title and the declaration's
+    /// implementations (subclasses, overrides), as its gutter marker lists
+    /// them. A class or method that is itself concrete comes first, as in
+    /// IntelliJ. None when nothing is declared there.
+    pub fn implementations(&self, path: String, text: String, offset: usize, cx: &App) -> Task<Option<(String, Vec<Target>)>> {
+        let Some(lang) = Self::lang_of(&path, &text) else { return Task::ready(None) };
+        let (index, root) = (self.index.clone(), self.root.clone());
+        cx.background_spawn(async move {
+            let index = index.read().unwrap();
+            let (word, range) = nav::word_at(&text, offset)?;
+            let (decl_path, line) = if symbol_declared_at(&index, &path, &text, offset, true) {
+                (path.clone(), nav::position(&text, range.start).0)
+            } else {
+                match &nav::definitions(&index, &path, lang, &text, offset)[..] {
+                    [only] => (only.path.clone(), only.line),
+                    _ => return None,
+                }
+            };
+            let decl_text = if decl_path == path {
+                text.clone()
+            } else if ProjectIndex::is_external(&decl_path) {
+                std::fs::read_to_string(&decl_path).ok()?
+            } else {
+                std::fs::read_to_string(root?.join(&decl_path)).ok()?
+            };
+            let decl_lang = Self::lang_of(&decl_path, &decl_text)?;
+            let symbols = super::symbols::extract(decl_lang, &decl_text);
+            let ours = symbols.iter().find(|s| s.line == line && s.name == word)?;
+            let marks = super::hierarchy::gutter_marks(&index, &decl_path, &decl_text, &symbols);
+            let kotlin = decl_path.ends_with(".kt");
+            let Some(mut mark) = marks.into_iter().find(|m| m.line == line && m.name == word && m.kind.goes_down()) else {
+                return Some((String::new(), Vec::new()));
+            };
+            if ours.kind.is_callable() {
+                mark.signature = super::hierarchy::signature(&decl_text, line, &word);
+            }
+            if mark.kind == super::hierarchy::MarkKind::Overridden {
+                let label = format!("{} · {}", ours.kind.label(), decl_lang.name());
+                mark.targets.insert(0, Target { path: decl_path.clone(), line: ours.line, col: ours.col, name: ours.name.clone(), label, container: ours.container.clone() });
+            }
+            Some((mark.title(kotlin), mark.targets))
+        })
+    }
+
     /// The editor gutter's implementation markers for a file's current text.
     pub fn gutter_marks(&self, path: String, text: String, cx: &App) -> Task<Vec<super::hierarchy::GutterMark>> {
         let Some(lang) = Self::lang_of(&path, &text) else { return Task::ready(Vec::new()) };
