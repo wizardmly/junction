@@ -5,7 +5,7 @@ features: [编辑器右键菜单按 AS 现在的排法]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-editor-context-menu
-pr:
+pr: 394
 claimed: 2026-12-06
 files: [src/ui/file_editor.rs, src/ui/file_menus.rs, vendor/gpui-component/src/input/input.rs, vendor/gpui-component/src/input/editor.rs]
 ---
