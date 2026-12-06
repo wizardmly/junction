@@ -1,7 +1,7 @@
 //! IntelliJ's error stripe: a narrow column right of the editor's scroll
 //! bar with a mark for each line that has an error or warning, for each
-//! highlighted usage of the element at the caret and for each match of the
-//! open Find bar, at its place in the file; thin marks down its left edge
+//! highlighted usage of the element at the caret, for each match of the
+//! open Find bar and for each bookmark, at its place in the file; thin marks down its left edge
 //! show the lines changed since the last commit. Clicking a mark (or
 //! anywhere) goes to that line.
 
@@ -47,10 +47,10 @@ impl FileEditor {
         let (added, modified, deleted) = (palette.status_added, palette.status_modified, palette.status_deleted);
         let rgb = |hex: u32| -> Hsla { gpui_kit::rgb(hex).into() };
         // IntelliJ's ERROR_STRIPE_COLOR of each attribute, Dark / Light.
-        let (error, warning, read, write, found) = if dark {
-            (rgb(0xe55765), rgb(0xe9b34a), rgb(0x5b786a), rgb(0xba6387), rgb(0x72d6d6))
+        let (error, warning, read, write, found, bookmark) = if dark {
+            (rgb(0xe55765), rgb(0xe9b34a), rgb(0x5b786a), rgb(0xba6387), rgb(0x72d6d6), rgb(0xf7e9c6))
         } else {
-            (rgb(0xe55765), rgb(0xc29e4a), rgb(0xd0a1ff), rgb(0xf0a8d2), rgb(0xc47233))
+            (rgb(0xe55765), rgb(0xc29e4a), rgb(0xd0a1ff), rgb(0xf0a8d2), rgb(0xc47233), rgb(0x000000))
         };
         // VCS changes as thin marks spanning their lines, like IntelliJ's
         // line status tracker.
@@ -63,6 +63,9 @@ impl FileEditor {
             })
             .collect();
         let mut marks: Vec<(u32, Hsla)> = Vec::new();
+        if let Some(file) = self.bookmark_file() {
+            marks.extend(crate::bookmarks::Bookmarks::get(cx).of_file(&file).filter_map(|b| b.place()).map(|line| (line, bookmark)));
+        }
         let find = self.find.read(cx);
         if find.open {
             let len = rope.len();
