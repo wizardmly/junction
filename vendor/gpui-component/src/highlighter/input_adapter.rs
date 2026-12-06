@@ -226,6 +226,19 @@ fn to_tree_sitter_edit(edit: BaseInputEdit) -> InputEdit {
     }
 }
 
+/// Junction: the row of a node's last character. A node that takes its line
+/// break with it (Kotlin's declarations do) ends at column 0 of the next row,
+/// which is not part of it: folding to there hid the closing brace and kept
+/// the blank line after it in view.
+fn last_row(node: tree_sitter::Node) -> usize {
+    let end = node.end_position();
+    if end.column == 0 && end.row > node.start_position().row {
+        end.row - 1
+    } else {
+        end.row
+    }
+}
+
 fn extract_fold_ranges(tree: &tree_sitter::Tree) -> Vec<FoldRange> {
     extract_fold_ranges_in_range(tree, 0..usize::MAX)
 }
@@ -239,7 +252,7 @@ fn extract_fold_ranges_in_range(
             return;
         }
         let start = node.start_position().row;
-        let end = node.end_position().row;
+        let end = last_row(node);
         if end.saturating_sub(start) < 2 {
             return;
         }
@@ -262,7 +275,7 @@ fn extract_fold_ranges_in_range(
     let mut run: Option<(tree_sitter::Node, tree_sitter::Node)> = None;
     let mut flush = |run: Option<(tree_sitter::Node, tree_sitter::Node)>, ranges: &mut Vec<FoldRange>| {
         if let Some((first, last)) = run {
-            let (start, end) = (first.start_position().row, last.end_position().row);
+            let (start, end) = (first.start_position().row, last_row(last));
             if end.saturating_sub(start) >= 2 && last.end_byte() > byte_range.start && first.start_byte() < byte_range.end {
                 ranges.push(FoldRange::new(start, end));
             }

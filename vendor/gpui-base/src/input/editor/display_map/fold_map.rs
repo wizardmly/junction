@@ -323,9 +323,15 @@ impl FoldMap {
         let mut hidden_ranges = Vec::new();
         for fold in &self.folded {
             // Hide wrap rows from (start_line + 1) to (end_line - 1) (inclusive)
-            // Both the first line and last line of the fold remain visible
+            // Both the first line and last line of the fold remain visible,
+            // unless (Junction) the fold collapses into a placeholder on its
+            // first line, which shows the rest of the last line.
             let hide_start_line = fold.start_line + 1;
-            let hide_end_line = fold.end_line.saturating_sub(1);
+            let hide_end_line = if super::fold_placeholder(wrap_map.text(), fold).is_some() {
+                fold.end_line
+            } else {
+                fold.end_line.saturating_sub(1)
+            };
 
             if hide_start_line > hide_end_line {
                 continue; // No middle lines to hide (0 or 1 lines between start and end)
