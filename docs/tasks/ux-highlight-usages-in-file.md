@@ -5,7 +5,7 @@ features: [Highlight Usages in File]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-highlight-usages-in-file
-pr:
+pr: 375
 claimed: 2026-12-06
 files: [src/ui/file_editor/caret_usages.rs, src/ui/file_editor.rs, src/ui/workspace/search.rs, src/ui/dialogs/about.rs]
 ---
