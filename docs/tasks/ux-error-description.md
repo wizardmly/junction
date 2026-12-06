@@ -5,7 +5,7 @@ features: [Next / Previous Highlighted Error]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-error-description
-pr:
+pr: 385
 claimed: 2026-12-06
 files: [src/ui/file_editor/goto_error.rs, src/ui/file_editor.rs, src/ui/workspace/search.rs]
 ---
