@@ -196,6 +196,11 @@ impl Workspace {
                 let path = this.editor().map(|e| e.read(cx).path().to_owned()).unwrap_or_default();
                 this.open_translations(&path, window, cx);
             })),
+            ("Go to Implementation(s)", "Ctrl+Alt+B", op(|this, window, cx| {
+                if let Some(editor) = this.editor().cloned() {
+                    editor.update(cx, |e, cx| e.goto_implementation(window, cx));
+                }
+            })),
             ("Show Usages", crate::ui::file_editor::SHOW_USAGES_LABEL, op(|this, _, cx| {
                 if let Some(editor) = this.editor().cloned() {
                     editor.update(cx, |e, cx| e.show_usages(cx));
