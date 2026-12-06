@@ -5,7 +5,7 @@ features: [实现标记弹窗与库源码导航]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-goto-implementation
-pr:
+pr: 371
 claimed: 2026-12-06
 files: [src/index/service.rs, src/ui/file_editor/implementations.rs, src/ui/file_editor.rs, src/ui/workspace/search.rs, src/ui/dialogs/about.rs]
 ---
