@@ -926,6 +926,8 @@ impl FileEditor {
             let debug = crate::ui::debug_service::DebugService::global(cx);
             this._subscriptions.push(cx.observe(&debug, |_, _, cx| cx.notify()));
         }
+        // The error stripe shows the Find bar's matches.
+        this._subscriptions.push(cx.observe(&this.find, |_, _, cx| cx.notify()));
         this.watch_coverage(cx);
         if this.bookmark_file().is_some_and(|f| crate::domain::testing::test_kind(&f).is_some()) {
             // The run icons show the last run's outcomes.

@@ -126,6 +126,11 @@ impl FindBar {
         cx.notify();
     }
 
+    /// The matches of the query in the editor's text, in order.
+    pub fn matches(&self) -> &[Range<usize>] {
+        &self.matches
+    }
+
     /// Recomputes the matches; `jump` selects the first one at or after the caret.
     fn search(&mut self, jump: bool, cx: &mut Context<Self>) {
         let text = self.editor.read(cx).value().to_string();
