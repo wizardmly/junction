@@ -31,6 +31,7 @@ mod test_marks;
 mod caret_usages;
 mod goto_error;
 mod error_stripe;
+pub mod documents;
 
 use std::cell::RefCell;
 use crate::ui::as_icons as icons;
@@ -842,6 +843,7 @@ impl FileEditor {
         })];
         let read_only = revision.is_some() || external;
         let find = cx.new(|cx| crate::ui::find_bar::FindBar::new(state.clone(), read_only, window, cx));
+        documents::register(cx.weak_entity(), cx);
         let mut this = Self {
             find,
             repository,

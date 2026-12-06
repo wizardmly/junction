@@ -340,6 +340,7 @@ impl TestService {
     }
 
     fn start(&mut self, launch: Launch, cx: &mut Context<Self>) {
+        crate::ui::file_editor::documents::save_all_documents(cx);
         if self.is_running() {
             self.stop(cx);
         }

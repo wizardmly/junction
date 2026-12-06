@@ -792,11 +792,19 @@ impl Workspace {
         subscriptions.push(cx.on_focus_lost(window, |this, window, cx| window.focus(&this.focus, cx)));
         // The editor session is kept when the app quits or the window closes.
         subscriptions.push(cx.on_app_quit(|this, cx| {
+            crate::ui::file_editor::documents::save_all_documents_now(cx);
             this.save_session(cx);
             async {}
         }));
+        // IntelliJ's "Save files when switching to a different application".
+        subscriptions.push(cx.observe_window_activation(window, |_, window, cx| {
+            if !window.is_window_active() {
+                crate::ui::file_editor::documents::save_all_documents_now(cx);
+            }
+        }));
         let closing = cx.entity().downgrade();
         window.on_window_should_close(cx, move |window, cx| {
+            crate::ui::file_editor::documents::save_all_documents_now(cx);
             closing.update(cx, |this, cx| this.save_session(cx)).ok();
             // Closing the window asks first too, as IntelliJ's exit does.
             if crate::settings::Settings::get(cx).confirm_exit && !window.has_active_dialog(cx) {
