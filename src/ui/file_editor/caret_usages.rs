@@ -23,8 +23,10 @@ use crate::index::store::ProjectIndex;
 const DELAY: std::time::Duration = std::time::Duration::from_millis(250);
 /// Bigger files aren't scanned on every caret move.
 const MAX_TEXT: usize = 2 << 20;
-/// More occurrences than this are shown by name, without resolving each.
-const MAX_RESOLVED: usize = 300;
+/// More occurrences of a member than this are shown by name, without
+/// resolving each (about 0.1ms each: 143 in Signal's 7600-line
+/// MessageTable.kt take 15ms).
+const MAX_RESOLVED: usize = 1000;
 
 /// Words that are never a symbol, in the languages the index knows.
 const KEYWORDS: &[&str] = &[
@@ -97,13 +99,18 @@ fn is_write(text: &str, lang: Lang, range: &Range<usize>) -> bool {
 /// else what [`SameSymbol`] counts as its (not another class's member or a
 /// local of the same name). The textual ones when that can't be told.
 fn same_symbol(index: &ProjectIndex, path: &str, lang: Lang, text: &str, caret: usize, found: Vec<(Range<usize>, bool)>) -> Vec<(Range<usize>, bool)> {
-    if !matches!(lang, Lang::Java | Lang::Kotlin) || found.len() < 2 || found.len() > MAX_RESOLVED {
+    if !matches!(lang, Lang::Java | Lang::Kotlin) || found.len() < 2 {
         return found;
     }
     let Some((word, at)) = nav::word_at(text, caret) else { return found };
+    // One parse, however many there are: a name common as a parameter
+    // (`threadId` 410 times in Signal's MessageTable.kt) is mostly locals.
     if let Some(local) = crate::index::locals::resolve(lang, text, caret).filter(|l| !l.member) {
         let ours: std::collections::HashSet<usize> = std::iter::once(local.decl).chain(local.uses).collect();
         return found.into_iter().filter(|(r, _)| ours.contains(&r.start)).collect();
+    }
+    if found.len() > MAX_RESOLVED {
+        return found;
     }
     let (line, col) = nav::position(text, at.start);
     let declared_here = index.file(path).is_some_and(|e| e.symbols.iter().any(|s| s.name == word && s.line == line && s.col == col));
