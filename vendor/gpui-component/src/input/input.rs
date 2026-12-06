@@ -136,7 +136,7 @@ pub struct Input {
     /// An optional context menu builder to allow a custom context menu on the input.
     ///
     /// If set, this overrides the built-in context menu.
-    context_menu_builder: Option<Rc<dyn Fn(NativeMenu, &mut Window, &mut App) -> NativeMenu>>,
+    context_menu_builder: Option<Rc<dyn Fn(NativeMenu, gpui_base::input::InputContextMenuCapabilities, &mut Window, &mut App) -> NativeMenu>>,
 
     /// An optional paste handler. If set, it is invoked with the clipboard item
     /// before the default text insertion. Return `true` if handled.
@@ -371,6 +371,17 @@ impl Input {
     pub fn context_menu(
         mut self,
         f: impl Fn(NativeMenu, &mut Window, &mut App) -> NativeMenu + 'static,
+    ) -> Self {
+        self.context_menu_builder = Some(Rc::new(move |menu, _, window, cx| f(menu, window, cx)));
+        self
+    }
+
+    /// [`Self::context_menu`] whose builder also gets what the menu can
+    /// offer (a selection under the click, read-only, …), as the state
+    /// can't be read while it opens the menu.
+    pub fn context_menu_with(
+        mut self,
+        f: impl Fn(NativeMenu, gpui_base::input::InputContextMenuCapabilities, &mut Window, &mut App) -> NativeMenu + 'static,
     ) -> Self {
         self.context_menu_builder = Some(Rc::new(f));
         self
@@ -612,7 +623,7 @@ impl RenderOnce for Input {
         state.on_context_menu(
             Rc::new(move |_, capabilities, position, window, cx| {
                 let menu = if let Some(custom) = custom.as_ref() {
-                    custom(NativeMenu::new(), window, cx)
+                    custom(NativeMenu::new(), capabilities, window, cx)
                 } else {
                     let enabled = !capabilities.is_disabled();
                     // A read-only input can still navigate the code, it only

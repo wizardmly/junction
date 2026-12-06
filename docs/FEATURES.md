@@ -317,6 +317,7 @@
 | 预览标签（Project 窗口 ⋮ › Behavior › Enable Preview Tab） | M8 | ✅（单击文件在一个斜体标签里预览，下一次预览替换它；编辑、双击文件或双击标签后变成普通标签） |
 | 多行标签、双击最大化编辑器（2026-10-21） | — | ✅（Settings › Editor › Editor Tabs 的 Multiple rows：标签换行、标签栏变高，默认仍是一行可滚动；双击标签按 IntelliJ 的 `doProcessDoubleClick`：预览标签变成普通标签，否则切换 Hide All Tool Windows，再双击恢复） |
 | 编辑器上方没有标题栏（2026-12-06，同 AS） | — | ✅（以前文本文件上方多一条 AS 没有的栏：路径、未保存圆点、read-only、“N changes”、保存按钮、Show Diff。现在去掉：文件名和修改标记看标签，路径和只读锁看状态栏，Ctrl+S 保存，Show Diff 在右键 Git 菜单和 Ctrl+D。图片仍保留 AS 图片编辑器的工具栏（尺寸信息、缩放按钮），vector drawable 只剩右上角 Code / Split / Design。Linux 实测） |
+| 编辑器右键菜单按 AS 现在的排法（2026-12-06） | — | ✅（照 IntelliJ 的 EditorPopupMenu：Show Context Actions；Cut / Copy 只在右键点在选区里时出现（同 IntelliJ 的 isCopyVisible），只读文件没有 Cut / Paste；Copy / Paste Special；Find Usages、Go To（Declaration or Usages、Implementation(s)）；Folding（Expand / Expand All / Collapse / Collapse All）；Rename…、Refactor、Generate…；Open In（Project View、Explorer / Finder / Files、Terminal、Associated Application）；Git、Local History；最后 Compare with Clipboard。旧版菜单里的 Select All、Type / Method / Call Hierarchy、Surround With、Unwrap/Remove、Reformat、Rearrange、Select in Project View 不再出现（AS 也没有），快捷键和 Find Action 照旧。没做：Column Selection Mode、Go To 的 Type Declaration / Super Method / Test、Run 组。Linux 实测） |
 
 ## 14. 编辑器代码分析（2026-10-14）
 
@@ -643,7 +644,7 @@ Linux 实测（Xvfb）：Kotlin 文件里光标在 `"Hello, world"` 上按 Ctrl+
 
 | 功能 | 状态 |
 |---|---|
-| Kotlin / Java 文件里 Ctrl+Alt+T，或右键 Surround With…、Find Action：AS 的 “Surround With” 弹窗，按 IntelliJ 的顺序和名字编号列出（1–9、0、A…），按编号直接套用，上下键 + 回车也可以 | ✅ |
+| Kotlin / Java 文件里 Ctrl+Alt+T，或 Code 菜单、Find Action：AS 的 “Surround With” 弹窗，按 IntelliJ 的顺序和名字编号列出（1–9、0、A…），按编号直接套用，上下键 + 回车也可以 | ✅ |
 | Kotlin 语句：if、if / else、run { }、try / finally、try / catch / finally、try / catch、while、do / while、for；Java 语句：if、if / else、while、do / while、for、try / catch、try / finally、try / catch / finally、synchronized、Runnable、{ } | ✅ |
 | 包住选中的整行（没有选区时是光标所在行），里面缩进一级（按文件的缩进单位）；catch 照 IntelliJ 的默认：Kotlin `catch (e: Exception) { throw e }`，Java `catch (Exception e) { throw new RuntimeException(e); }` | ✅ |
 | 选中一行中的一部分时，前面多出表达式项：Kotlin `!(expr)`、`"${expr}"`、`(expr)`，Java `(expr)`、`!(expr)`（其余见下面） | ✅ |
@@ -767,7 +768,7 @@ Linux 实测（Xvfb）：打开 `drawable/ic_star.xml`（填充 `@color/accent` 
 
 ## 33. Reformat Code（2026-10-16）
 
-IntelliJ 的 Code › Reformat Code（Ctrl+Alt+L，macOS ⌘⌥L），Kotlin / Java。代码：`src/domain/reformat.rs`，编辑器入口 `FileEditor::reformat_code`；右键菜单和 Find Action 里也有。
+IntelliJ 的 Code › Reformat Code（Ctrl+Alt+L，macOS ⌘⌥L），Kotlin / Java。代码：`src/domain/reformat.rs`，编辑器入口 `FileEditor::reformat_code`；Find Action 里也有（AS 的编辑器右键菜单没有它）。
 
 | 功能 | 状态 |
 |---|---|
@@ -1300,7 +1301,7 @@ Linux 实测（Xvfb，Kotlin 文件）：光标在 `return price * rate …` 行
 
 | 功能 | 状态 |
 |---|---|
-| Ctrl+Alt+H / 右键菜单 Call Hierarchy：光标所在函数的调用者树（Kotlin、Java） | ✅ |
+| Ctrl+Alt+H / Find Action Call Hierarchy：光标所在函数的调用者树（Kotlin、Java） | ✅ |
 | 调用者按所在函数分组，显示为 `类.函数()`，多处调用显示 `(N usages)`；不在函数里的调用（字段初始化、顶层）归到类或文件 | ✅ |
 | 逐层展开（按需查找），递归调用标 "recursive call" 不再展开；查不到调用者时去掉展开箭头 | ✅ |
 | 双击打开调用位置（根节点打开声明） | ✅ |
@@ -1316,7 +1317,7 @@ Linux 实测（Xvfb，`ip` 工程）：光标在 `Cart.total` 上按 Ctrl+Alt+H�
 
 | 功能 | 状态 |
 |---|---|
-| Ctrl+H / 右键菜单 Type Hierarchy（编辑器输入框自己的 Ctrl+H 替换让给它，替换用 Ctrl+R） | ✅ |
+| Ctrl+H / Find Action Type Hierarchy（编辑器输入框自己的 Ctrl+H 替换让给它，替换用 Ctrl+R） | ✅ |
 | Type Hierarchy：父类链（跳过接口）从上到下排到当前类型，下面是它的全部子类型；打开时选中当前类型 | ✅ |
 | Supertypes Hierarchy：当前类型继承 / 实现的全部类型，逐层向上；工程和库里找不到的类型灰色显示 | ✅ |
 | Subtypes Hierarchy：继承当前类型的全部类型，逐层向下（工程的在前，库的在后） | ✅ |
@@ -1336,7 +1337,7 @@ Linux 实测（Xvfb，`ip` 工程里的 Shapes.kt：`Shape` ← `Base` ← `Squa
 | 红色 − | 没有定义，从父类继承 |
 | 红色 ! | 没有定义但应该定义：上层是接口或抽象方法、到这里还没有实现、而这个类不是抽象的 |
 
-代码：`src/index/hierarchy.rs`（`method_hierarchy`）、`src/ui/hierarchy_view.rs`。右键菜单也有 Method Hierarchy。
+代码：`src/index/hierarchy.rs`（`method_hierarchy`）、`src/ui/hierarchy_view.rs`。Find Action 里也有 Method Hierarchy。
 
 Linux 实测（Xvfb，Shapes.kt：`interface Shape { fun area() }`、`abstract class Base : Shape`、`Square : Base()` 实现 area、`Tile : Square()`、`Disc : Base()`）：光标在 `Square.area` 上按 Ctrl+Shift+H，显示 `+Shape › −Base › (!Disc, +Square › −Tile)`，选中 Square。
 
@@ -1389,7 +1390,7 @@ Linux 实测（Xvfb，`ip` 工程 Main.kt）：光标在 `val cart = Cart(0.2)` 
 | Unwrap 'else...' / Remove 'else...' | 光标在 else 分支：用 else 的语句替换 `if`，或只删掉 else 分支 | ✅ |
 | Unwrap 'for...' / 'while...' / 'do...' | 循环体的语句替换循环 | ✅ |
 | Unwrap 'try...' | try 块的语句替换 `try`，`finally` 的语句接在后面，catch 去掉 | ✅ |
-| Kotlin 作为值的 `if`（`val x = if …`）不提供；右键菜单 Unwrap/Remove… | | ✅ |
+| Kotlin 作为值的 `if`（`val x = if …`）不提供；Ctrl+Shift+Delete / Find Action Unwrap/Remove… | | ✅ |
 | 选中某项时高亮会受影响的代码：整个语句，Remove 'else...' 只高亮要删的 else 部分 | | ✅ |
 | Unwrap 'run {...}'（Kotlin 语句位置上只带一个 lambda 的调用：`run`、`apply`、`with` 外的 `x.let` 等）：lambda 体的语句替换调用 | lambda 的参数（`it`）不改写 | ✅ |
 | Remove 'catch...' / Remove 'finally...'：光标在 catch / finally 里，只删掉这一段 | | ✅ |
