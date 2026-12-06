@@ -22,6 +22,7 @@ mod folds;
 mod quick_doc;
 mod show_usages;
 mod implementations;
+mod quick_definition;
 pub(crate) use show_usages::LABEL as SHOW_USAGES_LABEL;
 mod in_place;
 mod overrides;
@@ -81,6 +82,7 @@ actions!(
         QuickDocumentation,
         ShowUsages,
         GotoImplementation,
+        QuickDefinition,
         IntroduceVariable,
         IntroduceConstant,
         ExtractMethod,
@@ -151,6 +153,7 @@ pub fn init(cx: &mut gpui_kit::App) {
         KeyBinding::new(if cfg!(target_os = "macos") { "f1" } else { "ctrl-q" }, QuickDocumentation, Some(CONTEXT)),
         KeyBinding::new(show_usages::KEYSTROKE, ShowUsages, Some(CONTEXT)),
         KeyBinding::new("secondary-alt-b", GotoImplementation, Some(CONTEXT)),
+        KeyBinding::new(if cfg!(target_os = "macos") { "cmd-y" } else { "ctrl-shift-i" }, QuickDefinition, Some(CONTEXT)),
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-alt-v" } else { "ctrl-alt-v" }, IntroduceVariable, Some(CONTEXT)),
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-alt-c" } else { "ctrl-alt-c" }, IntroduceConstant, Some(CONTEXT)),
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-alt-m" } else { "ctrl-alt-m" }, ExtractMethod, Some(CONTEXT)),
@@ -3697,6 +3700,7 @@ impl Render for FileEditor {
             .on_action(cx.listener(|this, _: &QuickDocumentation, window, cx| this.show_quick_doc(window, cx)))
             .on_action(cx.listener(|this, _: &ShowUsages, _, cx| this.show_usages(cx)))
             .on_action(cx.listener(|this, _: &GotoImplementation, window, cx| this.goto_implementation(window, cx)))
+            .on_action(cx.listener(|this, _: &QuickDefinition, window, cx| this.quick_definition(window, cx)))
             .on_action(cx.listener(|this, _: &overrides::OverrideMethods, window, cx| this.override_methods(false, window, cx)))
             .on_action(cx.listener(|this, _: &overrides::ImplementMethods, window, cx| this.override_methods(true, window, cx)))
             .on_action(cx.listener(Self::save))

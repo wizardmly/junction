@@ -2,7 +2,7 @@
 id: ux-quick-definition
 title: Quick Definition（Ctrl+Shift+I / ⌘Y）
 features: [Quick Definition]
-status: claimed
+status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-quick-definition
 pr:
