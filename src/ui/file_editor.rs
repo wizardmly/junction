@@ -3635,14 +3635,12 @@ impl Render for FileEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let java_file = self.path.ends_with(".java");
         let palette = cx.palette().clone();
-        let dirty = self.is_dirty(cx);
         let read_only = self.read_only();
         let not_java = !self.path.ends_with(".java");
         let title = match &self.revision {
             Some(rev) => format!("{} ({})", self.path, &rev[..rev.len().min(8)]),
             None => self.library_title(cx).unwrap_or_else(|| self.path.clone()),
         };
-        let changes = self.hunks.len();
         let annotated = self.annotation.is_some();
         let gutter_click = self.gutter_click.clone();
         let gutter_line = self.gutter_line.clone();
@@ -3833,7 +3831,10 @@ impl Render for FileEditor {
             .on_action(cx.listener(Self::show_current_revision))
             .on_action(cx.listener(Self::show_diff))
             .on_action(cx.listener(Self::compare_with_clipboard))
-            .child(
+            // Android Studio's editor has no header: the tab names the file,
+            // the status bar has the path and the lock. Only the image
+            // editor's toolbar and a split editor's Code / Split / Design.
+            .when(has_image, |el| el.child(
                 h_flex()
                     .h(px(crate::ui::common::header_height()))
                     .px_2()
@@ -3844,21 +3845,8 @@ impl Render for FileEditor {
                     .child(common::icon(common::file_icon(&self.path)))
                     .child(div().child(title))
                     .when_some(image_info, |el, info| el.child(div().text_xs().text_color(palette.text_secondary).child(info)))
-                    .when(dirty, |el| el.child(div().text_color(palette.text_secondary).child("•")))
-                    .when(read_only && !has_image, |el| el.child(div().text_xs().text_color(palette.text_secondary).child("read-only")))
-                    .when(!read_only && changes > 0, |el| {
-                        el.child(div().text_xs().text_color(palette.text_secondary).child(format!(
-                            "{changes} change{}",
-                            if changes == 1 { "" } else { "s" }
-                        )))
-                    })
                     .child(div().flex_1())
-                    .when(!read_only, |el| {
-                        el.child(tool_button("editor-save", icons::CHECKED, "Save  Ctrl+S").on_click(cx.listener(
-                            |this, _, window, cx| this.save(&SaveFile, window, cx),
-                        )))
-                    })
-                    .when(has_image, |el| {
+                    .child({
                         // IntelliJ's image editor toolbar.
                         let zoom = |id: &'static str, icon: icons::AsIcon, tooltip: &'static str, to: fn(Option<f32>) -> Option<f32>| {
                             tool_button(id, icon, tooltip).on_click(cx.listener(move |this, _, _, cx| {
@@ -3866,19 +3854,26 @@ impl Render for FileEditor {
                                 cx.notify();
                             }))
                         };
-                        el.child(zoom("image-zoom-in", icons::ZOOM_IN, "Zoom In", |z| z.map(|z| (z * 1.5).min(32.))))
+                        h_flex()
+                            .gap_1()
+                            .child(zoom("image-zoom-in", icons::ZOOM_IN, "Zoom In", |z| z.map(|z| (z * 1.5).min(32.))))
                             .child(zoom("image-zoom-out", icons::ZOOM_OUT, "Zoom Out", |z| z.map(|z| (z / 1.5).max(1. / 32.))))
                             .child(zoom("image-actual", icons::ACTUAL_ZOOM, "Actual Size", |_| Some(1.)))
                             .child(zoom("image-fit", icons::FIT_CONTENT, "Fit Zoom to Window", |_| None).on_click(cx.listener(|this, _, _, cx| {
                                 this.zoom = None;
                                 cx.notify();
                             })))
-                    })
-                    .children(vector_buttons)
-                    .when(!has_image, |el| el.child(tool_button("editor-diff", icons::VCS_DIFF, "Show Diff").on_click(cx.listener(
-                        |this, _, window, cx| this.show_diff(&ShowFileDiff, window, cx),
-                    ))))
-            )
+                    }),
+            ))
+            .when_some(vector_buttons, |el, buttons| el.child(
+                h_flex()
+                    .h(px(crate::ui::common::header_height()))
+                    .px_2()
+                    .border_b_1()
+                    .border_color(palette.border)
+                    .child(div().flex_1())
+                    .child(buttons),
+            ))
             .when_some(self.error.clone().or_else(|| self.notice.clone()), |el, error| {
                 el.child(div().px_2().py_1().text_sm().text_color(palette.status_conflict).child(error))
             })
