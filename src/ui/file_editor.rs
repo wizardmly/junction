@@ -84,6 +84,7 @@ actions!(
         ShowUsages,
         GotoImplementation,
         QuickDefinition,
+        HighlightUsagesInFile,
         IntroduceVariable,
         IntroduceConstant,
         ExtractMethod,
@@ -155,6 +156,7 @@ pub fn init(cx: &mut gpui_kit::App) {
         KeyBinding::new(show_usages::KEYSTROKE, ShowUsages, Some(CONTEXT)),
         KeyBinding::new("secondary-alt-b", GotoImplementation, Some(CONTEXT)),
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-y" } else { "ctrl-shift-i" }, QuickDefinition, Some(CONTEXT)),
+        KeyBinding::new(if cfg!(target_os = "macos") { "cmd-shift-f7" } else { "ctrl-shift-f7" }, HighlightUsagesInFile, Some(CONTEXT)),
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-alt-v" } else { "ctrl-alt-v" }, IntroduceVariable, Some(CONTEXT)),
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-alt-c" } else { "ctrl-alt-c" }, IntroduceConstant, Some(CONTEXT)),
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-alt-m" } else { "ctrl-alt-m" }, ExtractMethod, Some(CONTEXT)),
@@ -2646,6 +2648,9 @@ impl FileEditor {
 
     /// F3 / Shift+F3: the next match of the last search, or of the word at the caret.
     fn step_search(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.find.read(cx).open && self.step_pinned_usages(forward, cx) {
+            return;
+        }
         if self.find.read(cx).query_text(cx).is_empty() || !self.find.read(cx).open {
             let word = if self.find.read(cx).query_text(cx).is_empty() { self.search_text(cx) } else { None };
             self.find.update(cx, |f, cx| f.show(false, word, window, cx));
@@ -3705,6 +3710,7 @@ impl Render for FileEditor {
             .on_action(cx.listener(|this, _: &ShowUsages, _, cx| this.show_usages(cx)))
             .on_action(cx.listener(|this, _: &GotoImplementation, window, cx| this.goto_implementation(window, cx)))
             .on_action(cx.listener(|this, _: &QuickDefinition, window, cx| this.quick_definition(window, cx)))
+            .on_action(cx.listener(|this, _: &HighlightUsagesInFile, window, cx| this.highlight_usages_in_file(window, cx)))
             .on_action(cx.listener(|this, _: &overrides::OverrideMethods, window, cx| this.override_methods(false, window, cx)))
             .on_action(cx.listener(|this, _: &overrides::ImplementMethods, window, cx| this.override_methods(true, window, cx)))
             .on_action(cx.listener(Self::save))
@@ -3751,7 +3757,7 @@ impl Render for FileEditor {
             .on_action(cx.listener(|this, _: &CloseFindBar, window, cx| {
                 if this.find.read(cx).open {
                     this.find.update(cx, |f, cx| f.close(window, cx));
-                } else {
+                } else if !this.clear_pinned_usages(cx) {
                     cx.propagate();
                 }
             }))

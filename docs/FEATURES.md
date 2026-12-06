@@ -251,6 +251,7 @@
 | Show Usages（Ctrl+Alt+F7，macOS ⌥⌘F7，Linux Ctrl+Alt+7） | M7 | ✅（2026-12-05：光标在声明或任意用处上，在光标下方弹出 “Usages of X   N usages” 列表，和在声明上 Ctrl+B 的弹窗相同；只有一处时直接跳过去；Linux 用 IntelliJ “Default for XWin” keymap 的 Ctrl+Alt+7，因为 X 把 Ctrl+Alt+F7 当成切换终端；Find Action 和 Help › Keyboard Shortcuts 里也有。Linux 实测，Windows / macOS 需真机验证） |
 | Kotlin 软关键字不算用处（2026-12-05） | M7 | ✅（注解的使用处目标 `@get:` / `@set:` / `@field:` / `@file:` 等，以及属性访问器 `get() = …`、`get(): T {`、`set(value) {`、`private set`，不再算作名为 `get` / `set` / `field`… 的符号的用处：Find Usages、Show Usages 不列，Rename 不改。nowinandroid 里 `lazyStats.get()` 的用处从 176 条降到 80 条。Linux 实测） |
 | 光标处标识符的用处高亮（IntelliJ 的 Highlight usages of element at caret，2026-12-06） | M7 | 🟡（光标停在标识符上约 250ms 后，文件里它的每一处加底色：读用灰绿、写（声明、赋值、`+=`、`++`，Kotlin / Swift / Rust / TS / Python 的 `name: Type`）用暗红，浅色主题用淡紫 / 淡粉，颜色取自 IntelliJ 的配色方案；关键字、注释和字符串里的词不高亮；打字时清掉。没做：按语义区分同名的不同符号（现在是同名整词）、设置开关、滚动条标记、Ctrl+Shift+F7 常驻高亮。Linux 实测） |
+| Highlight Usages in File（Ctrl+Shift+F7，macOS ⇧⌘F7，2026-12-06） | M7 | 🟡（光标处符号在文件里的各处用搜索结果颜色高亮（读绿、写红，浅色主题紫 / 粉）并保留，光标移开不消失；F3 / Shift+F3 选中下一处 / 上一处（绕回），Esc、在某处再按一次或打字时清掉；没有用处时提示。Find Action 和 Help › Keyboard Shortcuts 里也有。没做：按语义区分同名符号、“N usages found” 提示、编辑后保留。Linux 实测） |
 | Go to File / Class / Symbol（Ctrl+Shift+N / Ctrl+N / Ctrl+Alt+Shift+N） | M7 | ✅（打开 Search Everywhere 对应标签，见第 12 节） |
 | Navigate Back / Forward（Ctrl+Alt+← / →） | M7 | ✅ |
 | Project 工具窗口（Alt+1）、Select in Project View（Alt+F1） | M7 | ✅ |
