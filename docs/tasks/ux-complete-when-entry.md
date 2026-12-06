@@ -5,7 +5,7 @@ features: [Complete Current Statement]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-complete-when-entry
-pr:
+pr: 378
 claimed: 2026-12-06
 files: [src/domain/complete_statement.rs]
 ---
