@@ -30,7 +30,7 @@ pub struct Editor {
     /// An optional context menu builder to allow a custom context menu.
     ///
     /// If set, this overrides the built-in context menu.
-    context_menu_builder: Option<Rc<dyn Fn(NativeMenu, &mut Window, &mut App) -> NativeMenu>>,
+    context_menu_builder: Option<Rc<dyn Fn(NativeMenu, gpui_base::input::InputContextMenuCapabilities, &mut Window, &mut App) -> NativeMenu>>,
 
     paste_handler: Option<Rc<dyn Fn(&gpui::ClipboardItem, &mut Window, &mut App) -> bool>>,
 }
@@ -108,6 +108,17 @@ impl Editor {
         mut self,
         f: impl Fn(NativeMenu, &mut Window, &mut App) -> NativeMenu + 'static,
     ) -> Self {
+        self.context_menu_builder = Some(Rc::new(move |menu, _, window, cx| f(menu, window, cx)));
+        self
+    }
+
+    /// [`Self::context_menu`] whose builder also gets what the menu can
+    /// offer (a selection under the click, read-only, …), as the state
+    /// can't be read while it opens the menu.
+    pub fn context_menu_with(
+        mut self,
+        f: impl Fn(NativeMenu, gpui_base::input::InputContextMenuCapabilities, &mut Window, &mut App) -> NativeMenu + 'static,
+    ) -> Self {
         self.context_menu_builder = Some(Rc::new(f));
         self
     }
@@ -153,7 +164,7 @@ impl RenderOnce for Editor {
             .when_some(self.height, |this, height| this.h(height))
             .when_some(self.aria_label, |this, label| this.aria_label(label))
             .when_some(self.context_menu_builder, |this, build| {
-                this.context_menu(move |menu, window, cx| build(menu, window, cx))
+                this.context_menu_with(move |menu, capabilities, window, cx| build(menu, capabilities, window, cx))
             })
             .when_some(self.paste_handler, |this, handler| {
                 this.on_paste(move |item, window, cx| handler(item, window, cx))

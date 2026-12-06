@@ -41,7 +41,7 @@ use std::rc::Rc;
 use gpui_kit::component::{
     h_flex,
     input::{
-        Copy, Cut, DefinitionProvider, Editor, EditorState, HoverProvider, InputEvent, Paste, Rope, RopeExt as _, SelectAll,
+        Copy, Cut, DefinitionProvider, Editor, EditorState, HoverProvider, InputEvent, Paste, Rope, RopeExt as _,
         ShowDocumentHandler,
     },
     native_menu::NativeMenu,
@@ -120,7 +120,10 @@ actions!(
         ConfigureGutterIcons,
         CopyAbsolutePath,
         CopyPathReference,
-        TriggerCompletion
+        TriggerCompletion,
+        RevealInFiles,
+        OpenInTerminal,
+        OpenInAssociatedApplication
     ]
 );
 
@@ -2744,6 +2747,11 @@ impl FileEditor {
     }
 
     /// A revision, or a library's source: neither is edited.
+    /// The file on disk: a library file's own path, else the working tree's.
+    fn disk_path(&self) -> std::path::PathBuf {
+        if crate::index::store::ProjectIndex::is_external(&self.path) { std::path::PathBuf::from(&self.path) } else { self.repository.root().join(&self.own) }
+    }
+
     pub fn read_only(&self) -> bool {
         self.revision.is_some() || self.image.is_some() || crate::index::store::ProjectIndex::is_external(&self.path)
     }
@@ -3638,7 +3646,6 @@ impl Render for FileEditor {
         let java_file = self.path.ends_with(".java");
         let palette = cx.palette().clone();
         let read_only = self.read_only();
-        let not_java = !self.path.ends_with(".java");
         let title = match &self.revision {
             Some(rev) => format!("{} ({})", self.path, &rev[..rev.len().min(8)]),
             None => self.library_title(cx).unwrap_or_else(|| self.path.clone()),
@@ -3833,6 +3840,12 @@ impl Render for FileEditor {
             .on_action(cx.listener(Self::show_current_revision))
             .on_action(cx.listener(Self::show_diff))
             .on_action(cx.listener(Self::compare_with_clipboard))
+            .on_action(cx.listener(|this, _: &RevealInFiles, _, cx| crate::ui::file_menus::reveal(&this.disk_path(), cx)))
+            .on_action(cx.listener(|this, _: &OpenInTerminal, _, _| {
+                let file = this.disk_path();
+                crate::ui::file_menus::open_terminal(file.parent().unwrap_or(&file));
+            }))
+            .on_action(cx.listener(|this, _: &OpenInAssociatedApplication, _, cx| crate::ui::file_menus::open_with_system(&this.disk_path(), cx)))
             // Android Studio's editor has no header: the tab names the file,
             // the status bar has the path and the lock. Only the image
             // editor's toolbar and a split editor's Code / Split / Design.
@@ -3893,7 +3906,7 @@ impl Render for FileEditor {
                         .h_full()
                         .bordered(false)
                         .readonly(read_only)
-                        .context_menu(move |menu: NativeMenu, _, cx| {
+                        .context_menu_with(move |menu: NativeMenu, capabilities, _, cx| {
                             let java_file = java_file;
                             // The gutter has IntelliJ's gutter menu instead.
                             if gutter_click.replace(false) {
@@ -3923,40 +3936,67 @@ impl Render for FileEditor {
                                     .submenu("Appearance", appearance)
                                     .menu("Configure Gutter Icons…", Box::new(ConfigureGutterIcons));
                             }
+                            // Android Studio's editor menu (IntelliJ's EditorPopupMenu):
+                            // Cut and Copy only on a selection, then Find Usages / Go To /
+                            // Folding, Rename / Refactor / Generate, Open In, Git, Local
+                            // History, Compare with Clipboard.
+                            let selected = capabilities.has_selection();
+                            let mut menu = menu.menu("Show Context Actions", Box::new(fixes::ShowContextActions)).separator();
+                            if selected && !read_only {
+                                menu = menu.menu("Cut", Box::new(Cut));
+                            }
+                            if selected {
+                                menu = menu.menu("Copy", Box::new(Copy));
+                            }
+                            if !read_only {
+                                menu = menu.menu("Paste", Box::new(Paste));
+                            }
                             let menu = menu
-                                .menu("Copy", Box::new(Copy))
-                                .menu_with_disabled("Cut", read_only, Box::new(Cut))
-                                .menu_with_disabled("Paste", read_only, Box::new(Paste))
-                                .menu("Select All", Box::new(SelectAll))
                                 .submenu("Copy / Paste Special", NativeMenu::new().menu("Copy Path/Reference…", Box::new(CopyPathReference)))
                                 .separator()
-                                .menu("Go to Declaration", Box::new(GotoDeclaration))
-                                .menu("Go to Implementation(s)", Box::new(GotoImplementation))
                                 .menu("Find Usages", Box::new(FindUsages))
-                                .menu("Type Hierarchy", Box::new(TypeHierarchy))
-                                .menu("Method Hierarchy", Box::new(MethodHierarchy))
-                                .menu("Call Hierarchy", Box::new(CallHierarchy))
-                                .menu_with_disabled("Generate…", read_only, Box::new(Generate))
-                                .menu_with_disabled("Surround With…", read_only, Box::new(SurroundWith))
-                                .menu_with_disabled("Unwrap/Remove…", read_only, Box::new(editing::UnwrapRemove))
-                                .menu_with_disabled("Reformat Code", read_only, Box::new(ReformatCode))
-                                .menu_with_disabled("Reformat File…", read_only, Box::new(ReformatFile))
-                                .menu_with_disabled("Rearrange Code", read_only || not_java, Box::new(RearrangeCode))
+                                .submenu(
+                                    "Go To",
+                                    NativeMenu::new()
+                                        .menu("Declaration or Usages", Box::new(GotoDeclaration))
+                                        .menu("Implementation(s)", Box::new(GotoImplementation)),
+                                )
+                                .separator()
+                                .submenu(
+                                    "Folding",
+                                    NativeMenu::new()
+                                        .menu("Expand", Box::new(editing::ExpandRegion))
+                                        .menu("Expand All", Box::new(editing::ExpandAllRegions))
+                                        .separator()
+                                        .menu("Collapse", Box::new(editing::CollapseRegion))
+                                        .menu("Collapse All", Box::new(editing::CollapseAllRegions)),
+                                )
+                                .separator()
+                                .menu_with_disabled("Rename…", read_only, Box::new(RenameElement))
                                 .submenu(
                                     "Refactor",
                                     NativeMenu::new()
                                         .menu_with_disabled("Rename…", read_only, Box::new(RenameElement))
+                                        .menu_with_disabled("Change Signature…", read_only, Box::new(ChangeSignature))
+                                        .separator()
                                         .menu_with_disabled("Introduce Variable…", read_only, Box::new(IntroduceVariable))
                                         .menu_with_disabled("Introduce Constant…", read_only, Box::new(IntroduceConstant))
-                                        .menu_with_disabled("Change Signature…", read_only, Box::new(ChangeSignature))
                                         .menu_with_disabled("Introduce Parameter…", read_only, Box::new(IntroduceParameter))
+                                        .menu_with_disabled(if java_file { "Extract Method…" } else { "Extract Function…" }, read_only, Box::new(ExtractMethod))
+                                        .separator()
                                         .menu_with_disabled("Inline…", read_only, Box::new(editing::Inline))
-                                        .menu_with_disabled("Safe Delete…", read_only, Box::new(editing::SafeDelete))
-                                        .menu_with_disabled(if java_file { "Extract Method…" } else { "Extract Function…" }, read_only, Box::new(ExtractMethod)),
+                                        .menu_with_disabled("Safe Delete…", read_only, Box::new(editing::SafeDelete)),
                                 )
-                                .menu("Select in Project View", Box::new(crate::ui::workspace::SelectInProject))
+                                .menu_with_disabled("Generate…", read_only, Box::new(Generate))
                                 .separator()
-                                .menu_with_disabled("Compare with Clipboard", read_only, Box::new(CompareWithClipboard))
+                                .submenu(
+                                    "Open In",
+                                    NativeMenu::new()
+                                        .menu("Project View", Box::new(crate::ui::workspace::SelectInProject))
+                                        .menu(crate::ui::file_menus::EXPLORER, Box::new(RevealInFiles))
+                                        .menu("Terminal", Box::new(OpenInTerminal))
+                                        .menu("Associated Application", Box::new(OpenInAssociatedApplication)),
+                                )
                                 .separator();
                             let git = NativeMenu::new()
                                 .menu("Show History for Selection", Box::new(ShowSelectionHistory))
@@ -3968,14 +4008,17 @@ impl Render for FileEditor {
                                 .separator()
                                 .menu("Open on GitHub / GitLab", Box::new(OpenOnHosting))
                                 .menu("Create Gist…", Box::new(CreateGist));
-                            menu.submenu("Git", git).submenu(
-                                "Local History",
-                                NativeMenu::new()
-                                    .menu("Show History", Box::new(crate::ui::workspace::ShowLocalHistory))
-                                    .menu_with_disabled("Show History for Selection…", read_only, Box::new(ShowLocalSelectionHistory))
-                                    .separator()
-                                    .menu("Put Label…", Box::new(crate::ui::workspace::PutLocalHistoryLabel)),
-                            )
+                            menu.submenu("Git", git)
+                                .submenu(
+                                    "Local History",
+                                    NativeMenu::new()
+                                        .menu("Show History", Box::new(crate::ui::workspace::ShowLocalHistory))
+                                        .menu_with_disabled("Show History for Selection…", read_only, Box::new(ShowLocalSelectionHistory))
+                                        .separator()
+                                        .menu("Put Label…", Box::new(crate::ui::workspace::PutLocalHistoryLabel)),
+                                )
+                                .separator()
+                                .menu_with_disabled("Compare with Clipboard", read_only, Box::new(CompareWithClipboard))
                         }),
                 )).when(!vector_design, |el| el.child(self.render_error_stripe(cx))).children(vector_pane).children(manifest_pane))
                 .child(self.gutter_probe())
