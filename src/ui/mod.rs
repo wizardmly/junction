@@ -31,6 +31,7 @@ pub mod find_view;
 pub mod hierarchy_view;
 pub mod coverage_view;
 pub mod recent_locations;
+pub mod switcher;
 pub mod keymap;
 pub mod search_everywhere;
 pub mod settings_dialog;

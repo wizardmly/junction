@@ -273,7 +273,7 @@ fn extract_fold_ranges_in_range(
     // import list. Java has a node per import, nothing around them
     // (Kotlin's `import_list` is already a node).
     let mut run: Option<(tree_sitter::Node, tree_sitter::Node)> = None;
-    let mut flush = |run: Option<(tree_sitter::Node, tree_sitter::Node)>, ranges: &mut Vec<FoldRange>| {
+    let flush = |run: Option<(tree_sitter::Node, tree_sitter::Node)>, ranges: &mut Vec<FoldRange>| {
         if let Some((first, last)) = run {
             let (start, end) = (first.start_position().row, last_row(last));
             if end.saturating_sub(start) >= 2 && last.end_byte() > byte_range.start && first.start_byte() < byte_range.end {

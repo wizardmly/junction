@@ -62,6 +62,10 @@ impl RecentPaths {
             self.paths.truncate(limit);
         }
     }
+
+    pub fn remove(&mut self, path: &str) {
+        self.paths.retain(|p| p != path);
+    }
 }
 
 impl std::ops::Deref for RecentPaths {
