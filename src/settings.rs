@@ -285,6 +285,9 @@ pub struct DiffSettings {
     pub fold_file_header: bool,
     /// The same for Imports.
     pub fold_imports: bool,
+    /// Editor › General › Highlight on Caret Movement: Highlight usages of
+    /// element at caret (on by default, like IntelliJ).
+    pub highlight_usages_at_caret: bool,
 }
 
 impl Default for DiffSettings {
@@ -309,6 +312,7 @@ impl Default for DiffSettings {
             fold_android_strings: true,
             fold_file_header: true,
             fold_imports: true,
+            highlight_usages_at_caret: true,
         }
     }
 }
@@ -373,8 +377,9 @@ impl Breadcrumbs {
 }
 
 impl DiffSettings {
-    fn fields(&mut self) -> [(&'static str, &mut bool); 15] {
+    fn fields(&mut self) -> [(&'static str, &mut bool); 16] {
         [
+            ("diff_highlight_usages_at_caret", &mut self.highlight_usages_at_caret),
             ("diff_fold_android_strings", &mut self.fold_android_strings),
             ("diff_fold_file_header", &mut self.fold_file_header),
             ("diff_fold_imports", &mut self.fold_imports),

@@ -163,7 +163,7 @@ impl FileEditor {
     }
 
     fn show_caret_usages(&mut self, cx: &mut Context<Self>) {
-        if self.caret_usages.pinned {
+        if self.caret_usages.pinned || !crate::settings::Settings::get(cx).diff.highlight_usages_at_caret {
             return;
         }
         let Some(find) = self.find_usages_at_caret(cx) else { return };

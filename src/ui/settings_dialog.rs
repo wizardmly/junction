@@ -112,7 +112,7 @@ impl Page {
             Page::Appearance => &["Theme", "Dark", "Light", "Sync with OS", "Compact mode"],
             Page::System => &["System", "Startup", "Reopen projects on startup", "Confirm before exiting", "Exit"],
             Page::Keymap => &["Shortcut", "Keyboard"],
-            Page::EditorGeneral => &["Soft-wrap", "Show line numbers", "Show whitespaces", "Show indent guides", "Appearance", "Diff", "Merge", "Console", "Override console cycle buffer size"],
+            Page::EditorGeneral => &["Soft-wrap", "Show line numbers", "Show whitespaces", "Show indent guides", "Highlight on Caret Movement", "Highlight usages of element at caret", "Appearance", "Diff", "Merge", "Console", "Override console cycle buffer size"],
             Page::CodeEditing => &["Code Editing", "Refactorings", "Specify refactoring options", "In modal dialogs", "In the editor"],
             Page::AutoImport => &["Auto Import", "Java", "Kotlin", "Optimize imports on the fly", "Imports"],
             Page::CodeFolding => &["Code Folding", "Fold", "Collapse", "Fold by default", "File header", "Imports", "Android", "String References", "Strings"],
@@ -1552,6 +1552,8 @@ impl SettingsView {
             .child(self.check("settings-line-numbers", "Show line numbers", d.show_line_numbers, query, |s, v| s.diff.show_line_numbers = v, cx))
             .child(self.check("settings-whitespaces", "Show whitespaces", d.show_whitespaces, query, |s, v| s.diff.show_whitespaces = v, cx))
             .child(self.check("settings-indent-guides", "Show indent guides", d.show_indent_guides, query, |s, v| s.diff.show_indent_guides = v, cx))
+            .child(self.section("Highlight on Caret Movement", cx))
+            .child(self.check("settings-caret-usages", "Highlight usages of element at caret", d.highlight_usages_at_caret, query, |s, v| s.diff.highlight_usages_at_caret = v, cx))
             .child(self.section("Console", cx))
             .child(
                 h_flex()
