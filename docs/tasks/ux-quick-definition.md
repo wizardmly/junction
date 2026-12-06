@@ -5,7 +5,7 @@ features: [Quick Definition]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-quick-definition
-pr:
+pr: 372
 claimed: 2026-12-06
 files: [src/ui/file_editor/quick_definition.rs, src/ui/file_editor.rs, src/ui/workspace/search.rs, src/ui/dialogs/about.rs]
 ---
