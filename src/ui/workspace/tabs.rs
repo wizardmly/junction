@@ -182,7 +182,7 @@ impl Workspace {
         }
     }
 
-    fn tab_paths(&self, cx: &gpui_kit::App) -> Vec<String> {
+    pub(super) fn tab_paths(&self, cx: &gpui_kit::App) -> Vec<String> {
         let other = self.split.iter().flat_map(|s| s.editors.iter());
         self.editors.iter().chain(other).filter(|t| t.view.read(cx).revision().is_none()).map(|t| t.view.read(cx).path().to_owned()).collect()
     }

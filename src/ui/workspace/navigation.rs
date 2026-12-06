@@ -345,43 +345,103 @@ impl Workspace {
         self.edit_walk = Some((places, next, at));
     }
 
-    /// Recent Files (Ctrl+E).
+    /// Recent Files (Ctrl+E), as IntelliJ's Switcher: the tool windows on
+    /// the left, the recent files on the right with the current one first.
     pub(super) fn recent_files_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let current = self.editor().map(|e| e.read(cx).path().to_owned());
-        // Most recent first, the current file on top as in IntelliJ's
-        // Switcher, which then preselects the previous file so Ctrl+E Enter
-        // switches back.
-        let mut files: Vec<String> = current.iter().cloned().collect();
-        files.extend(self.recent_files.iter().filter(|p| Some(*p) != current.as_ref()).cloned());
-        let selected = usize::from(current.is_some());
-        let items = files
+        let mut recent: Vec<String> = current.iter().cloned().collect();
+        recent.extend(self.recent_files.iter().filter(|p| Some(*p) != current.as_ref()).cloned());
+        // Open tabs the history lost, as IntelliJ adds them.
+        for path in self.tab_paths(cx) {
+            if !recent.contains(&path) {
+                recent.push(path);
+            }
+        }
+        let mut edited: Vec<String> = Vec::new();
+        for place in self.recent_places.iter().filter(|p| p.changed) {
+            if !edited.contains(&place.path) {
+                edited.push(place.path.clone());
+            }
+        }
+        let recent = self.switcher_files(recent, cx);
+        let edited = self.switcher_files(edited, cx);
+        let tools = ToolWindow::ALL
             .into_iter()
-            .map(|path| {
+            .filter(|w| self.on_stripe(*w, cx))
+            .map(|tool| {
+                let (icon, title, shortcut) = self.tool_window_info(tool, cx);
+                let digit = shortcut.strip_prefix("Alt+").and_then(|d| d.chars().next()).filter(char::is_ascii_digit);
+                crate::ui::switcher::SwitcherTool { tool, title, icon, digit }
+            })
+            .collect();
+        let workspace = cx.entity().downgrade();
+        let (open, close, activate, hide) = (workspace.clone(), workspace.clone(), workspace.clone(), workspace);
+        let actions = crate::ui::switcher::Actions {
+            // Re-opening a recent file keeps its last caret: open without a position.
+            open_file: Rc::new(move |path, window, cx| {
+                open.update(cx, |this, cx| this.open_file(path, None, window, cx)).ok();
+            }),
+            close_file: Rc::new(move |path, _, cx| {
+                close
+                    .update(cx, |this, cx| {
+                        this.recent_files.remove(&path);
+                        let tabs: Vec<usize> = (0..this.editors.len()).filter(|&ix| this.editors[ix].view.read(cx).path() == path && this.editors[ix].view.read(cx).revision().is_none()).collect();
+                        if !tabs.is_empty() {
+                            this.close_tabs(tabs, cx);
+                        }
+                    })
+                    .ok();
+            }),
+            activate_tool: Rc::new(move |tool, window, cx| {
+                activate
+                    .update(cx, |this, cx| {
+                        this.tools.open(tool);
+                        this.focus_tool(tool, window, cx);
+                        this.schedule_session_save(cx);
+                        cx.notify();
+                    })
+                    .ok();
+            }),
+            hide_tool: Rc::new(move |tool, _, cx| {
+                hide
+                    .update(cx, |this, cx| {
+                        this.tools.hide(tool);
+                        this.schedule_session_save(cx);
+                        cx.notify();
+                    })
+                    .ok();
+            }),
+        };
+        crate::ui::switcher::Switcher::open(recent, edited, tools, current, actions, window, cx);
+    }
+
+    /// The Switcher's file rows: name, status color, folder.
+    fn switcher_files(&self, paths: Vec<String>, cx: &gpui_kit::App) -> Vec<crate::ui::switcher::SwitcherFile> {
+        let palette = cx.palette().clone();
+        let status: std::collections::HashMap<String, crate::git::status::StatusKind> =
+            self.model.read(cx).project_status().entries.iter().map(|e| (e.path.clone(), e.kind)).collect();
+        let root = self.model.read(cx).project_root().map(std::path::Path::to_path_buf);
+        let unique = crate::ui::switcher::unique_dirs(&paths);
+        paths
+            .into_iter()
+            .zip(unique)
+            .map(|(path, path_text)| {
                 let name = path.rsplit(['/', '\\']).next().unwrap_or(&path).to_owned();
                 // A library file shows its library and folder, not a cache path.
                 let target = crate::index::nav::Target { path: path.clone(), line: 0, col: 0, name: String::new(), label: String::new(), container: None };
-                let location = self.location_label(&target, cx);
-                let location = location.rsplit_once(':').map_or(location.as_str(), |(l, _)| l);
-                let dir = match location.rsplit_once(['/', '\\']) {
-                    Some((d, _)) => d.to_owned(),
-                    None => location.split_once(" › ").map(|(library, _)| library.to_owned()).unwrap_or_default(),
+                let label = self.location_label(&target, cx);
+                let label = label.rsplit_once(':').map_or(label.as_str(), |(l, _)| l);
+                let location = if label.contains(" › ") {
+                    label.rsplit_once(['/', '\\']).map_or(label, |(d, _)| d).to_owned()
+                } else {
+                    let file = std::path::Path::new(&path);
+                    let file = if file.is_absolute() { file.to_path_buf() } else { root.as_ref().map_or(file.to_path_buf(), |r| r.join(file)) };
+                    crate::ui::switcher::home_relative(&file.parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default())
                 };
-                crate::ui::find_view::FoundItem {
-                    title: name.clone(),
-                    detail: dir,
-                    icon: crate::ui::common::file_icon(&path),
-                    target: crate::index::nav::Target { path, line: 0, col: 0, name, label: String::new(), container: None },
-                }
+                let color = status.get(&path).map(|k| crate::ui::common::status_color(*k, &palette));
+                crate::ui::switcher::SwitcherFile { path, name, path_text, location, color }
             })
-            .collect::<Vec<_>>();
-        let n = items.len();
-        let workspace = cx.entity().downgrade();
-        // Re-opening a recent file keeps its last caret: open without a position.
-        let open_plain: Rc<dyn Fn(crate::index::nav::Target, &mut Window, &mut gpui_kit::App)> = Rc::new(move |target, window, cx| {
-            let path = target.path.clone();
-            workspace.update(cx, |this, cx| this.open_file(path, None, window, cx)).ok();
-        });
-        crate::ui::navigate::pick_from_list_at("Recent Files", items, vec![0; n], selected, open_plain, window, cx);
+            .collect()
     }
 
     /// File Structure (Ctrl+F12): the current file's declarations.

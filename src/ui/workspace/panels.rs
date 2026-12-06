@@ -80,6 +80,22 @@ impl Workspace {
         window.focus(&handle, cx);
     }
 
+    /// Whether a tool window has its stripe button now.
+    pub(super) fn on_stripe(&self, window: ToolWindow, cx: &App) -> bool {
+        match window {
+            ToolWindow::Changes => !self.changes.read(cx).is_empty(),
+            // As in IntelliJ, Find appears with the first search.
+            ToolWindow::Find => !self.find.read(cx).is_empty(),
+            // Hierarchy too, with the first Call Hierarchy.
+            ToolWindow::Hierarchy => !self.hierarchy.read(cx).is_empty(),
+            // Coverage with the first Run with Coverage.
+            ToolWindow::Coverage => !self.coverage.read(cx).is_empty(),
+            // Non-modal commit off: no Commit tool window, as in IntelliJ.
+            ToolWindow::Commit => Settings::get(cx).non_modal_commit,
+            _ => true,
+        }
+    }
+
     pub(super) fn tool_window_info(&self, window: ToolWindow, cx: &App) -> (Icon, SharedString, &'static str) {
         match window {
             ToolWindow::Project => (Icon::from(icons::TW_PROJECT), "Project".into(), "Alt+1"),
@@ -170,19 +186,7 @@ impl Workspace {
     /// foot, as in the new UI; the right stripe holds the right windows.
     pub(super) fn render_stripe(&self, right: bool, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let palette = cx.palette().clone();
-        // Non-modal commit off: no Commit tool window, as in IntelliJ.
-        let non_modal = Settings::get(cx).non_modal_commit;
-        let visible = |w: &ToolWindow| match w {
-            ToolWindow::Changes => !self.changes.read(cx).is_empty(),
-            // As in IntelliJ, Find appears with the first search.
-            ToolWindow::Find => !self.find.read(cx).is_empty(),
-            // Hierarchy too, with the first Call Hierarchy.
-            ToolWindow::Hierarchy => !self.hierarchy.read(cx).is_empty(),
-            // Coverage with the first Run with Coverage.
-            ToolWindow::Coverage => !self.coverage.read(cx).is_empty(),
-            ToolWindow::Commit => non_modal,
-            _ => true,
-        };
+        let visible = |w: &ToolWindow| self.on_stripe(*w, cx);
         let top: Vec<ToolWindow> = self.tools.on_side(if right { Side::Right } else { Side::Left }).into_iter().filter(visible).collect();
         let bottom: Vec<ToolWindow> = if right { Vec::new() } else { self.tools.on_side(Side::Bottom).into_iter().filter(visible).collect() };
         if right && top.is_empty() && !cx.has_active_drag() {
