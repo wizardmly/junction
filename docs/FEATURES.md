@@ -305,6 +305,7 @@
 | 每个打开的文件一个标签；文件图标、VCS 状态着色、未保存标记 •；同名文件附带目录名 | M8 | ✅ |
 | Diff、Merge、Pull Request 视图也作为标签显示，可切换、可关闭 | M8 | ✅ |
 | 新标签开在当前标签右侧；关闭后激活左侧标签；关闭时自动保存 | M8 | ✅ |
+| 自动保存（2026-12-06，IntelliJ 的 `FileDocumentManager.saveAllDocuments()`） | M8 | ✅（以前只有 Ctrl+S 和关标签才写盘。现在像 AS 默认那样：窗口失去焦点（切到别的应用，Settings › System Settings › Autosave 的 “Save files when switching to a different application” 默认开）、Make / Run / Debug / 生成签名包、跑测试（含 gutter 里的运行按钮）、打开提交（Ctrl+K）和点 Commit、退出或关窗口前，所有打开的编辑器先保存。没做：这个开关和 “Save files if the IDE is idle” 的设置项（按 AS 默认值固定）、切到内置 Terminal 时保存。Linux 实测：改 MainActivity.kt 不保存，Ctrl+K 后 `git status` 出现改动；再改一处，焦点切到另一个 X 窗口后文件已写盘） |
 | 标签上限 10 个，超出时关闭最久未用的、未固定且未修改的标签 | M8 | ✅ |
 | 右键（与 AS 一致）：Close（Ctrl+F4）/ Close Other Tabs / Close All Tabs / Close Unmodified Tabs / Close Tabs to the Left / Right / Close All Read-Only（有固定标签时多 Close All but Pinned）、Copy Path/Reference…、Split Right / Split and Move Right / Split Down / Split and Move Down、Pin Tab、Open Tab in New Window（Shift+F4，标签移到独立窗口）、Configure Editor Tabs…（Settings › Editor › Editor Tabs：关闭按钮、Mark modified (*)、预览标签、标签上限）、Bookmarks（文件书签）、Override File Type（未实现，置灰）、Open In、Local History（Show History… / Show Project History… / Recent Changes / Put Label…）、Git、Rename File…、Create Gist… | M8 | ✅ |
 | 标签悬停显示文件完整路径；修改未保存的文件关闭按钮位置显示圆点，悬停变 × | M8 | ✅ |
