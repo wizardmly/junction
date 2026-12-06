@@ -5,7 +5,7 @@ features: [Recent Files（Ctrl+E）]
 status: claimed
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-recent-files-switcher
-pr:
+pr: 393
 claimed: 2026-12-06
 files: [src/ui/switcher.rs, src/ui/workspace/navigation.rs, src/ui/workspace/panels.rs]
 ---
