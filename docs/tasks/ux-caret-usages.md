@@ -5,7 +5,7 @@ features: [光标处标识符的用处高亮]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-caret-usages
-pr:
+pr: 373
 claimed: 2026-12-06
 files: [src/ui/file_editor/caret_usages.rs, src/index/nav.rs, src/ui/file_editor.rs]
 ---
