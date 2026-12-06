@@ -53,6 +53,11 @@ impl Ctx<'_> {
             Some(rest) => ("} ", rest.trim_start()),
             None => ("", code),
         };
+        if self.kotlin && prefix.is_empty() && self.in_when() {
+            if let Some(done) = self.when_entry(rest) {
+                return done;
+            }
+        }
         let word = first_word(rest);
         if word == "else" {
             let after = rest["else".len()..].trim_start();
@@ -254,6 +259,36 @@ impl Ctx<'_> {
             .is_some_and(|l| l.split_whitespace().any(|w| w == "interface"))
     }
 
+    /// Whether the line is directly in a Kotlin `when { … }`: the nearest
+    /// line above it that is less indented opens that block.
+    fn in_when(&self) -> bool {
+        let depth = self.indent.len();
+        self.text[..self.start]
+            .lines()
+            .rev()
+            .filter(|l| !l.trim().is_empty())
+            .find(|l| l.len() - l.trim_start().len() < depth)
+            .is_some_and(|l| {
+                let code = l[..code_end(l)].trim_end();
+                code.ends_with('{') && code.split(|c: char| !(c.is_alphanumeric() || c == '_')).any(|w| w == "when")
+            })
+    }
+
+    /// A `when` branch: `1`, `1, 2`, `is A`, `else` or `1 ->` gets
+    /// `-> {` and a block; one with a body is a statement as any other.
+    fn when_entry(&self, code: &str) -> Option<Edited> {
+        match code.split_once("->") {
+            Some((condition, body)) => match body.trim() {
+                "" => Some(self.block(&format!("{} ->", condition.trim_end()))),
+                "{" => Some(self.open_brace(&format!("{} -> {{", condition.trim_end()))),
+                _ => None,
+            },
+            // Unfinished: `1 -`, `1,`.
+            None if code.ends_with(['-', ',', '(', '[']) => None,
+            None => Some(self.block(&format!("{} ->", close_open(code).0))),
+        }
+    }
+
     /// The line replaced by `before` + `after`, the caret between them.
     fn replace(&self, before: &str, after: &str) -> Edited {
         let mut text = String::with_capacity(self.text.len() + before.len() + after.len());
@@ -423,6 +458,21 @@ mod tests {
         kt("if (a) {\n} else if (b|\n", "if (a) {\n} else if (b) {\n    |\n}\n");
         kt("try|\n", "try {\n    |\n}\n");
         kt("try {\n} catch|\n", "try {\n} catch (|) {\n}\n");
+    }
+
+    #[test]
+    fn kotlin_when_entries() {
+        kt("when (i) {\n    1|\n}\n", "when (i) {\n    1 -> {\n        |\n    }\n}\n");
+        kt("when (i) {\n    1, 2|, 3\n}\n", "when (i) {\n    1, 2, 3 -> {\n        |\n    }\n}\n");
+        kt("when (i) {\n    1 |\n}\n", "when (i) {\n    1 -> {\n        |\n    }\n}\n");
+        kt("when (i) {\n    1 ->|\n}\n", "when (i) {\n    1 -> {\n        |\n    }\n}\n");
+        kt("when (i) {\n    1 -> |\n}\n", "when (i) {\n    1 -> {\n        |\n    }\n}\n");
+        kt("val s = when (x) {\n    is A|\n    else -> 0\n}\n", "val s = when (x) {\n    is A -> {\n        |\n    }\n    else -> 0\n}\n");
+        kt("when {\n    else|\n}\n", "when {\n    else -> {\n        |\n    }\n}\n");
+        kt("when (i) {\n    1 -> foo(1|\n}\n", "when (i) {\n    1 -> foo(1)|\n}\n");
+        kt("when (i) {\n    1 -> {\n        foo()|\n    }\n}\n", "when (i) {\n    1 -> {\n        foo()\n        |\n    }\n}\n");
+        kt("when (true|) {\n    false -> println(\"false\")\n}\n", "when (true) {\n    |\n    false -> println(\"false\")\n}\n");
+        kt("when (|)\n", "when (|) {\n}\n");
     }
 
     #[test]
