@@ -52,6 +52,9 @@ pub(crate) struct CaretUsages {
     text_len: usize,
     /// Highlight Usages in File's: kept until Esc or an edit.
     pinned: bool,
+    /// The highlighted usages' lines, each with whether it's a write, for
+    /// the error stripe.
+    pub(super) lines: Vec<(u32, bool)>,
 }
 
 /// The occurrences of the identifier at `caret`, each with whether it's a
@@ -157,6 +160,7 @@ impl FileEditor {
 
     fn clear_caret_usages(&mut self, cx: &mut Context<Self>) {
         self.caret_usages.ranges.clear();
+        self.caret_usages.lines.clear();
         if let Some(shown) = &self.caret_usages.shown {
             shown.clear(cx);
         }
@@ -204,9 +208,23 @@ impl FileEditor {
     /// Paints `found` (in a text of length `len`); how many.
     fn paint_usages(&mut self, len: usize, found: Vec<(Range<usize>, bool)>, search: bool, cx: &mut Context<Self>) -> usize {
         // Typed meanwhile: stale.
-        if self.state.read(cx).value().len() != len {
-            return 0;
-        }
+        let lines = {
+            let text = self.state.read(cx).value();
+            if text.len() != len {
+                return 0;
+            }
+            // One pass over the text: the ranges are in order.
+            let (mut line, mut at) = (0u32, 0usize);
+            found
+                .iter()
+                .map(|(r, w)| {
+                    line += text[at..r.start].matches('\n').count() as u32;
+                    at = r.start;
+                    (line, *w)
+                })
+                .collect()
+        };
+        self.caret_usages.lines = lines;
         let count = found.len();
         let (read, write) = colors(search, cx);
         let decorations: Vec<RangeDecoration> = found

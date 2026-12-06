@@ -29,6 +29,7 @@ mod overrides;
 mod problems;
 mod test_marks;
 mod caret_usages;
+mod error_stripe;
 
 use std::cell::RefCell;
 use crate::ui::as_icons as icons;
@@ -3965,7 +3966,7 @@ impl Render for FileEditor {
                                     .menu("Put Label…", Box::new(crate::ui::workspace::PutLocalHistoryLabel)),
                             )
                         }),
-                )).children(vector_pane).children(manifest_pane))
+                )).when(!vector_design, |el| el.child(self.render_error_stripe(cx))).children(vector_pane).children(manifest_pane))
                 .child(self.gutter_probe())
                 // Design shows the drawable alone: no gutter.
                 .when(!self.coverage.is_empty() && !vector_design, |el| el.child(self.coverage_strip(cx)))
