@@ -13,9 +13,13 @@ on:
 permissions:
   contents: write
 
+# One build at a time, and a push during a build waits instead of cancelling
+# it: the macOS build alone takes over 15 minutes, so with cancelling, merges
+# that came closer together than that never published anything. GitHub keeps
+# only the newest waiting run, so a burst of merges still builds just twice.
 concurrency:
   group: release-build
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   prepare:
