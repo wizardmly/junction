@@ -21,7 +21,7 @@ use crate::usecase::sync_project::{self, Next, Trigger};
 
 pub enum SyncEvent {
     /// "Gradle files have changed since last project sync".
-    Offer { root: PathBuf },
+    Offer,
     /// A sync started or ended.
     Status,
     /// The builds' modules changed (a sync, the project opened).
@@ -41,6 +41,9 @@ pub struct SyncService {
     again: HashSet<PathBuf>,
     /// The project root and files the last look used.
     project: Option<(PathBuf, Vec<String>)>,
+    /// Builds whose files changed since their last sync, until synced or
+    /// ignored: the editors' "Gradle files have changed" banner.
+    offered: Vec<PathBuf>,
     /// Each build and its modules: from its last sync, else guessed from
     /// the build files.
     builds: Vec<(PathBuf, Vec<ModuleInfo>)>,
@@ -71,6 +74,49 @@ impl SyncService {
 
     pub fn try_global(cx: &App) -> Option<Entity<Self>> {
         cx.try_global::<GlobalSync>().map(|g| g.0.clone())
+    }
+
+    /// The "Ignore these changes" of the offer: no banner until the build
+    /// files change again (then they sync by themselves).
+    pub fn ignore_offers(&mut self, cx: &mut Context<Self>) {
+        if !self.offered.is_empty() {
+            self.offered.clear();
+            cx.notify();
+        }
+    }
+
+    /// Android Studio's banner over the editors while a build's files
+    /// changed since its last sync, with Sync Now and Ignore these changes.
+    pub fn editor_banner(cx: &mut App) -> Option<gpui_kit::AnyElement> {
+        use crate::theme::ActivePalette as _;
+        use gpui_kit::component::h_flex;
+        use gpui_kit::{InteractiveElement as _, IntoElement as _, ParentElement as _, StatefulInteractiveElement as _, Styled as _, div, px};
+        let service = Self::try_global(cx)?;
+        let build = service.read(cx).offered.first()?.clone();
+        let palette = cx.palette().clone();
+        // IntelliJ's Banner.warningBackground / warningBorder.
+        let (bg, border) = if palette.dark { (gpui_kit::rgb(0x3d3223), gpui_kit::rgb(0x5e4d33)) } else { (gpui_kit::rgb(0xfff5db), gpui_kit::rgb(0xfed277)) };
+        let link = |id: &'static str, label: &'static str| div().id(id).text_color(palette.link).cursor_pointer().child(label);
+        let (sync, ignore) = (service.clone(), service);
+        Some(
+            h_flex()
+                .px_2()
+                .h(px(30.))
+                .gap_4()
+                .text_sm()
+                .bg(bg)
+                .border_b_1()
+                .border_color(border)
+                .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().child("Gradle files have changed since last project sync. A project sync may be necessary for the IDE to work properly."))
+                .child(link("sync-banner-now", "Sync Now").on_click(move |_, _, cx| {
+                    let build = build.clone();
+                    sync.update(cx, |s, cx| s.sync(build, cx));
+                }))
+                .child(link("sync-banner-ignore", "Ignore these changes").on_click(move |_, _, cx| {
+                    ignore.update(cx, |s, cx| s.ignore_offers(cx));
+                }))
+                .into_any_element(),
+        )
     }
 
     /// The Sync tab's Clear All: its output text.
@@ -196,6 +242,7 @@ impl SyncService {
         let build_files: Vec<String> = files.into_iter().filter(|f| sync::is_build_file(f)).collect();
         if self.project.as_ref().is_some_and(|(r, _)| *r != root) {
             self.seen.clear();
+            self.offered.clear();
         }
         self.project = Some((root.clone(), build_files.clone()));
         let seen = self.seen.clone();
@@ -231,7 +278,13 @@ impl SyncService {
                     }
                     match next {
                         Next::Nothing => {}
-                        Next::Offer => cx.emit(SyncEvent::Offer { root: build }),
+                        Next::Offer => {
+                            if !this.offered.contains(&build) {
+                                this.offered.push(build.clone());
+                            }
+                            cx.emit(SyncEvent::Offer);
+                            cx.notify();
+                        }
                         Next::Sync => this.sync(build, cx),
                     }
                 }
@@ -251,6 +304,10 @@ impl SyncService {
 
     pub fn sync(&mut self, build: PathBuf, cx: &mut Context<Self>) {
         let Some((root, files)) = self.project.clone() else { return };
+        if self.offered.contains(&build) {
+            self.offered.retain(|b| *b != build);
+            cx.notify();
+        }
         if !self.running.insert(build.clone()) {
             self.again.insert(build);
             return;

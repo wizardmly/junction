@@ -939,6 +939,9 @@ impl FileEditor {
         }
         // The error stripe shows the Find bar's matches.
         this._subscriptions.push(cx.observe(&this.find, |_, _, cx| cx.notify()));
+        // The "Gradle files have changed" banner comes and goes.
+        let sync = crate::ui::sync_service::SyncService::global(cx);
+        this._subscriptions.push(cx.observe(&sync, |_, _, cx| cx.notify()));
         this.watch_coverage(cx);
         if this.bookmark_file().is_some_and(|f| crate::domain::testing::test_kind(&f).is_some()) {
             // The run icons show the last run's outcomes.
@@ -3892,6 +3895,7 @@ impl Render for FileEditor {
             .when_some(self.error.clone().or_else(|| self.notice.clone()), |el, error| {
                 el.child(div().px_2().py_1().text_sm().text_color(palette.status_conflict).child(error))
             })
+            .when_some(self.revision.is_none().then(|| crate::ui::sync_service::SyncService::editor_banner(cx)).flatten(), |el, banner| el.child(banner))
             .when_some(self.strings_banner(cx), |el, banner| el.child(banner))
             .when_some(self.decompiled_banner(cx), |el, banner| el.child(banner))
             .child(self.find.clone())
