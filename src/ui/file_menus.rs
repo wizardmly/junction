@@ -520,11 +520,11 @@ impl ProjectTarget {
 }
 
 #[cfg(target_os = "windows")]
-const EXPLORER: &str = "Explorer";
+pub(crate) const EXPLORER: &str = "Explorer";
 #[cfg(target_os = "macos")]
-const EXPLORER: &str = "Finder";
+pub(crate) const EXPLORER: &str = "Finder";
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-const EXPLORER: &str = "Files";
+pub(crate) const EXPLORER: &str = "Files";
 
 /// Run / Debug 'Tests in …' for a folder of tests (a package, a test
 /// source set, a module), Run / Debug 'ExampleTest' for a test file, as
@@ -1086,19 +1086,19 @@ fn copy_recursive(from: &Path, to: &Path) -> std::io::Result<()> {
 }
 
 /// Open In › Explorer / Finder / Files: the folder with the item selected.
-fn reveal(path: &Path, cx: &App) {
+pub(crate) fn reveal(path: &Path, cx: &App) {
     cx.reveal_path(path);
 }
 
 /// Open In › Associated Application.
-fn open_with_system(path: &Path, cx: &App) {
+pub(crate) fn open_with_system(path: &Path, cx: &App) {
     #[cfg(target_os = "windows")]
     cx.open_with_system(&PathBuf::from(path.to_string_lossy().replace('/', "\\")));
     #[cfg(not(target_os = "windows"))]
     cx.open_with_system(path);
 }
 
-fn open_terminal(dir: &Path) {
+pub(crate) fn open_terminal(dir: &Path) {
     #[cfg(target_os = "windows")]
     let result = std::process::Command::new("cmd").args(["/C", "start", "cmd"]).current_dir(dir).spawn();
     #[cfg(target_os = "macos")]

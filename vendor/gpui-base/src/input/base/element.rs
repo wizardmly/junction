@@ -22,7 +22,7 @@ use crate::{
 
 use super::{
     InputBaseState, RangeDecorationStyle, TextDecoration,
-    layout::{LastLayout, WhitespaceIndicators},
+    layout::{FoldChip, LastLayout, WhitespaceIndicators},
     mode::LayoutMode,
 };
 
@@ -557,6 +557,19 @@ impl<M: InputModeKind> TextElement<M> {
         // Resolve a cursor or selection endpoint to a content-space position.
         let visible_buffer_lines = &last_layout.visible_buffer_lines;
         let caret_for = |row: usize, offset: usize, affinity: bool| -> Point<Pixels> {
+            // Junction: in a collapsed fold the caret sits before the
+            // placeholder, and on the text after it, past it.
+            if let Some(chip) = last_layout.fold_chips.iter().find(|chip| {
+                chip.span.start < offset && offset <= chip.span.end + chip.suffix.text.len()
+            }) {
+                let top = line_height * state.display_map.buffer_line_to_display_row(chip.buffer_line);
+                let x = if offset >= chip.span.end {
+                    chip.suffix_x() + chip.suffix.x_for_index(offset - chip.span.end)
+                } else {
+                    chip.origin.x
+                };
+                return point(x, top + chip.origin.y);
+            }
             // y of the top of buffer line `row` in content space.
             let top = line_height * state.display_map.buffer_line_to_display_row(row);
             let line_origin = point(px(0.), top);
@@ -612,7 +625,15 @@ impl<M: InputModeKind> TextElement<M> {
             let cursor_end = caret_for(sel_end_row, selected_range.end, false);
 
             if is_active {
-                current_row = Some(cursor_row);
+                // Junction: after a collapsed fold the caret's row is the
+                // placeholder's.
+                current_row = Some(
+                    last_layout
+                        .fold_chips
+                        .iter()
+                        .find(|chip| chip.span.start < cursor && cursor <= chip.span.end + chip.suffix.len())
+                        .map_or(cursor_row, |chip| chip.buffer_line),
+                );
 
                 let selection_changed = state.last_selected_range != Some(selected_range);
                 let auto_scrolling = state.auto_scroll.is_active();
@@ -758,13 +779,49 @@ impl<M: InputModeKind> TextElement<M> {
 
         let mut y = last_layout.visible_top;
         let mut corners = Vec::new();
-        for (&line_offset, line) in last_layout
+        for ((&line_offset, line), &buffer_line) in last_layout
             .visible_line_byte_offsets
             .iter()
             .zip(last_layout.lines.iter())
+            .zip(last_layout.visible_buffer_lines.iter())
         {
             let mut offset = line_offset;
             let alignment = last_layout.alignment_offset(line.longest_width);
+            // Junction: a row with collapsed folds reads on through their
+            // placeholders and what follows them.
+            let chips: Vec<&FoldChip> =
+                last_layout.fold_chips.iter().filter(|chip| chip.buffer_line == buffer_line).collect();
+            if let ([first, .., last], [shaped]) | ([first @ last], [shaped]) =
+                (chips.as_slice(), line.wrapped_lines.as_slice())
+            {
+                let row_end = last.span.end + last.suffix.len();
+                let x = |ix: usize, end: bool| {
+                    if ix <= first.span.start {
+                        alignment + shaped.x_for_index(ix - line_offset)
+                    } else {
+                        x_in_folded_row(&chips, ix, end)
+                    }
+                };
+                let start_ix = range.start.max(line_offset);
+                let end_ix = range.end.min(row_end);
+                let newline = range.start <= row_end && range.end > row_end;
+                if start_ix < end_ix || newline {
+                    let left = x(start_ix.min(row_end), false);
+                    let right = if newline {
+                        x(row_end, true) + last_layout.space_width
+                    } else {
+                        x(end_ix, true)
+                    };
+                    corners.push(Corners {
+                        top_left: point(left, y),
+                        top_right: point(right, y),
+                        bottom_left: point(left, y + last_layout.line_height),
+                        bottom_right: point(right, y + last_layout.line_height),
+                    });
+                }
+                y += last_layout.line_height;
+                continue;
+            }
             for (row, shaped) in line.wrapped_lines.iter().enumerate() {
                 let end = offset + shaped.len;
                 let start_ix = range.start.max(offset);
@@ -2033,6 +2090,104 @@ impl<M: InputModeKind> TextElement<M> {
         out
     }
 
+    /// Junction: the placeholders of the collapsed folds whose first line is
+    /// on screen, colored like IntelliJ's folded text (New UI schemes).
+    fn layout_fold_chips(
+        state: &InputBaseState<M>,
+        last_layout: &LastLayout,
+        font: &gpui::Font,
+        font_size: Pixels,
+        text_color: Hsla,
+        window: &mut Window,
+    ) -> Vec<FoldChip> {
+        if state.display_map.folded_ranges().is_empty() || state.masked {
+            return Vec::new();
+        }
+        let kotlin = matches!(&state.mode, LayoutMode::CodeEditor { language, .. } if language.name() == "kotlin");
+        let dark = state.editor_style.background.l < 0.5;
+        let label_color: Hsla = if dark { gpui::rgb(0x868991) } else { gpui::rgb(0x414d41) }.into();
+        let shape = |text: String, color: Hsla, window: &mut Window| {
+            let text: SharedString = text.into();
+            let run = TextRun {
+                len: text.len(),
+                font: font.clone(),
+                color,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            window.text_system().shape_line(text, font_size, &[run], None)
+        };
+        let mut chips = Vec::new();
+        for (vi, &line) in last_layout.visible_buffer_lines.iter().enumerate() {
+            let Some((mut fold, mut placeholder)) = state.display_map.collapsed_fold_at(line) else {
+                continue;
+            };
+            let Some(mut origin) =
+                last_layout.lines[vi].position_for_index(placeholder.start, last_layout, false)
+            else {
+                continue;
+            };
+            // A fold whose last line starts another collapsed fold chains on
+            // the same row: `constructor(...) : ViewModel() {...}`.
+            loop {
+                let label = shape(placeholder.label(&state.text, &fold, kotlin), label_color, window);
+                let last = state.text.slice_line(fold.end_line).to_string();
+                let next = state
+                    .display_map
+                    .collapsed_fold_at(fold.end_line)
+                    .filter(|(_, next)| next.start >= placeholder.end);
+                let rest = match next {
+                    Some((_, next)) => last.get(placeholder.end..next.start),
+                    None => last.get(placeholder.end..),
+                };
+                let suffix = shape(rest.unwrap_or_default().to_owned(), text_color, window);
+                let chip = FoldChip {
+                    buffer_line: line,
+                    span: state.display_map.collapsed_span(&fold, &placeholder),
+                    origin,
+                    width: label.width + FoldChip::PADDING * 2.,
+                    label,
+                    suffix,
+                };
+                origin.x = chip.suffix_x() + chip.suffix.width;
+                chips.push(chip);
+                let Some(next) = next else { break };
+                (fold, placeholder) = next;
+            }
+        }
+        chips
+    }
+
+    /// Junction: paints a line with what a collapsed fold hides left out: the
+    /// visual rows below the placeholder's, and its row from the placeholder on.
+    fn with_fold_clip(
+        chip: Option<&FoldChip>,
+        line_origin: Point<Pixels>,
+        line_height: Pixels,
+        window: &mut Window,
+        mut paint: impl FnMut(&mut Window),
+    ) {
+        let Some(chip) = chip else {
+            paint(window);
+            return;
+        };
+        let left = line_origin.x - px(1.);
+        let top = line_origin.y;
+        let row = top + chip.origin.y;
+        if chip.origin.y > px(0.) {
+            let above = Bounds::from_corners(point(left, top), point(left + px(100_000.), row));
+            window.with_content_mask(Some(gpui::ContentMask { bounds: above }), &mut paint);
+        }
+        let before = Bounds::from_corners(point(left, row), point(line_origin.x + chip.origin.x, row + line_height));
+        window.with_content_mask(Some(gpui::ContentMask { bounds: before }), &mut paint);
+    }
+
+    /// Junction: the folded text's box color, as IntelliJ's New UI schemes.
+    fn fold_chip_background(background: Hsla) -> Hsla {
+        if background.l < 0.5 { gpui::rgb(0x393b40) } else { gpui::rgb(0xe9f5e6) }.into()
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn layout_lines(
         state: &InputBaseState<M>,
@@ -2707,6 +2862,7 @@ impl<M: InputModeKind> Element for TextElement<M> {
             cursor_bounds: None,
             text_align: state.text_align,
             content_width: bounds.size.width,
+            fold_chips: Vec::new(),
         };
 
         let run = TextRun {
@@ -2837,6 +2993,8 @@ impl<M: InputModeKind> Element for TextElement<M> {
             };
         }
         last_layout.lines = Rc::new(lines);
+        last_layout.fold_chips =
+            Self::layout_fold_chips(state, &last_layout, &style.font(), text_size, text_color, window);
 
         let (ghost_first_line, ghost_lines) = Self::layout_inline_completion(
             state,
@@ -3130,14 +3288,17 @@ impl<M: InputModeKind> Element for TextElement<M> {
                 origin.y + offset_y,
             );
 
-            line.paint_background(
-                p,
-                line_height,
-                text_align,
-                Some(prepaint.last_layout.content_width),
-                window,
-                cx,
-            );
+            let chip = prepaint.last_layout.fold_chip(buffer_line);
+            Self::with_fold_clip(chip, p, line_height, window, |window| {
+                line.paint_background(
+                    p,
+                    line_height,
+                    text_align,
+                    Some(prepaint.last_layout.content_width),
+                    window,
+                    cx,
+                );
+            });
 
             offset_y += line.size(line_height).height;
 
@@ -3212,14 +3373,46 @@ impl<M: InputModeKind> Element for TextElement<M> {
             );
 
             // Paint the actual line
-            _ = line.paint(
-                p,
-                line_height,
-                text_align,
-                Some(prepaint.last_layout.content_width),
-                window,
-                cx,
-            );
+            let chip = prepaint.last_layout.fold_chip(row);
+            Self::with_fold_clip(chip, p, line_height, window, |window| {
+                _ = line.paint(
+                    p,
+                    line_height,
+                    text_align,
+                    Some(prepaint.last_layout.content_width),
+                    window,
+                    cx,
+                );
+            });
+            for chip in prepaint.last_layout.fold_chips.iter().filter(|chip| chip.buffer_line == row) {
+                let chip_origin = p + chip.origin;
+                window.paint_quad(
+                    fill(
+                        Bounds::new(
+                            chip_origin + point(px(0.), px(1.)),
+                            size(chip.width, line_height - px(2.)),
+                        ),
+                        Self::fold_chip_background(editor_background),
+                    )
+                    .corner_radii(px(3.)),
+                );
+                _ = chip.label.paint(
+                    chip_origin + point(FoldChip::PADDING, px(0.)),
+                    line_height,
+                    TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                );
+                _ = chip.suffix.paint(
+                    p + point(chip.suffix_x(), chip.origin.y),
+                    line_height,
+                    TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                );
+            }
             offset_y += line.size(line_height).height;
 
             if Some(row) == prepaint.current_row {
@@ -3618,6 +3811,27 @@ fn split_runs_by_bg_segments(
     }
 
     result
+}
+
+/// Junction: the x of `ix` on a row with collapsed folds, from the first
+/// placeholder on: before a placeholder (after it, for the end of a range)
+/// when `ix` is in the text it hides, else in the text after it.
+fn x_in_folded_row(chips: &[&FoldChip], ix: usize, end: bool) -> Pixels {
+    let mut x = chips.first().map_or(px(0.), |chip| chip.origin.x);
+    for chip in chips {
+        if ix <= chip.span.start {
+            return chip.origin.x;
+        }
+        if ix < chip.span.end {
+            return if end { chip.suffix_x() } else { chip.origin.x };
+        }
+        let after = ix - chip.span.end;
+        if after <= chip.suffix.len() {
+            return chip.suffix_x() + chip.suffix.x_for_index(after);
+        }
+        x = chip.suffix_x() + chip.suffix.width;
+    }
+    x
 }
 
 #[cfg(test)]

@@ -916,7 +916,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         cx: &mut Context<Self>,
     ) {
         if self.mode.is_folding() {
-            self.display_map.set_fold_candidates(candidates);
+            self.display_map.set_fold_candidates_in(&self.text, candidates);
             // The background parse is the tree's first: fold by default now.
             self.apply_default_folds();
             self.default_folds.clear();
@@ -2392,6 +2392,16 @@ impl<M: InputModeKind> InputBaseState<M> {
             }
         }
 
+        // Junction: a click on a collapsed fold's placeholder opens it, as in
+        // IntelliJ.
+        if event.button == MouseButton::Left && !event.modifiers.shift {
+            if let Some(line) = self.fold_chip_at(event.position) {
+                self.display_map.set_folded(line, false);
+                cx.notify();
+                return;
+            }
+        }
+
         self.selecting = true;
         let (offset, line_end_affinity, columns_past_line_end) =
             self.resolve_mouse_position(event.position);
@@ -3200,6 +3210,28 @@ impl<M: InputModeKind> InputBaseState<M> {
                 );
             }
 
+            // Junction: on a collapsed fold's placeholder row, past where the
+            // placeholder starts: before it on the placeholder's left half,
+            // after it on its right half, then into the text after it.
+            if let Some(chip) = last_layout
+                .fold_chips
+                .iter()
+                .filter(|chip| {
+                    chip.buffer_line == *_buffer_line
+                        && pos.y >= chip.origin.y
+                        && pos.y < chip.origin.y + line_height
+                        && pos.x >= chip.origin.x
+                })
+                .last()
+            {
+                let offset = if pos.x < chip.origin.x + chip.width / 2. {
+                    chip.span.start
+                } else {
+                    chip.span.end + chip.suffix.closest_index_for_x(pos.x - chip.suffix_x())
+                };
+                return (offset, false, 0);
+            }
+
             // Check if mouse is in this line's bounds
             if let Some((local_index, line_end_affinity)) =
                 line_layout.closest_index_for_position(pos, last_layout)
@@ -3236,6 +3268,27 @@ impl<M: InputModeKind> InputBaseState<M> {
             });
 
         last_position.unwrap_or((self.text.len(), false, 0))
+    }
+
+    /// Junction: the first line of the collapsed fold whose placeholder is
+    /// under `position`.
+    fn fold_chip_at(&self, position: Point<Pixels>) -> Option<usize> {
+        let (bounds, last_layout) = (self.last_bounds.as_ref()?, self.last_layout.as_ref()?);
+        if last_layout.fold_chips.is_empty() {
+            return None;
+        }
+        let inner = position - bounds.origin - point(last_layout.line_number_width, px(0.));
+        let mut top = last_layout.visible_top;
+        for (line_layout, &line) in last_layout.lines.iter().zip(last_layout.visible_buffer_lines.iter()) {
+            for chip in last_layout.fold_chips.iter().filter(|chip| chip.buffer_line == line) {
+                let pos = inner - point(px(0.), top) - chip.origin;
+                if pos.x >= px(0.) && pos.x < chip.width && pos.y >= px(0.) && pos.y < last_layout.line_height {
+                    return Some(self.text.offset_to_point(chip.span.start).row);
+                }
+            }
+            top += line_layout.size(last_layout.line_height).height;
+        }
+        None
     }
 
     /// Map a display byte index back to a text offset, undoing the mask expansion when the input
@@ -3347,6 +3400,7 @@ impl<M: InputModeKind> InputBaseState<M> {
                     active_affinity = affinity;
                 }
                 let offset = self.cursor_boundary(offset, Bias::Left);
+                let offset = self.step_out_of_collapsed_fold(offset, sel.cursor_offset());
                 let mut new_sel = *sel;
                 Self::extend_selection(&mut new_sel, offset, None);
                 let range = self.normalize_token_range(new_sel.start..new_sel.end);
@@ -3400,13 +3454,67 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.offset_from_utf16(range_utf16.start)..self.offset_from_utf16(range_utf16.end)
     }
 
+    /// Junction: an offset inside a collapsed fold's placeholder moves to
+    /// its near side coming from `from`: the end when moving forward, the
+    /// start when moving back.
+    ///
+    /// A line end (End) goes on to the end of the row the placeholder is on,
+    /// and a line start (Home) back to the start of it.
+    pub(super) fn step_out_of_collapsed_fold(&self, offset: usize, from: usize) -> usize {
+        let Some(span) = self.display_map.collapsed_span_containing(offset) else {
+            return offset;
+        };
+        let row = self.text.offset_to_point(offset).row;
+        if offset > from {
+            if offset != self.text.line_end_offset(row) {
+                return span.end;
+            }
+            let mut end = span.end;
+            loop {
+                let line_end = self.text.line_end_offset(self.text.offset_to_point(end).row);
+                match self.display_map.collapsed_span_containing(line_end) {
+                    Some(next) if next.end > end => end = next.end,
+                    _ => return line_end,
+                }
+            }
+        } else {
+            let line_start = self.text.line_start_offset(row);
+            let indent = self.text.slice_line(row).to_string();
+            let indent = line_start + indent.len() - indent.trim_start().len();
+            if offset != line_start && offset != indent {
+                return span.start;
+            }
+            let mut start = span.start;
+            loop {
+                let row = self.text.offset_to_point(start).row;
+                let line_start = self.text.line_start_offset(row);
+                match self.display_map.collapsed_span_containing(line_start) {
+                    Some(previous) if previous.start < start => start = previous.start,
+                    _ if offset == line_start => return line_start,
+                    _ => {
+                        let text = self.text.slice_line(row).to_string();
+                        return line_start + text.len() - text.trim_start().len();
+                    }
+                }
+            }
+        }
+    }
+
     /// If offset falls on a hidden (folded) line, clamp backward to the end of
     /// the fold header line (last visible position before the fold).
     fn clamp_offset_to_visible_backward(&self, offset: usize) -> usize {
+        // Junction: a collapsed fold is stepped over as a whole.
+        if let Some(span) = self.display_map.collapsed_span_containing(offset) {
+            return span.start;
+        }
         let line = self.text.offset_to_point(offset).row;
         if self.display_map.is_buffer_line_hidden(line) {
+            // Junction: what a placeholder leaves of its last line is in view.
             for fold in self.display_map.folded_ranges() {
-                if line > fold.start_line && line <= fold.end_line {
+                if line > fold.start_line
+                    && line <= fold.end_line
+                    && self.display_map.collapsed_fold_at(fold.start_line).is_none()
+                {
                     return self.text.line_end_offset(fold.start_line);
                 }
             }
@@ -3417,10 +3525,17 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// If offset falls on a hidden (folded) line, clamp forward to the start of
     /// the fold end line (first visible position after the fold).
     fn clamp_offset_to_visible_forward(&self, offset: usize) -> usize {
+        if let Some(span) = self.display_map.collapsed_span_containing(offset) {
+            return span.end;
+        }
         let line = self.text.offset_to_point(offset).row;
         if self.display_map.is_buffer_line_hidden(line) {
+            // Junction: what a placeholder leaves of its last line is in view.
             for fold in self.display_map.folded_ranges() {
-                if line > fold.start_line && line <= fold.end_line {
+                if line > fold.start_line
+                    && line <= fold.end_line
+                    && self.display_map.collapsed_fold_at(fold.start_line).is_none()
+                {
                     return self.text.line_start_offset(fold.end_line);
                 }
             }
@@ -3978,7 +4093,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             };
             highlighter.fold_ranges(&self.text)
         };
-        self.display_map.set_fold_candidates(fold_ranges);
+        self.display_map.set_fold_candidates_in(&self.text, fold_ranges);
         self.apply_default_folds();
     }
 
@@ -8082,7 +8197,8 @@ mod tests {
     /// Unfolding at a position opens exactly the folds hiding it.
     ///
     /// A fold keeps its own first and last line visible, so a position on
-    /// either of them opens nothing. Nested folds all open at once, sibling
+    /// either of them opens nothing (Junction: unless it collapses into a
+    /// placeholder, which hides its last line and the rest of its first). Nested folds all open at once, sibling
     /// folds stay closed, and the opened ranges stay fold candidates.
     #[gpui::test]
     fn test_unfold_at(cx: &mut TestAppContext) {
@@ -11009,20 +11125,30 @@ impl InputBaseState<crate::input::EditorMode> {
     /// kept, so the opened ranges can be folded again from the gutter.
     ///
     /// A fold keeps its own first and last line visible, so a position on
-    /// either of them opens nothing. Nested folds all open, since opening
-    /// only the outermost would leave the position hidden.
+    /// either of them opens nothing (Junction: unless it collapses into a
+    /// placeholder, which hides its last line and the rest of its first).
+    /// Nested folds all open, since opening only the outermost would leave
+    /// the position hidden.
     ///
     /// Returns whether any fold was opened.
     pub fn unfold_at(&mut self, position: impl Into<Position>, cx: &mut Context<Self>) -> bool {
         let offset = self.text.position_to_offset(&position.into());
         let line = self.text.offset_to_point(offset).row;
         // A fold hides start_line + 1 ..= end_line - 1, so a line is hidden
-        // exactly when some folded range strictly contains it.
+        // exactly when some folded range strictly contains it. Junction: a
+        // fold collapsed into a placeholder hides the text the placeholder
+        // stands for; what follows it on the last line stays in view.
         let covering: Vec<usize> = self
             .display_map
             .folded_ranges()
             .iter()
-            .filter(|fold| line > fold.start_line && line < fold.end_line)
+            .filter(|fold| match self.display_map.collapsed_fold_at(fold.start_line) {
+                Some((fold, placeholder)) => {
+                    let span = self.display_map.collapsed_span(&fold, &placeholder);
+                    span.start < offset && offset < span.end
+                }
+                None => line > fold.start_line && line < fold.end_line,
+            })
             .map(|fold| fold.start_line)
             .collect();
         if covering.is_empty() {

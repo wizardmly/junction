@@ -746,7 +746,7 @@ pub fn open(at: Option<(String, u32)>, window: &mut Window, cx: &mut App) {
         let (view_ok, view_source) = (view.clone(), view.clone());
         let footer = DialogFooter::new()
             .gap_2()
-            .child(div().size_full().child(Button::new("breakpoints-view-source").label("View Source").outline().w_full().on_click(move |_, window, cx| view_source.update(cx, |v, cx| v.show_source(window, cx)))))
+            .child(div().min_w(px(72.)).flex().flex_col().child(Button::new("breakpoints-view-source").label("View Source").outline().on_click(move |_, window, cx| view_source.update(cx, |v, cx| v.show_source(window, cx)))))
             .child(DialogAction::new().child(Button::new("breakpoints-done").label("Done").primary()));
         dialog.title("Breakpoints").w(px(860.)).child(view.clone()).footer(footer).on_ok(move |_, _, cx| {
             view_ok.update(cx, |v, cx| {

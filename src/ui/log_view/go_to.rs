@@ -42,10 +42,11 @@ impl LogView {
                         .child(suggestions.clone()),
                 )
                 .footer(
-                    gpui_kit::component::dialog::DialogFooter::new()
-                        .gap_2()
-                        .child(gpui_kit::component::dialog::DialogClose::new().child(Button::new("goto-cancel").label("Cancel").outline()))
-                        .child(gpui_kit::component::dialog::DialogAction::new().child(Button::new("goto-ok").label("Go").primary())),
+                    crate::ui::dialogs::ok_cancel(
+                        gpui_kit::component::dialog::DialogFooter::new().gap_2(),
+                        gpui_kit::component::dialog::DialogAction::new().child(Button::new("goto-ok").label("Go").primary()),
+                        gpui_kit::component::dialog::DialogClose::new().child(Button::new("goto-cancel").label("Cancel").outline()),
+                    ),
                 )
                 .on_ok(move |_, window, cx| {
                     let text = suggestions_ok.read(cx).chosen().unwrap_or_else(|| input_ok.read(cx).value().trim().to_owned());

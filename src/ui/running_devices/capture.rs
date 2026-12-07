@@ -129,7 +129,7 @@ pub(crate) fn screenshot_dialog(png: Vec<u8>, recapture: Rc<dyn Fn(&mut Window, 
                         cx.write_to_clipboard(ClipboardItem::new_image(&copy_image));
                     }))
                     .child(div().flex_1())
-                    .child(Button::new("rd-shot-cancel").label("Cancel").outline().on_click(|_, window, cx| window.close_dialog(cx)))
+                    .when(!crate::ui::dialogs::CANCEL_LAST, |el| el.child(Button::new("rd-shot-cancel").label("Cancel").outline().on_click(|_, window, cx| window.close_dialog(cx))))
                     .child(Button::new("rd-shot-save").label("Save").primary().on_click(move |_, window, cx| {
                         window.close_dialog(cx);
                         let name = format!("Screenshot_{}.png", chrono::Local::now().format("%Y%m%d_%H%M%S"));
@@ -141,7 +141,8 @@ pub(crate) fn screenshot_dialog(png: Vec<u8>, recapture: Rc<dyn Fn(&mut Window, 
                             }
                         })
                         .detach();
-                    })),
+                    }))
+                    .when(crate::ui::dialogs::CANCEL_LAST, |el| el.child(Button::new("rd-shot-cancel").label("Cancel").outline().on_click(|_, window, cx| window.close_dialog(cx)))),
             )
     });
 }

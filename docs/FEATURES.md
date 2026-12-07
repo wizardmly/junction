@@ -294,7 +294,7 @@
 | Find Action（Ctrl+Shift+A） | M8 | ✅（Git、Navigate、Window 三组命令，显示快捷键） |
 | 匹配规则 | M8 | ✅（IntelliJ 式：查询字符按顺序，每个字符要么紧接上一个命中，要么在词首（驼峰、`_`、`.`、`/`、`-` 之后）；子串也算命中但排在后面） |
 | 编辑器内 Find / Replace（Ctrl+F / Ctrl+R），Find Next / Previous（F3 / Shift+F3） | M8 | ✅（编辑器上方查找栏：Cc / W / .* 开关（Alt+C / W / X）、命中数 “3/17”、无结果或正则错误时红色、所有命中高亮当前项加框；↑↓、Enter / Shift+Enter、F3 / Shift+F3；Replace 行：Replace、Replace All（正则支持 `$1`）、Exclude；Esc 关闭（焦点回到编辑器后在编辑器里按 Esc 也关闭）；F3 无查询时用光标处单词） |
-| Recent Files（Ctrl+E） | M8 | ✅（按最近使用排序，当前文件排第一、默认选中第二行（上一个文件），Enter 即切回，同 IntelliJ Switcher；↑↓ 选择；可输入过滤；库文件显示库名与目录） |
+| Recent Files（Ctrl+E） | M8 | ✅（IntelliJ Switcher 的样子（2026-12-06）：标题栏左边粗体 Recent Files、右边“Show edited only”（再按 Ctrl+E 也切换）；左栏条带上的工具窗口（按 Alt+数字助记排序），右栏最近文件，当前文件排第一、默认选中第二行，Enter 即切回，文件名按 VCS 状态着色，同名文件后面灰字区分目录；底部一行显示选中文件所在目录；没有输入框，直接打字 speed search 两栏一起过滤并高亮，Esc 先清搜索；←→ 换栏，Enter 打开文件或激活工具窗口，Delete / Backspace 关掉文件标签并移出列表或隐藏工具窗口；库文件显示库名与目录。Linux 实测） |
 | File Structure（Ctrl+F12） | M8 | ✅（当前文件的声明，按容器缩进，可过滤，↑↓ 选择、Enter 跳转） |
 | Go to Line:Column（Ctrl+G） | M8 | ✅（预填当前“行:列”并全选，直接输入即替换；`行[:列]`，记入 Back 历史） |
 | 文件编辑器：语法高亮、撤销重做、删除行 | M8 | ✅（tree-sitter 高亮 Kotlin、Java、C、C++、Rust、Go、Swift、Dart、Python、JS/TS、TOML、YAML 等；IntelliJ keymap：Ctrl+Z 撤销、Ctrl+Shift+Z 重做、Ctrl+Y 删除行（macOS：⌘Z / ⇧⌘Z / ⌘⌫）） |
@@ -317,6 +317,8 @@
 | 预览标签（Project 窗口 ⋮ › Behavior › Enable Preview Tab） | M8 | ✅（单击文件在一个斜体标签里预览，下一次预览替换它；编辑、双击文件或双击标签后变成普通标签） |
 | 多行标签、双击最大化编辑器（2026-10-21） | — | ✅（Settings › Editor › Editor Tabs 的 Multiple rows：标签换行、标签栏变高，默认仍是一行可滚动；双击标签按 IntelliJ 的 `doProcessDoubleClick`：预览标签变成普通标签，否则切换 Hide All Tool Windows，再双击恢复） |
 | 编辑器上方没有标题栏（2026-12-06，同 AS） | — | ✅（以前文本文件上方多一条 AS 没有的栏：路径、未保存圆点、read-only、“N changes”、保存按钮、Show Diff。现在去掉：文件名和修改标记看标签，路径和只读锁看状态栏，Ctrl+S 保存，Show Diff 在右键 Git 菜单和 Ctrl+D。图片仍保留 AS 图片编辑器的工具栏（尺寸信息、缩放按钮），vector drawable 只剩右上角 Code / Split / Design。Linux 实测） |
+| 编辑器右键菜单按 AS 现在的排法（2026-12-06） | — | ✅（照 IntelliJ 的 EditorPopupMenu：Show Context Actions；Cut / Copy 只在右键点在选区里时出现（同 IntelliJ 的 isCopyVisible），只读文件没有 Cut / Paste；Copy / Paste Special；Find Usages、Go To（Declaration or Usages、Implementation(s)）；Folding（Expand / Expand All / Collapse / Collapse All）；Rename…、Refactor、Generate…；Open In（Project View、Explorer / Finder / Files、Terminal、Associated Application）；Git、Local History；最后 Compare with Clipboard。旧版菜单里的 Select All、Type / Method / Call Hierarchy、Surround With、Unwrap/Remove、Reformat、Rearrange、Select in Project View 不再出现（AS 也没有），快捷键和 Find Action 照旧。没做：Column Selection Mode、Go To 的 Type Declaration / Super Method / Test、Run 组。Linux 实测） |
+| 对话框底部按钮按 IntelliJ 的样子（2026-12-07） | — | ✅（以前所有对话框的按钮平分整行宽度（Cancel、OK 各占一半）。现在按钮靠右、按内容宽度、最窄 72px；通用的 OK / Cancel 页脚（`dialogs::footer`）和 `dialogs::choose` 在 Windows / Linux 上是 OK 在前、Cancel 在后，macOS 上 Cancel 在前；Settings 是 OK、Cancel、Apply（macOS：Cancel、Apply、OK）。自己拼页脚的对话框（Push、Rename、Clone、Rebase、SDK Manager、Evaluate、截屏等）也按同样的平台顺序（`dialogs::ok_cancel` / `dialogs::in_platform_order`）。Linux 实测，macOS 没实测） |
 
 ## 14. 编辑器代码分析（2026-10-14）
 
@@ -361,7 +363,7 @@ Android Studio 的 Make Project、Run 'app'、Stop，以及 Build、Run、Build 
 
 | 功能 | 状态 |
 |---|---|
-| 标题栏（Gradle 项目才显示）：Make Project 锤子、设备下拉（在线设备 + 可启动的模拟器）、运行配置下拉（每个 application 模块一个，名字同 AS）、Run（运行中变 Rerun）、Stop（只在有东西可停时出现）、Sync | ✅（选的设备记住；选了没开的模拟器会先启动并等它上线） |
+| 标题栏（Gradle 项目才显示）：Make Project 锤子、设备下拉（在线设备 + 可启动的模拟器）、运行配置下拉（每个 application 模块一个，名字同 AS）、Run（运行中变 Rerun）、Stop（只在有东西可停时出现）、Sync | ✅（选的设备记住；选了没开的模拟器会先启动并等它上线；还没同步过 Gradle 时按构建文件猜模块类型，build-logic 这类 convention plugin 构建（`kotlin-dsl`、`java-gradle-plugin`、`gradlePlugin { }`）不再被当成 application 列进下拉（2026-12-06，nowinandroid 实测）） |
 | Make Project（Ctrl+F9 / ⌘F9）：所有模块按当前变体 `:m:assemble<Variant>`，JVM 模块 `:m:assemble` | ✅ |
 | Run 'app'（Shift+F10 / ⌃R）：`:app:assemble<Variant>` → 读 `build/outputs/apk/**/output-metadata.json` 得 applicationId 和 APK → `adb install -r -t`（多 APK 用 install-multiple）→ `am force-stop` → `cmd package resolve-activity` 找启动 Activity（TV 应用找 LEANBACK_LAUNCHER）→ `am start` → `pidof` | ✅ |
 | Run 窗口（Alt+4）：AS 的输出 “Launching 'app' on …”、“Install successfully finished in …”、`$ adb shell am start …`、“Connected to process … on device …”；安装失败显示 `INSTALL_FAILED_…` 原因；Rerun / Stop | ✅ |
@@ -643,7 +645,7 @@ Linux 实测（Xvfb）：Kotlin 文件里光标在 `"Hello, world"` 上按 Ctrl+
 
 | 功能 | 状态 |
 |---|---|
-| Kotlin / Java 文件里 Ctrl+Alt+T，或右键 Surround With…、Find Action：AS 的 “Surround With” 弹窗，按 IntelliJ 的顺序和名字编号列出（1–9、0、A…），按编号直接套用，上下键 + 回车也可以 | ✅ |
+| Kotlin / Java 文件里 Ctrl+Alt+T，或 Code 菜单、Find Action：AS 的 “Surround With” 弹窗，按 IntelliJ 的顺序和名字编号列出（1–9、0、A…），按编号直接套用，上下键 + 回车也可以 | ✅ |
 | Kotlin 语句：if、if / else、run { }、try / finally、try / catch / finally、try / catch、while、do / while、for；Java 语句：if、if / else、while、do / while、for、try / catch、try / finally、try / catch / finally、synchronized、Runnable、{ } | ✅ |
 | 包住选中的整行（没有选区时是光标所在行），里面缩进一级（按文件的缩进单位）；catch 照 IntelliJ 的默认：Kotlin `catch (e: Exception) { throw e }`，Java `catch (Exception e) { throw new RuntimeException(e); }` | ✅ |
 | 选中一行中的一部分时，前面多出表达式项：Kotlin `!(expr)`、`"${expr}"`、`(expr)`，Java `(expr)`、`!(expr)`（其余见下面） | ✅ |
@@ -767,7 +769,7 @@ Linux 实测（Xvfb）：打开 `drawable/ic_star.xml`（填充 `@color/accent` 
 
 ## 33. Reformat Code（2026-10-16）
 
-IntelliJ 的 Code › Reformat Code（Ctrl+Alt+L，macOS ⌘⌥L），Kotlin / Java。代码：`src/domain/reformat.rs`，编辑器入口 `FileEditor::reformat_code`；右键菜单和 Find Action 里也有。
+IntelliJ 的 Code › Reformat Code（Ctrl+Alt+L，macOS ⌘⌥L），Kotlin / Java。代码：`src/domain/reformat.rs`，编辑器入口 `FileEditor::reformat_code`；Find Action 里也有（AS 的编辑器右键菜单没有它）。
 
 | 功能 | 状态 |
 |---|---|
@@ -1283,6 +1285,7 @@ Linux 实测（Xvfb，`pi2` Kotlin 工程，2026-10-29）：`fun repeatIt(times:
 | Move Element Left / Right：光标所在的参数、实参、列表项和同一个逗号分隔列表里的前 / 后一个交换（Kotlin 参数连默认值一起），光标跟着走；嵌套时取最里层的列表（`src/index/selection.rs::move_element`） | Ctrl+Alt+Shift+←/→ / ⌥⌘⇧←/→ | ✅ |
 | Code › Folding：Collapse（光标处最里层的可折叠区域，再按折外面一层，光标移到折叠的首行）/ Expand（光标处折起的区域）；Collapse All / Expand All（vendor 的编辑器补了 `fold_at_line` / `fold_all`，标 `Junction:`） | Ctrl+- / Ctrl+=，Ctrl+Shift+- / Ctrl+Shift+=（⌘ 同理） | ✅ |
 | 默认折叠（2026-12-04，IntelliJ 的 Code Folding › Fold by default）：打开文件时文件开头的块注释（版权头）和顶层 import 列表折起来；Settings › Editor › General › Code Folding › Fold by default 的 File header / Imports 可关，默认都开（同 `CodeFoldingSettings`）。光标被 Go to Line、Go to Declaration、搜索结果等移进折起的区域时自动展开；光标不动时点 gutter 箭头折起则保持折叠。Java 的 import（2026-12-04 补）：顶层连在一起的 `import_declaration`（中间可以有空行）合成一个折叠范围；后台解析的大文件等解析完再折。不做：连续 `//` 行组成的文件头、折起时显示成一行 `/* ... */`（vendor 编辑器的折叠保留首尾两行）。Linux Xvfb 实测 | — | ✅ |
+| 折叠收成一行占位（2026-12-06，同 IntelliJ 的折叠占位）：折起来的区域连最后一行一起藏起来，在首行显示灰底占位：import 列表 `import ...`，Kotlin 块注释 `/ 第一行内容 .../`，KDoc / Javadoc `/** 第一行内容 ...*/`，Java 块注释 `/*...*/`，代码块 / 类体 / lambda `{...}`，多行参数 `(...)`、`[...]`，占位后面接着显示末行剩下的文字（如 `) : ViewModel() {`）；连着的折叠排在同一行：`class X constructor(...) : ViewModel() {...}`。类、函数前面有注解或多行参数时折的是 `{ }` 体（同 IntelliJ），不再从注解行折整个声明。点占位展开；←/→ 把占位当一个字符跨过，↑/↓ 落在占位前后，Home / End 到这一行显示出来的头尾，选区、当前行高亮跟着占位走。其他折叠（XML 元素等）仍露出首尾两行。占位颜色取 New UI 配色的 FOLDED_TEXT_ATTRIBUTES（深色 #868991 / #393b40，浅色 #414d41 / #e9f5e6）。代码在 vendor 的 `display_map/fold_placeholder.rs`，改动处标 `Junction:` | | ✅（Linux 实测 nowinandroid 的 InterestsViewModel.kt；软换行的首行只按第一行画占位） |
 | Move Statement 移进 / 移出块（2026-10-29）：函数体里的语句往下碰到 if / for / while / try / 带 lambda 的调用时移进它的 `{` 之后，往上碰到时移进它的 `}` 之前；在块的边上移出到所属语句的前 / 后，或者移进相邻的 `} else {` / `} catch (…) {` 块；行按新位置重新缩进，函数体的边上不动。Linux 实测：Calc.java 的 `int sum = a + b;` 下面是 `if (sum > 10) { total = 0; }`，Ctrl+Shift+↓ 后它成了 if 块的第一行（多缩进一级），Ctrl+Shift+↑ 又回到 if 前；`total += sum;` 上按 Ctrl+Shift+↑ 进到 `total = 0;` 后面 | Ctrl+Shift+↑/↓ | ✅ |
 | 注释的位置按代码风格设置（2026-10-29）：Settings › Editor › Code Style 里 Java / Kotlin / Groovy 各有 “Code Generation › Comment Code”：Line comment at first column（默认勾，和以前一样加在第一列）、Add a space at line comment start（默认不勾）；不在第一列时 `//` 加在所选各行最小的缩进处（各行的 `//` 对齐），加空格时取消注释也把那个空格去掉。存为 `code_style_java_comments=false,true`（默认时不写）。Linux 实测：Java 改成不在第一列 + 加空格，Calc.java 的 `total += sum;` 上 Ctrl+/ 变成 `        // total += sum;`，选中两行再按两次回到原样 | Ctrl+/ | ✅ |
 | 多光标（2026-11-05）：Alt+点击加光标；Add Selection for Next Occurrence（Alt+J，macOS ⌃G）：光标没选中时先选中所在的词（多个光标各选各的），再按把选中文本的下一处（从最新的选区往后，到底回到开头，跳过已选的）加一个选区并滚过去，选中的是整个词时只找整词，大小写敏感；Unselect Occurrence（Shift+Alt+J，⌃⇧G）去掉最新加的；Select All Occurrences（Ctrl+Alt+Shift+J，⌃⌘G）选中全部，光标所在那处为当前选区；Esc 收回到一个光标（补全弹窗开着时先关弹窗）；多个光标时输入、删除各处同时改（`domain::occurrences`，vendor 的 `selection_ranges` / `add_selection_range` / `remove_active_selection` / `set_selection_ranges`）。Linux 实测：`sum` 上按 3 次 Alt+J 选中三处、Shift+Alt+J 去掉最后一处，输入 `total2` 改了两处；`total` 上 Ctrl+Alt+Shift+J 改了三处（`total2` 不动） | Alt+J / Shift+Alt+J / Ctrl+Alt+Shift+J | ✅ |
@@ -1299,7 +1302,7 @@ Linux 实测（Xvfb，Kotlin 文件）：光标在 `return price * rate …` 行
 
 | 功能 | 状态 |
 |---|---|
-| Ctrl+Alt+H / 右键菜单 Call Hierarchy：光标所在函数的调用者树（Kotlin、Java） | ✅ |
+| Ctrl+Alt+H / Find Action Call Hierarchy：光标所在函数的调用者树（Kotlin、Java） | ✅ |
 | 调用者按所在函数分组，显示为 `类.函数()`，多处调用显示 `(N usages)`；不在函数里的调用（字段初始化、顶层）归到类或文件 | ✅ |
 | 逐层展开（按需查找），递归调用标 "recursive call" 不再展开；查不到调用者时去掉展开箭头 | ✅ |
 | 双击打开调用位置（根节点打开声明） | ✅ |
@@ -1315,7 +1318,7 @@ Linux 实测（Xvfb，`ip` 工程）：光标在 `Cart.total` 上按 Ctrl+Alt+H�
 
 | 功能 | 状态 |
 |---|---|
-| Ctrl+H / 右键菜单 Type Hierarchy（编辑器输入框自己的 Ctrl+H 替换让给它，替换用 Ctrl+R） | ✅ |
+| Ctrl+H / Find Action Type Hierarchy（编辑器输入框自己的 Ctrl+H 替换让给它，替换用 Ctrl+R） | ✅ |
 | Type Hierarchy：父类链（跳过接口）从上到下排到当前类型，下面是它的全部子类型；打开时选中当前类型 | ✅ |
 | Supertypes Hierarchy：当前类型继承 / 实现的全部类型，逐层向上；工程和库里找不到的类型灰色显示 | ✅ |
 | Subtypes Hierarchy：继承当前类型的全部类型，逐层向下（工程的在前，库的在后） | ✅ |
@@ -1335,7 +1338,7 @@ Linux 实测（Xvfb，`ip` 工程里的 Shapes.kt：`Shape` ← `Base` ← `Squa
 | 红色 − | 没有定义，从父类继承 |
 | 红色 ! | 没有定义但应该定义：上层是接口或抽象方法、到这里还没有实现、而这个类不是抽象的 |
 
-代码：`src/index/hierarchy.rs`（`method_hierarchy`）、`src/ui/hierarchy_view.rs`。右键菜单也有 Method Hierarchy。
+代码：`src/index/hierarchy.rs`（`method_hierarchy`）、`src/ui/hierarchy_view.rs`。Find Action 里也有 Method Hierarchy。
 
 Linux 实测（Xvfb，Shapes.kt：`interface Shape { fun area() }`、`abstract class Base : Shape`、`Square : Base()` 实现 area、`Tile : Square()`、`Disc : Base()`）：光标在 `Square.area` 上按 Ctrl+Shift+H，显示 `+Shape › −Base › (!Disc, +Square › −Tile)`，选中 Square。
 
@@ -1388,7 +1391,7 @@ Linux 实测（Xvfb，`ip` 工程 Main.kt）：光标在 `val cart = Cart(0.2)` 
 | Unwrap 'else...' / Remove 'else...' | 光标在 else 分支：用 else 的语句替换 `if`，或只删掉 else 分支 | ✅ |
 | Unwrap 'for...' / 'while...' / 'do...' | 循环体的语句替换循环 | ✅ |
 | Unwrap 'try...' | try 块的语句替换 `try`，`finally` 的语句接在后面，catch 去掉 | ✅ |
-| Kotlin 作为值的 `if`（`val x = if …`）不提供；右键菜单 Unwrap/Remove… | | ✅ |
+| Kotlin 作为值的 `if`（`val x = if …`）不提供；Ctrl+Shift+Delete / Find Action Unwrap/Remove… | | ✅ |
 | 选中某项时高亮会受影响的代码：整个语句，Remove 'else...' 只高亮要删的 else 部分 | | ✅ |
 | Unwrap 'run {...}'（Kotlin 语句位置上只带一个 lambda 的调用：`run`、`apply`、`with` 外的 `x.let` 等）：lambda 体的语句替换调用 | lambda 的参数（`it`）不改写 | ✅ |
 | Remove 'catch...' / Remove 'finally...'：光标在 catch / finally 里，只删掉这一段 | | ✅ |

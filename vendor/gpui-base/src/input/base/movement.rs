@@ -221,7 +221,9 @@ impl<M: InputModeKind> InputBaseState<M> {
                     active_affinity = line_end_affinity;
                 }
                 let mut new_sel = *sel;
-                new_sel.place_at(self.cursor_boundary(offset, Bias::Left), anchor);
+                let offset = self.cursor_boundary(offset, Bias::Left);
+                let offset = self.step_out_of_collapsed_fold(offset, sel.cursor_offset());
+                new_sel.place_at(offset, anchor);
                 new_sel
             })
             .collect();
