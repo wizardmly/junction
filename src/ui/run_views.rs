@@ -391,21 +391,30 @@ impl RunView {
         let (test_name, testing) = crate::ui::test_view::tab_title(cx)?;
         let palette = cx.palette().clone();
         let app_name = self.service.read(cx).console.as_ref().map(|c| c.name.clone());
+        // Tool window content tabs, as the Build window's: a rounded
+        // highlight after the window's title, not an editor tab's underline.
         let tab = |id: &'static str, icon: icons::AsIcon, label: String, active: bool| {
             h_flex()
                 .id(id)
-                .h_full()
+                .h(px(24.))
                 .px_2()
                 .gap_1()
+                .rounded(px(4.))
                 .text_sm()
                 .cursor_pointer()
-                .border_b_2()
-                .border_color(if active { palette.accent } else { gpui_kit::transparent_black() })
+                .when(active, |el| el.bg(palette.selection))
                 .when(!active, |el| el.hover(|s| s.bg(palette.hover)))
                 .child(Icon::new(icon).xsmall())
                 .child(label)
         };
-        let mut strip = h_flex().h(px(30.)).px_1().gap_0p5().border_b_1().border_color(palette.border).flex_none();
+        let mut strip = h_flex()
+            .h(px(30.))
+            .px_1()
+            .gap_1()
+            .border_b_1()
+            .border_color(palette.border)
+            .flex_none()
+            .child(div().px_1().text_sm().font_weight(FontWeight::SEMIBOLD).child("Run"));
         if let Some(name) = app_name {
             strip = strip.child(tab("run-tab-app", icons::MODULE_ANDROID, name, self.tab == RunTab::App).on_click(cx.listener(|this, _, _, cx| {
                 this.tab = RunTab::App;
@@ -426,6 +435,7 @@ impl Render for RunView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = cx.palette().clone();
         let tabs = self.render_tabs(cx);
+        let has_tabs = tabs.is_some();
         let has_app = self.service.read(cx).console.is_some();
         if tabs.is_some() && (self.tab == RunTab::Tests || !has_app) {
             return v_flex().size_full().bg(palette.panel).children(tabs).child(div().flex_1().min_h_0().child(self.tests.clone())).into_any_element();
@@ -447,7 +457,8 @@ impl Render for RunView {
                 .child(div().flex_1())
                 .child(tool_button("run-rerun", icons::RERUN, rerun_label()).on_click(move |_, _, cx| rerun.update(cx, |s, cx| s.run(cx))))
                 .when(can_stop, |el| el.child(tool_button("run-stop", icons::STOP, stop_label()).on_click(move |_, _, cx| stop.update(cx, |s, cx| s.stop(cx)))))
-                .child(tool_button("run-hide", icons::HIDE, "Hide").on_click(cx.listener(|_, _, _, cx| cx.emit(RunViewEvent::Hide)))),
+                // With tabs, the strip above already has the window's Hide.
+                .when(!has_tabs, |el| el.child(tool_button("run-hide", icons::HIDE, "Hide").on_click(cx.listener(|_, _, _, cx| cx.emit(RunViewEvent::Hide))))),
             )
             .child(
                 div()

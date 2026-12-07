@@ -486,7 +486,7 @@ Linux 实测（容器访问不了 dl.google.com，androidx 和 AGP 用预先写�
 | 图标跟随上次结果：通过绿色对勾、断言失败黄色、异常红色（AS 的 `runSuccess` / `runFailed` / `runError`） | ✅ |
 | 点击图标弹出 “Run 'ExampleUnitTest.addition_isCorrect'  Ctrl+Shift+F10”；Ctrl+Shift+F10（macOS ⌃⇧R）运行光标所在的方法，不在方法里时运行所在类 | ✅（弹窗有 Run、Debug、Run with Coverage；Modify Run Configuration 未做） |
 | Gradle 任务：单元测试 `:app:testDebugUnitTest --tests a.ATest.method`（纯 JVM 模块 `:core:test`），仪器测试 `:app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=…`；变体跟随 Build Variants；没同步过时按最近的 build 脚本和 settings 脚本找模块 | ✅（仪器测试未在真机验证） |
-| Run 工具窗口标签页：应用的 “app” 和测试运行（运行中图标为 Rerun，结束后为 JUnit），开始测试自动打开 Run 窗口并切到测试标签 | ✅ |
+| Run 工具窗口标签页：应用的 “app” 和测试运行（运行中图标为 Rerun，结束后为 JUnit），开始测试自动打开 Run 窗口并切到测试标签 | ✅（2026-12-07：标签栏前面是 “Run” 标题，选中的标签是圆角高亮，和 Build、Problems 一样；只有一个 Hide。Linux 实测） |
 | 测试运行视图工具栏：Rerun、Rerun Failed Tests、Stop、Show Passed、Show Ignored、Sort Alphabetically、Sort by Duration、Expand All、Collapse All | ✅ |
 | 状态行（IntelliJ 文案和配色）：“1 test failed, 2 passed, 1 ignored” + 灰色 “4 tests total, 25 ms”；运行中显示进度；停止时 “Stopped. … 1 / 3 tests”；编译失败 “Test events were not received” | ✅ |
 | 结果树：Test Results › 测试类 › 测试，结果图标和时长（IntelliJ 的窄格式 “1 sec 234 ms”）；类可折叠；双击跳到源码 | ✅ |
