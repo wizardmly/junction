@@ -5,7 +5,7 @@ features: [System Settings › Sync external changes]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-terminal-sync
-pr:
+pr: 407
 claimed: 2026-12-07
 files: [src/ui/workspace/mod.rs]
 ---
