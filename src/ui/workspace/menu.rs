@@ -309,3 +309,91 @@ pub(super) fn main_menu(
             .item(PopupMenuItem::new(format!("About {APP_NAME}")).on_click(|_, window, cx| dialogs::about(window, cx)))
     })
 }
+
+/// Main menu commands Find Action lists besides the ones `action_entries`
+/// already has, so that, as in IntelliJ, anything in the menu can be found
+/// by name. Entries are skipped when an entry of the same name exists.
+pub(super) fn find_action_entries(
+    existing: &[crate::ui::search_everywhere::ActionEntry],
+    entity: gpui_kit::WeakEntity<Workspace>,
+    cx: &App,
+) -> Vec<crate::ui::search_everywhere::ActionEntry> {
+    type Run = Rc<dyn Fn(&mut Window, &mut App)>;
+    // Dispatches from the workspace, whose handlers serve the menu too.
+    let dispatch = |action: Box<dyn gpui_kit::Action>| -> Run {
+        let entity = entity.clone();
+        Rc::new(move |window, cx| {
+            if let Some(focus) = entity.upgrade().map(|w| w.read(cx).focus.clone()) {
+                if !focus.contains_focused(window, cx) {
+                    window.focus(&focus, cx);
+                }
+            }
+            window.dispatch_action(action.boxed_clone(), cx);
+        })
+    };
+    let model_op = |f: fn(Entity<RepoModel>, &mut Window, &mut App)| -> Run {
+        let entity = entity.clone();
+        Rc::new(move |window, cx| {
+            if let Some(model) = entity.upgrade().map(|w| w.read(cx).model.clone()) {
+                f(model, window, cx);
+            }
+        })
+    };
+    let open: Run = {
+        let entity = entity.clone();
+        Rc::new(move |window, cx| {
+            entity.update(cx, |this, cx| this.open_repository(window, cx)).ok();
+        })
+    };
+    let keymap = cx.key_bindings();
+    let keymap = keymap.borrow();
+    let shortcut = |action: &dyn gpui_kit::Action| {
+        keymap
+            .bindings_for_action(action)
+            .last()
+            .map(|b| b.keystrokes().iter().map(|k| gpui_kit::component::kbd::Kbd::format(k.inner())).collect::<Vec<_>>().join(" "))
+            .unwrap_or_default()
+    };
+    let about = format!("About {APP_NAME}");
+    let mut entries: Vec<(&str, &str, &[&str], String, Run)> = vec![
+        ("Open…", "File", &[], String::new(), open),
+        ("Get from Version Control…", "File", &["Clone", "Checkout"], String::new(), model_op(clone_dialog::clone)),
+        ("Create Git Repository…", "File", &[], String::new(), model_op(|model, _, cx| clone_dialog::init(model, cx))),
+        ("Exit", "File", &[], String::new(), Rc::new(|window, cx| crate::ui::dialogs::exit(window, cx))),
+        ("Keyboard Shortcuts", "Help", &[], String::new(), Rc::new(|window, cx| dialogs::keymap_reference(window, cx))),
+        (&about, "Help", &[], String::new(), Rc::new(|window, cx| dialogs::about(window, cx))),
+    ];
+    let actions: Vec<(&str, &str, Box<dyn gpui_kit::Action>)> = vec![
+        ("Close Project", "File", Box::new(CloseProject)),
+        ("Show Project History", "File | Local History", Box::new(ShowProjectHistory)),
+        ("Recent Changes", "File | Local History", Box::new(RecentChanges)),
+        ("Settings…", "File", Box::new(OpenSettings)),
+        ("Project Structure…", "File", Box::new(ProjectStructure)),
+        ("Hide All Tool Windows", "View", Box::new(HideAllToolWindows)),
+        ("Recent Locations", "Navigate", Box::new(RecentLocations)),
+        ("Last Edit Location", "Navigate", Box::new(LastEditLocation)),
+        ("Download Sources", "Build", Box::new(DownloadAllSources)),
+        ("Generate Signed Bundle / APK…", "Build", Box::new(GenerateSignedApk)),
+        ("Analyze APK…", "Build", Box::new(AnalyzeApk)),
+        ("Apply Changes and Restart Activity", "Run", Box::new(ApplyChanges)),
+        ("Apply Code Changes", "Run", Box::new(ApplyCodeChanges)),
+        ("Edit Configurations…", "Run", Box::new(EditConfigurations)),
+        ("View Breakpoints…", "Run | Debugging Actions", Box::new(ViewBreakpoints)),
+        ("SDK Manager", "Tools", Box::new(OpenSdkManager)),
+    ];
+    for (name, group, action) in actions {
+        let keys = shortcut(action.as_ref());
+        entries.push((name, group, &[], keys, dispatch(action)));
+    }
+    entries
+        .into_iter()
+        .filter(|(name, ..)| !existing.iter().any(|e| e.name == *name))
+        .map(|(name, group, synonyms, shortcut, run)| crate::ui::search_everywhere::ActionEntry {
+            name: name.to_owned(),
+            shortcut,
+            group: group.to_owned(),
+            synonyms: synonyms.iter().map(|s| (*s).to_owned()).collect(),
+            run,
+        })
+        .collect()
+}

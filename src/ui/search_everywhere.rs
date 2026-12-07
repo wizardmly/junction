@@ -75,6 +75,8 @@ pub struct ActionEntry {
     pub name: String,
     pub shortcut: String,
     pub group: String,
+    /// Other names the action is found by, as IntelliJ's `<synonym>`.
+    pub synonyms: Vec<String>,
     pub run: Rc<dyn Fn(&mut Window, &mut App)>,
 }
 
@@ -300,7 +302,7 @@ impl SearchEverywhere {
             }
         });
         let actions: Vec<(usize, i32)> = if wants(SeTab::Actions) {
-            let mut found: Vec<(usize, i32)> = self.actions.iter().enumerate().filter_map(|(i, a)| action_score(&query, &a.name).map(|s| (i, s))).collect();
+            let mut found: Vec<(usize, i32)> = self.actions.iter().enumerate().filter_map(|(i, a)| std::iter::once(&a.name).chain(&a.synonyms).filter_map(|n| action_score(&query, n)).max().map(|s| (i, s))).collect();
             found.sort_by(|a, b| b.1.cmp(&a.1));
             found
         } else {

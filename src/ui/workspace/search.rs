@@ -109,6 +109,7 @@ impl Workspace {
                 name: name.to_owned(),
                 shortcut: crate::ui::file_menus::shortcut_label(shortcut),
                 group: group.to_owned(),
+                synonyms: Vec::new(),
                 run: Rc::new(move |window, cx| {
                     weak.update(cx, |this, cx| run(this, window, cx)).ok();
                 }),
@@ -116,7 +117,8 @@ impl Workspace {
         };
         let op = |f: fn(&mut Workspace, &mut Window, &mut Context<Workspace>)| -> VcsRun { Rc::new(f) };
         for (name, shortcut, run) in Self::vcs_operation_list().into_iter().flatten() {
-            add(name, shortcut, "Git", run);
+            // The VCS popup ends with Settings…, which is a File command.
+            add(name, shortcut, if name == "Settings…" { "File" } else { "Git" }, run);
         }
         let navigate: Vec<(&str, &str, VcsRun)> = vec![
             ("Search Everywhere", "Double Shift", op(|this, window, cx| this.open_search_everywhere(SeTab::All, window, cx))),
@@ -285,6 +287,8 @@ impl Workspace {
         for (name, shortcut, run) in windows {
             add(name, shortcut, "Window", run);
         }
+        let more = super::menu::find_action_entries(&out, weak, cx);
+        out.extend(more);
         out
     }
 
