@@ -5,7 +5,7 @@ features: [Settings 对话框结构]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-settings-editor-general
-pr:
+pr: 411
 claimed: 2026-12-07
 files: [src/ui/settings_dialog.rs]
 ---
