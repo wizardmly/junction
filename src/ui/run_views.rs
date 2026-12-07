@@ -145,16 +145,19 @@ impl BuildView {
         let palette = cx.palette().clone();
         let tab = |id: &'static str, label: &'static str, which: BuildTab, cx: &mut Context<Self>| {
             let active = self.tab == which;
+            // A tool window's content tab, as Problems' and Terminal's: a
+            // rounded highlight, not an editor tab's underline.
             div()
                 .id(id)
-                .h_full()
+                .h(px(24.))
                 .px_2()
                 .flex()
                 .items_center()
+                .rounded(px(4.))
                 .text_sm()
                 .cursor_pointer()
-                .when(active, |el| el.font_weight(FontWeight::SEMIBOLD).border_b_2().border_color(palette.accent))
-                .when(!active, |el| el.text_color(palette.text_secondary).hover(|s| s.text_color(palette.text)))
+                .when(active, |el| el.bg(palette.selection))
+                .when(!active, |el| el.hover(|s| s.bg(palette.hover)))
                 .child(label)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.tab = which;
@@ -164,6 +167,7 @@ impl BuildView {
         // The window's title before its tabs, as every tool window's header.
         h_flex()
             .h_full()
+            .gap_1()
             .child(div().px_1().text_sm().font_weight(FontWeight::SEMIBOLD).child("Build"))
             .child(tab("build-tab-sync", "Sync", BuildTab::Sync, cx))
             .child(tab("build-tab-output", "Build Output", BuildTab::Build, cx))
