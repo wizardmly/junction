@@ -52,11 +52,6 @@ impl SelectableText {
         self
     }
 
-    pub fn font_family(mut self, family: Option<SharedString>) -> Self {
-        self.style.font_family = family;
-        self
-    }
-
     /// Paints `links` in `color`; a click (not a drag) on one calls
     /// `on_click` with its index.
     pub fn links(
