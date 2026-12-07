@@ -5,7 +5,7 @@ features: [VCS 分支组件]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-branches-popup-shortcuts
-pr:
+pr: 412
 claimed: 2026-12-07
 files: [src/ui/branches_popup.rs]
 ---
