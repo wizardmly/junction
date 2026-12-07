@@ -5,7 +5,7 @@ features: [Find Action（Ctrl+Shift+A）]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-find-action-menu
-pr:
+pr: 398
 claimed: 2026-12-07
 files: [src/ui/workspace/menu.rs, src/ui/workspace/search.rs, src/ui/search_everywhere.rs]
 ---
