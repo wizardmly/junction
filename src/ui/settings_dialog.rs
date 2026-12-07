@@ -110,7 +110,7 @@ impl Page {
     fn keywords(self) -> &'static [&'static str] {
         match self {
             Page::Appearance => &["Theme", "Dark", "Light", "Sync with OS", "UI Options", "Compact mode"],
-            Page::System => &["System", "Startup", "Reopen projects on startup", "Confirm before exiting", "Exit"],
+            Page::System => &["System", "Startup", "Reopen projects on startup", "Confirm before exiting", "Exit", "Sync external changes", "Synchronize", "Switching to the IDE window"],
             Page::Keymap => &["Shortcut", "Keyboard"],
             Page::EditorGeneral => &["Soft-wrap", "Show line numbers", "Show whitespaces", "Show indent guides", "Highlight on Caret Movement", "Highlight usages of element at caret", "Appearance", "Diff", "Merge", "Console", "Override console cycle buffer size"],
             Page::CodeEditing => &["Code Editing", "Refactorings", "Specify refactoring options", "In modal dialogs", "In the editor"],
@@ -512,6 +512,7 @@ fn copy_options(from: &Settings, to: &mut Settings) {
     to.compact = from.compact;
     to.reopen_projects = from.reopen_projects;
     to.confirm_exit = from.confirm_exit;
+    to.sync_on_activation = from.sync_on_activation;
     to.staging_area = from.staging_area;
     to.update_method = from.update_method;
     to.update_shelve = from.update_shelve;
@@ -1548,11 +1549,22 @@ impl SettingsView {
     /// Appearance & Behavior › System Settings: Startup.
     fn system(&self, query: &str, cx: &mut Context<Self>) -> impl IntoElement {
         let d = &self.draft;
+        let sync = self.check(
+            "settings-sync-on-activation",
+            "When switching to the IDE window or opening an editor tab",
+            d.sync_on_activation,
+            query,
+            |s, v| s.sync_on_activation = v,
+            cx,
+        )
+        .into_any_element();
+        let sync_row = self.row("Sync external changes:", query, sync, cx).into_any_element();
         v_flex()
             .gap_2()
             .child(self.check("settings-reopen-projects", "Reopen projects on startup", d.reopen_projects, query, |s, v| s.reopen_projects = v, cx))
             .child(self.note("Started without a folder, opens the last project and its editor tabs", cx))
             .child(self.check("settings-confirm-exit", "Confirm before exiting the IDE", d.confirm_exit, query, |s, v| s.confirm_exit = v, cx))
+            .child(sync_row)
     }
 
     fn editor_general(&self, query: &str, cx: &mut Context<Self>) -> impl IntoElement {
