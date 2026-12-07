@@ -257,7 +257,9 @@ impl Workspace {
             .map(|r| (r.behind, r.ahead))
             .filter(|&(behind, ahead)| behind > 0 || ahead > 0);
         let busy = model.busy().map(str::to_owned);
-        let gradle = crate::ui::sync_service::SyncService::global(cx).read(cx).has_builds();
+        // (Sync keeps a closed project's builds: the Welcome screen has no run widget.)
+        let open = { let m = self.model.read(cx); m.project_root().is_some() || m.repository().is_some() };
+        let gradle = open && crate::ui::sync_service::SyncService::global(cx).read(cx).has_builds();
         let entity = cx.entity();
         let popup = self.branches_popup.clone();
         TitleBar::new().child(
