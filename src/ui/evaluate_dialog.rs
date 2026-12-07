@@ -186,9 +186,13 @@ pub fn open(initial: String, window: &mut Window, cx: &mut App) {
         let (view_ok, view_watch) = (view.clone(), view.clone());
         let footer = DialogFooter::new()
             .gap_2()
-            .child(div().size_full().child(Button::new("evaluate-add-watch").label("Add to Watches").outline().w_full().on_click(move |_, _, cx| view_watch.update(cx, |v, cx| v.add_to_watches(cx)))))
-            .child(DialogClose::new().child(Button::new("evaluate-close").label("Close").outline()))
-            .child(DialogAction::new().child(Button::new("evaluate-ok").label("Evaluate").primary()));
+            .child(Button::new("evaluate-add-watch").label("Add to Watches").outline().on_click(move |_, _, cx| view_watch.update(cx, |v, cx| v.add_to_watches(cx))))
+            .child(div().flex_1());
+        let footer = crate::ui::dialogs::ok_cancel(
+            footer,
+            DialogAction::new().child(Button::new("evaluate-ok").label("Evaluate").primary()),
+            DialogClose::new().child(Button::new("evaluate-close").label("Close").outline()),
+        );
         // Evaluate keeps the dialog open, as IntelliJ's.
         dialog.title("Evaluate").w(px(620.)).child(view.clone()).footer(footer).on_ok(move |_, _, cx| {
             view_ok.update(cx, |v, cx| v.evaluate(cx));
