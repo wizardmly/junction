@@ -5,7 +5,7 @@ features: [对话框底部按钮按 IntelliJ 的样子]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-dialog-buttons
-pr:
+pr: 396
 claimed: 2026-12-07
 files: [vendor/gpui-component/src/dialog/footer.rs, src/ui/dialogs/mod.rs, src/ui/settings_dialog.rs]
 ---
