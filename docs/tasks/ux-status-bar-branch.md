@@ -5,7 +5,7 @@ features: [状态栏]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-status-bar-branch
-pr:
+pr: 416
 claimed: 2026-12-07
 files: [src/ui/workspace/chrome.rs]
 ---
