@@ -5,7 +5,7 @@ features: [Sync Project with Gradle Files]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/fix-sync-banner-ellipsis
-pr:
+pr: 406
 claimed: 2026-12-07
 files: [src/ui/sync_service.rs]
 ---
