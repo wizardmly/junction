@@ -730,11 +730,27 @@ impl Render for BranchesPopup {
             el.when(cursor == Some(nav_ix), |el| el.bg(palette.hover))
         };
 
+        // The top actions' shortcuts at the right, as IntelliJ's popup.
+        let shortcuts: std::collections::HashMap<&'static str, String> = {
+            use crate::ui::workspace::{CommitChanges, PushChanges, UpdateProject};
+            let keymap = cx.key_bindings();
+            let keymap = keymap.borrow();
+            let shortcut = |action: &dyn gpui_kit::Action| {
+                keymap
+                    .bindings_for_action(action)
+                    .last()
+                    .map(|b| b.keystrokes().iter().map(|k| gpui_kit::component::kbd::Kbd::format(k.inner())).collect::<Vec<_>>().join(" "))
+                    .unwrap_or_default()
+            };
+            std::collections::HashMap::from([("bp-update", shortcut(&UpdateProject)), ("bp-commit", shortcut(&CommitChanges)), ("bp-push", shortcut(&PushChanges))])
+        };
         let top_action = |id: &'static str, icon: Icon, label: &'static str, run: Run, nav_ix: usize| {
             let row_run = run.clone();
+            let shortcut = shortcuts.get(id).cloned().unwrap_or_default();
             highlight(row(id, &palette), nav_ix)
                 .child(Icon::new(icon).small().text_color(palette.text_secondary))
-                .child(label)
+                .child(div().flex_1().child(label))
+                .when(!shortcut.is_empty(), |el| el.child(div().text_color(palette.text_secondary).child(shortcut)))
                 .on_click({
                     let entity = entity.clone();
                     move |_, window, cx| {
