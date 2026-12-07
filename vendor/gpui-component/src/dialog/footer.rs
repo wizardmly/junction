@@ -1,6 +1,6 @@
 use gpui::{
     AnyElement, App, InteractiveElement as _, IntoElement, ParentElement, RenderOnce,
-    StatefulInteractiveElement, StyleRefinement, Styled, Window, div, relative,
+    StatefulInteractiveElement, StyleRefinement, Styled, Window, div, px, relative,
 };
 
 use crate::{
@@ -96,7 +96,9 @@ impl ParentElement for DialogClose {
 
 impl RenderOnce for DialogClose {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        div().size_full().child(self.base)
+        // Junction: IntelliJ's dialog buttons keep their own width (at
+        // least 72px) at the footer's right, rather than sharing its width.
+        div().flex().flex_col().min_w(px(72.)).child(self.base)
     }
 }
 
@@ -123,7 +125,9 @@ impl RenderOnce for DialogAction {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let anchor = DialogDispatchAnchor::new("dialog-action-anchor", window, cx);
         div()
-            .size_full()
+            .flex()
+            .flex_col()
+            .min_w(px(72.))
             .id("dialog-action")
             .child(anchor.element())
             .on_click(move |_, window, cx| {

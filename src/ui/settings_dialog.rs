@@ -2409,15 +2409,19 @@ pub fn open_page(model: Option<Entity<RepoModel>>, page: &str, window: &mut Wind
             .title("Settings")
             .w(px(980.))
             .child(view.clone())
-            .footer(
-                DialogFooter::new()
-                    .gap_2()
-                    .child(DialogClose::new().child(Button::new("settings-cancel").label("Cancel").outline()))
-                    .child(Button::new("settings-apply").label("Apply").outline().flex_1().on_click(move |_, window, cx| {
-                        apply_view.update(cx, |this, cx| this.apply(window, cx))
-                    }))
-                    .child(DialogAction::new().child(Button::new("settings-ok").label("OK").primary())),
-            )
+            .footer({
+                let cancel = DialogClose::new().child(Button::new("settings-cancel").label("Cancel").outline());
+                let apply = gpui_kit::div().min_w(px(72.)).flex().flex_col().child(Button::new("settings-apply").label("Apply").outline().on_click(move |_, window, cx| {
+                    apply_view.update(cx, |this, cx| this.apply(window, cx))
+                }));
+                let ok = DialogAction::new().child(Button::new("settings-ok").label("OK").primary());
+                // IntelliJ: OK, Cancel, Apply; macOS: Cancel, Apply, OK.
+                if crate::ui::dialogs::CANCEL_LAST {
+                    DialogFooter::new().gap_2().child(ok).child(cancel).child(apply)
+                } else {
+                    DialogFooter::new().gap_2().child(cancel).child(apply).child(ok)
+                }
+            })
             .on_ok(move |_, window, cx| {
                 // Enter in a new template group's name makes the group
                 // rather than closing Settings.
