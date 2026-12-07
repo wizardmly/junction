@@ -796,10 +796,14 @@ impl Workspace {
             this.save_session(cx);
             async {}
         }));
-        // IntelliJ's "Save files when switching to a different application".
-        subscriptions.push(cx.observe_window_activation(window, |_, window, cx| {
+        // IntelliJ's "Save files when switching to a different application",
+        // and "Sync external changes when switching to the IDE window": what
+        // other programs (or git in a terminal) changed shows up on return.
+        subscriptions.push(cx.observe_window_activation(window, |this, window, cx| {
             if !window.is_window_active() {
                 crate::ui::file_editor::documents::save_all_documents_now(cx);
+            } else if crate::settings::Settings::get(cx).sync_on_activation && !this.model.read(cx).is_loading() {
+                this.model.update(cx, |m, cx| m.reload(cx));
             }
         }));
         let closing = cx.entity().downgrade();
