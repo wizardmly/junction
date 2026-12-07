@@ -318,6 +318,7 @@
 | 多行标签、双击最大化编辑器（2026-10-21） | — | ✅（Settings › Editor › Editor Tabs 的 Multiple rows：标签换行、标签栏变高，默认仍是一行可滚动；双击标签按 IntelliJ 的 `doProcessDoubleClick`：预览标签变成普通标签，否则切换 Hide All Tool Windows，再双击恢复） |
 | 编辑器上方没有标题栏（2026-12-06，同 AS） | — | ✅（以前文本文件上方多一条 AS 没有的栏：路径、未保存圆点、read-only、“N changes”、保存按钮、Show Diff。现在去掉：文件名和修改标记看标签，路径和只读锁看状态栏，Ctrl+S 保存，Show Diff 在右键 Git 菜单和 Ctrl+D。图片仍保留 AS 图片编辑器的工具栏（尺寸信息、缩放按钮），vector drawable 只剩右上角 Code / Split / Design。Linux 实测） |
 | 编辑器右键菜单按 AS 现在的排法（2026-12-06） | — | ✅（照 IntelliJ 的 EditorPopupMenu：Show Context Actions；Cut / Copy 只在右键点在选区里时出现（同 IntelliJ 的 isCopyVisible），只读文件没有 Cut / Paste；Copy / Paste Special；Find Usages、Go To（Declaration or Usages、Implementation(s)）；Folding（Expand / Expand All / Collapse / Collapse All）；Rename…、Refactor、Generate…；Open In（Project View、Explorer / Finder / Files、Terminal、Associated Application）；Git、Local History；最后 Compare with Clipboard。旧版菜单里的 Select All、Type / Method / Call Hierarchy、Surround With、Unwrap/Remove、Reformat、Rearrange、Select in Project View 不再出现（AS 也没有），快捷键和 Find Action 照旧。没做：Column Selection Mode、Go To 的 Type Declaration / Super Method / Test、Run 组。Linux 实测） |
+| 对话框底部按钮按 IntelliJ 的样子（2026-12-07） | — | 🟡（以前所有对话框的按钮平分整行宽度（Cancel、OK 各占一半）。现在按钮靠右、按内容宽度、最窄 72px；通用的 OK / Cancel 页脚（`dialogs::footer`）和 `dialogs::choose` 在 Windows / Linux 上是 OK 在前、Cancel 在后，macOS 上 Cancel 在前；Settings 是 OK、Cancel、Apply（macOS：Cancel、Apply、OK）。没做：20 来个自己拼页脚的对话框（Push、Rename、Clone 等）按钮顺序还是 Cancel 在前，见 docs/tasks/ux-dialog-button-order.md。Linux 实测） |
 
 ## 14. 编辑器代码分析（2026-10-14）
 

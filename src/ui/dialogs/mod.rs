@@ -49,11 +49,14 @@ pub fn footer(ok_label: &'static str) -> DialogFooter {
 /// A footer whose OK button is greyed out while the input is invalid
 /// (IntelliJ's validation disables the default action).
 pub fn footer_enabled(ok_label: &'static str, enabled: bool) -> DialogFooter {
-    DialogFooter::new()
-        .gap_2()
-        .child(DialogClose::new().child(Button::new("cancel").label("Cancel").outline()))
-        .child(DialogAction::new().child(Button::new("ok").label(ok_label).primary().disabled(!enabled)))
+    let cancel = DialogClose::new().child(Button::new("cancel").label("Cancel").outline());
+    let ok = DialogAction::new().child(Button::new("ok").label(ok_label).primary().disabled(!enabled));
+    if CANCEL_LAST { DialogFooter::new().gap_2().child(ok).child(cancel) } else { DialogFooter::new().gap_2().child(cancel).child(ok) }
 }
+
+/// IntelliJ's button order: OK, then Cancel on Windows and Linux; Cancel
+/// first on macOS.
+pub const CANCEL_LAST: bool = !cfg!(target_os = "macos");
 
 /// A choice between several actions plus Cancel, like IntelliJ's
 /// `Messages.showDialog` with custom buttons. The last option is the default.
@@ -70,9 +73,8 @@ pub fn choose(
     window.open_dialog(cx, move |dialog, _, cx| {
         let palette = cx.palette().clone();
         let last = options.len().saturating_sub(1);
-        let mut footer = DialogFooter::new()
-            .gap_2()
-            .child(DialogClose::new().child(Button::new("choose-cancel").label(cancel_label).outline()));
+        let cancel = DialogClose::new().child(Button::new("choose-cancel").label(cancel_label).outline());
+        let (mut footer, mut cancel) = if CANCEL_LAST { (DialogFooter::new().gap_2(), Some(cancel)) } else { (DialogFooter::new().gap_2().child(cancel), None) };
         for (ix, (label, run)) in options.iter().enumerate() {
             let run = run.clone();
             // A button with its own click handler isn't closed by DialogClose; close first.
@@ -81,6 +83,9 @@ pub fn choose(
                 run(window, cx)
             });
             footer = footer.child(if ix == last { button.primary() } else { button.outline() });
+        }
+        if let Some(cancel) = cancel.take() {
+            footer = footer.child(cancel);
         }
         // Files or commits the message refers to, one per line.
         let list = v_flex()
