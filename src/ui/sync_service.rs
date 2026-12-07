@@ -96,7 +96,7 @@ impl SyncService {
         let palette = cx.palette().clone();
         // IntelliJ's Banner.warningBackground / warningBorder.
         let (bg, border) = if palette.dark { (gpui_kit::rgb(0x3d3223), gpui_kit::rgb(0x5e4d33)) } else { (gpui_kit::rgb(0xfff5db), gpui_kit::rgb(0xfed277)) };
-        let link = |id: &'static str, label: &'static str| div().id(id).text_color(palette.link).cursor_pointer().child(label);
+        let link = |id: &'static str, label: &'static str| div().id(id).flex_none().whitespace_nowrap().text_color(palette.link).cursor_pointer().child(label);
         let (sync, ignore) = (service.clone(), service);
         Some(
             h_flex()
@@ -107,7 +107,7 @@ impl SyncService {
                 .bg(bg)
                 .border_b_1()
                 .border_color(border)
-                .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().child("Gradle files have changed since last project sync. A project sync may be necessary for the IDE to work properly."))
+                .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child("Gradle files have changed since last project sync. A project sync may be necessary for the IDE to work properly."))
                 .child(link("sync-banner-now", "Sync Now").on_click(move |_, _, cx| {
                     let build = build.clone();
                     sync.update(cx, |s, cx| s.sync(build, cx));
