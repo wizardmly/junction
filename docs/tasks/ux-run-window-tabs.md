@@ -5,7 +5,7 @@ features: [Run 工具窗口标签页]
 status: claimed
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-run-window-tabs
-pr:
+pr: 409
 claimed: 2026-12-07
 files: [src/ui/run_views.rs]
 ---
