@@ -297,6 +297,8 @@ type VcsRun = Rc<dyn Fn(&mut Workspace, &mut Window, &mut Context<Workspace>)>;
 
 pub struct Workspace {
     model: Entity<RepoModel>,
+    /// The Welcome screen's "Search projects" field.
+    welcome_search: Entity<gpui_kit::component::input::InputState>,
     log: Entity<LogView>,
     commit: Entity<CommitView>,
     /// The modal Commit Changes dialog is open (non-modal commit off).
@@ -829,8 +831,11 @@ impl Workspace {
                 }
             }));
         }
+        let welcome_search = cx.new(|cx| gpui_kit::component::input::InputState::new(window, cx).placeholder("Search projects"));
+        subscriptions.push(cx.subscribe(&welcome_search, |_, _, _: &gpui_kit::component::input::InputEvent, cx| cx.notify()));
         Self {
             model,
+            welcome_search,
             log,
             commit,
             modal_commit: Default::default(),
