@@ -5,7 +5,7 @@ features: [Build 工具窗口的 Sync 标签页]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-build-window-title
-pr:
+pr: 405
 claimed: 2026-12-07
 files: [src/ui/run_views.rs]
 ---
