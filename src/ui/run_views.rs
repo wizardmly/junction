@@ -161,7 +161,13 @@ impl BuildView {
                     cx.notify();
                 }))
         };
-        h_flex().h_full().child(tab("build-tab-sync", "Sync", BuildTab::Sync, cx)).child(tab("build-tab-output", "Build Output", BuildTab::Build, cx)).into_any_element()
+        // The window's title before its tabs, as every tool window's header.
+        h_flex()
+            .h_full()
+            .child(div().px_1().text_sm().font_weight(FontWeight::SEMIBOLD).child("Build"))
+            .child(tab("build-tab-sync", "Sync", BuildTab::Sync, cx))
+            .child(tab("build-tab-output", "Build Output", BuildTab::Build, cx))
+            .into_any_element()
     }
 
     /// The tree at the left: the run's status line, Gradle's "What went
