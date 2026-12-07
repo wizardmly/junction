@@ -109,7 +109,7 @@ impl Page {
     /// What the search finds the page by besides its name: its options.
     fn keywords(self) -> &'static [&'static str] {
         match self {
-            Page::Appearance => &["Theme", "Dark", "Light", "Sync with OS", "Compact mode"],
+            Page::Appearance => &["Theme", "Dark", "Light", "Sync with OS", "UI Options", "Compact mode"],
             Page::System => &["System", "Startup", "Reopen projects on startup", "Confirm before exiting", "Exit"],
             Page::Keymap => &["Shortcut", "Keyboard"],
             Page::EditorGeneral => &["Soft-wrap", "Show line numbers", "Show whitespaces", "Show indent guides", "Highlight on Caret Movement", "Highlight usages of element at caret", "Appearance", "Diff", "Merge", "Console", "Override console cycle buffer size"],
@@ -1501,35 +1501,48 @@ impl SettingsView {
         div().pl_6().text_xs().text_color(cx.palette().text_secondary).child(text)
     }
 
+    /// IntelliJ's Appearance page: a Theme combo with "Sync with OS" beside
+    /// it, then the UI Options group.
     fn appearance(&self, query: &str, cx: &mut Context<Self>) -> impl IntoElement {
         let d = &self.draft;
-        let entity = cx.entity();
+        let (menu_view, sync_view) = (cx.entity(), cx.entity());
+        let dark = d.dark;
+        let theme = Button::new("settings-theme")
+            .outline()
+            .small()
+            .w(px(180.))
+            // As a combo box: the value at the left, the arrow at the right.
+            .child(
+                h_flex()
+                    .flex_1()
+                    .justify_between()
+                    .child(if dark { "Dark" } else { "Light" })
+                    .child(Icon::new(icons::CHEVRON_DOWN).xsmall()),
+            )
+            .dropdown_menu(move |menu, _, _| {
+                let pick = |to_dark: bool| {
+                    let view = menu_view.clone();
+                    move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                        // Choosing a theme stops following the system.
+                        view.update(cx, |this, cx| this.set(|s| { s.dark = to_dark; s.theme_follows_system = false; }, cx));
+                    }
+                };
+                menu.item(PopupMenuItem::new("Dark").checked(dark).on_click(pick(true)))
+                    .item(PopupMenuItem::new("Light").checked(!dark).on_click(pick(false)))
+            });
+        let sync = Checkbox::new("settings-theme-sync")
+            .label("Sync with OS")
+            .checked(d.theme_follows_system)
+            .on_change(move |v, _, cx| {
+                let v = *v;
+                sync_view.update(cx, |this, cx| this.set(|s| s.theme_follows_system = v, cx));
+            });
         v_flex()
             .gap_2()
-            .child(self.row(
-                "Theme:",
-                query,
-                RadioGroup::horizontal("settings-theme")
-                    .children(["Dark", "Light", "Sync with OS"])
-                    .selected_index(Some(if d.theme_follows_system { 2 } else if d.dark { 0 } else { 1 }))
-                    .on_change(move |ix, _, cx| {
-                        let ix = *ix;
-                        entity.update(cx, |this, cx| {
-                            this.set(
-                                |s| {
-                                    s.theme_follows_system = ix == 2;
-                                    if ix < 2 {
-                                        s.dark = ix == 0;
-                                    }
-                                },
-                                cx,
-                            )
-                        })
-                    }),
-                cx,
-            ))
+            .child(self.row("Theme:", query, h_flex().gap_3().items_center().child(theme).child(sync), cx))
+            .child(self.section("UI Options", cx))
             .child(self.check("settings-compact", "Compact mode", d.compact, query, |s, v| s.compact = v, cx))
-            .child(self.note("Smaller toolbars, tool window stripes and rows", cx))
+            .child(self.note("UI elements take up less screen space", cx))
     }
 
     /// Appearance & Behavior › System Settings: Startup.
