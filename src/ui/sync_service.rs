@@ -223,7 +223,12 @@ impl SyncService {
                     cx.emit(SyncEvent::Modules);
                 }
                 for (build, stamp, next, _) in looks {
-                    this.seen.insert(build.clone(), stamp);
+                    // Two looks started before either finished (the index
+                    // reports changes in quick succession) decide alike: the
+                    // first one to land acts, so the offer shows once.
+                    if this.seen.insert(build.clone(), stamp) == Some(stamp) {
+                        continue;
+                    }
                     match next {
                         Next::Nothing => {}
                         Next::Offer => cx.emit(SyncEvent::Offer { root: build }),
