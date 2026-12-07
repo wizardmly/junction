@@ -5,7 +5,7 @@ features: [File › Close Project]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/fix-welcome-run-widget
-pr:
+pr: 415
 claimed: 2026-12-07
 files: [src/ui/workspace/chrome.rs]
 ---
