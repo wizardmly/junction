@@ -524,32 +524,11 @@ impl Workspace {
     }
 
     pub(super) fn on_sync_event(&mut self, event: &crate::ui::sync_service::SyncEvent, window: &mut Window, cx: &mut Context<Self>) {
-        use crate::ui::sync_service::{SyncEvent, SyncService};
+        use crate::ui::sync_service::SyncEvent;
         match event {
-            SyncEvent::Offer { root } => {
-                let root = root.clone();
-                let notification = Notification::warning("Gradle files have changed since last project sync. A project sync may be necessary for the IDE to work properly.")
-                    .title("Gradle Sync")
-                    .autohide(false)
-                    .content(move |_, _, cx| {
-                        let palette = cx.palette().clone();
-                        let note = cx.entity();
-                        let (sync_note, ignore_note, root) = (note.clone(), note, root.clone());
-                        let link = |id: &'static str, label: &'static str| div().id(id).text_sm().text_color(palette.link).cursor_pointer().child(label);
-                        h_flex()
-                            .gap_4()
-                            .child(link("sync-now", "Sync Now").on_click(move |_, window, cx| {
-                                let root = root.clone();
-                                SyncService::global(cx).update(cx, |s, cx| s.sync(root, cx));
-                                sync_note.update(cx, |n, cx| n.dismiss(window, cx));
-                            }))
-                            .child(link("sync-ignore", "Ignore these changes").on_click(move |_, window, cx| {
-                                ignore_note.update(cx, |n, cx| n.dismiss(window, cx));
-                            }))
-                            .into_any_element()
-                    });
-                window.push_notification(notification, cx);
-            }
+            // Android Studio offers the sync on a banner over the editors
+            // (`SyncService::editor_banner`), not a balloon.
+            SyncEvent::Offer => {}
             SyncEvent::Modules => {
                 self.push_variants(cx);
                 cx.notify();
