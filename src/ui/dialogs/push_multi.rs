@@ -364,7 +364,7 @@ pub fn push_multi_of(model: Entity<RepoModel>, source: Option<String>, window: &
             )
             .on_ok(move |_, _, cx| ok_push(false, cx))
             .footer(
-                DialogFooter::new()
+                super::in_platform_order(DialogFooter::new()
                     .gap_2()
                     .child(DialogClose::new().child(Button::new("cancel").label("Cancel").outline()))
                     .child(
@@ -382,7 +382,7 @@ pub fn push_multi_of(model: Entity<RepoModel>, source: Option<String>, window: &
                                     super::push::confirm_force_push(&names, &targets, force_push.clone(), window, cx)
                                 }))
                             }),
-                    ),
+                    )),
             )
     });
 }
