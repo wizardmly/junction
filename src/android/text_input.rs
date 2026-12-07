@@ -20,6 +20,21 @@ const DEVICE_PATH: &str = "/data/local/tmp/junction-text-input.jar";
 /// Matches the helper's command line but not the pkill's own.
 const KILL_HELPER: &str = "pkill -f dev.junction.Text[I]nput; pkill -x junction-input";
 
+/// Why the helper could not start.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StartError {
+    pub message: String,
+    /// The UI automations holding the device's accessibility connection
+    /// (instrumentation packages, or `uiautomator`), when that is why.
+    pub automations: Vec<String>,
+}
+
+impl From<String> for StartError {
+    fn from(message: String) -> Self {
+        StartError { message, automations: Vec::new() }
+    }
+}
+
 pub struct TextInput {
     adb: Adb,
     serial: String,
@@ -30,11 +45,11 @@ pub struct TextInput {
 
 impl TextInput {
     /// Installs and starts the helper; Err says why it can't run.
-    pub fn start(adb: &Adb, serial: &str) -> Result<Self, String> {
-        let jar = helper_file().map_err(|e| e.to_string())?;
-        let push = adb.run(&["-s", serial, "push", &jar.to_string_lossy(), DEVICE_PATH], Duration::from_secs(30)).map_err(|e| e.to_string())?;
+    pub fn start(adb: &Adb, serial: &str) -> Result<Self, StartError> {
+        let jar = helper_file().map_err(|e| StartError::from(e.to_string()))?;
+        let push = adb.run(&["-s", serial, "push", &jar.to_string_lossy(), DEVICE_PATH], Duration::from_secs(30)).map_err(|e| StartError::from(e.to_string()))?;
         if !push.success {
-            return Err(push.message());
+            return Err(push.message().into());
         }
         // app_process takes its options after the class directory: before
         // it they go to the VM, which then won't start.
@@ -47,10 +62,10 @@ impl TextInput {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| StartError::from(e.to_string()))?;
         let (Some(stdin), Some(stdout), Some(stderr)) = (child.stdin.take(), child.stdout.take(), child.stderr.take()) else {
             let _ = child.kill();
-            return Err("No pipe to the helper".to_owned());
+            return Err("No pipe to the helper".to_owned().into());
         };
         let (tx, lines) = mpsc::channel();
         std::thread::spawn(move || {
@@ -84,21 +99,22 @@ impl TextInput {
             std::thread::sleep(Duration::from_millis(300));
             let errors = errors.lock().unwrap();
             let errors: Vec<&str> = errors.iter().map(String::as_str).filter(|l| !l.is_empty()).collect();
-            if errors.is_empty() { e } else { format!("{e} {}", errors[errors.len().saturating_sub(5)..].join(" | ")) }
+            StartError::from(if errors.is_empty() { e } else { format!("{e} {}", errors[errors.len().saturating_sub(5)..].join(" | ")) })
         })?;
         match answer.as_str() {
             "ready" => Ok(input),
             other => {
                 let mut why = other.strip_prefix("fail ").unwrap_or(other).to_owned();
+                let mut automations = Vec::new();
                 if why.starts_with("Another UI automation") {
                     // Name what holds it: a running instrumentation or uiautomator.
                     let ps = adb.shell(serial, "ps -A -o ARGS 2>/dev/null").unwrap_or_default();
-                    let holders = automation_holders(&ps);
-                    if !holders.is_empty() {
-                        why = format!("Another UI automation holds the device's accessibility connection: {}. Stop it to type here.", holders.join(", "));
+                    automations = automation_holders(&ps);
+                    if !automations.is_empty() {
+                        why = format!("Another UI automation holds the device's accessibility connection: {}.", automations.join(", "));
                     }
                 }
-                Err(why)
+                Err(StartError { message: why, automations })
             }
         }
     }
@@ -140,6 +156,44 @@ impl Drop for TextInput {
             let _ = adb.shell(&serial, KILL_HELPER);
         });
     }
+}
+
+/// Ends the given UI automations (as [`StartError::automations`] names
+/// them) so that the helper can take the device's accessibility connection:
+/// an instrumentation's package is force-stopped, which ends its
+/// `am instrument` too, and uiautomator is killed. Waits until the device
+/// lets the connection go, at most about 5 seconds.
+pub fn stop_automations(adb: &Adb, serial: &str, automations: &[String]) {
+    let script = stop_script(automations);
+    if script.is_empty() {
+        return;
+    }
+    let _ = adb.shell(serial, &script);
+    for _ in 0..10 {
+        let ps = adb.shell(serial, "ps -A -o ARGS 2>/dev/null").unwrap_or_default();
+        if !automation_holders(&ps).iter().any(|h| automations.contains(h)) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+/// The shell commands that end `automations`; names that aren't package
+/// names are skipped.
+fn stop_script(automations: &[String]) -> String {
+    let mut script = Vec::new();
+    for automation in automations {
+        if automation == "uiautomator" {
+            script.push("pkill -f uiautomato[r]".to_owned());
+        } else if !automation.is_empty() && automation.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_') {
+            script.push(format!("am force-stop {automation}"));
+            // The `am instrument` client, in case it outlives the package.
+            // The bracket keeps the pattern from matching this shell's own
+            // command line.
+            script.push(format!("pkill -f 'instrument.* {}/'", automation.replacen('.', "[.]", 1)));
+        }
+    }
+    script.join("; ")
 }
 
 /// The helper as a file adb can push, written once per build.
@@ -206,6 +260,16 @@ mod tests {
             app_process /data/local/tmp/.studio com.android.tools.screensharing.Main --socket=screen-sharing-agent-55058\n";
         assert_eq!(automation_holders(ps), ["com.android.cli.interact.instrumentation", "dev.mobile.maestro.test"]);
         assert!(automation_holders("app_process / com.genymobile.scrcpy.Server 3.3.3").is_empty());
+    }
+
+    #[test]
+    fn stops_automations() {
+        let names = ["com.android.cli.interact.instrumentation".to_owned(), "uiautomator".to_owned(), "x; reboot".to_owned()];
+        assert_eq!(
+            stop_script(&names),
+            "am force-stop com.android.cli.interact.instrumentation; pkill -f 'instrument.* com[.]android.cli.interact.instrumentation/'; pkill -f uiautomato[r]"
+        );
+        assert_eq!(stop_script(&[]), "");
     }
 
     #[test]
