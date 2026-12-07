@@ -2,7 +2,7 @@
 id: ux-run-window-tabs
 title: Run 窗口的内容标签和其他工具窗口统一
 features: [Run 工具窗口标签页]
-status: claimed
+status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-run-window-tabs
 pr: 409
