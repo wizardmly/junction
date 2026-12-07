@@ -15,7 +15,7 @@ use futures::channel::mpsc::UnboundedSender;
 
 use super::adb::Adb;
 use super::process;
-use super::text_input::TextInput;
+use super::text_input::{self, StartError, TextInput};
 
 /// The server's version: the client must pass the exact same one.
 const SERVER_VERSION: &str = "3.3.3";
@@ -42,7 +42,7 @@ pub enum Event {
     /// Typed text that could not be typed: why.
     Typing(String),
     /// The text input helper started, or why it couldn't.
-    Helper(Result<(), String>),
+    Helper(Result<(), StartError>),
     /// The session ended: why, unless it was stopped.
     Closed(Option<String>),
 }
@@ -76,8 +76,10 @@ enum Input {
     Text(String),
     /// Whether the text input helper may run.
     Helper(bool),
+    /// End these UI automations, then start the helper.
+    TakeOver(Vec<String>),
     /// A helper start of the given generation ended.
-    Started(u64, Result<TextInput, String>),
+    Started(u64, Result<TextInput, StartError>),
 }
 
 /// One mirrored device. Dropping it stops the server.
@@ -197,6 +199,13 @@ impl Session {
     /// which frees the device's UI automation connection for UI tests.
     pub fn set_text_helper(&self, on: bool) {
         let _ = self.input.send(Input::Helper(on));
+    }
+
+    /// Stops the UI automations that kept the text input helper from
+    /// starting ([`StartError::automations`]) and starts it again; the
+    /// outcome comes as [`Event::Helper`].
+    pub fn take_over_automation(&self, automations: Vec<String>) {
+        let _ = self.input.send(Input::TakeOver(automations));
     }
 
     /// Rotates the screen a quarter turn (counterclockwise when `left`), as
@@ -553,6 +562,10 @@ fn input_worker(
                 typer.set_on(on);
                 continue;
             }
+            Input::TakeOver(automations) => {
+                typer.take_over(automations);
+                continue;
+            }
             Input::Started(generation, result) => {
                 typer.started(generation, result);
                 continue;
@@ -596,7 +609,7 @@ enum Helper {
     Off,
     Starting,
     Ready(TextInput),
-    Failed(Instant, String),
+    Failed(Instant, StartError),
 }
 
 struct Typer<'a> {
@@ -635,7 +648,18 @@ impl Typer<'_> {
         });
     }
 
-    fn started(&mut self, generation: u64, result: Result<TextInput, String>) {
+    /// Ends `automations` on the device, then starts the helper.
+    fn take_over(&mut self, automations: Vec<String>) {
+        self.generation += 1;
+        self.helper = Helper::Starting;
+        let (adb, serial, sender, generation) = (self.adb.clone(), self.serial.to_owned(), self.sender.clone(), self.generation);
+        std::thread::spawn(move || {
+            text_input::stop_automations(&adb, &serial, &automations);
+            let _ = sender.send(Input::Started(generation, TextInput::start(&adb, &serial)));
+        });
+    }
+
+    fn started(&mut self, generation: u64, result: Result<TextInput, StartError>) {
         if generation != self.generation || !matches!(self.helper, Helper::Starting) {
             return;
         }
@@ -643,7 +667,7 @@ impl Typer<'_> {
         self.helper = match result {
             Ok(helper) => Helper::Ready(helper),
             Err(error) => {
-                eprintln!("text input helper on {}: {error}", self.serial);
+                eprintln!("text input helper on {}: {}", self.serial, error.message);
                 Helper::Failed(Instant::now(), error)
             }
         };
@@ -668,7 +692,7 @@ impl Typer<'_> {
                     Some(error)
                 }
             },
-            Helper::Failed(_, error) => Some(format!("The text input helper could not start on the device: {error}")),
+            Helper::Failed(_, error) => Some(format!("The text input helper could not start on the device: {}", error.message)),
             Helper::Starting => Some("The text input helper is still starting on the device.".to_owned()),
             Helper::Off => Some("Direct text input is turned off in the Running Devices toolbar.".to_owned()),
         };

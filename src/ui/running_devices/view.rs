@@ -61,6 +61,7 @@ impl MirrorView {
             _idle: None,
             typing_notice: None,
             helper_notice: None,
+            automation_busy: None,
             _intercept: intercept,
         };
         this.connect(cx);
@@ -70,6 +71,7 @@ impl MirrorView {
     pub(super) fn connect(&mut self, cx: &mut Context<Self>) {
         let (tx, mut rx) = futures::channel::mpsc::unbounded();
         self.helper_notice = None;
+        self.automation_busy = None;
         self.session = Some(Session::start(self.adb.clone(), self.serial.clone(), tx, self.text_helper));
         self.state = State::Connecting;
         self._events = Some(cx.spawn(async move |this, cx| {
@@ -118,6 +120,13 @@ impl MirrorView {
             }
             Event::Helper(result) => {
                 // Once per outcome: a retry that fails the same way stays quiet.
+                self.automation_busy = result.as_ref().err().map(|e| e.automations.clone()).filter(|a| !a.is_empty());
+                if self.automation_busy.is_some() {
+                    // The bar above the screen says it, with Stop and Retry.
+                    self.helper_notice = Some(result);
+                    cx.notify();
+                    return;
+                }
                 if self.helper_notice.as_ref() != Some(&result) {
                     self.helper_notice = Some(result.clone());
                     let (title, message, error) = match result {
@@ -128,7 +137,7 @@ impl MirrorView {
                         ),
                         Err(why) => (
                             format!("Direct text input could not start on {}", self.title),
-                            format!("{why}\nNon-ASCII text can only be typed with Gboard as the device's keyboard until it starts."),
+                            format!("{}\nNon-ASCII text can only be typed with Gboard as the device's keyboard until it starts.", why.message),
                             true,
                         ),
                     };
@@ -296,6 +305,7 @@ impl MirrorView {
                     this.text_helper = !this.text_helper;
                     this.helper_notice = None;
                     this.typing_notice = None;
+                    this.automation_busy = None;
                     if let Some(session) = this.session.as_ref() {
                         session.set_text_helper(this.text_helper);
                     }
@@ -314,6 +324,49 @@ impl MirrorView {
             .when_some(recording, |el, secs| {
                 el.child(div().text_xs().text_color(palette.status_conflict).child(format!("{:02}:{:02}", secs / 60, secs % 60)))
             })
+    }
+
+    /// Why direct text input could not start: another UI automation (an
+    /// instrumentation such as Android CLI's or Maestro's, or uiautomator)
+    /// holds the device's accessibility connection. Like IntelliJ's editor
+    /// notification bars, with the fix as an action.
+    fn render_automation_busy(&self, automations: Vec<String>, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = cx.palette().clone();
+        let names = automations.join(", ");
+        h_flex()
+            .id("rd-automation-busy")
+            .w_full()
+            .px_2()
+            .py_1()
+            .gap_4()
+            .text_sm()
+            .bg(palette.toolbar)
+            .border_b_1()
+            .border_color(palette.border)
+            .child(div().flex_1().min_w_0().child(format!(
+                "Direct text input can't start: {names} holds the device's UI automation connection. Until it stops, non-ASCII text can only be typed with Gboard."
+            )))
+            .child(
+                div()
+                    .id("rd-automation-stop")
+                    .flex_none()
+                    .text_color(palette.link)
+                    .cursor_pointer()
+                    .child("Stop and Retry")
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.automation_busy = None;
+                        this.helper_notice = None;
+                        if let Some(session) = this.session.as_ref() {
+                            session.take_over_automation(automations.clone());
+                        }
+                        window.focus(&this.focus, cx);
+                        cx.notify();
+                    })),
+            )
+            .child(div().id("rd-automation-dismiss").flex_none().text_color(palette.link).cursor_pointer().child("Dismiss").on_click(cx.listener(|this, _, _, cx| {
+                this.automation_busy = None;
+                cx.notify();
+            })))
     }
 
     pub(super) fn render_zoom_controls(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -425,6 +478,7 @@ impl Render for MirrorView {
         v_flex()
             .size_full()
             .child(self.render_toolbar(cx))
+            .when_some(self.automation_busy.clone().filter(|_| self.state == State::Live), |el, busy| el.child(self.render_automation_busy(busy, cx)))
             .child(
                 div()
                     .id("rd-screen")
