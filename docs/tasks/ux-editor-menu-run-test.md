@@ -5,7 +5,7 @@ features: [编辑器右键菜单按 AS 现在的排法]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-editor-menu-run-test
-pr:
+pr: 413
 claimed: 2026-12-07
 files: [src/ui/file_editor.rs, vendor/gpui-base/src/input/base/mod.rs, vendor/gpui-base/src/input/base/state.rs]
 ---
