@@ -3656,6 +3656,8 @@ impl Render for FileEditor {
         let annotated = self.annotation.is_some();
         let gutter_click = self.gutter_click.clone();
         let gutter_line = self.gutter_line.clone();
+        // The context menu's Run / Debug of the test at the caret.
+        let menu_editor = cx.entity().downgrade();
         let bookmark_file = self.bookmark_file();
         let bookmark_strip = self.bookmark_strip(cx);
         let breakpoint_strip = self.breakpoint_strip(cx);
@@ -3992,7 +3994,20 @@ impl Render for FileEditor {
                                         .menu_with_disabled("Safe Delete…", read_only, Box::new(editing::SafeDelete)),
                                 )
                                 .menu_with_disabled("Generate…", read_only, Box::new(Generate))
-                                .separator()
+                                .separator();
+                            // In a test, IntelliJ's run context group: "Run 'ExampleUnitTest'".
+                            // (The input is being updated: the caret's line comes with the menu.)
+                            let test = menu_editor.upgrade().and_then(|editor| {
+                                crate::domain::testing::test_at(&editor.read(cx).test_marks, capabilities.caret_line() as _).map(|mark| mark.name())
+                            });
+                            let menu = match test {
+                                Some(name) => menu
+                                    .menu(format!("Run '{name}'"), Box::new(test_marks::RunTestAtCaret))
+                                    .menu(format!("Debug '{name}'"), Box::new(breakpoints::DebugTestAtCaret))
+                                    .separator(),
+                                None => menu,
+                            };
+                            let menu = menu
                                 .submenu(
                                     "Open In",
                                     NativeMenu::new()
