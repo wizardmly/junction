@@ -844,7 +844,7 @@ impl CommitView {
                         .child(Icon::new(icons::STATUS_WARNING).small().text_color(palette.status_conflict))
                         .child(div().flex_1().min_w_0().child(w.clone()))
                 })))
-                .footer(footer)
+                .footer(crate::ui::dialogs::in_platform_order(footer))
         });
     }
 

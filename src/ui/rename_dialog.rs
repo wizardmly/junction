@@ -158,9 +158,8 @@ pub fn open(
         let footer = DialogFooter::new()
             .gap_2()
             .child(preview)
-            .child(div().flex_1())
-            .child(DialogClose::new().child(Button::new("cancel").label("Cancel").outline()))
-            .child(DialogAction::new().child(Button::new("ok").label("Refactor").primary()));
+            .child(div().flex_1());
+        let footer = dialogs::ok_cancel(footer, DialogAction::new().child(Button::new("ok").label("Refactor").primary()), DialogClose::new().child(Button::new("cancel").label("Cancel").outline()));
         dialog.title(title.clone()).w(px(560.)).child(view.clone()).footer(footer).on_ok(move |_, window, cx| {
             let Ok(request) = view_ok.read(cx).request(cx) else { return false };
             on_ok(request, window, cx);

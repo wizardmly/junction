@@ -58,6 +58,26 @@ pub fn footer_enabled(ok_label: &'static str, enabled: bool) -> DialogFooter {
 /// first on macOS.
 pub const CANCEL_LAST: bool = !cfg!(target_os = "macos");
 
+/// A footer of buttons only, written in macOS order (Cancel first, the
+/// default last), shown in this platform's: Windows and Linux reverse it,
+/// as IntelliJ's `DialogWrapper` does.
+pub fn in_platform_order(footer: DialogFooter) -> DialogFooter {
+    if CANCEL_LAST {
+        // Reversed, `flex-start` is the right edge; gpui's `justify_start`
+        // is the writing-mode start (left), so set the flex value directly.
+        let mut footer = footer.flex_row_reverse();
+        footer.style().justify_content = Some(gpui_kit::JustifyContent::FlexStart);
+        footer
+    } else {
+        footer
+    }
+}
+
+/// Appends the default button and Cancel in this platform's order.
+pub fn ok_cancel(footer: DialogFooter, ok: impl gpui_kit::IntoElement, cancel: impl gpui_kit::IntoElement) -> DialogFooter {
+    if CANCEL_LAST { footer.child(ok).child(cancel) } else { footer.child(cancel).child(ok) }
+}
+
 /// A choice between several actions plus Cancel, like IntelliJ's
 /// `Messages.showDialog` with custom buttons. The last option is the default.
 pub fn choose(

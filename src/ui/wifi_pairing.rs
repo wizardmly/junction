@@ -245,10 +245,12 @@ impl WifiPairing {
                 .w(px(460.))
                 .child(entry.clone())
                 .footer(
-                    DialogFooter::new()
-                        .gap_2()
-                        .when(!finished, |el| el.child(DialogClose::new().child(Button::new("code-cancel").label("Cancel").outline())))
-                        .child(DialogAction::new().child(Button::new("code-pair").label(if finished { "Done" } else { "Pair" }).primary().disabled(busy))),
+                    crate::ui::dialogs::in_platform_order(
+                        DialogFooter::new()
+                            .gap_2()
+                            .when(!finished, |el| el.child(DialogClose::new().child(Button::new("code-cancel").label("Cancel").outline())))
+                            .child(DialogAction::new().child(Button::new("code-pair").label(if finished { "Done" } else { "Pair" }).primary().disabled(busy))),
+                    ),
                 )
                 .on_ok(move |_, _, cx| pair.update(cx, |this, cx| this.submit(cx)))
         });
