@@ -5,7 +5,7 @@ features: [项目组件]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-welcome-projects
-pr:
+pr: 414
 claimed: 2026-12-07
 files: [src/ui/workspace/chrome.rs, src/ui/workspace/mod.rs]
 ---
