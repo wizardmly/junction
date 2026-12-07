@@ -234,10 +234,11 @@ fn licenses(plan: Plan, repository: Arc<Repository>, sdk: PathBuf, view: WeakEnt
                     .child(div().id("sdk-licenses").h(px(380.)).p_2().border_1().border_color(palette.border).rounded(px(4.)).overflow_y_scrollbar().child(v_flex().gap_3().children(texts))),
             )
             .footer(
-                DialogFooter::new()
-                    .gap_2()
-                    .child(DialogClose::new().child(Button::new("sdk-license-decline").label("Decline").outline()))
-                    .child(DialogAction::new().child(Button::new("sdk-license-accept").label("Accept").primary())),
+                crate::ui::dialogs::ok_cancel(
+                    DialogFooter::new().gap_2(),
+                    DialogAction::new().child(Button::new("sdk-license-accept").label("Accept").primary()),
+                    DialogClose::new().child(Button::new("sdk-license-decline").label("Decline").outline()),
+                ),
             )
             .on_ok(move |_, window, cx| {
                 for (id, text) in &needed {

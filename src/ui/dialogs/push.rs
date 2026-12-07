@@ -326,7 +326,7 @@ fn push_dialog(model: Entity<RepoModel>, source: Option<String>, up_to: Option<S
             )
             .on_ok(move |_, _, cx| ok_push(false, cx))
             .footer(
-                DialogFooter::new()
+                super::in_platform_order(DialogFooter::new()
                     .gap_2()
                     .child(DialogClose::new().child(Button::new("cancel").label("Cancel").outline()))
                     .child(
@@ -347,7 +347,7 @@ fn push_dialog(model: Entity<RepoModel>, source: Option<String>, up_to: Option<S
                                         .on_click(move |_, window, cx| confirm_force_push(&force_branch, &force_target(cx), force_push.clone(), window, cx)),
                                 )
                             }),
-                    ),
+                    )),
             )
     });
 }
@@ -621,6 +621,6 @@ pub fn push_rejected(model: Entity<RepoModel>, window: &mut Window, cx: &mut App
                         }),
                 ),
             )
-            .footer(footer)
+            .footer(super::in_platform_order(footer))
     });
 }

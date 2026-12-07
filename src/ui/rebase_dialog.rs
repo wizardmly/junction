@@ -566,10 +566,11 @@ pub fn open_onto(model: Entity<RepoModel>, base: String, window: &mut Window, cx
             .w(px(760.))
             .child(editor.clone())
             .footer(
-                DialogFooter::new()
-                    .gap_2()
-                    .child(DialogClose::new().child(Button::new("rb-cancel").label("Cancel").outline()))
-                    .child(DialogAction::new().child(Button::new("rb-start").label("Start Rebasing").primary())),
+                crate::ui::dialogs::ok_cancel(
+                    DialogFooter::new().gap_2(),
+                    DialogAction::new().child(Button::new("rb-start").label("Start Rebasing").primary()),
+                    DialogClose::new().child(Button::new("rb-cancel").label("Cancel").outline()),
+                ),
             )
             .on_ok(move |_, _, cx| {
                 let entries = editor_ok.read(cx).todo_entries();
@@ -632,10 +633,11 @@ fn message_dialog(title: &'static str, ok: &'static str, initial: String, window
             .w(px(560.))
             .child(Textarea::new(&state).h(px(160.)))
             .footer(
-                DialogFooter::new()
-                    .gap_2()
-                    .child(DialogClose::new().child(Button::new("msg-cancel").label("Cancel").outline()))
-                    .child(DialogAction::new().child(Button::new("msg-ok").label(ok).primary())),
+                crate::ui::dialogs::ok_cancel(
+                    DialogFooter::new().gap_2(),
+                    DialogAction::new().child(Button::new("msg-ok").label(ok).primary()),
+                    DialogClose::new().child(Button::new("msg-cancel").label("Cancel").outline()),
+                ),
             )
             .on_ok(move |_, window, cx| {
                 let message = state_ok.read(cx).value().trim().to_owned();

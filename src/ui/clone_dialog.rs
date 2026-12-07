@@ -344,7 +344,7 @@ pub fn open_cloned(model: Entity<RepoModel>, dir: PathBuf, window: &mut Window, 
             .title("Open Project")
             .w(px(440.))
             .child(div().text_sm().child("Where would you like to open the project?"))
-            .footer(
+            .footer(crate::ui::dialogs::in_platform_order(
                 DialogFooter::new()
                     .gap_2()
                     .child(DialogClose::new().child(Button::new("cloned-cancel").label("Cancel").outline()))
@@ -356,7 +356,7 @@ pub fn open_cloned(model: Entity<RepoModel>, dir: PathBuf, window: &mut Window, 
                         window.close_dialog(cx);
                         model.update(cx, |m, cx| m.open(here.clone(), cx));
                     })),
-            )
+            ))
     });
 }
 
