@@ -817,7 +817,18 @@ impl Workspace {
             }
             true
         });
-        let tool_focus = ToolWindow::ALL.into_iter().map(|w| (w, cx.focus_handle())).collect();
+        let tool_focus: HashMap<ToolWindow, gpui_kit::FocusHandle> = ToolWindow::ALL.into_iter().map(|w| (w, cx.focus_handle())).collect();
+        // The built-in terminal as another application: IntelliJ saves the
+        // files on switching to it, and what its commands changed (a git
+        // checkout, a generated file) shows up on leaving it.
+        if let Some(terminal) = tool_focus.get(&ToolWindow::Terminal) {
+            subscriptions.push(cx.on_focus_in(terminal, window, |_, _, cx| crate::ui::file_editor::documents::save_all_documents_now(cx)));
+            subscriptions.push(cx.on_focus_out(terminal, window, |this, _, _, cx| {
+                if crate::settings::Settings::get(cx).sync_on_activation && !this.model.read(cx).is_loading() {
+                    this.model.update(cx, |m, cx| m.reload(cx));
+                }
+            }));
+        }
         Self {
             model,
             log,
