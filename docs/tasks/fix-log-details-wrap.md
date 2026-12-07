@@ -5,7 +5,7 @@ features: [详情：完整提交信息、hash、作者/提交者、日期、包�
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/fix-log-details-wrap
-pr:
+pr: 410
 claimed: 2026-12-07
 files: [src/ui/log_view/details.rs, src/ui/selectable_text.rs]
 ---
