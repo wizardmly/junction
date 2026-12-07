@@ -11,7 +11,7 @@ pub(super) fn hints(project_visible: bool) -> Vec<(&'static str, &'static str)> 
     if !project_visible {
         lines.push(("Project View", if mac { "⌘1" } else { "Alt+1" }));
     }
-    lines.push(("Go to File", if mac { "⇧⌘N" } else { "Ctrl+Shift+N" }));
+    lines.push(("Go to File", if mac { "⇧⌘O" } else { "Ctrl+Shift+N" }));
     lines.push(("Recent Files", if mac { "⌘E" } else { "Ctrl+E" }));
     lines
 }

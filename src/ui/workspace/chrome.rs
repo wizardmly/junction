@@ -362,7 +362,7 @@ impl Workspace {
                     el.child(div().w(px(1.)).h(px(16.)).mx_1().bg(palette.border))
                         .child(self.render_run_widget(cx))
                         .child(
-                            tool_button("tb-gradle-sync", icons::GRADLE, if cfg!(target_os = "macos") { "Sync Project with Gradle Files  ⇧⌘O" } else { "Sync Project with Gradle Files  Ctrl+Shift+O" })
+                            tool_button("tb-gradle-sync", icons::GRADLE, if cfg!(target_os = "macos") { "Sync Project with Gradle Files" } else { "Sync Project with Gradle Files  Ctrl+Shift+O" })
                                 .on_click(|_, _, cx| crate::ui::sync_service::SyncService::global(cx).update(cx, |s, cx| s.sync_all(cx))),
                         )
                 })

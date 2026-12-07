@@ -255,7 +255,7 @@
 | Highlight Usages in File（Ctrl+Shift+F7，macOS ⇧⌘F7，2026-12-06） | M7 | 🟡（光标处符号在文件里的各处用搜索结果颜色高亮（读绿、写红，浅色主题紫 / 粉）并保留，光标移开不消失；F3 / Shift+F3 选中下一处 / 上一处（绕回），Esc、在某处再按一次或打字时清掉；没有用处时提示。Find Action 和 Help › Keyboard Shortcuts 里也有。Java / Kotlin 按语义区分同名符号（同上一行）。没做：“N usages found” 提示、编辑后保留。Linux 实测） |
 | 编辑器 error stripe（IntelliJ 滚动条旁的标记条，2026-12-06） | M7 | 🟡（编辑器右边一条 10px 宽的标记条：错误（红）、警告（黄）和光标处 / Ctrl+Shift+F7 高亮的用处（读灰绿、写粉，浅色主题紫 / 粉）按所在行在全文件中的位置画短横，颜色取 IntelliJ 各属性的 ERROR_STRIPE_COLOR；点击短横（4px 内吸附）或任意位置跳到那一行。Find 栏打开时每个命中所在行也画一道（暗色青、浅色橙，IntelliJ 的 TEXT_SEARCH_RESULT 颜色）；左边 2px 的细条按行范围标出相对上次提交的改动（新增绿、修改蓝、删除灰，和 gutter 一样，IntelliJ 默认也在 stripe 上显示）；行书签也画一道（暗色米白、浅色黑，IntelliJ 的 BOOKMARKS_ATTRIBUTES）。鼠标停在标记上弹出提示：那一行的行号和内容，下面每个标记一行（错误 / 警告的信息、Usage / Write usage、Added / Modified / Deleted lines、Bookmark、Search result，带颜色块），同一处最多列 4 行。标记条顶上（编辑器右上角）是 IntelliJ 的 inspection 小部件：有错误 / 警告时显示红、黄图标和数量，没有问题时显示绿勾，悬停提示 “1 error, 2 warnings. Click to open Problems”，点击打开 Problems 工具窗口；标记从小部件下面开始画。没做：IntelliJ 悬停时的代码预览（lens），小部件里的上一个 / 下一个问题箭头和高亮级别菜单。Linux 实测） |
 | Next / Previous Highlighted Error（F2 / Shift+F2）、Show Error Description（Ctrl+F1，macOS ⌘F1），2026-12-06 | M7 | ✅（Ctrl+F1 在光标处（或紧挨在光标前结束的）问题上弹出它的说明，和 F2 跳过去后的弹窗一样，光标一动就收起，光标处没有问题时不弹；F2 / Shift+F2：光标跳到下一个 / 上一个问题的开头，到文件尾 / 头绕回；和 IntelliJ 默认一样先只在错误间跳，没有错误时才跳警告；跳过去后在那里弹出问题说明（同鼠标悬停的提示），光标一动就收起；文件里没有问题时提示 “No errors found in this file”。Find Action 里也有。顺带修了跳到某行时的居中：以前按行号算滚动位置，文件有折叠（默认折起的 import、版权头）时滚过头、目标行在视口上方看不到，Ctrl+G、F2、导航都受影响，现在按显示行算。Linux 实测） |
-| Go to File / Class / Symbol（Ctrl+Shift+N / Ctrl+N / Ctrl+Alt+Shift+N） | M7 | ✅（打开 Search Everywhere 对应标签，见第 12 节） |
+| Go to File / Class / Symbol（Ctrl+Shift+N / Ctrl+N / Ctrl+Alt+Shift+N；macOS ⇧⌘O / ⌘O / ⌥⌘O） | M7 | ✅（打开 Search Everywhere 对应标签，见第 12 节。macOS 照 IntelliJ 的 macOS keymap 绑 ⌘O / ⇧⌘O / ⌥⌘O（2026-12-07，以前错绑成 ⌘N 等，⌘N 在编辑器里是 Generate，所以唤不出类搜索）；只在 Linux 编译测试，macOS 需真机验证） |
 | Navigate Back / Forward（Ctrl+Alt+← / →） | M7 | ✅ |
 | Project 工具窗口（Alt+1）、Select in Project View（Alt+F1） | M7 | ✅ |
 | Project 窗口视图切换：Project（根节点带绝对路径）/ Project Files / Production / Tests / Open Files / Changed Files | M8 | ✅（Open Files 即当前打开的标签） |
@@ -285,7 +285,7 @@
 
 | 功能 | 阶段 | 状态 |
 |---|---|---|
-| Find in Files（Ctrl+Shift+F） | M8 | ✅（浮动弹窗：Cc / W / .* 开关（Alt+C / W / X）；File mask 带常用掩码下拉，支持 `!` 排除；过滤器：Anywhere / In Comments / In String Literals / Except …；In Project / Module（含构建文件的目录）/ Directory（可递归、浏览）/ Scope（Project Files、Production、Test、Open Files、Current File、Recently Viewed、Recently Changed、Local Changes）；结果行高亮命中、右侧文件名和行号，下方只读预览；Enter 打开，Pin 后不关闭；选中文字或光标处单词自动填入；“N matches in M files”） |
+| Find in Files（Ctrl+Shift+F） | M8 | ✅（浮动弹窗：Cc / W / .* 开关（Alt+C / W / X）；File mask 带常用掩码下拉，支持 `!` 排除；过滤器：Anywhere / In Comments / In String Literals / Except …；In Project / Module（含构建文件的目录）/ Directory（可递归、浏览）/ Scope（Project Files、Production、Test、Open Files、Current File、Recently Viewed、Recently Changed、Local Changes）；结果行高亮命中、右侧文件名和行号，下方只读预览；Enter 打开，Pin 后不关闭；选中文字或光标处单词自动填入；“N matches in M files”。2026-12-07：弹窗立即出现，Module 标签的模块列表（要 git ls-files 和找嵌套仓库）改到后台列，大项目不再卡一下才弹出） |
 | Replace in Files（Ctrl+Shift+R） | M8 | ✅（替换框；Replace 替换当前行，Replace All 确认后全部替换；正则 `$1` 分组；替换后重建索引、刷新 Commit 列表、重载未修改的编辑器） |
 | Open in Find Window（Ctrl+Enter） | M8 | ✅（Find 工具窗口多标签；Found Occurrences › 目录 › 文件 › 行；Group by Directory、全部展开/折叠、上一处/下一处（Ctrl+Alt+↑/↓）、Exclude（Delete）、Rerun；替换标签有 Replace Selected / Replace All；“Open results in new tab”） |
 | Search Everywhere（双击 Shift） | M8 | ✅（All / Classes / Files / Symbols / Actions / Text 六个标签，Tab 切换；All 每组最多 6 条带“… more”；`/` 列出标签命令；`File.kt:12:3` 跳到行列；Include non-project items（All / Classes / Files / Symbols；默认只列项目内的项，勾选或再按一次快捷键才加入库，项目里没有匹配时也列库；Files 还包含被 git 忽略的文件；每次打开重置）；预览（Alt+P）；按语言 / 分组过滤；Open in Find Tool Window。双击 Shift 已实现，走 gpui 的单独修饰键绑定；Linux 测试环境（Xvfb）收不到单独修饰键事件，所以只实测了 Ctrl+N 等入口） |
@@ -343,7 +343,7 @@ Android Studio 的 Sync Project with Gradle Files，轻量版：只让 Gradle �
 
 | 功能 | 状态 |
 |---|---|
-| Sync Project with Gradle Files：File 菜单、标题栏 Gradle 按钮（仅 Gradle 项目显示）、Ctrl+Shift+O（macOS ⇧⌘O） | ✅ |
+| Sync Project with Gradle Files：File 菜单、标题栏 Gradle 按钮（仅 Gradle 项目显示）、Ctrl+Shift+O（macOS 不绑：⇧⌘O 是 macOS keymap 的 Go to File） | ✅ |
 | 打开项目时：build 文件和上次同步时一样则什么都不做；变了（或从未同步过）弹 “Gradle files have changed since last project sync…” 通知，带 Sync Now / Ignore these changes | ✅ |
 | 项目打开期间 build 文件变了（切分支、pull、外部编辑后刷新）自动同步；同步失败后文件不再变化时不自动重试 | ✅（build 文件 = build.gradle(.kts)、settings.gradle(.kts)、gradle.properties、*.versions.toml、gradle-wrapper.properties） |
 | 解析范围：每个模块的 debug 变体 Compile / UnitTest / AndroidTest classpath，JVM 模块 compileClasspath / testCompileClasspath；同时请求源码包 | ✅（init script 加 `junctionSync` 任务，关闭 configuration cache 运行；included build 跟主 build 一起） |

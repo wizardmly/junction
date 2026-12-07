@@ -239,8 +239,10 @@ impl FindPopup {
     /// caret) replaces the query when given.
     pub fn show(&mut self, replace: bool, text: Option<String>, data: ScopeData, window: &mut Window, cx: &mut Context<Self>) {
         self.replace_mode = replace;
-        if self.module.is_empty() || !data.modules.contains(&self.module) {
-            self.module = data.modules.first().cloned().unwrap_or_default();
+        // The modules come later (`set_modules`); until then the last ones.
+        let mut data = data;
+        if data.modules.is_empty() {
+            data.modules = std::mem::take(&mut self.data.modules);
         }
         if self.directory.read(cx).value().is_empty() {
             let dir = data.current_file.as_deref().and_then(|f| f.rsplit_once(['/', '\\'])).map(|(d, _)| d.to_owned()).unwrap_or_default();
@@ -255,6 +257,22 @@ impl FindPopup {
             s.select_all(window, cx);
         });
         self.schedule_search(cx);
+        cx.notify();
+    }
+
+    /// The Module tab's choices, listed in the background after `show`.
+    pub fn set_modules(&mut self, modules: Vec<String>, cx: &mut Context<Self>) {
+        if self.data.modules == modules {
+            return;
+        }
+        let before = self.module.clone();
+        if !modules.contains(&self.module) {
+            self.module = modules.first().cloned().unwrap_or_default();
+        }
+        self.data.modules = modules;
+        if self.tab == ScopeTab::Module && self.module != before {
+            self.schedule_search(cx);
+        }
         cx.notify();
     }
 
