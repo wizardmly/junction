@@ -5,7 +5,7 @@ features: [对话框底部按钮按 IntelliJ 的样子]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-dialog-button-order
-pr:
+pr: 397
 claimed: 2026-12-07
 files: [src/ui/dialogs/mod.rs, src/ui/dialogs/push.rs, src/ui/dialogs/push_multi.rs, src/ui/rename_dialog.rs, src/ui/log_view/go_to.rs, src/ui/running_devices/capture.rs, src/ui/breakpoints_dialog.rs, src/ui/wifi_pairing.rs, src/ui/sdk_manager.rs, src/ui/clone_dialog.rs, src/ui/evaluate_dialog.rs, src/ui/commit_view.rs, src/ui/rebase_dialog.rs]
 ---
