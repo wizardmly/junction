@@ -656,20 +656,27 @@ impl CodeIndex {
         let (index, lsp) = (self.index.clone(), self.lsp.clone());
         cx.background_spawn(async move {
             let Some((word, _)) = nav::word_at(&text, offset) else { return (String::new(), Vec::new()) };
-            // A parameter or local variable: its uses in its scope.
-            if let Some(local) = lang.and_then(|lang| super::locals::resolve(lang, &text, offset)).filter(|l| !l.member) {
-                let line_text = |at: usize| {
-                    let start = text[..at].rfind('\n').map_or(0, |i| i + 1);
-                    let end = text[at..].find('\n').map_or(text.len(), |i| at + i);
-                    text[start..end].trim().to_owned()
-                };
-                let group = lang.map(|l| l.name()).unwrap_or_default().to_owned();
-                let mut found = Vec::new();
-                for (at, group) in std::iter::once((local.decl, "Declarations".to_owned())).chain(local.uses.iter().map(|u| (*u, group.clone()))) {
-                    let (line, col) = nav::position(&text, at);
-                    found.push(Usage { path: path.clone(), line, col, text: line_text(at), group });
+            // A named argument: its parameter's usages.
+            if let Some(lang) = lang {
+                if let Some(special @ super::special::Special::NamedArg { .. }) = super::special::classify(lang, &text, offset) {
+                    let index = index.read().unwrap();
+                    let targets = super::special::targets(&index, &root, &path, lang, &text, offset, special);
+                    if let Some(t) = targets.iter().find(|t| t.label.starts_with("parameter")) {
+                        let file = if ProjectIndex::is_external(&t.path) { PathBuf::from(&t.path) } else { root.join(&t.path) };
+                        let source = if t.path == path { Some(text.clone()) } else { std::fs::read_to_string(file).ok() };
+                        if let Some(source) = source {
+                            let target_lang = index.file(&t.path).map_or(lang, |e| e.lang);
+                            if let Some(decl) = super::special::byte_offset(&source, t.line, t.col) {
+                                return (word, parameter_usages(&index, &root, &t.path, &source, decl, target_lang));
+                            }
+                        }
+                    }
                 }
-                return (word, found);
+            }
+            // A parameter or local variable: its uses in its scope.
+            if let Some((lang, local)) = lang.and_then(|lang| super::locals::resolve(lang, &text, offset).map(|l| (lang, l))).filter(|(_, l)| !l.member) {
+                let index = index.read().unwrap();
+                return (word, parameter_usages(&index, &root, &path, &text, local.decl, lang));
             }
             let mut found = {
                 let index = index.read().unwrap();
@@ -1213,6 +1220,25 @@ fn server_references(lsp: &LspManager, root: &Path, lang: Lang, path: &str, text
 /// The identifier at `offset` is the name of a symbol the index has for
 /// this file. A C / C++ / Objective-C prototype counts only when
 /// `prototypes` (otherwise it goes on to its definition).
+/// Find Usages of the parameter or local variable declared at byte `decl`
+/// of `source` (the file `path`): the declaration, its uses in its scope,
+/// and a parameter's named arguments in calls across the project.
+fn parameter_usages(index: &ProjectIndex, root: &Path, path: &str, source: &str, decl: usize, lang: Lang) -> Vec<Usage> {
+    let line_text = |at: usize| {
+        let start = source[..at].rfind('\n').map_or(0, |i| i + 1);
+        let end = source[at..].find('\n').map_or(source.len(), |i| at + i);
+        source[start..end].trim().to_owned()
+    };
+    let uses = super::locals::resolve(lang, source, decl).map(|l| l.uses).unwrap_or_default();
+    let mut found = Vec::new();
+    for (at, group) in std::iter::once((decl, "Declarations")).chain(uses.iter().map(|u| (*u, lang.name()))) {
+        let (line, col) = nav::position(source, at);
+        found.push(Usage { path: path.to_owned(), line, col, text: line_text(at), group: group.to_owned() });
+    }
+    found.extend(super::special::named_argument_uses(index, root, path, source, decl, lang));
+    found
+}
+
 /// Quick Documentation for a parameter or local variable named at byte `at`
 /// of `source`: its declaration, and a parameter's `@param` text.
 fn binding_doc(lang: Lang, source: &str, at: usize, path: &str) -> Option<String> {
