@@ -500,6 +500,13 @@ mod tests {
         // A macOS child keymap inherits macOS's shortcuts unconverted.
         assert_eq!(b.shortcuts("Sublime Text (Mac OS X)", "FindInPath"), ["cmd-shift-f"]);
         assert!(b.shortcuts("Eclipse", "GotoClass").contains(&"ctrl-shift-t".to_owned()));
+        // Basic editing: $default's Copy/Redo, macOS's own caret keys, Emacs's.
+        assert_eq!(b.shortcuts(DEFAULT, "$Copy"), ["ctrl-c", "ctrl-insert"]);
+        assert_eq!(b.shortcuts(DEFAULT, "$Redo"), ["ctrl-shift-z", "alt-shift-backspace"]);
+        assert_eq!(b.shortcuts(MAC_OS, "$Copy"), ["cmd-c", "cmd-insert"]);
+        assert_eq!(b.shortcuts(MAC_OS, "EditorLineStart"), ["cmd-left", "ctrl-a", "home"]);
+        assert_eq!(b.shortcuts(MAC_OS, "$Undo"), ["cmd-z"]);
+        assert!(b.shortcuts("Emacs", "EditorLeft").contains(&"ctrl-b".to_owned()));
     }
 
     #[test]
