@@ -145,6 +145,8 @@ pub struct CommitView {
     pre_amend: Option<(String, String)>,
     /// Commit was pressed with an empty message: "Specify commit message".
     message_error: bool,
+    /// Commit was pressed with nothing included: "Select files to commit".
+    changes_error: bool,
     /// Shown in the modal Commit Changes dialog. With non-modal commit off
     /// and the dialog closed, the view is the Git tool window's Local
     /// Changes tab: the changes without the message and commit buttons.
@@ -213,6 +215,7 @@ impl CommitView {
             cx.subscribe(&message, |this, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.message_error = false;
+                    this.changes_error = false;
                     cx.notify();
                 }
             }),
@@ -250,6 +253,7 @@ impl CommitView {
             amend: false,
             pre_amend: None,
             message_error: false,
+            changes_error: false,
             in_dialog: false,
             search: None,
             push_after_commit: false,
@@ -306,6 +310,9 @@ impl CommitView {
             }
         }
         self.included.retain(|path| self.kinds.contains_key(path));
+        if self.changes_error && self.has_changes() {
+            self.changes_error = false;
+        }
 
         let unversioned: Vec<(String, StatusKind)> = status.unversioned().map(|e| (e.path.clone(), e.kind)).collect();
         // Conflicted files get their own "Merge Conflicts" node, as in IntelliJ.
@@ -674,6 +681,8 @@ impl CommitView {
                 self.included.remove(&path);
             }
         }
+        self.message_error = false;
+        self.changes_error = false;
         cx.notify();
     }
 
@@ -681,6 +690,7 @@ impl CommitView {
     /// it puts back what was there, unless the loaded message was edited.
     fn set_amend(&mut self, amend: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.amend = amend;
+        self.changes_error = false;
         let current = self.message.read(cx).value().to_string();
         if amend && current.trim().is_empty() {
             if let Some(last) = self.model.read(cx).repository().and_then(status::last_commit_message) {
@@ -751,10 +761,14 @@ impl CommitView {
         if !crate::git::merge::conflicts(self.model.read(cx).project_status()).is_empty() {
             return;
         }
-        if self.message.read(cx).value().trim().is_empty() {
-            // IntelliJ keeps Commit enabled and asks for the message.
-            self.message_error = true;
-            self.focus_message(window, cx);
+        // IntelliJ keeps Commit enabled and says what is missing
+        // (CommitProgressPanel.buildErrorText).
+        self.changes_error = !self.has_changes() && !self.amend;
+        self.message_error = self.message.read(cx).value().trim().is_empty();
+        if self.changes_error || self.message_error {
+            if self.message_error {
+                self.focus_message(window, cx);
+            }
             cx.notify();
             return;
         }
@@ -919,13 +933,29 @@ impl CommitView {
         cx.notify();
     }
 
-    /// Something to commit (or Amend); an empty message is reported on click.
+    /// Files included in the commit (staged ones with the staging area).
+    fn has_changes(&self) -> bool {
+        if self.staging {
+            self.groups.iter().find(|g| g.scope == STAGED_SCOPE).is_some_and(|g| !g.files.is_empty())
+        } else {
+            !self.included.is_empty()
+        }
+    }
+
+    /// Commit is enabled unless merge conflicts are unresolved; no files or
+    /// an empty message are reported on click, as IntelliJ does.
     fn can_commit(&self, cx: &gpui_kit::App) -> bool {
-        let staged_count = self.groups.iter().find(|g| g.scope == STAGED_SCOPE).map_or(0, |g| g.files.len());
-        let has_changes = if self.staging { staged_count > 0 } else { !self.included.is_empty() };
-        // Unresolved merge conflicts must be resolved first.
-        let conflicts = !crate::git::merge::conflicts(self.model.read(cx).project_status()).is_empty();
-        (has_changes || self.amend) && !conflicts
+        crate::git::merge::conflicts(self.model.read(cx).project_status()).is_empty()
+    }
+
+    /// IntelliJ's commit error text for what Commit found missing.
+    fn commit_error(&self) -> Option<&'static str> {
+        match (self.changes_error, self.message_error) {
+            (true, true) => Some("Select files to commit and specify commit message"),
+            (true, false) => Some("Select files to commit"),
+            (false, true) => Some("Specify commit message"),
+            (false, false) => None,
+        }
     }
 
     fn on_message_history(&mut self, _: &ShowMessageHistory, window: &mut Window, cx: &mut Context<Self>) {
@@ -1593,7 +1623,7 @@ impl CommitView {
                         this.spelling.update(cx, |spelling, cx| spelling.show_at_cursor(window, cx))
                     }))
                     .child(Textarea::new(&self.message).h(px(110.)))
-                    .when(self.message_error, |el| {
+                    .when_some(self.commit_error(), |el, error| {
                         el.child(
                             div()
                                 .absolute()
@@ -1607,7 +1637,7 @@ impl CommitView {
                                 .bg(gpui_kit::Hsla { a: 1.0, ..palette.panel })
                                 .border_1()
                                 .border_color(palette.status_conflict)
-                                .child("Specify commit message"),
+                                .child(error),
                         )
                     })
                     .child(div().absolute().top(px(4.)).bottom(px(4.)).left(margin).w(px(1.)).bg(palette.border))
