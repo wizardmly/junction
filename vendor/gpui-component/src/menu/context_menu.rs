@@ -118,6 +118,20 @@ impl<E: ParentElement + Styled + IntoElement + 'static> IntoElement for ContextM
     }
 }
 
+thread_local! {
+    /// Junction: the context menu opened last, so tooltips stay hidden while it
+    /// is open, as IntelliJ hides them when a popup shows.
+    static LAST_OPENED: RefCell<std::rc::Weak<RefCell<ContextMenuSharedState>>> = RefCell::new(std::rc::Weak::new());
+}
+
+/// Junction: whether a right-click menu is open. A tooltip still waiting for
+/// its show delay when the menu opened would otherwise cover the menu.
+pub(crate) fn is_context_menu_open() -> bool {
+    LAST_OPENED.with(|last| {
+        last.borrow().upgrade().is_some_and(|state| state.try_borrow().map_or(true, |state| state.open))
+    })
+}
+
 struct ContextMenuSharedState {
     menu_view: Option<Entity<PopupMenu>>,
     open: bool,
@@ -416,6 +430,7 @@ impl<E: ParentElement + Styled + IntoElement + 'static> Element for ContextMenu<
                             shared_state.position = event.position;
                             shared_state.open = true;
                         }
+                        LAST_OPENED.with(|last| *last.borrow_mut() = Rc::downgrade(&shared_state));
 
                         // Use defer to build the menu in the next frame, avoiding race conditions
                         window.defer(cx, {
