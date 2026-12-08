@@ -6,7 +6,7 @@
 
 use std::time::{Duration, Instant};
 
-use crate::domain::run::{activity_component, split_command_line, ApkOutput, BeforeLaunch, duration_label, start_command, BuildResult, DeviceBridge, LaunchTarget, RunConfiguration, TaskRunner};
+use crate::domain::run::{activity_component, device_properties, DeviceSpec, split_command_line, ApkOutput, BeforeLaunch, duration_label, start_command, BuildResult, DeviceBridge, LaunchTarget, RunConfiguration, TaskRunner};
 
 /// A line of the Run console.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -44,6 +44,8 @@ pub struct Target<'a> {
     pub name: &'a str,
     /// Debug 'app': the app waits for the debugger.
     pub debug: bool,
+    /// Its API level and ABIs, for the build.
+    pub device: &'a DeviceSpec,
 }
 
 /// Builds and launches. `build_line` gets Gradle's output, `console` the
@@ -76,7 +78,8 @@ pub fn run_on(
     cancelled: &dyn Fn() -> bool,
 ) -> (Vec<RunOutcome>, BuildResult) {
     let all = |outcome: RunOutcome| vec![outcome; targets.len().max(1)];
-    let build = before_launch(runner, config, variant, build_line, cancelled);
+    let properties = device_properties(&targets.iter().map(|t| t.device).collect::<Vec<_>>());
+    let build = before_launch(runner, config, variant, &properties, build_line, cancelled);
     if build.cancelled || cancelled() {
         return (all(RunOutcome::Cancelled), build);
     }
@@ -96,12 +99,12 @@ pub fn run_on(
 }
 
 /// The configuration's Before launch tasks, in order; the first failure
-/// stops them.
-fn before_launch(runner: &dyn TaskRunner, config: &RunConfiguration, variant: &str, build_line: &mut dyn FnMut(&str), cancelled: &dyn Fn() -> bool) -> BuildResult {
+/// stops them. `properties` go to its Make (the target devices').
+fn before_launch(runner: &dyn TaskRunner, config: &RunConfiguration, variant: &str, properties: &[(String, String)], build_line: &mut dyn FnMut(&str), cancelled: &dyn Fn() -> bool) -> BuildResult {
     let mut build = BuildResult { succeeded: true, ..Default::default() };
     for task in &config.options.before_launch {
         let step = match task {
-            BeforeLaunch::Make => runner.run_tasks(&config.build_root, &[config.module.assemble_task(variant)], &[], build_line, cancelled),
+            BeforeLaunch::Make => runner.run_tasks(&config.build_root, &[config.module.assemble_task(variant)], properties, build_line, cancelled),
             BeforeLaunch::Gradle(tasks) => {
                 let tasks = split_command_line(tasks);
                 if tasks.is_empty() {
@@ -128,7 +131,7 @@ fn before_launch(runner: &dyn TaskRunner, config: &RunConfiguration, variant: &s
 /// Runs a Gradle configuration: its Before launch tasks, then the tasks
 /// and arguments of its Run line, all output to `line`.
 pub fn run_gradle(runner: &dyn TaskRunner, config: &RunConfiguration, variant: &str, line: &mut dyn FnMut(&str), cancelled: &dyn Fn() -> bool) -> BuildResult {
-    let build = before_launch(runner, config, variant, line, cancelled);
+    let build = before_launch(runner, config, variant, &[], line, cancelled);
     if !build.succeeded || build.cancelled || cancelled() {
         return build;
     }
@@ -209,8 +212,9 @@ mod tests {
         tasks: RefCell<Vec<String>>,
     }
     impl TaskRunner for Gradle {
-        fn run_tasks(&self, _: &Path, tasks: &[String], _: &[(String, String)], line: &mut dyn FnMut(&str), _: &dyn Fn() -> bool) -> BuildResult {
+        fn run_tasks(&self, _: &Path, tasks: &[String], properties: &[(String, String)], line: &mut dyn FnMut(&str), _: &dyn Fn() -> bool) -> BuildResult {
             self.tasks.borrow_mut().extend(tasks.iter().cloned());
+            self.tasks.borrow_mut().extend(properties.iter().map(|(k, v)| format!("-P{k}={v}")));
             line("BUILD SUCCESSFUL in 1s");
             BuildResult { succeeded: self.ok, ..Default::default() }
         }
@@ -256,7 +260,7 @@ mod tests {
     fn builds_installs_and_starts() {
         let (gradle, phone) = (Gradle { ok: true, tasks: RefCell::default() }, Phone(RefCell::default()));
         let mut lines = Vec::new();
-        let (outcome, _) = run(&gradle, &phone, &config(), "debug", Target { serial: "s", name: "Pixel", debug: false }, &mut |_| {}, &mut |l| lines.push(l), &|| false);
+        let (outcome, _) = run(&gradle, &phone, &config(), "debug", Target { serial: "s", name: "Pixel", debug: false, device: &DeviceSpec::default() }, &mut |_| {}, &mut |l| lines.push(l), &|| false);
         assert_eq!(outcome, RunOutcome::Running { application_id: "com.example".into(), pid: Some(4242) });
         assert_eq!(gradle.tasks.borrow().as_slice(), [":app:assembleDebug"]);
         assert_eq!(phone.0.borrow().as_slice(), ["install 1", "stop com.example", "start com.example/.MainActivity"]);
@@ -268,7 +272,7 @@ mod tests {
     #[test]
     fn a_failed_build_installs_nothing() {
         let (gradle, phone) = (Gradle { ok: false, tasks: RefCell::default() }, Phone(RefCell::default()));
-        let (outcome, _) = run(&gradle, &phone, &config(), "debug", Target { serial: "s", name: "Pixel", debug: false }, &mut |_| {}, &mut |_| {}, &|| false);
+        let (outcome, _) = run(&gradle, &phone, &config(), "debug", Target { serial: "s", name: "Pixel", debug: false, device: &DeviceSpec::default() }, &mut |_| {}, &mut |_| {}, &|| false);
         assert_eq!(outcome, RunOutcome::BuildFailed);
         assert!(phone.0.borrow().is_empty());
     }
@@ -278,7 +282,7 @@ mod tests {
         let (gradle, phone) = (Gradle { ok: true, tasks: RefCell::default() }, Phone(RefCell::default()));
         let mut config = config();
         config.options.clear_logcat = true;
-        run(&gradle, &phone, &config, "debug", Target { serial: "s", name: "Pixel", debug: false }, &mut |_| {}, &mut |_| {}, &|| false);
+        run(&gradle, &phone, &config, "debug", Target { serial: "s", name: "Pixel", debug: false, device: &DeviceSpec::default() }, &mut |_| {}, &mut |_| {}, &|| false);
         assert_eq!(phone.0.borrow().as_slice(), ["install 1", "logcat -c", "stop com.example", "start com.example/.MainActivity"]);
     }
 
@@ -286,7 +290,7 @@ mod tests {
     fn debug_waits_for_the_debugger() {
         let (gradle, phone) = (Gradle { ok: true, tasks: RefCell::default() }, Phone(RefCell::default()));
         let mut lines = Vec::new();
-        let (outcome, _) = run(&gradle, &phone, &config(), "debug", Target { serial: "s", name: "Pixel", debug: true }, &mut |_| {}, &mut |l| lines.push(l), &|| false);
+        let (outcome, _) = run(&gradle, &phone, &config(), "debug", Target { serial: "s", name: "Pixel", debug: true, device: &DeviceSpec::default() }, &mut |_| {}, &mut |l| lines.push(l), &|| false);
         assert_eq!(outcome, RunOutcome::Running { application_id: "com.example".into(), pid: Some(4242) });
         assert_eq!(phone.0.borrow().last().map(String::as_str), Some("start com.example/.MainActivity -D"));
         assert!(matches!(&lines[1], ConsoleLine::Command(c) if c.ends_with("LAUNCHER -D")));
@@ -301,13 +305,13 @@ mod tests {
         let mut config = config();
         config.options = LaunchOptions { deploy: true, launch: LaunchTarget::Activity(".SettingsActivity".into()), flags: "--ez demo true".into(), ..Default::default() };
         let mut lines = Vec::new();
-        run(&gradle, &phone, &config, "debug", Target { serial: "s", name: "Pixel", debug: false }, &mut |_| {}, &mut |l| lines.push(l), &|| false);
+        run(&gradle, &phone, &config, "debug", Target { serial: "s", name: "Pixel", debug: false, device: &DeviceSpec::default() }, &mut |_| {}, &mut |l| lines.push(l), &|| false);
         assert_eq!(phone.0.borrow().as_slice(), ["install 1", "stop com.example", "start com.example/.SettingsActivity --ez demo true"]);
         assert!(matches!(&lines[1], ConsoleLine::Command(c) if c.ends_with("LAUNCHER --ez demo true")));
         // Deploy and Launch "Nothing": built only.
         let phone = Phone(RefCell::default());
         config.options = LaunchOptions { deploy: false, launch: LaunchTarget::Nothing, flags: String::new(), ..Default::default() };
-        let (outcome, _) = run(&gradle, &phone, &config, "debug", Target { serial: "s", name: "Pixel", debug: false }, &mut |_| {}, &mut |_| {}, &|| false);
+        let (outcome, _) = run(&gradle, &phone, &config, "debug", Target { serial: "s", name: "Pixel", debug: false, device: &DeviceSpec::default() }, &mut |_| {}, &mut |_| {}, &|| false);
         assert_eq!(outcome, RunOutcome::Running { application_id: "com.example".into(), pid: None });
         assert!(phone.0.borrow().is_empty());
     }
@@ -318,20 +322,20 @@ mod tests {
         let (gradle, phone) = (Gradle { ok: true, tasks: RefCell::default() }, Phone(RefCell::default()));
         let mut config = config();
         config.options.before_launch = vec![BeforeLaunch::Gradle("clean :app:lint".into()), BeforeLaunch::External("gen \"a b\"".into()), BeforeLaunch::Make];
-        let (outcome, _) = run(&gradle, &phone, &config, "debug", Target { serial: "s", name: "Pixel", debug: false }, &mut |_| {}, &mut |_| {}, &|| false);
+        let (outcome, _) = run(&gradle, &phone, &config, "debug", Target { serial: "s", name: "Pixel", debug: false, device: &DeviceSpec::default() }, &mut |_| {}, &mut |_| {}, &|| false);
         assert!(matches!(outcome, RunOutcome::Running { .. }));
         assert_eq!(gradle.tasks.borrow().as_slice(), ["clean", ":app:lint", "$ gen a b", ":app:assembleDebug"]);
         // A failing tool stops the run; no Make, nothing installed.
         let (gradle, phone) = (Gradle { ok: true, tasks: RefCell::default() }, Phone(RefCell::default()));
         config.options.before_launch = vec![BeforeLaunch::External("false".into()), BeforeLaunch::Make];
-        let (outcome, _) = run(&gradle, &phone, &config, "debug", Target { serial: "s", name: "Pixel", debug: false }, &mut |_| {}, &mut |_| {}, &|| false);
+        let (outcome, _) = run(&gradle, &phone, &config, "debug", Target { serial: "s", name: "Pixel", debug: false, device: &DeviceSpec::default() }, &mut |_| {}, &mut |_| {}, &|| false);
         assert_eq!(outcome, RunOutcome::BuildFailed);
         assert_eq!(gradle.tasks.borrow().as_slice(), ["$ false"]);
         assert!(phone.0.borrow().is_empty());
         // Without Make the APK already there is deployed.
         let (gradle, phone) = (Gradle { ok: true, tasks: RefCell::default() }, Phone(RefCell::default()));
         config.options.before_launch.clear();
-        run(&gradle, &phone, &config, "debug", Target { serial: "s", name: "Pixel", debug: false }, &mut |_| {}, &mut |_| {}, &|| false);
+        run(&gradle, &phone, &config, "debug", Target { serial: "s", name: "Pixel", debug: false, device: &DeviceSpec::default() }, &mut |_| {}, &mut |_| {}, &|| false);
         assert!(gradle.tasks.borrow().is_empty());
         assert_eq!(phone.0.borrow()[0], "install 1");
     }
@@ -339,13 +343,27 @@ mod tests {
     #[test]
     fn builds_once_for_several_devices() {
         let (gradle, phone) = (Gradle { ok: true, tasks: RefCell::default() }, Phone(RefCell::default()));
-        let targets = [Target { serial: "a", name: "Pixel", debug: false }, Target { serial: "b", name: "Tablet", debug: false }];
+        let targets = [Target { serial: "a", name: "Pixel", debug: false, device: &DeviceSpec::default() }, Target { serial: "b", name: "Tablet", debug: false, device: &DeviceSpec::default() }];
         let mut lines = Vec::new();
         let (outcomes, _) = run_on(&gradle, &phone, &config(), "debug", &targets, &mut |_| {}, &mut |i, l| lines.push((i, l)), &|| false);
         assert_eq!(outcomes.len(), 2);
         assert_eq!(gradle.tasks.borrow().as_slice(), [":app:assembleDebug"]);
         assert_eq!(phone.0.borrow().iter().filter(|c| c.starts_with("install")).count(), 2);
         assert_eq!(lines.last(), Some(&(1, ConsoleLine::Info("Connected to process 4242 on device 'Tablet'.".into()))));
+    }
+
+    #[test]
+    fn builds_for_the_target_device() {
+        let pixel = DeviceSpec { api: Some(34), codename: None, abis: vec!["arm64-v8a".into(), "armeabi-v7a".into()] };
+        let gradle = Gradle { ok: true, tasks: RefCell::default() };
+        run(&gradle, &Phone(RefCell::default()), &config(), "debug", Target { serial: "s", name: "Pixel", debug: false, device: &pixel }, &mut |_| {}, &mut |_| {}, &|| false);
+        assert_eq!(gradle.tasks.borrow().as_slice(), [":app:assembleDebug", "-Pandroid.injected.build.api=34", "-Pandroid.injected.build.abi=arm64-v8a,armeabi-v7a"]);
+        // Several devices: the API level they share, no ABIs.
+        let tablet = DeviceSpec { api: Some(34), codename: None, abis: vec!["x86_64".into()] };
+        let gradle = Gradle { ok: true, tasks: RefCell::default() };
+        let targets = [Target { serial: "a", name: "Pixel", debug: false, device: &pixel }, Target { serial: "b", name: "Tablet", debug: false, device: &tablet }];
+        run_on(&gradle, &Phone(RefCell::default()), &config(), "debug", &targets, &mut |_| {}, &mut |_, _| {}, &|| false);
+        assert_eq!(gradle.tasks.borrow().as_slice(), [":app:assembleDebug", "-Pandroid.injected.build.api=34"]);
     }
 
     #[test]
