@@ -9,8 +9,8 @@
 |---|---|---|---|
 | 玻璃窗口 | macOS vibrancy / Windows Mica-Acrylic / Linux 半透明（KDE 模糊） | M1 | ✅（Windows 11 用 Mica，macOS 与 Linux 用模糊背景，配色半透明；Linux 是否模糊取决于桌面合成器，如 KDE） |
 | 自定义标题栏 | 主菜单（汉堡按钮）、项目名组件、VCS 分支组件、右侧工具按钮 | M1 | ✅（汉堡主菜单带 File / View / Navigate / Git / Window / Help 子菜单，含 Tool Windows、Appearance、Recent Projects、Keyboard Shortcuts、About；右侧 Update / Commit / Push / History 加 Search Everywhere 与 Settings 按钮，提示里带各平台快捷键） |
-| 项目组件 | 最近项目列表、打开、克隆、新建仓库 | M1/M4 | ✅（欢迎页 + 项目组件下拉：最近项目、Open、Get from VCS、Create Git Repository） |
-| VCS 分支组件 | 当前分支名、进行中的操作（Rebasing/Merging/Cherry-picking）、点击弹出分支弹窗 | M1 | ✅（显示 “Merging master” 等；进行中时分支弹窗顶部有 Continue Rebase / Cherry-Pick / Revert、Skip Commit（rebase）、Abort） |
+| 项目组件 | 最近项目列表、打开、克隆、新建仓库 | M1/M4 | ✅（欢迎页 + 项目组件下拉：最近项目、Open、Get from VCS、Create Git Repository。2026-12-07：有最近项目时欢迎页照 AS 的 Projects 页排：上面一行是 “Search projects” 搜索框（按名字和路径过滤，搜不到显示 No projects found）和 Open / Get from VCS / New Repository，下面是项目列表（多了可滚动）；没有最近项目时仍是居中的欢迎和按钮。没做：AS 欢迎窗口左边的 Projects / Customize / Plugins / Learn 栏，欢迎页仍在主窗口里。Linux 实测） |
+| VCS 分支组件 | 当前分支名、进行中的操作（Rebasing/Merging/Cherry-picking）、点击弹出分支弹窗 | M1 | ✅（显示 “Merging master” 等；进行中时分支弹窗顶部有 Continue Rebase / Cherry-Pick / Revert、Skip Commit（rebase）、Abort；Update Project… / Commit… / Push… 右边显示快捷键，取自当前键位表（2026-12-07，Linux 实测）） |
 | 左/右/下 工具窗口条 | Commit、Git（Log/Console）、可拖拽、可隐藏、记住尺寸 | M1 | ✅（Project、Commit、Pull Requests、Changes、Find、Terminal、Git、Notifications；按钮可拖到左 / 右 / 下或在右键菜单 Move to，Hide；每侧同时开一个；Hide All（Ctrl+Shift+F12）、Hide Active（Shift+Esc）；布局和三侧尺寸写入设置） |
 | 空编辑区和首次打开的布局（2026-12-06） | 没有打开文件时编辑区的提示；第一次打开项目时展开哪些工具窗口 | — | ✅（没有打开文件时编辑区像 IntelliJ 的 `EditorEmptyTextPainter` 一样在 3/8 高度居中列出：Search Everywhere Double Shift、Project View Alt+1（Project 工具窗口收起时才有）、Go to File Ctrl+Shift+N、Recent Files Ctrl+E、Drop files here to open them，16px，快捷键蓝色（macOS 显示 ⇧ / ⌘ 符号）；把文件拖到这里就打开。以前显示的是 Diff 视图的 “Select a file to view changes”。第一次打开项目（没有保存过布局）只展开 Project 工具窗口，以前默认展开 Commit 和底部 Git Log；之后仍按上次的布局恢复。没做：IntelliJ 的 Navigation Bar Alt+Home 一行（没有 Navigation Bar）。Linux 实测） |
 | Find 工具窗口 | 与 Git 同级的独立工具窗口（`Alt+3`） | M9 | ✅（不再是 Git 窗口里的标签；像 AS 一样第一次搜索后才出现在侧边栏，默认在下方、Terminal 和 Git 上面；关掉最后一个结果标签或点 Hide 收起；可拖到左/右侧） |
@@ -22,7 +22,7 @@
 | VCS 操作弹窗 | `Alt+\``（macOS `Ctrl+V`）快速操作列表 | M3 | ✅（数字键 1–9 快选、上下键、回车，显示各平台快捷键） |
 | 对话框与弹窗 | 居中打开；Esc 关闭；拖动标题栏移动 | M9 | ✅（所有对话框、列表弹窗（Choose Declaration、Usages、Recent Files、File Structure…）拖标题栏移动，开着时位置保持；Find in Files / Search Everywhere 拖标题行空白处移动，位置记住；这两个弹窗焦点在结果列表或预览里时 Esc 也能关闭） |
 | 通知气泡 | 操作结果、错误、可点击的动作（View、Undo、Show details） | M2 | ✅（右下角弹出，不挡冲突横幅；View Commit、Show Details、提交后 Undo；错误只摘 fatal/error 行） |
-| 主题 | 亮/暗、跟随系统、Int UI 配色、紧凑模式 | M1 | ✅（Settings › Appearance：Dark / Light / Sync with OS，系统切换时跟着变（macOS / Windows 读系统设置；Linux 用 XDG portal 的 color-scheme，portal 尚未回答或不存在时看 GTK_THEME、GNOME 的 color-scheme / gtk-theme）；Compact mode 行高 20、工具栏 28；也在主菜单 View › Appearance） |
+| 主题 | 亮/暗、跟随系统、Int UI 配色、紧凑模式 | M1 | ✅（Settings › Appearance：和 AS 一样是 Theme 下拉框（Dark / Light）加旁边的 Sync with OS 勾选框，Compact mode 在 UI Options 组里、说明 “UI elements take up less screen space”（2026-12-07，以前是三个单选按钮）；在下拉框里选主题会取消 Sync with OS；系统切换时跟着变（macOS / Windows 读系统设置；Linux 用 XDG portal 的 color-scheme，portal 尚未回答或不存在时看 GTK_THEME、GNOME 的 color-scheme / gtk-theme）；Compact mode 行高 20、工具栏 28；也在主菜单 View › Appearance） |
 | 快捷键 | 与 IntelliJ 默认 keymap 一致（`Ctrl+K` 提交、`Ctrl+Shift+K` 推送、`Ctrl+T` 更新…） | M2 | ✅（Windows/Linux 用 IntelliJ 默认 keymap，macOS 用 macOS keymap：Ctrl/⌘+K、Ctrl/⌘+Shift+K、Ctrl/⌘+T、Alt/⌘+1/0/9、Ctrl+Alt+S/⌘,、Ctrl+G/⌘L、Ctrl+Alt+←→/⌘[ ]、Ctrl+Shift+F12、Shift+Esc、Ctrl+Enter / Ctrl+Alt+K 提交、F7、Ctrl+D、F4、Ctrl+Alt+Z 等；菜单显示 mac 符号；Help › Keyboard Shortcuts 列表） |
 
 ## 2. Git 工具窗口 › Log
@@ -71,7 +71,7 @@
 | 功能 | 阶段 | 状态 |
 |---|---|---|
 | 变更文件树：按目录分组、按模块分组、扁平列表；文件状态颜色（新增绿、修改蓝、删除灰、重命名） | M1 | ✅（详情上方工具条：Expand All、Collapse All、View Options › Group By Directory / Module，都关时为扁平列表；状态颜色，重命名显示 from 旧路径） |
-| 详情：完整提交信息、hash、作者/提交者、日期、包含该提交的分支、标签 | M1 | ✅（作者与提交者不同时显示提交者；超过 5 个分支时 Show all 展开全部） |
+| 详情：完整提交信息、hash、作者/提交者、日期、包含该提交的分支、标签 | M1 | ✅（作者与提交者不同时显示提交者；超过 5 个分支时 Show all 展开全部；hash 和作者行是一段文字，面板窄时折行，不再截断，hash 是链接，点了在日志里选中该提交（2026-12-07，Linux 实测）） |
 | 双击文件打开 Diff；Diff 预览（编辑器区或面板内） | M2 | ✅ |
 | 多选提交时显示合并后的变更 | M3 | ✅ |
 | 签名信息（GPG 验证） | M4 | ✅（详情面板显示 Verified / Bad / 无法校验 与签名者、key；GPG 与 SSH 签名） |
@@ -207,7 +207,7 @@
 
 | 设置项 | 阶段 | 状态 |
 |---|---|---|
-| Settings 对话框结构 | M2 | ✅（左侧搜索框 + 设置树：Appearance & Behavior › Appearance、Keymap、Editor › General / Font、Version Control › Commit / Directory Mappings / Git / GitHub / GitLab、Languages & Frameworks；搜索按页名和选项文字过滤并高亮命中项；Cancel / Apply / OK） |
+| Settings 对话框结构 | M2 | ✅（左侧搜索框 + 设置树：Appearance & Behavior › Appearance、Keymap、Editor › General / Font、Version Control › Commit / Directory Mappings / Git / GitHub / GitLab、Languages & Frameworks；搜索按页名和选项文字过滤并高亮命中项；Cancel / Apply / OK。2026-12-07：Editor › General 和 IntelliJ 一样有下一级：Appearance（行号、空白、缩进线）、Auto Import、Code Folding、Console（控制台缓冲区）、Editor Tabs、Gutter Icons 都挂在 General 下面，General 自己只剩 Soft Wraps 和 Highlight on Caret Movement；搜到子页时 General 灰色显示在上面。Linux 实测） |
 | Keymap 页 | M2 | ✅（列出主要动作及快捷键，可 Change（按下新快捷键）、Remove、Reset，冲突时提示；改动存 keymap.conf，启动时覆盖默认绑定） |
 | Editor 页 | M2 | ✅（General：软换行、行号、空白、缩进线，作用于文件编辑器和 diff / merge 查看器，改动即时生效；Font：字号，作用于编辑器、diff、merge，行高 1.6 倍） |
 | Git 可执行文件路径 + Test 按钮 | M2 | ✅（设置里填写路径，留空为 PATH 中的 git；Test 显示 git 版本或错误） |
@@ -317,7 +317,7 @@
 | 预览标签（Project 窗口 ⋮ › Behavior › Enable Preview Tab） | M8 | ✅（单击文件在一个斜体标签里预览，下一次预览替换它；编辑、双击文件或双击标签后变成普通标签） |
 | 多行标签、双击最大化编辑器（2026-10-21） | — | ✅（Settings › Editor › Editor Tabs 的 Multiple rows：标签换行、标签栏变高，默认仍是一行可滚动；双击标签按 IntelliJ 的 `doProcessDoubleClick`：预览标签变成普通标签，否则切换 Hide All Tool Windows，再双击恢复） |
 | 编辑器上方没有标题栏（2026-12-06，同 AS） | — | ✅（以前文本文件上方多一条 AS 没有的栏：路径、未保存圆点、read-only、“N changes”、保存按钮、Show Diff。现在去掉：文件名和修改标记看标签，路径和只读锁看状态栏，Ctrl+S 保存，Show Diff 在右键 Git 菜单和 Ctrl+D。图片仍保留 AS 图片编辑器的工具栏（尺寸信息、缩放按钮），vector drawable 只剩右上角 Code / Split / Design。Linux 实测） |
-| 编辑器右键菜单按 AS 现在的排法（2026-12-06） | — | ✅（照 IntelliJ 的 EditorPopupMenu：Show Context Actions；Cut / Copy 只在右键点在选区里时出现（同 IntelliJ 的 isCopyVisible），只读文件没有 Cut / Paste；Copy / Paste Special；Find Usages、Go To（Declaration or Usages、Implementation(s)）；Folding（Expand / Expand All / Collapse / Collapse All）；Rename…、Refactor、Generate…；Open In（Project View、Explorer / Finder / Files、Terminal、Associated Application）；Git、Local History；最后 Compare with Clipboard。旧版菜单里的 Select All、Type / Method / Call Hierarchy、Surround With、Unwrap/Remove、Reformat、Rearrange、Select in Project View 不再出现（AS 也没有），快捷键和 Find Action 照旧。没做：Column Selection Mode、Go To 的 Type Declaration / Super Method / Test、Run 组。Linux 实测） |
+| 编辑器右键菜单按 AS 现在的排法（2026-12-06） | — | ✅（照 IntelliJ 的 EditorPopupMenu：Show Context Actions；Cut / Copy 只在右键点在选区里时出现（同 IntelliJ 的 isCopyVisible），只读文件没有 Cut / Paste；Copy / Paste Special；Find Usages、Go To（Declaration or Usages、Implementation(s)）；Folding（Expand / Expand All / Collapse / Collapse All）；Rename…、Refactor、Generate…；Open In（Project View、Explorer / Finder / Files、Terminal、Associated Application）；Git、Local History；最后 Compare with Clipboard。旧版菜单里的 Select All、Type / Method / Call Hierarchy、Surround With、Unwrap/Remove、Reformat、Rearrange、Select in Project View 不再出现（AS 也没有），快捷键和 Find Action 照旧。在测试类或测试方法里时，Generate… 之后有 Run 组：“Run 'XxxTest.method'  Ctrl+Shift+F10” 和 “Debug '…'  Ctrl+Shift+F9”，名字按右键点到的那一行（2026-12-07，光标行随菜单一起从输入框传出来，`InputContextMenuCapabilities::caret_line`）。没做：Column Selection Mode、Go To 的 Type Declaration / Super Method / Test、Run 组的 Run with Coverage 和 Modify Run Configuration。Linux 实测） |
 | 对话框底部按钮按 IntelliJ 的样子（2026-12-07） | — | ✅（以前所有对话框的按钮平分整行宽度（Cancel、OK 各占一半）。现在按钮靠右、按内容宽度、最窄 72px；通用的 OK / Cancel 页脚（`dialogs::footer`）和 `dialogs::choose` 在 Windows / Linux 上是 OK 在前、Cancel 在后，macOS 上 Cancel 在前；Settings 是 OK、Cancel、Apply（macOS：Cancel、Apply、OK）。自己拼页脚的对话框（Push、Rename、Clone、Rebase、SDK Manager、Evaluate、截屏等）也按同样的平台顺序（`dialogs::ok_cancel` / `dialogs::in_platform_order`）。Linux 实测，macOS 没实测） |
 
 ## 14. 编辑器代码分析（2026-10-14）
@@ -344,13 +344,13 @@ Android Studio 的 Sync Project with Gradle Files，轻量版：只让 Gradle �
 | 功能 | 状态 |
 |---|---|
 | Sync Project with Gradle Files：File 菜单、标题栏 Gradle 按钮（仅 Gradle 项目显示）、Ctrl+Shift+O（macOS ⇧⌘O） | ✅ |
-| 打开项目时：build 文件和上次同步时一样则什么都不做；变了（或从未同步过）弹 “Gradle files have changed since last project sync…” 通知，带 Sync Now / Ignore these changes | ✅ |
+| 打开项目时：build 文件和上次同步时一样则什么都不做；变了（或从未同步过）和 AS 一样在打开的编辑器顶部显示黄色横幅 “Gradle files have changed since last project sync. A project sync may be necessary for the IDE to work properly.”，带 Sync Now / Ignore these changes；开始同步或点 Ignore 后横幅消失（2026-12-07：以前是右下角通知，打开项目时还会弹两个一样的。Linux 实测） | ✅ |
 | 项目打开期间 build 文件变了（切分支、pull、外部编辑后刷新）自动同步；同步失败后文件不再变化时不自动重试 | ✅（build 文件 = build.gradle(.kts)、settings.gradle(.kts)、gradle.properties、*.versions.toml、gradle-wrapper.properties） |
 | 解析范围：每个模块的 debug 变体 Compile / UnitTest / AndroidTest classpath，JVM 模块 compileClasspath / testCompileClasspath；同时请求源码包 | ✅（init script 加 `junctionSync` 任务，关闭 configuration cache 运行；included build 跟主 build 一起） |
 | 同步成功后 External Libraries 按解析结果精确列出（含传递依赖的确切版本），未同步过时仍用读 build 文件 + Gradle 缓存的推断 | ✅（记录在 `~/.cache/Junction/gradle-sync/`） |
 | 解析不到的依赖弹警告通知 “Failed to resolve: g:a:v”；同步失败弹错误通知并显示 Gradle 输出，保留上次的库列表 | ✅ |
 | 状态栏显示 Gradle sync running… | ✅ |
-| Build 工具窗口的 Sync 标签页：Gradle 输出流式显示在右侧控制台，左侧树是「项目: finished at … 用时 — N errors, M warnings」，下面列每个没解析到的依赖（Failed to resolve）和失败原因；同步中显示 syncing… 并可 Stop；同步开始时自动切到 Sync 标签，失败时自动打开 Build 窗口 | ✅（2026-10-20） |
+| Build 工具窗口的 Sync 标签页：Gradle 输出流式显示在右侧控制台，左侧树是「项目: finished at … 用时 — N errors, M warnings」，下面列每个没解析到的依赖（Failed to resolve）和失败原因；同步中显示 syncing… 并可 Stop；同步开始时自动切到 Sync 标签，失败时自动打开 Build 窗口 | ✅（2026-10-20；2026-12-07：标题栏和别的工具窗口一样，标签前有 “Build” 标题（以前只有 Sync / Build Output 两个标签）；选中的标签和 Terminal、Problems 一样是圆角高亮，不再是编辑器标签那样的下划线） |
 | Build Variants 选变体 | ✅（见第 16 节） |
 | 模块 / 源集模型（2026-10-29） | ✅ 读每个模块的 build 文件里的模块依赖（`project(":core:data")`、类型安全的 `projects.core.data`，按目录名匹配，依赖传递），和文件所在的源集（`src/<set>/`）：Go to Declaration、Rename 判断同名符号、代码补全和自动导入提示只在能看到的地方找——本模块、依赖模块的 main（和 testFixtures）；同模块里 main 看不到 test / androidTest，test 看得到 main，androidTest 和 test 互相看不到；KMP 的 `commonMain` / `commonTest` 同理。都看不到时退回原来的全项目结果。只认 Gradle 模块，`projectDir` 改过目录的模块按目录名猜；Project 窗口的 Android 视图见第 11 节。Linux 实测：三模块项目（app 依赖 core，core 和 other 各有一个 `Repo`），app 里 `Repo()` 按 Ctrl+B 直接跳到 core 的 `Repo`（以前两个都列出来）；自动导入提示从 “other.Repo?” 变成 “core.Repo?”，Alt+Enter 后加上 `import core.Repo` |
 | 按 Build Variant 区分源集（2026-10-29） | ✅ Go to Declaration、Rename 判断同名符号、代码补全和自动导入提示只看当前变体的源集：选 freeDebug 时 `src/free`、`src/debug`、`src/freeDebug` 里的定义算数，`src/release`、`src/paid` 的不算；`src/release` 里的代码看得到 release 和当前的 flavor，看不到 debug。变体取 Build Variants 选的，没选时 debug 加每个维度按名字排第一个 flavor（和 Android Studio 默认一致）；在 Build Variants 换变体立刻生效。flavor 和 build type 从 build 文件的 `buildTypes { }` / `productFlavors { }` 读，`androidMain` 这类不是变体的源集不受影响；都看不到时照旧退回全项目结果。Linux 实测：app 有 paid / free 两个 flavor，`src/debug` 和 `src/release` 各有 `Config`、`src/free` 和 `src/paid` 各有 `Ads`；默认时 `Config` 按 Ctrl+B 直接到 debug、`Ads` 直接到 free（以前弹出两个让选）；设成 paidRelease 后分别到 release 和 paid；在 Build Variants 下拉（现在没 Sync 也列出 freeDebug / freeRelease / paidDebug / paidRelease）选回 freeDebug，立刻又到 debug 和 free |
@@ -487,7 +487,7 @@ Linux 实测（容器访问不了 dl.google.com，androidx 和 AGP 用预先写�
 | 图标跟随上次结果：通过绿色对勾、断言失败黄色、异常红色（AS 的 `runSuccess` / `runFailed` / `runError`） | ✅ |
 | 点击图标弹出 “Run 'ExampleUnitTest.addition_isCorrect'  Ctrl+Shift+F10”；Ctrl+Shift+F10（macOS ⌃⇧R）运行光标所在的方法，不在方法里时运行所在类 | ✅（弹窗有 Run、Debug、Run with Coverage；Modify Run Configuration 未做） |
 | Gradle 任务：单元测试 `:app:testDebugUnitTest --tests a.ATest.method`（纯 JVM 模块 `:core:test`），仪器测试 `:app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=…`；变体跟随 Build Variants；没同步过时按最近的 build 脚本和 settings 脚本找模块 | ✅（仪器测试未在真机验证） |
-| Run 工具窗口标签页：应用的 “app” 和测试运行（运行中图标为 Rerun，结束后为 JUnit），开始测试自动打开 Run 窗口并切到测试标签 | ✅ |
+| Run 工具窗口标签页：应用的 “app” 和测试运行（运行中图标为 Rerun，结束后为 JUnit），开始测试自动打开 Run 窗口并切到测试标签 | ✅（2026-12-07：标签栏前面是 “Run” 标题，选中的标签是圆角高亮，和 Build、Problems 一样；只有一个 Hide。Linux 实测） |
 | 测试运行视图工具栏：Rerun、Rerun Failed Tests、Stop、Show Passed、Show Ignored、Sort Alphabetically、Sort by Duration、Expand All、Collapse All | ✅ |
 | 状态行（IntelliJ 文案和配色）：“1 test failed, 2 passed, 1 ignored” + 灰色 “4 tests total, 25 ms”；运行中显示进度；停止时 “Stopped. … 1 / 3 tests”；编译失败 “Test events were not received” | ✅ |
 | 结果树：Test Results › 测试类 › 测试，结果图标和时长（IntelliJ 的窄格式 “1 sec 234 ms”）；类可折叠；双击跳到源码 | ✅ |
@@ -1414,7 +1414,8 @@ Linux 实测（Xvfb，`ip` 工程 Flow.kt：`for` 里套 `if / else`）：光标
 | 启动时不带文件夹参数（开始菜单 / 快捷方式）：当前目录是仓库就开它（终端里运行），否则重新打开上一个工程，照 IntelliJ 默认的 Reopen projects on startup；以前会在欢迎页报 "Cannot open the folder … not inside a git repository" | ✅ |
 | 开关：Settings › Appearance & Behavior › System Settings › Reopen projects on startup（默认开） | ✅ |
 | System Settings › Confirm before exiting the IDE（默认开）：File › Exit 和关窗口时问 "Are you sure you want to exit Junction?"，勾 Do not ask again 会关掉这个设置；关窗口前先保存编辑器会话 | ✅ |
-| File › Close Project：存好会话、关掉标签，回到欢迎页（标题栏显示 No Project / No branch）；在欢迎页再点这个工程，标签恢复 | ✅ |
+| System Settings › Sync external changes: When switching to the IDE window or opening an editor tab（默认开，2026-12-07）：切回窗口时重新读仓库状态（照 IntelliJ 的 frame activation 同步），别的程序改的文件、外面跑的 git 立即反映到 Commit 窗口、Git 窗口和打开的编辑器（没改过的编辑器从磁盘重读）；日志只在 refs 变了时重载。内置 Terminal 当作另一个程序：切进 Terminal 时保存所有文件（IntelliJ 的 “Save files when switching to a different application or a built-in terminal”），离开 Terminal 时同步，Terminal 里跑的 git、生成的文件随即出现在 Commit 窗口。没做：打开编辑器标签时单独同步那个文件、文件系统监听（窗口一直在前台时外部修改要切一下窗口或 Ctrl+Alt+Y）。Linux 实测 | ✅ |
+| File › Close Project：存好会话、关掉标签，回到欢迎页（标题栏显示 No Project / No branch）；在欢迎页再点这个工程，标签恢复 | ✅（2026-12-07：关掉 Gradle 工程后标题栏不再留着 Make、设备、运行配置、Run / Debug、Sync 这些控件，重新打开后回来。Linux 实测） |
 | 打开的工具窗口（2026-10-29）：每边打开的是哪个工具窗口随会话存在 `editor-sessions.json` 的 `tool_windows`，工程再打开时照原样打开（以前总是 Commit + Git）；Find、Run、Debug、Changes、Hierarchy、Coverage 这些只显示一次结果的不恢复；Hide All Tool Windows 隐藏着时存的是隐藏前的。工具窗口的位置、顺序和大小本来就存在全局设置里。Linux 实测：dbg 工程里 Alt+1 开 Project、Alt+F12 开 Terminal，结束进程再启动，左边是 Project、下面是 Terminal（新的 shell） | ✅ |
 | 分屏（2026-10-29）：Split Right / Down 之后，第二组标签（各自的光标、活动标签、是否固定）、左右还是上下、哪一组有焦点都存在会话的 `split` 里，工程再打开时照原样分好；以前只存有焦点那一组，另一组的标签丢了。Linux 实测：CalcTest.java 标签 Split and Move Down 后结束进程再启动，上面是 Calc.java、下面是 CalcTest.java，焦点在下面 | ✅ |
 | 不同 revision 的标签（2026-11-09）：Open Repository Version 等打开的某个 revision 的只读标签也存进会话（`tabs[].revision`、`active_revision`），工程再打开时和工作区文件的标签一起恢复：光标、固定、活动标签、分屏都照原样；工作区里已删掉的文件，它的 revision 标签照样恢复。Diff 标签不存。Linux 实测：Log 里 init 提交的 Gen.kt 右键 Open Repository Version，光标放在第 4 行，关掉重开后标签 `Gen.kt [fa097ffa]` 回来，光标 4:16 | ✅ |

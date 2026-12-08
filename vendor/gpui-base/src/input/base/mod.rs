@@ -30,6 +30,10 @@ pub struct InputContextMenuCapabilities {
     masked: bool,
     go_to_definition: bool,
     code_actions: bool,
+    /// Junction: the caret's line once a right click has placed it, for
+    /// menus about what is at the caret (the input can't be read while
+    /// the menu is built).
+    cursor_line: usize,
 }
 
 impl InputContextMenuCapabilities {
@@ -72,6 +76,16 @@ impl InputContextMenuCapabilities {
     pub fn code_actions(mut self, code_actions: bool) -> Self {
         self.code_actions = code_actions;
         self
+    }
+
+    pub fn cursor_line(mut self, line: usize) -> Self {
+        self.cursor_line = line;
+        self
+    }
+
+    /// The caret's line (0-based) when the menu opened.
+    pub fn caret_line(&self) -> usize {
+        self.cursor_line
     }
 
     pub fn is_disabled(&self) -> bool {

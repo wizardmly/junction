@@ -41,6 +41,8 @@ enum Page {
     System,
     Keymap,
     EditorGeneral,
+    EditorAppearance,
+    Console,
     CodeEditing,
     AutoImport,
     CodeFolding,
@@ -65,7 +67,25 @@ enum Page {
 const TREE: &[(&str, Option<Page>, &[Page])] = &[
     ("Appearance & Behavior", None, &[Page::Appearance, Page::System]),
     ("Keymap", Some(Page::Keymap), &[]),
-    ("Editor", None, &[Page::EditorGeneral, Page::CodeEditing, Page::AutoImport, Page::CodeFolding, Page::EditorFont, Page::GutterIcons, Page::EditorTabs, Page::CodeStyle, Page::LiveTemplates, Page::Intentions]),
+    // General's own pages follow it, as IntelliJ's Editor › General › …
+    (
+        "Editor",
+        None,
+        &[
+            Page::EditorGeneral,
+            Page::EditorAppearance,
+            Page::AutoImport,
+            Page::CodeFolding,
+            Page::Console,
+            Page::EditorTabs,
+            Page::GutterIcons,
+            Page::CodeEditing,
+            Page::EditorFont,
+            Page::CodeStyle,
+            Page::LiveTemplates,
+            Page::Intentions,
+        ],
+    ),
     ("Version Control", None, &[Page::Commit, Page::Mappings, Page::Git, Page::GitHub, Page::GitLab]),
     ("Build, Execution, Deployment", None, &[Page::Gradle, Page::Compiler]),
     ("Languages & Frameworks", Some(Page::Languages), &[Page::AndroidSdk]),
@@ -78,6 +98,8 @@ impl Page {
             Page::System => "System Settings",
             Page::Keymap => "Keymap",
             Page::EditorGeneral => "General",
+            Page::EditorAppearance => "Appearance",
+            Page::Console => "Console",
             Page::CodeEditing => "Code Editing",
             Page::AutoImport => "Auto Import",
             Page::CodeFolding => "Code Folding",
@@ -99,20 +121,32 @@ impl Page {
         }
     }
 
+    /// The page this one sits under in the tree, a level deeper than it:
+    /// Editor › General's Appearance, Auto Import, Code Folding, Console,
+    /// Editor Tabs and Gutter Icons.
+    fn parent(self) -> Option<Page> {
+        matches!(self, Page::EditorAppearance | Page::AutoImport | Page::CodeFolding | Page::Console | Page::EditorTabs | Page::GutterIcons)
+            .then_some(Page::EditorGeneral)
+    }
+
     /// The breadcrumb over the page.
     fn path(self) -> String {
-        TREE.iter()
-            .find(|(_, _, pages)| pages.contains(&self))
-            .map_or_else(|| self.name().to_owned(), |(group, _, _)| format!("{group} › {}", self.name()))
+        let name = match self.parent() {
+            Some(parent) => format!("{} › {}", parent.name(), self.name()),
+            None => self.name().to_owned(),
+        };
+        TREE.iter().find(|(_, _, pages)| pages.contains(&self)).map_or(name.clone(), |(group, _, _)| format!("{group} › {name}"))
     }
 
     /// What the search finds the page by besides its name: its options.
     fn keywords(self) -> &'static [&'static str] {
         match self {
-            Page::Appearance => &["Theme", "Dark", "Light", "Sync with OS", "Compact mode"],
-            Page::System => &["System", "Startup", "Reopen projects on startup", "Confirm before exiting", "Exit"],
+            Page::Appearance => &["Theme", "Dark", "Light", "Sync with OS", "UI Options", "Compact mode"],
+            Page::System => &["System", "Startup", "Reopen projects on startup", "Confirm before exiting", "Exit", "Sync external changes", "Synchronize", "Switching to the IDE window"],
             Page::Keymap => &["Shortcut", "Keyboard"],
-            Page::EditorGeneral => &["Soft-wrap", "Show line numbers", "Show whitespaces", "Show indent guides", "Highlight on Caret Movement", "Highlight usages of element at caret", "Appearance", "Diff", "Merge", "Console", "Override console cycle buffer size"],
+            Page::EditorGeneral => &["Soft Wraps", "Soft-wrap", "Highlight on Caret Movement", "Highlight usages of element at caret"],
+            Page::EditorAppearance => &["Show line numbers", "Show whitespaces", "Show indent guides", "Diff", "Merge"],
+            Page::Console => &["Console", "Override console cycle buffer size", "Cycle buffer"],
             Page::CodeEditing => &["Code Editing", "Refactorings", "Specify refactoring options", "In modal dialogs", "In the editor"],
             Page::AutoImport => &["Auto Import", "Java", "Kotlin", "Optimize imports on the fly", "Imports"],
             Page::CodeFolding => &["Code Folding", "Fold", "Collapse", "Fold by default", "File header", "Imports", "Android", "String References", "Strings"],
@@ -512,6 +546,7 @@ fn copy_options(from: &Settings, to: &mut Settings) {
     to.compact = from.compact;
     to.reopen_projects = from.reopen_projects;
     to.confirm_exit = from.confirm_exit;
+    to.sync_on_activation = from.sync_on_activation;
     to.staging_area = from.staging_area;
     to.update_method = from.update_method;
     to.update_shelve = from.update_shelve;
@@ -645,14 +680,23 @@ impl Render for SettingsView {
                     }
                 }),
             );
-            for page in shown {
+            for page in pages.iter().copied() {
+                let found = shown.contains(&page);
+                // A page whose own pages match stays, grayed, over them.
+                let over_found = shown.iter().any(|p| p.parent() == Some(page));
+                if !found && !over_found {
+                    continue;
+                }
                 let entity = entity.clone();
+                let indent = if page.parent().is_some() { 32. } else { 16. };
                 tree = tree.child(
-                    tree_row(SharedString::from(format!("settings-page-{page:?}")), page.name(), 16., page == self.page, true, &palette).on_click(move |_, _, cx| {
-                        entity.update(cx, |this, cx| {
-                            this.page = page;
-                            cx.notify();
-                        })
+                    tree_row(SharedString::from(format!("settings-page-{page:?}")), page.name(), indent, page == self.page, found, &palette).on_click(move |_, _, cx| {
+                        if found {
+                            entity.update(cx, |this, cx| {
+                                this.page = page;
+                                cx.notify();
+                            })
+                        }
                     }),
                 );
             }
@@ -666,6 +710,8 @@ impl Render for SettingsView {
                 Page::System => self.system(&query, cx).into_any_element(),
                 Page::Keymap => self.keymap_page(&query, cx).into_any_element(),
                 Page::EditorGeneral => self.editor_general(&query, cx).into_any_element(),
+                Page::EditorAppearance => self.editor_appearance(&query, cx).into_any_element(),
+                Page::Console => self.console_page(&query, cx).into_any_element(),
                 Page::CodeEditing => self.code_editing(&query, cx).into_any_element(),
                 Page::AutoImport => self.auto_import(&query, cx).into_any_element(),
                 Page::CodeFolding => self.code_folding(&query, cx).into_any_element(),
@@ -1501,60 +1547,99 @@ impl SettingsView {
         div().pl_6().text_xs().text_color(cx.palette().text_secondary).child(text)
     }
 
+    /// IntelliJ's Appearance page: a Theme combo with "Sync with OS" beside
+    /// it, then the UI Options group.
     fn appearance(&self, query: &str, cx: &mut Context<Self>) -> impl IntoElement {
         let d = &self.draft;
-        let entity = cx.entity();
+        let (menu_view, sync_view) = (cx.entity(), cx.entity());
+        let dark = d.dark;
+        let theme = Button::new("settings-theme")
+            .outline()
+            .small()
+            .w(px(180.))
+            // As a combo box: the value at the left, the arrow at the right.
+            .child(
+                h_flex()
+                    .flex_1()
+                    .justify_between()
+                    .child(if dark { "Dark" } else { "Light" })
+                    .child(Icon::new(icons::CHEVRON_DOWN).xsmall()),
+            )
+            .dropdown_menu(move |menu, _, _| {
+                let pick = |to_dark: bool| {
+                    let view = menu_view.clone();
+                    move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                        // Choosing a theme stops following the system.
+                        view.update(cx, |this, cx| this.set(|s| { s.dark = to_dark; s.theme_follows_system = false; }, cx));
+                    }
+                };
+                menu.item(PopupMenuItem::new("Dark").checked(dark).on_click(pick(true)))
+                    .item(PopupMenuItem::new("Light").checked(!dark).on_click(pick(false)))
+            });
+        let sync = Checkbox::new("settings-theme-sync")
+            .label("Sync with OS")
+            .checked(d.theme_follows_system)
+            .on_change(move |v, _, cx| {
+                let v = *v;
+                sync_view.update(cx, |this, cx| this.set(|s| s.theme_follows_system = v, cx));
+            });
         v_flex()
             .gap_2()
-            .child(self.row(
-                "Theme:",
-                query,
-                RadioGroup::horizontal("settings-theme")
-                    .children(["Dark", "Light", "Sync with OS"])
-                    .selected_index(Some(if d.theme_follows_system { 2 } else if d.dark { 0 } else { 1 }))
-                    .on_change(move |ix, _, cx| {
-                        let ix = *ix;
-                        entity.update(cx, |this, cx| {
-                            this.set(
-                                |s| {
-                                    s.theme_follows_system = ix == 2;
-                                    if ix < 2 {
-                                        s.dark = ix == 0;
-                                    }
-                                },
-                                cx,
-                            )
-                        })
-                    }),
-                cx,
-            ))
+            .child(self.row("Theme:", query, h_flex().gap_3().items_center().child(theme).child(sync), cx))
+            .child(self.section("UI Options", cx))
             .child(self.check("settings-compact", "Compact mode", d.compact, query, |s, v| s.compact = v, cx))
-            .child(self.note("Smaller toolbars, tool window stripes and rows", cx))
+            .child(self.note("UI elements take up less screen space", cx))
     }
 
     /// Appearance & Behavior › System Settings: Startup.
     fn system(&self, query: &str, cx: &mut Context<Self>) -> impl IntoElement {
         let d = &self.draft;
+        let sync = self.check(
+            "settings-sync-on-activation",
+            "When switching to the IDE window or opening an editor tab",
+            d.sync_on_activation,
+            query,
+            |s, v| s.sync_on_activation = v,
+            cx,
+        )
+        .into_any_element();
+        let sync_row = self.row("Sync external changes:", query, sync, cx).into_any_element();
         v_flex()
             .gap_2()
             .child(self.check("settings-reopen-projects", "Reopen projects on startup", d.reopen_projects, query, |s, v| s.reopen_projects = v, cx))
             .child(self.note("Started without a folder, opens the last project and its editor tabs", cx))
             .child(self.check("settings-confirm-exit", "Confirm before exiting the IDE", d.confirm_exit, query, |s, v| s.confirm_exit = v, cx))
+            .child(sync_row)
     }
 
+    /// Editor › General: what IntelliJ's own page has of ours; the rest
+    /// is on its Appearance and Console pages.
     fn editor_general(&self, query: &str, cx: &mut Context<Self>) -> impl IntoElement {
         let d = &self.draft.diff;
         v_flex()
             .gap_2()
-            .child(self.section("Appearance", cx))
-            .child(self.note("The editor, and the diff and merge viewers", cx))
+            .child(self.section("Soft Wraps", cx))
             .child(self.check("settings-soft-wrap", "Soft-wrap", d.soft_wrap, query, |s, v| s.diff.soft_wrap = v, cx))
+            .child(self.note("The editor, and the diff and merge viewers", cx))
+            .child(self.section("Highlight on Caret Movement", cx))
+            .child(self.check("settings-caret-usages", "Highlight usages of element at caret", d.highlight_usages_at_caret, query, |s, v| s.diff.highlight_usages_at_caret = v, cx))
+    }
+
+    /// Editor › General › Appearance.
+    fn editor_appearance(&self, query: &str, cx: &mut Context<Self>) -> impl IntoElement {
+        let d = &self.draft.diff;
+        v_flex()
+            .gap_2()
+            .child(self.note("The editor, and the diff and merge viewers", cx))
             .child(self.check("settings-line-numbers", "Show line numbers", d.show_line_numbers, query, |s, v| s.diff.show_line_numbers = v, cx))
             .child(self.check("settings-whitespaces", "Show whitespaces", d.show_whitespaces, query, |s, v| s.diff.show_whitespaces = v, cx))
             .child(self.check("settings-indent-guides", "Show indent guides", d.show_indent_guides, query, |s, v| s.diff.show_indent_guides = v, cx))
-            .child(self.section("Highlight on Caret Movement", cx))
-            .child(self.check("settings-caret-usages", "Highlight usages of element at caret", d.highlight_usages_at_caret, query, |s, v| s.diff.highlight_usages_at_caret = v, cx))
-            .child(self.section("Console", cx))
+    }
+
+    /// Editor › General › Console.
+    fn console_page(&self, query: &str, cx: &mut Context<Self>) -> impl IntoElement {
+        v_flex()
+            .gap_2()
             .child(
                 h_flex()
                     .gap_2()

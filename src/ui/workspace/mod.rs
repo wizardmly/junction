@@ -297,6 +297,8 @@ type VcsRun = Rc<dyn Fn(&mut Workspace, &mut Window, &mut Context<Workspace>)>;
 
 pub struct Workspace {
     model: Entity<RepoModel>,
+    /// The Welcome screen's "Search projects" field.
+    welcome_search: Entity<gpui_kit::component::input::InputState>,
     log: Entity<LogView>,
     commit: Entity<CommitView>,
     /// The modal Commit Changes dialog is open (non-modal commit off).
@@ -796,10 +798,14 @@ impl Workspace {
             this.save_session(cx);
             async {}
         }));
-        // IntelliJ's "Save files when switching to a different application".
-        subscriptions.push(cx.observe_window_activation(window, |_, window, cx| {
+        // IntelliJ's "Save files when switching to a different application",
+        // and "Sync external changes when switching to the IDE window": what
+        // other programs (or git in a terminal) changed shows up on return.
+        subscriptions.push(cx.observe_window_activation(window, |this, window, cx| {
             if !window.is_window_active() {
                 crate::ui::file_editor::documents::save_all_documents_now(cx);
+            } else if crate::settings::Settings::get(cx).sync_on_activation && !this.model.read(cx).is_loading() {
+                this.model.update(cx, |m, cx| m.reload(cx));
             }
         }));
         let closing = cx.entity().downgrade();
@@ -813,9 +819,23 @@ impl Workspace {
             }
             true
         });
-        let tool_focus = ToolWindow::ALL.into_iter().map(|w| (w, cx.focus_handle())).collect();
+        let tool_focus: HashMap<ToolWindow, gpui_kit::FocusHandle> = ToolWindow::ALL.into_iter().map(|w| (w, cx.focus_handle())).collect();
+        // The built-in terminal as another application: IntelliJ saves the
+        // files on switching to it, and what its commands changed (a git
+        // checkout, a generated file) shows up on leaving it.
+        if let Some(terminal) = tool_focus.get(&ToolWindow::Terminal) {
+            subscriptions.push(cx.on_focus_in(terminal, window, |_, _, cx| crate::ui::file_editor::documents::save_all_documents_now(cx)));
+            subscriptions.push(cx.on_focus_out(terminal, window, |this, _, _, cx| {
+                if crate::settings::Settings::get(cx).sync_on_activation && !this.model.read(cx).is_loading() {
+                    this.model.update(cx, |m, cx| m.reload(cx));
+                }
+            }));
+        }
+        let welcome_search = cx.new(|cx| gpui_kit::component::input::InputState::new(window, cx).placeholder("Search projects"));
+        subscriptions.push(cx.subscribe(&welcome_search, |_, _, _: &gpui_kit::component::input::InputEvent, cx| cx.notify()));
         Self {
             model,
+            welcome_search,
             log,
             commit,
             modal_commit: Default::default(),
