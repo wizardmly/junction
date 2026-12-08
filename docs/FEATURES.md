@@ -120,6 +120,7 @@
 | 快捷键：Delete、Ctrl+Alt+Z、Alt+Shift+M、Ctrl+D、F4、Ctrl+Alt+A、Ctrl+Alt+H | M2 | ✅（Delete / Rollback / Move 作用于选中的文件或节点，不是已勾选的文件） |
 | Rollback Changes 对话框（删除本地副本选项） | M2 | ✅（列出要回滚的文件（可取消勾选）、修改/新增/删除计数、“Delete local copies of added files”；暂存模式下未暂存的从 index 回滚；文件右键 Rollback…） |
 | 添加到 VCS / 添加到 .gitignore | M2 | ✅（未版本化文件右键：Add to VCS、Add to .gitignore、Add to .git/info/exclude；已跟踪文件的菜单不显示 Add to .gitignore） |
+| 变更树右键菜单 | M2 | ✅（按 IntelliJ `ChangesViewPopupMenu`：Commit File(s)…、Rollback…、Move to Another Changelist…、Show Diff、Show Diff in a New Tab、Jump to Source、Copy Path/Reference…（与 Project 视图同一个 Copy 面板，多选时每个文件一行）、Delete…、Add to VCS、Create Patch / Copy as Patch、Shelve、Refresh、Local History、Git。Linux 实测） |
 | 提交完成通知 + Undo | M2 | ✅（Undo：soft reset 并恢复提交信息） |
 
 ### 3.1 Shelf / Stash
