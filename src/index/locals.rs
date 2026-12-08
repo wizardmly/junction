@@ -250,6 +250,18 @@ fn collect_all<'t>(node: Node<'t>, out: &mut Vec<Node<'t>>) {
     }
 }
 
+/// The name of a named argument (`f(key = 1)`, Swift's and Dart's
+/// `f(key: 1)`): the callee's parameter, not a local in scope.
+fn is_argument_label(lang: Lang, node: Node, text: &str) -> bool {
+    let after = text[node.end_byte()..].trim_start();
+    let named = match lang {
+        Lang::Kotlin | Lang::Python => after.starts_with('=') && !after.starts_with("=="),
+        Lang::Swift | Lang::Dart => after.starts_with(':') && !after.starts_with("::"),
+        _ => false,
+    };
+    named && std::iter::successors(node.parent(), |n| n.parent()).take(2).any(|n| matches!(n.kind(), "value_argument" | "keyword_argument" | "named_argument"))
+}
+
 /// Resolves the identifier at `offset` to a local declaration.
 pub fn resolve(lang: Lang, text: &str, offset: usize) -> Option<Local> {
     let (mut word, mut range) = super::nav::word_at(text, offset)?;
@@ -264,7 +276,7 @@ pub fn resolve(lang: Lang, text: &str, offset: usize) -> Option<Local> {
     let tree = symbols::parse(lang, text)?;
     let root = tree.root_node();
     let at = root.descendant_for_byte_range(range.start, range.end)?;
-    if !is_ident(at.kind()) {
+    if !is_ident(at.kind()) || is_argument_label(lang, at, text) {
         return None;
     }
     let mut same: Vec<Node> = Vec::new();
@@ -299,6 +311,8 @@ pub fn resolve(lang: Lang, text: &str, offset: usize) -> Option<Local> {
         .iter()
         .filter(|n| n.id() != decl.id() && scope.start_byte() <= n.start_byte() && n.end_byte() <= scope.end_byte() && n.start_byte() >= decl.start_byte().min(scope.start_byte()))
         .filter(|n| !is_member_access(text, n.start_byte()))
+        // `f(key = key)`: the left one names the callee's parameter.
+        .filter(|n| !is_argument_label(lang, **n, text))
         // A nearer declaration of the same name shadows this one.
         .filter(|n| binding_of(**n).is_none())
         .filter(|n| !own.is_some_and(|b| in_own_value(b, **n)))
@@ -311,6 +325,21 @@ pub fn resolve(lang: Lang, text: &str, offset: usize) -> Option<Local> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn named_argument_labels_are_not_uses() {
+        let text = "fun f(key: Int) {\n    g(key = key, other = key == 1)\n}\n";
+        let decl = text.find("key:").unwrap();
+        let label = text.find("key =").unwrap();
+        let value = text.find("= key,").unwrap() + 2;
+        let local = resolve(Lang::Kotlin, text, decl).unwrap();
+        assert_eq!(local.uses, vec![value, text.find("key ==").unwrap()]);
+        assert!(resolve(Lang::Kotlin, text, label).is_none());
+        assert_eq!(resolve(Lang::Kotlin, text, value).unwrap().decl, decl);
+        let py = "def f(key):\n    g(key=key)\n";
+        let local = resolve(Lang::Python, py, py.find("key)").unwrap()).unwrap();
+        assert_eq!(local.uses, vec![py.find("=key").unwrap() + 1]);
+    }
 
     #[test]
     fn not_bound_in_its_own_value() {

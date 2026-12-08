@@ -106,6 +106,10 @@ fn same_symbol(index: &ProjectIndex, path: &str, lang: Lang, text: &str, caret: 
         return found;
     }
     let Some((word, at)) = nav::word_at(text, caret) else { return found };
+    // `f(key = …)`: the callee's parameter, named only here.
+    if matches!(crate::index::special::classify(lang, text, caret), Some(crate::index::special::Special::NamedArg { .. })) {
+        return found.into_iter().filter(|(r, _)| *r == at).collect();
+    }
     // One parse, however many there are: a name common as a parameter
     // (`threadId` 410 times in Signal's MessageTable.kt) is mostly locals.
     if let Some(local) = crate::index::locals::resolve(lang, text, caret).filter(|l| !l.member) {
