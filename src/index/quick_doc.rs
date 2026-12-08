@@ -93,6 +93,11 @@ fn annotations_start(lines: &[&str], line: usize) -> usize {
 /// The KDoc or Javadoc comment right above the declaration on `line` (its
 /// annotations between them), as Markdown.
 pub fn doc_comment(source: &str, line: u32) -> Option<String> {
+    render(&comment_lines(source, line)?)
+}
+
+/// The doc comment's text lines, without the `/**`, `*/` and `*` margins.
+fn comment_lines(source: &str, line: u32) -> Option<Vec<String>> {
     let lines: Vec<&str> = source.lines().collect();
     let line = line as usize;
     lines.get(line)?;
@@ -120,7 +125,119 @@ pub fn doc_comment(source: &str, line: u32) -> Option<String> {
             l.trim_end().to_owned()
         })
         .collect();
-    render(&body)
+    Some(body)
+}
+
+/// A parameter or a local variable named at byte `at`, as IntelliJ shows
+/// it: Kotlin's `name: Type` (with `val` / `var` / `vararg`), Java's
+/// `Type name`, without a default value or initializer. Also whether it is a
+/// parameter, and its declaration's line (where the list opens).
+pub fn binding(source: &str, at: usize) -> Option<(String, Option<u32>)> {
+    let bytes = source.as_bytes();
+    if at >= bytes.len() {
+        return None;
+    }
+    // Back to the start of this parameter or statement.
+    let mut depth = 0i32;
+    let mut start = at;
+    let mut opener = None;
+    while start > 0 {
+        let c = bytes[start - 1];
+        match c {
+            b')' | b']' | b'>' => depth += 1,
+            b'<' | b'[' => depth -= 1,
+            b'(' if depth == 0 => {
+                opener = Some(start - 1);
+                break;
+            }
+            b'(' => depth -= 1,
+            b',' if depth == 0 => {
+                // Inside a list: the list's opener says what it is.
+                opener = list_opener(bytes, start - 1);
+                break;
+            }
+            b'\n' if depth <= 0 => {
+                // A list may go on over several lines.
+                opener = list_opener(bytes, start);
+                break;
+            }
+            b'{' | b';' if depth <= 0 => break,
+            _ => {}
+        }
+        start -= 1;
+    }
+    // On to its end.
+    let mut depth = 0i32;
+    let mut end = at;
+    while end < bytes.len() {
+        match bytes[end] {
+            b'(' | b'[' | b'<' => depth += 1,
+            b')' | b']' if depth == 0 => break,
+            b')' | b']' => depth -= 1,
+            b'>' if depth > 0 => depth -= 1,
+            // A lambda's `a ->`, not a function type's `: (Int) -> Unit`.
+            b'-' if depth == 0 && bytes.get(end + 1) == Some(&b'>') && !source[at..end].contains(':') => break,
+            b',' | b'=' | b';' | b'\n' | b'{' | b'}' if depth == 0 => break,
+            _ => {}
+        }
+        end += 1;
+    }
+    let text = source.get(start..end)?.split_whitespace().collect::<Vec<_>>().join(" ");
+    // Annotations aren't shown.
+    let text = text.split(' ').filter(|w| !w.starts_with('@')).collect::<Vec<_>>().join(" ");
+    if text.is_empty() {
+        return None;
+    }
+    let line = opener.map(|o| source[..o].matches('\n').count() as u32);
+    Some((text, line))
+}
+
+/// The `(` that opens the list holding the `,` at `comma`.
+fn list_opener(bytes: &[u8], comma: usize) -> Option<usize> {
+    let mut depth = 0i32;
+    for i in (0..comma).rev() {
+        match bytes[i] {
+            b')' | b']' => depth += 1,
+            b'(' if depth == 0 => return Some(i),
+            b'(' | b'[' => depth -= 1,
+            b'{' | b';' if depth == 0 => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// What the doc comment of the declaration on `line` says about its
+/// parameter `name` (`@param name …`, a Kotlin class's `@property name …`).
+pub fn parameter_doc(source: &str, line: u32, name: &str) -> Option<String> {
+    let lines = source.lines().collect::<Vec<_>>();
+    // The declaration may start above the line its list opens on.
+    let mut decl = line as usize;
+    while decl > 0 && comment_lines(source, decl as u32).is_none() && line as usize - decl < 3 && !lines.get(decl - 1)?.trim().is_empty() {
+        decl -= 1;
+    }
+    let body = comment_lines(source, decl as u32)?;
+    let mut out: Option<String> = None;
+    for l in &body {
+        let l = l.trim();
+        if let Some(text) = out.as_mut() {
+            if l.starts_with('@') || l.is_empty() {
+                break;
+            }
+            text.push(' ');
+            text.push_str(l);
+            continue;
+        }
+        let tag = l.strip_prefix("@param").or_else(|| l.strip_prefix("@property"));
+        if let Some(rest) = tag.filter(|r| r.starts_with(char::is_whitespace)) {
+            let rest = rest.trim_start();
+            if let Some(desc) = rest.strip_prefix(name).filter(|d| d.is_empty() || d.starts_with(char::is_whitespace)) {
+                let desc = desc.trim();
+                out = Some(desc.strip_prefix(['-', '–']).map_or(desc, str::trim_start).to_owned());
+            }
+        }
+    }
+    out.map(|t| inline(&t)).filter(|t| !t.is_empty())
 }
 
 /// The comment's lines as Markdown: the description, then the tags.
@@ -289,6 +406,44 @@ fun rememberNavigationState(
             doc_comment(src, 9).unwrap(),
             "Remembers the `NavigationState`.\n\n**Params:**\n- `startKey` – the first screen\n- `topLevelKeys` – the tabs, one per destination\n\n**Returns:**\n- the state"
         );
+    }
+
+    #[test]
+    fn parameters_and_locals() {
+        let src = "\
+/**
+ * Remembers it.
+ *
+ * @param startKey - the first [NavKey],
+ *   shown at launch
+ * @param keys the tabs
+ */
+@Composable
+fun remember(
+    startKey: NavKey,
+    vararg keys: Set<NavKey> = emptySet(),
+    @Suppress(\"x\") onClick: (Int) -> Unit = {},
+): State {
+    val total = keys.size + 1
+    return run { a, b -> a }
+}
+";
+        let at = |s: &str| src.find(s).unwrap();
+        assert_eq!(binding(src, at("startKey:")).unwrap(), ("startKey: NavKey".to_owned(), Some(8)));
+        assert_eq!(binding(src, at("keys:")).unwrap(), ("vararg keys: Set<NavKey>".to_owned(), Some(8)));
+        assert_eq!(binding(src, at("onClick")).unwrap(), ("onClick: (Int) -> Unit".to_owned(), Some(8)));
+        assert_eq!(binding(src, at("total")).unwrap(), ("val total".to_owned(), None));
+        assert_eq!(binding(src, at("b ->")).unwrap().0, "b");
+        assert_eq!(parameter_doc(src, 8, "startKey").unwrap(), "the first `NavKey`, shown at launch");
+        assert_eq!(parameter_doc(src, 8, "keys").unwrap(), "the tabs");
+        assert!(parameter_doc(src, 8, "onClick").is_none());
+        let java = "  /** @param b the b */\n  int count(final String a, Map<String, Integer> b) {\n";
+        assert_eq!(binding(java, java.find("a,").unwrap()).unwrap(), ("final String a".to_owned(), Some(1)));
+        assert_eq!(binding(java, java.find("b)").unwrap()).unwrap(), ("Map<String, Integer> b".to_owned(), Some(1)));
+        assert_eq!(parameter_doc(java, 1, "b").unwrap(), "the b");
+        let class = "/**\n * @property id the id\n */\ndata class Topic(\n    val id: String,\n)\n";
+        assert_eq!(binding(class, class.find("id:").unwrap()).unwrap(), ("val id: String".to_owned(), Some(3)));
+        assert_eq!(parameter_doc(class, 3, "id").unwrap(), "the id");
     }
 
     #[test]
