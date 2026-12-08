@@ -5,7 +5,7 @@ features: [书签]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-bookmarks-empty-popup
-pr:
+pr: 423
 claimed: 2026-12-08
 files: [src/ui/workspace/navigation.rs, src/ui/navigate.rs]
 ---
