@@ -463,7 +463,9 @@ impl Workspace {
             })
             .collect();
         let on_pick = self.picker_callback(cx);
-        crate::ui::navigate::pick_from_list("File Structure", items, indents, on_pick, window, cx);
+        // IntelliJ titles the popup with the file's name (ViewStructureAction).
+        let title = std::path::Path::new(&path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "File Structure".into());
+        crate::ui::navigate::pick_from_list_at(title, items, indents, 0, on_pick, window, cx);
     }
 
     /// Go to Line:Column (Ctrl+G).

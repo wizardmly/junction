@@ -287,7 +287,7 @@ pub fn pick_from_list(
 
 /// As [`pick_from_list`], with `selected` as the row selected on open.
 pub fn pick_from_list_at(
-    title: &'static str,
+    title: impl Into<gpui_kit::SharedString>,
     items: Vec<FoundItem>,
     indents: Vec<usize>,
     selected: usize,
