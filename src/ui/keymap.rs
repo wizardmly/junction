@@ -1,190 +1,455 @@
-//! Settings › Keymap: the main actions and their shortcuts, as IntelliJ's
-//! keymap lists them. A shortcut can be changed, removed or reset; changes
-//! are saved in `keymap.conf` (`action=keys|keys`, empty for none) and bound
-//! over the defaults, which stay in the code.
+//! Settings › Keymap's model: the actions the page lists and their
+//! shortcuts in the active keymap. The keymaps are IntelliJ's (see
+//! `domain::keymap`): the bundled ones for this OS, the default chosen as
+//! Android Studio chooses it, and the user's copies, saved in
+//! `keymaps.conf`. Switching keymaps rebinds every listed action.
 
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
 use gpui_kit::{App, DummyKeyboardMapper, Global, KeyBinding, KeyBindingContextPredicate, Keystroke, Unbind};
 
+use crate::domain::keymap::{self as km, BundledKeymaps, KeymapSettings, Os};
+
 /// An action the Keymap page lists.
 pub struct Entry {
+    /// Its folder in the tree, `/`-separated (`Main Menu/Navigate`).
     pub group: &'static str,
     pub name: &'static str,
     /// The registered action name (`namespace::Action`).
     pub action: &'static str,
+    /// IntelliJ's action id, whose shortcuts the keymaps give; empty for an
+    /// action IntelliJ's keymaps don't know (it keeps its built-in keys).
+    pub ij: &'static str,
 }
 
-const fn entry(group: &'static str, name: &'static str, action: &'static str) -> Entry {
-    Entry { group, name, action }
+const fn entry(group: &'static str, name: &'static str, action: &'static str, ij: &'static str) -> Entry {
+    Entry { group, name, action, ij }
 }
 
-pub const ENTRIES: &[Entry] = &[
-    entry("Version Control", "Commit…", "workspace::CommitChanges"),
-    entry("Version Control", "Push…", "workspace::PushChanges"),
-    entry("Version Control", "Update Project…", "workspace::UpdateProject"),
-    entry("Version Control", "Branches…", "workspace::ShowBranches"),
-    entry("Version Control", "VCS Operations Popup", "workspace::VcsOperations"),
-    entry("Version Control", "Stash Changes…", "workspace::StashChanges"),
-    entry("Version Control", "Refresh", "workspace::Refresh"),
-    entry("Version Control", "Local History: Show History", "workspace::ShowLocalHistory"),
-    entry("Version Control", "Local History: Show Project History", "workspace::ShowProjectHistory"),
-    entry("Version Control", "Local History: Recent Changes", "workspace::RecentChanges"),
-    entry("Navigate", "Go to File…", "workspace::GotoFile"),
-    entry("Navigate", "Go to Class…", "workspace::GotoClass"),
-    entry("Navigate", "Go to Symbol…", "workspace::GotoSymbol"),
-    entry("Navigate", "Go to Line/Column…", "workspace::GotoLine"),
-    entry("Navigate", "Back", "workspace::NavigateBack"),
-    entry("Navigate", "Forward", "workspace::NavigateForward"),
-    entry("Navigate", "Recent Files", "workspace::RecentFiles"),
-    entry("Navigate", "Recent Locations", "workspace::RecentLocations"),
-    entry("Navigate", "Last Edit Location", "workspace::LastEditLocation"),
-    entry("Navigate", "File Structure", "workspace::FileStructure"),
-    entry("Navigate", "Select in Project View", "workspace::SelectInProject"),
-    entry("Navigate", "Search Everywhere", "workspace::SearchEverywhere"),
-    entry("Navigate", "Find Action…", "workspace::FindAction"),
-    entry("Find", "Find in Files…", "workspace::FindInPath"),
-    entry("Find", "Replace in Files…", "workspace::ReplaceInPath"),
-    entry("Find", "Next Occurrence", "workspace::NextOccurrence"),
-    entry("Find", "Previous Occurrence", "workspace::PreviousOccurrence"),
-    entry("Tool Windows", "Project", "workspace::ToggleProjectWindow"),
-    entry("Tool Windows", "Commit", "workspace::ToggleCommitWindow"),
-    entry("Tool Windows", "Git", "workspace::ToggleGitWindow"),
-    entry("Tool Windows", "Find", "workspace::ToggleFindWindow"),
-    entry("Tool Windows", "Terminal", "workspace::ToggleTerminalWindow"),
-    entry("Tool Windows", "Device Manager", "workspace::ToggleDeviceManagerWindow"),
-    entry("Tool Windows", "Running Devices", "workspace::ToggleRunningDevicesWindow"),
-    entry("Tool Windows", "Device Explorer", "workspace::ToggleDeviceExplorerWindow"),
-    entry("Tool Windows", "Layout Inspector", "workspace::ToggleLayoutInspectorWindow"),
-    entry("Tool Windows", "Profiler", "workspace::ToggleProfilerWindow"),
-    entry("Tool Windows", "App Inspection", "workspace::ToggleAppInspectionWindow"),
-    entry("Tool Windows", "Hide All Tool Windows", "workspace::HideAllToolWindows"),
-    entry("Tool Windows", "Hide Active Tool Window", "workspace::HideActiveToolWindow"),
-    entry("Build", "Sync Project with Gradle Files", "workspace::SyncProjectWithGradleFiles"),
-    entry("Build", "Download Sources", "workspace::DownloadAllSources"),
-    entry("Build", "Make Project", "workspace::MakeProject"),
-    entry("Run", "Run 'app'", "workspace::RunApp"),
-    entry("Run", "Run with Coverage", "workspace::RunWithCoverage"),
-    entry("Run", "Attach Debugger to Android Process", "workspace::AttachDebugger"),
-    entry("Run", "Stop", "workspace::StopApp"),
-    entry("Run", "Apply Changes and Restart Activity", "workspace::ApplyChanges"),
-    entry("Run", "Apply Code Changes", "workspace::ApplyCodeChanges"),
-    entry("Run", "Reload Changed Classes", "workspace::ReloadChangedClasses"),
-    entry("Run", "View Breakpoints…", "workspace::ViewBreakpoints"),
-    entry("Run", "Edit Configurations…", "workspace::EditConfigurations"),
-    entry("Tool Windows", "Run", "workspace::ToggleRunWindow"),
-    entry("Tool Windows", "Logcat", "workspace::ToggleLogcatWindow"),
-    entry("Tool Windows", "Problems", "workspace::ToggleProblemsWindow"),
-    entry("Tool Windows", "TODO", "workspace::ToggleTodoWindow"),
-    entry("Window", "Close Tab", "workspace::CloseTab"),
-    entry("Window", "Select Next Tab", "workspace::NextTab"),
-    entry("Window", "Select Previous Tab", "workspace::PreviousTab"),
-    entry("Window", "Settings…", "workspace::OpenSettings"),
-    entry("Window", "Project Structure…", "workspace::ProjectStructure"),
+impl Entry {
+    /// The key the user's keymaps save its shortcuts under.
+    pub fn key(&self) -> &'static str {
+        if self.ij.is_empty() { self.action } else { self.ij }
+    }
+}
+
+/// The tree's top-level folders, as Android Studio's Keymap page lists them.
+pub const ROOTS: &[&str] = &[
+    "Editor Actions",
+    "Main Menu",
+    "Tool Windows",
+    "External Tools",
+    "External Build Systems",
+    "Version Control Systems",
+    "Debugger Actions",
+    "Running Devices",
+    "Logcat",
+    "Android Design Tools",
+    "Macros",
+    "Intentions",
+    "Quick Lists",
+    "Plugins",
+    "Other",
 ];
 
-/// The default shortcuts (as bound at startup) and the user's changes.
-#[derive(Default)]
+const E: &str = "Editor Actions";
+const FILE: &str = "Main Menu/File";
+const EDIT: &str = "Main Menu/Edit";
+const FIND: &str = "Main Menu/Edit/Find";
+const VIEW: &str = "Main Menu/View";
+const NAV: &str = "Main Menu/Navigate";
+const BOOKMARKS: &str = "Main Menu/Navigate/Bookmarks";
+const CODE: &str = "Main Menu/Code";
+const FOLDING: &str = "Main Menu/Code/Folding";
+const REFACTOR: &str = "Main Menu/Refactor";
+const BUILD: &str = "Main Menu/Build";
+const RUN: &str = "Main Menu/Run";
+const DEBUG: &str = "Main Menu/Run/Debugging Actions";
+const GIT: &str = "Main Menu/Git";
+const HISTORY: &str = "Main Menu/Git/Local History";
+const WINDOW: &str = "Main Menu/Window";
+const TABS: &str = "Main Menu/Window/Editor Tabs";
+const HELP: &str = "Main Menu/Help";
+const TW: &str = "Tool Windows";
+
+pub const ENTRIES: &[Entry] = &[
+    entry(E, "Delete Line", "file_editor::DeleteLine", "EditorDeleteLine"),
+    entry(E, "Duplicate Line or Selection", "editing::DuplicateLine", "EditorDuplicate"),
+    entry(E, "Join Lines", "editing::JoinLines", "EditorJoinLines"),
+    entry(E, "Start New Line", "editing::StartNewLine", "EditorStartNewLine"),
+    entry(E, "Toggle Case", "editing::ToggleCase", "EditorToggleCase"),
+    entry(E, "Extend Selection", "editing::ExtendSelection", "EditorSelectWord"),
+    entry(E, "Shrink Selection", "editing::ShrinkSelection", "EditorUnSelectWord"),
+    entry(E, "Add Selection for Next Occurrence", "editing::SelectNextOccurrence", "SelectNextOccurrence"),
+    entry(E, "Unselect Occurrence", "editing::UnselectOccurrence", "UnselectPreviousOccurrence"),
+    entry(E, "Select All Occurrences", "editing::SelectAllOccurrences", "SelectAllOccurrences"),
+    entry(E, "Complete Current Statement", "editing::CompleteStatement", "EditorCompleteStatement"),
+    entry(E, "Show Context Actions", "context_actions::ShowContextActions", "ShowIntentionActions"),
+    entry(FILE, "Save All", "file_editor::SaveFile", "SaveAll"),
+    entry(FILE, "Reload All from Disk", "workspace::Refresh", "Synchronize"),
+    entry(FILE, "Settings…", "workspace::OpenSettings", "ShowSettings"),
+    entry(FILE, "Project Structure…", "workspace::ProjectStructure", "ShowProjectStructureSettings"),
+    entry(FILE, "Sync Project with Gradle Files", "workspace::SyncProjectWithGradleFiles", ""),
+    entry(EDIT, "Copy Absolute Path", "file_editor::CopyAbsolutePath", "CopyPaths"),
+    entry(FIND, "Find…", "file_editor::OpenFind", "Find"),
+    entry(FIND, "Replace…", "file_editor::OpenReplace", "Replace"),
+    entry(FIND, "Find Next / Move to Next Occurrence", "file_editor::FindNext", "FindNext"),
+    entry(FIND, "Find Previous / Move to Previous Occurrence", "file_editor::FindPrevious", "FindPrevious"),
+    entry(FIND, "Find in Files…", "workspace::FindInPath", "FindInPath"),
+    entry(FIND, "Replace in Files…", "workspace::ReplaceInPath", "ReplaceInPath"),
+    entry(FIND, "Find Usages", "file_editor::FindUsages", "FindUsages"),
+    entry(FIND, "Show Usages", "file_editor::ShowUsages", "ShowUsages"),
+    entry(FIND, "Highlight Usages in File", "file_editor::HighlightUsagesInFile", "HighlightUsagesInFile"),
+    entry(FIND, "Next Occurrence", "workspace::NextOccurrence", "NextOccurence"),
+    entry(FIND, "Previous Occurrence", "workspace::PreviousOccurrence", "PreviousOccurence"),
+    entry(VIEW, "Quick Documentation", "file_editor::QuickDocumentation", "QuickJavaDoc"),
+    entry(VIEW, "Quick Definition", "file_editor::QuickDefinition", "QuickImplementations"),
+    entry(VIEW, "Parameter Info", "file_editor::ParameterInfo", "ParameterInfo"),
+    entry(VIEW, "Error Description", "file_editor::ShowErrorDescription", "ShowErrorDescription"),
+    entry(VIEW, "Recent Files", "workspace::RecentFiles", "RecentFiles"),
+    entry(VIEW, "Recent Locations", "workspace::RecentLocations", "RecentLocations"),
+    entry(VIEW, "Recent Changes", "workspace::RecentChanges", "RecentChanges"),
+    entry(NAV, "Back", "workspace::NavigateBack", "Back"),
+    entry(NAV, "Forward", "workspace::NavigateForward", "Forward"),
+    entry(NAV, "Last Edit Location", "workspace::LastEditLocation", "JumpToLastChange"),
+    entry(NAV, "Search Everywhere", "workspace::SearchEverywhere", ""),
+    entry(NAV, "Class…", "workspace::GotoClass", "GotoClass"),
+    entry(NAV, "File…", "workspace::GotoFile", "GotoFile"),
+    entry(NAV, "Symbol…", "workspace::GotoSymbol", "GotoSymbol"),
+    entry(NAV, "Line/Column…", "workspace::GotoLine", "GotoLine"),
+    entry(NAV, "Declaration or Usages", "file_editor::GotoDeclaration", "GotoDeclaration"),
+    entry(NAV, "Implementation(s)", "file_editor::GotoImplementation", "GotoImplementation"),
+    entry(NAV, "File Structure", "workspace::FileStructure", "FileStructurePopup"),
+    entry(NAV, "Type Hierarchy", "file_editor::TypeHierarchy", "TypeHierarchy"),
+    entry(NAV, "Method Hierarchy", "file_editor::MethodHierarchy", "MethodHierarchy"),
+    entry(NAV, "Call Hierarchy", "file_editor::CallHierarchy", "CallHierarchy"),
+    entry(NAV, "Next Highlighted Error", "file_editor::GotoNextError", "GotoNextError"),
+    entry(NAV, "Previous Highlighted Error", "file_editor::GotoPreviousError", "GotoPreviousError"),
+    entry(NAV, "Select In…", "workspace::SelectInProject", "SelectIn"),
+    entry(BOOKMARKS, "Toggle Bookmark", "file_editor::ToggleBookmark", "ToggleBookmark"),
+    entry(BOOKMARKS, "Toggle Bookmark with Mnemonic", "file_editor::ToggleBookmarkWithMnemonic", "ToggleBookmarkWithMnemonic"),
+    entry(BOOKMARKS, "Show All Bookmarks", "workspace::ShowBookmarks", "ShowBookmarks"),
+    entry(BOOKMARKS, "Go to Bookmark 0", "workspace::GoToBookmark0", "GotoBookmark0"),
+    entry(BOOKMARKS, "Go to Bookmark 1", "workspace::GoToBookmark1", "GotoBookmark1"),
+    entry(BOOKMARKS, "Go to Bookmark 2", "workspace::GoToBookmark2", "GotoBookmark2"),
+    entry(BOOKMARKS, "Go to Bookmark 3", "workspace::GoToBookmark3", "GotoBookmark3"),
+    entry(BOOKMARKS, "Go to Bookmark 4", "workspace::GoToBookmark4", "GotoBookmark4"),
+    entry(BOOKMARKS, "Go to Bookmark 5", "workspace::GoToBookmark5", "GotoBookmark5"),
+    entry(BOOKMARKS, "Go to Bookmark 6", "workspace::GoToBookmark6", "GotoBookmark6"),
+    entry(BOOKMARKS, "Go to Bookmark 7", "workspace::GoToBookmark7", "GotoBookmark7"),
+    entry(BOOKMARKS, "Go to Bookmark 8", "workspace::GoToBookmark8", "GotoBookmark8"),
+    entry(BOOKMARKS, "Go to Bookmark 9", "workspace::GoToBookmark9", "GotoBookmark9"),
+    entry(CODE, "Basic Code Completion", "file_editor::TriggerCompletion", "CodeCompletion"),
+    entry(CODE, "Generate…", "file_editor::Generate", "Generate"),
+    entry(CODE, "Override Methods…", "overrides::OverrideMethods", "OverrideMethods"),
+    entry(CODE, "Implement Methods…", "overrides::ImplementMethods", "ImplementMethods"),
+    entry(CODE, "Surround With…", "file_editor::SurroundWith", "SurroundWith"),
+    entry(CODE, "Surround with Live Template…", "file_editor::SurroundWithLiveTemplate", "SurroundWithLiveTemplate"),
+    entry(CODE, "Unwrap/Remove…", "editing::UnwrapRemove", "Unwrap"),
+    entry(CODE, "Comment with Line Comment", "editing::CommentLine", "CommentByLineComment"),
+    entry(CODE, "Comment with Block Comment", "editing::CommentBlock", "CommentByBlockComment"),
+    entry(CODE, "Reformat Code", "file_editor::ReformatCode", "ReformatCode"),
+    entry(CODE, "Reformat File…", "file_editor::ReformatFile", "ShowReformatFileDialog"),
+    entry(CODE, "Optimize Imports", "file_editor::OptimizeImports", "OptimizeImports"),
+    entry(CODE, "Move Statement Up", "editing::MoveStatementUp", "MoveStatementUp"),
+    entry(CODE, "Move Statement Down", "editing::MoveStatementDown", "MoveStatementDown"),
+    entry(CODE, "Move Element Left", "editing::MoveElementLeft", "MoveElementLeft"),
+    entry(CODE, "Move Element Right", "editing::MoveElementRight", "MoveElementRight"),
+    entry(CODE, "Move Line Up", "editing::MoveLineUp", "MoveLineUp"),
+    entry(CODE, "Move Line Down", "editing::MoveLineDown", "MoveLineDown"),
+    entry(FOLDING, "Expand", "editing::ExpandRegion", "ExpandRegion"),
+    entry(FOLDING, "Collapse", "editing::CollapseRegion", "CollapseRegion"),
+    entry(FOLDING, "Expand All", "editing::ExpandAllRegions", "ExpandAllRegions"),
+    entry(FOLDING, "Collapse All", "editing::CollapseAllRegions", "CollapseAllRegions"),
+    entry(REFACTOR, "Rename…", "file_editor::RenameElement", "RenameElement"),
+    entry(REFACTOR, "Change Signature…", "file_editor::ChangeSignature", "ChangeSignature"),
+    entry(REFACTOR, "Safe Delete…", "editing::SafeDelete", "SafeDelete"),
+    entry(REFACTOR, "Inline…", "editing::Inline", "Inline"),
+    entry(REFACTOR, "Extract Method…", "file_editor::ExtractMethod", "ExtractMethod"),
+    entry(REFACTOR, "Introduce Variable…", "file_editor::IntroduceVariable", "IntroduceVariable"),
+    entry(REFACTOR, "Introduce Constant…", "file_editor::IntroduceConstant", "IntroduceConstant"),
+    entry(REFACTOR, "Introduce Parameter…", "file_editor::IntroduceParameter", "IntroduceParameter"),
+    entry(BUILD, "Make Project", "workspace::MakeProject", "CompileDirty"),
+    entry(BUILD, "Download Sources", "workspace::DownloadAllSources", ""),
+    entry(RUN, "Run 'app'", "workspace::RunApp", "Run"),
+    entry(RUN, "Debug 'app'", "workspace::DebugApp", "Debug"),
+    entry(RUN, "Run with Coverage", "workspace::RunWithCoverage", ""),
+    entry(RUN, "Run Test at Caret", "test_marks::RunTestAtCaret", "RunClass"),
+    entry(RUN, "Debug Test at Caret", "breakpoints::DebugTestAtCaret", "DebugClass"),
+    entry(RUN, "Attach Debugger to Android Process", "workspace::AttachDebugger", ""),
+    entry(RUN, "Stop", "workspace::StopApp", "Stop"),
+    entry(RUN, "Apply Changes and Restart Activity", "workspace::ApplyChanges", ""),
+    entry(RUN, "Apply Code Changes", "workspace::ApplyCodeChanges", ""),
+    entry(RUN, "Reload Changed Classes", "workspace::ReloadChangedClasses", ""),
+    entry(RUN, "Edit Configurations…", "workspace::EditConfigurations", "editRunConfigurations"),
+    entry(RUN, "View Breakpoints…", "workspace::ViewBreakpoints", "ViewBreakpoints"),
+    entry(RUN, "Toggle Line Breakpoint", "breakpoints::ToggleLineBreakpoint", "ToggleLineBreakpoint"),
+    entry(DEBUG, "Resume Program", "workspace::DebugResume", "Resume"),
+    entry(DEBUG, "Step Over", "workspace::DebugStepOver", "StepOver"),
+    entry(DEBUG, "Step Out", "workspace::DebugStepOut", "StepOut"),
+    entry(DEBUG, "Run to Cursor", "breakpoints::RunToCursor", "RunToCursor"),
+    entry(DEBUG, "Evaluate Expression…", "breakpoints::EvaluateExpression", "EvaluateExpression"),
+    entry(GIT, "Commit…", "workspace::CommitChanges", "CheckinProject"),
+    entry(GIT, "Push…", "workspace::PushChanges", "Vcs.Push"),
+    entry(GIT, "Update Project…", "workspace::UpdateProject", "Vcs.UpdateProject"),
+    entry(GIT, "Branches…", "workspace::ShowBranches", "Git.Branches"),
+    entry(GIT, "VCS Operations Popup…", "workspace::VcsOperations", "Vcs.QuickListPopupAction"),
+    entry(GIT, "Stash Changes…", "workspace::StashChanges", "Git.Stash"),
+    entry(GIT, "Rollback Lines", "file_editor::RollbackLines", "Vcs.RollbackChangedLines"),
+    entry(GIT, "Next Change", "file_editor::NextChange", "VcsShowNextChangeMarker"),
+    entry(GIT, "Previous Change", "file_editor::PreviousChange", "VcsShowPrevChangeMarker"),
+    entry(HISTORY, "Show History", "workspace::ShowLocalHistory", "LocalHistory.ShowHistory"),
+    entry(HISTORY, "Show Project History", "workspace::ShowProjectHistory", ""),
+    entry(WINDOW, "Hide All Tool Windows", "workspace::HideAllToolWindows", "HideAllWindows"),
+    entry(WINDOW, "Hide Active Tool Window", "workspace::HideActiveToolWindow", "HideActiveWindow"),
+    entry(TABS, "Close Tab", "workspace::CloseTab", "CloseContent"),
+    entry(TABS, "Select Next Tab", "workspace::NextTab", "NextTab"),
+    entry(TABS, "Select Previous Tab", "workspace::PreviousTab", "PreviousTab"),
+    entry(TABS, "Open in New Window", "workspace::OpenTabInNewWindow", "EditSourceInNewWindow"),
+    entry(HELP, "Find Action…", "workspace::FindAction", "GotoAction"),
+    entry(TW, "Project", "workspace::ToggleProjectWindow", "ActivateProjectToolWindow"),
+    entry(TW, "Commit", "workspace::ToggleCommitWindow", "ActivateCommitToolWindow"),
+    entry(TW, "Git", "workspace::ToggleGitWindow", "ActivateVersionControlToolWindow"),
+    entry(TW, "Find", "workspace::ToggleFindWindow", "ActivateFindToolWindow"),
+    entry(TW, "Run", "workspace::ToggleRunWindow", "ActivateRunToolWindow"),
+    entry(TW, "Debug", "workspace::ToggleDebugWindow", "ActivateDebugToolWindow"),
+    entry(TW, "Logcat", "workspace::ToggleLogcatWindow", ""),
+    entry(TW, "Problems", "workspace::ToggleProblemsWindow", "ActivateProblemsViewToolWindow"),
+    entry(TW, "TODO", "workspace::ToggleTodoWindow", "ActivateTODOToolWindow"),
+    entry(TW, "Terminal", "workspace::ToggleTerminalWindow", "ActivateTerminalToolWindow"),
+    entry(TW, "Device Manager", "workspace::ToggleDeviceManagerWindow", ""),
+    entry(TW, "Running Devices", "workspace::ToggleRunningDevicesWindow", ""),
+    entry(TW, "Device Explorer", "workspace::ToggleDeviceExplorerWindow", ""),
+    entry(TW, "Layout Inspector", "workspace::ToggleLayoutInspectorWindow", ""),
+    entry(TW, "Profiler", "workspace::ToggleProfilerWindow", ""),
+    entry(TW, "App Inspection", "workspace::ToggleAppInspectionWindow", ""),
+];
+
+pub fn os() -> Os {
+    if cfg!(target_os = "macos") {
+        Os::MacOs
+    } else if cfg!(target_os = "windows") {
+        Os::Windows
+    } else {
+        Os::Linux
+    }
+}
+
+/// The keymaps and what is bound now.
 pub struct Keymap {
-    defaults: HashMap<&'static str, Vec<String>>,
-    contexts: HashMap<&'static str, Option<Rc<KeyBindingContextPredicate>>>,
-    overrides: BTreeMap<String, Vec<String>>,
+    bundled: BundledKeymaps,
+    /// The keys each action was bound to in the code (an action IntelliJ's
+    /// keymaps don't know keeps them).
+    code: HashMap<&'static str, Vec<String>>,
+    /// The contexts each action was bound in.
+    contexts: HashMap<&'static str, Vec<Option<Rc<KeyBindingContextPredicate>>>>,
+    /// The keys bound now.
+    current: HashMap<&'static str, Vec<String>>,
+    settings: KeymapSettings,
+    default_keymap: &'static str,
 }
 
 impl Global for Keymap {}
 
 fn path() -> Option<std::path::PathBuf> {
+    Some(crate::settings::config_dir()?.join("keymaps.conf"))
+}
+
+/// The old one-keymap file (`action=keys|keys`, changes over the defaults).
+fn legacy_path() -> Option<std::path::PathBuf> {
     Some(crate::settings::config_dir()?.join("keymap.conf"))
 }
 
-fn parse(text: &str) -> BTreeMap<String, Vec<String>> {
+fn parse_legacy(text: &str) -> BTreeMap<String, Vec<String>> {
     text.lines()
         .filter_map(|l| l.split_once('='))
         .map(|(k, v)| (k.trim().to_owned(), v.split('|').map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).collect()))
         .collect()
 }
 
-fn serialize(overrides: &BTreeMap<String, Vec<String>>) -> String {
-    overrides.iter().map(|(k, v)| format!("{k}={}\n", v.join("|"))).collect()
+/// A shortcut as GPUI writes it back (`Keystroke::unparse`), so the same
+/// keys compare equal however they were written.
+pub fn normalize(keys: &str) -> String {
+    keys.split_whitespace().map(|s| Keystroke::parse(s).map(|k| k.unparse()).unwrap_or_else(|_| s.to_owned())).collect::<Vec<_>>().join(" ")
 }
 
-/// Records the defaults and binds the saved changes; after every module
-/// has bound its keys.
+fn desktop() -> km::Desktop {
+    km::desktop_from(&std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default())
+}
+
+impl Keymap {
+    /// The active keymap's name (a bundled id or a user keymap).
+    pub fn active(&self) -> &str {
+        if self.settings.active.is_empty() { self.default_keymap } else { &self.settings.active }
+    }
+
+    pub fn settings(&self) -> &KeymapSettings {
+        &self.settings
+    }
+
+    pub fn default_keymap(&self) -> &'static str {
+        self.default_keymap
+    }
+
+    pub fn bundled(&self) -> &BundledKeymaps {
+        &self.bundled
+    }
+
+    /// The entry's shortcuts in `keymap` under `settings`.
+    pub fn resolve(&self, settings: &KeymapSettings, keymap: &str, entry: &Entry) -> Vec<String> {
+        let keys = match settings.user_override(keymap, entry.key()) {
+            Some(keys) => keys,
+            None if entry.ij.is_empty() => return self.code.get(entry.action).cloned().unwrap_or_default(),
+            None => self.bundled.shortcuts(settings.root(keymap), entry.ij),
+        };
+        let mut keys: Vec<String> = keys.iter().map(|k| normalize(k)).collect();
+        keys.dedup();
+        keys
+    }
+
+    /// The entry's shortcuts in `keymap`'s parent (what Reset goes back to).
+    pub fn inherited(&self, settings: &KeymapSettings, keymap: &str, entry: &Entry) -> Vec<String> {
+        match settings.user(keymap) {
+            Some(user) => self.resolve(settings, &user.parent.clone(), entry),
+            None => self.resolve(settings, keymap, entry),
+        }
+    }
+
+    /// The keymaps to list: this OS's bundled ones and the user's, in
+    /// IntelliJ's order.
+    pub fn names(&self, settings: &KeymapSettings) -> Vec<String> {
+        let mut names: Vec<(String, Option<String>)> =
+            km::BUNDLED.iter().filter(|b| km::is_shown(b.id, os())).map(|b| (b.id.to_owned(), None)).collect();
+        names.extend(settings.user.iter().map(|k| (k.name.clone(), Some(k.parent.clone()))));
+        km::ordered(&names, self.default_keymap, |n| self.display_name(n))
+    }
+
+    /// A keymap's name as the list shows it.
+    pub fn display_name(&self, name: &str) -> String {
+        if self.bundled.contains(name) { km::presentable_name(name, os()) } else { name.to_owned() }
+    }
+}
+
+/// Records the built-in keys, loads the keymaps and binds the active one;
+/// after every module has bound its keys.
 pub fn init(cx: &mut App) {
-    let mut keymap = Keymap::default();
+    let mut code = HashMap::new();
+    let mut contexts: HashMap<&'static str, Vec<Option<Rc<KeyBindingContextPredicate>>>> = HashMap::new();
     {
         let bindings = cx.key_bindings();
         let bindings = bindings.borrow();
         for entry in ENTRIES {
             let Ok(action) = cx.build_action(entry.action, None) else { continue };
-            let mut keys = Vec::new();
+            let mut keys: Vec<String> = Vec::new();
             for binding in bindings.bindings_for_action(&*action) {
-                keys.push(binding.keystrokes().iter().map(|k| k.inner().unparse()).collect::<Vec<_>>().join(" "));
-                keymap.contexts.entry(entry.action).or_insert_with(|| binding.predicate());
+                let k = binding.keystrokes().iter().map(|k| k.inner().unparse()).collect::<Vec<_>>().join(" ");
+                if !keys.contains(&k) {
+                    keys.push(k);
+                }
+                let predicate = binding.predicate();
+                let list = contexts.entry(entry.action).or_default();
+                if !list.iter().any(|p| p.as_ref().map(|p| p.to_string()) == predicate.as_ref().map(|p| p.to_string())) {
+                    list.push(predicate);
+                }
             }
-            keys.dedup();
-            keymap.defaults.insert(entry.action, keys);
+            code.insert(entry.action, keys);
         }
     }
-    let overrides = path().and_then(|p| std::fs::read_to_string(p).ok()).map(|t| parse(&t)).unwrap_or_default();
-    cx.set_global(keymap);
-    for (action, keys) in overrides {
-        if let Some(entry) = ENTRIES.iter().find(|e| e.action == action) {
-            set(entry.action, Some(keys), cx);
+    let default_keymap = km::default_keymap(os(), desktop());
+    let mut settings = path().and_then(|p| std::fs::read_to_string(p).ok()).map(|t| KeymapSettings::parse(&t)).unwrap_or_default();
+    // Changes saved by the one-keymap page: a copy of the default keymap.
+    if !path().is_some_and(|p| p.exists()) {
+        let legacy = legacy_path().and_then(|p| std::fs::read_to_string(p).ok()).map(|t| parse_legacy(&t)).unwrap_or_default();
+        if !legacy.is_empty() {
+            let name = settings.copy_name(&km::presentable_name(default_keymap, os()));
+            settings.duplicate(default_keymap, name.clone());
+            let user = settings.user_mut(&name).expect("just added");
+            for (action, keys) in legacy {
+                if let Some(entry) = ENTRIES.iter().find(|e| e.action == action) {
+                    user.overrides.insert(entry.key().to_owned(), keys);
+                }
+            }
+            settings.active = name;
         }
     }
+    let current = code.clone();
+    cx.set_global(Keymap { bundled: BundledKeymaps::load(), code, contexts, current, settings: KeymapSettings::default(), default_keymap });
+    apply(settings, false, cx);
 }
 
-/// The action's shortcuts now.
-pub fn shortcuts(action: &str, cx: &App) -> Vec<String> {
-    let keymap = cx.global::<Keymap>();
-    keymap.overrides.get(action).or_else(|| keymap.defaults.get(action)).cloned().unwrap_or_default()
-}
-
-pub fn is_default(action: &str, cx: &App) -> bool {
-    !cx.global::<Keymap>().overrides.contains_key(action)
-}
-
-pub fn defaults(action: &str, cx: &App) -> Vec<String> {
-    cx.global::<Keymap>().defaults.get(action).cloned().unwrap_or_default()
-}
-
-/// Gives `action` these shortcuts (`None`: back to the defaults): the old
-/// ones are unbound for it, the new ones bound, and the change saved.
-pub fn set(action: &'static str, keys: Option<Vec<String>>, cx: &mut App) {
+/// Makes `settings` the keymaps: rebinds every listed action to the active
+/// keymap's shortcuts and saves.
+pub fn apply(settings: KeymapSettings, save: bool, cx: &mut App) {
     if !cx.has_global::<Keymap>() {
         return;
     }
-    let Ok(built) = cx.build_action(action, None) else { return };
-    let old = shortcuts(action, cx);
-    let keymap = cx.global::<Keymap>();
-    let context = keymap.contexts.get(action).cloned().flatten();
-    let defaults = keymap.defaults.get(action).cloned().unwrap_or_default();
-    let new = keys.clone().unwrap_or_else(|| defaults.clone());
     let mut bindings = Vec::new();
-    for keys in old.iter().filter(|k| !new.contains(k)) {
-        if let Ok(binding) = KeyBinding::load(keys, Box::new(Unbind(action.into())), context.clone(), false, None, &DummyKeyboardMapper) {
-            bindings.push(binding);
-        }
-    }
-    for keys in &new {
-        if let Ok(binding) = KeyBinding::load(keys, built.boxed_clone(), context.clone(), false, None, &DummyKeyboardMapper) {
-            bindings.push(binding);
+    let mut changed: Vec<(&'static str, Vec<String>)> = Vec::new();
+    {
+        let keymap = cx.global::<Keymap>();
+        let active = if settings.active.is_empty() { keymap.default_keymap.to_owned() } else { settings.active.clone() };
+        for entry in ENTRIES {
+            let Ok(built) = cx.build_action(entry.action, None) else { continue };
+            let new = keymap.resolve(&settings, &active, entry);
+            let old = keymap.current.get(entry.action).cloned().unwrap_or_default();
+            if new == old {
+                continue;
+            }
+            let contexts = keymap.contexts.get(entry.action).cloned().unwrap_or_else(|| vec![None]);
+            for context in &contexts {
+                for keys in old.iter().filter(|k| !new.contains(k)) {
+                    if let Ok(b) = KeyBinding::load(keys, Box::new(Unbind(entry.action.into())), context.clone(), false, None, &DummyKeyboardMapper) {
+                        bindings.push(b);
+                    }
+                }
+                for keys in &new {
+                    if let Ok(b) = KeyBinding::load(keys, built.boxed_clone(), context.clone(), false, None, &DummyKeyboardMapper) {
+                        bindings.push(b);
+                    }
+                }
+            }
+            changed.push((entry.action, new));
         }
     }
     cx.bind_keys(bindings);
     let keymap = cx.global_mut::<Keymap>();
-    match keys.filter(|k| *k != defaults) {
-        Some(keys) => keymap.overrides.insert(action.to_owned(), keys),
-        None => keymap.overrides.remove(action),
-    };
-    if let Some(path) = path() {
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        let _ = std::fs::write(path, serialize(&cx.global::<Keymap>().overrides));
+    for (action, keys) in changed {
+        keymap.current.insert(action, keys);
     }
+    keymap.settings = settings;
+    if save {
+        if let Some(path) = path() {
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let _ = std::fs::write(path, keymap.settings.serialize());
+        }
+    }
+}
+
+/// The action's first shortcut in the active keymap, as menus and hints
+/// show it; `None` for an action the Keymap page doesn't list,
+/// `Some(None)` for one without a shortcut.
+pub fn first_shortcut(action: &str, cx: &App) -> Option<Option<String>> {
+    let keymap = cx.try_global::<Keymap>()?;
+    let entry = ENTRIES.iter().find(|e| e.action == action)?;
+    Some(keymap.current.get(entry.action).and_then(|k| k.first()).map(|k| display(k)))
+}
+
+/// Find Action's shortcuts by the names it lists ("Go to Class…" for
+/// Navigate › Class…): the active keymap's first one, empty for none.
+pub fn labels_by_name(cx: &App) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    let Some(keymap) = cx.try_global::<Keymap>() else { return out };
+    for entry in ENTRIES {
+        let label = keymap.current.get(entry.action).and_then(|k| k.first()).map(|k| display(k)).unwrap_or_default();
+        if entry.group == "Main Menu/Navigate" {
+            out.insert(format!("Go to {}", entry.name), label.clone());
+        }
+        out.entry(entry.name.to_owned()).or_insert(label);
+    }
+    out
 }
 
 /// `ctrl-shift-k` as IntelliJ writes it: Ctrl+Shift+K (⇧⌘K on macOS);
@@ -239,16 +504,25 @@ pub fn display(keys: &str) -> String {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn round_trips_and_displays() {
-        let text = "workspace::CommitChanges=ctrl-alt-k|ctrl-k\nworkspace::PushChanges=\n";
-        let parsed = super::parse(text);
+    fn reads_the_old_file_and_displays() {
+        let parsed = super::parse_legacy("workspace::CommitChanges=ctrl-alt-k|ctrl-k\nworkspace::PushChanges=\n");
         assert_eq!(parsed["workspace::CommitChanges"], vec!["ctrl-alt-k", "ctrl-k"]);
         assert!(parsed["workspace::PushChanges"].is_empty());
-        assert_eq!(super::serialize(&parsed), text);
         if !cfg!(target_os = "macos") {
             assert_eq!(super::display("ctrl-shift-k"), "Ctrl+Shift+K");
             assert_eq!(super::display("shift shift"), "Shift, Shift");
             assert_eq!(super::display("alt-f1"), "Alt+F1");
+        }
+        assert_eq!(super::normalize("shift-ctrl-n"), "ctrl-shift-n");
+    }
+
+    #[test]
+    fn every_entry_is_unique_and_in_a_known_folder() {
+        let mut seen = std::collections::HashSet::new();
+        for e in super::ENTRIES {
+            assert!(seen.insert(e.action), "{} listed twice", e.action);
+            let root = e.group.split('/').next().unwrap();
+            assert!(super::ROOTS.contains(&root), "{} in unknown folder {}", e.name, e.group);
         }
     }
 }

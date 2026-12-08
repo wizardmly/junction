@@ -85,6 +85,7 @@ pub mod drawable;
 pub mod nine_patch;
 pub mod change_signature;
 pub mod class_stub;
+pub mod keymap;
 pub mod kotlin_metadata;
 pub mod console_links;
 pub mod extract_method;

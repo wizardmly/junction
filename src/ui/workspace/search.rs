@@ -120,11 +120,13 @@ impl Workspace {
         use crate::ui::search_everywhere::ActionEntry;
         let weak = cx.entity().downgrade();
         let mut out = Vec::new();
+        // The active keymap's shortcuts where the Keymap page knows the action.
+        let labels = crate::ui::keymap::labels_by_name(cx);
         let mut add = |name: &str, shortcut: &str, group: &str, run: VcsRun| {
             let weak = weak.clone();
             out.push(ActionEntry {
                 name: name.to_owned(),
-                shortcut: crate::ui::file_menus::shortcut_label(shortcut),
+                shortcut: labels.get(name).cloned().unwrap_or_else(|| crate::ui::file_menus::shortcut_label(shortcut)),
                 group: group.to_owned(),
                 synonyms: Vec::new(),
                 run: Rc::new(move |window, cx| {
