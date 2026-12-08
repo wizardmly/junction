@@ -5,7 +5,7 @@ features: [Search Everywhere]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-se-class-package
-pr:
+pr: 420
 claimed: 2026-12-08
 files: [src/ui/search_everywhere.rs]
 ---
