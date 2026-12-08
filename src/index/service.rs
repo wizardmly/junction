@@ -764,16 +764,39 @@ impl CodeIndex {
         }
         let Some((word, _)) = nav::word_at(&text, offset) else { return Task::ready(Err(NOT_A_NAME.into())) };
         let (Some(root), Some(lang)) = (self.root.clone(), Self::lang_of(&path, &text)) else { return Task::ready(Err(NOT_A_NAME.into())) };
+        // A named argument: its parameter, as Go to Declaration finds it.
+        if let Some(special @ super::special::Special::NamedArg { .. }) = super::special::classify(lang, &text, offset) {
+            let index = self.index.clone();
+            return cx.background_spawn(async move {
+                let index = index.read().unwrap();
+                let targets = super::special::targets(&index, &root, &path, lang, &text, offset, special);
+                let not_found = || format!("Cannot perform refactoring.\nCannot find declaration of '{word}'.");
+                let t = targets.iter().find(|t| t.label.starts_with("parameter")).ok_or_else(not_found)?;
+                if ProjectIndex::is_external(&t.path) {
+                    return Err(format!("Cannot perform refactoring.\n'{word}' is declared in a library."));
+                }
+                let source = if t.path == path { text.clone() } else { std::fs::read_to_string(root.join(&t.path)).map_err(|_| not_found())? };
+                let decl = super::special::byte_offset(&source, t.line, t.col).ok_or_else(not_found)?;
+                let target_lang = index.file(&t.path).map_or(lang, |e| e.lang);
+                let uses = super::locals::resolve(target_lang, &source, decl).map(|l| l.uses).unwrap_or_default();
+                let mut occurrences = local_occurrences(&t.path, &source, decl, &uses);
+                occurrences.extend(named_argument_occurrences(&index, &root, &t.path, &source, decl, target_lang));
+                Ok(RenameTarget { name: word, kind: "parameter".into(), declaration: t.path.clone(), occurrences })
+            });
+        }
         if let Some(local) = super::locals::resolve(lang, &text, offset).filter(|l| !l.member) {
-            let occurrences = std::iter::once(local.decl)
-                .chain(local.uses.iter().copied())
-                .map(|at| {
-                    let (line, col) = nav::position(&text, at);
-                    let line_text = text.split('\n').nth(line as usize).unwrap_or_default().trim().to_owned();
-                    Occurrence { path: path.clone(), line, col, text: line_text, code: true, other: None }
-                })
-                .collect();
-            return Task::ready(Ok(RenameTarget { name: word, kind: "variable".into(), declaration: path, occurrences }));
+            let occurrences = local_occurrences(&path, &text, local.decl, &local.uses);
+            // A parameter: the calls naming it (`f(key = …)`) too, as IntelliJ renames them.
+            if super::special::function_of_parameter(&text, local.decl).is_none() {
+                return Task::ready(Ok(RenameTarget { name: word, kind: "variable".into(), declaration: path, occurrences }));
+            }
+            let index = self.index.clone();
+            return cx.background_spawn(async move {
+                let index = index.read().unwrap();
+                let mut occurrences = occurrences;
+                occurrences.extend(named_argument_occurrences(&index, &root, &path, &text, local.decl, lang));
+                Ok(RenameTarget { name: word, kind: "parameter".into(), declaration: path, occurrences })
+            });
         }
         let go_to = self.go_to(path.clone(), text.clone(), offset, cx);
         let index = self.index.clone();
@@ -1220,6 +1243,28 @@ fn server_references(lsp: &LspManager, root: &Path, lang: Lang, path: &str, text
 /// The identifier at `offset` is the name of a symbol the index has for
 /// this file. A C / C++ / Objective-C prototype counts only when
 /// `prototypes` (otherwise it goes on to its definition).
+/// Rename's occurrences of a parameter or local declared at byte `decl` of
+/// `source` (the file `path`), used at the byte offsets `uses`.
+fn local_occurrences(path: &str, source: &str, decl: usize, uses: &[usize]) -> Vec<Occurrence> {
+    std::iter::once(decl)
+        .chain(uses.iter().copied())
+        .map(|at| {
+            let (line, col) = nav::position(source, at);
+            let text = source.split('\n').nth(line as usize).unwrap_or_default().trim().to_owned();
+            Occurrence { path: path.to_owned(), line, col, text, code: true, other: None }
+        })
+        .collect()
+}
+
+/// Rename's occurrences in the calls naming the parameter declared at byte
+/// `decl` of `source`: `f(key = …)` across the project.
+fn named_argument_occurrences(index: &ProjectIndex, root: &Path, path: &str, source: &str, decl: usize, lang: Lang) -> Vec<Occurrence> {
+    super::special::named_argument_uses(index, root, path, source, decl, lang)
+        .into_iter()
+        .map(|u| Occurrence { path: u.path, line: u.line, col: u.col, text: u.text, code: true, other: None })
+        .collect()
+}
+
 /// Find Usages of the parameter or local variable declared at byte `decl`
 /// of `source` (the file `path`): the declaration, its uses in its scope,
 /// and a parameter's named arguments in calls across the project.
