@@ -530,6 +530,17 @@ impl RunService {
             })
             .ok();
             let names: Vec<String> = targets.iter().map(|d| d.name.clone()).collect();
+            // Read now: a virtual device that just booted has its props.
+            let specs: Vec<run::DeviceSpec> = devices
+                .read_with(cx, |m, _| {
+                    targets
+                        .iter()
+                        .map(|t| {
+                            let d = m.devices().iter().find(|x| x.id == t.id).unwrap_or(t);
+                            run::DeviceSpec::from_props(&d.props, d.api, d.codename.as_deref(), d.abi.as_deref())
+                        })
+                        .collect()
+                });
             let c = cancel.clone();
             let cfg = config.clone();
             let launched = serials.clone();
@@ -539,7 +550,7 @@ impl RunService {
                     let bridge = LaunchBridge { adb: AdbDevice { adb }, tx: send.clone() };
                     let console_tx = send.clone();
                     let several = serials.len() > 1;
-                    let run_targets: Vec<run_app::Target> = serials.iter().zip(&names).map(|(serial, name)| run_app::Target { serial, name, debug }).collect();
+                    let run_targets: Vec<run_app::Target> = serials.iter().zip(&names).zip(&specs).map(|((serial, name), device)| run_app::Target { serial, name, debug, device }).collect();
                     run_app::run_on(
                         &GradleBuild,
                         &bridge,

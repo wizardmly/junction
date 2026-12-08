@@ -10,10 +10,6 @@ use crate::domain::build::{self, BuildSystem, CompileReport, GradleDistribution,
 use crate::domain::diagnostics::{FileProblem, Origin, Pos, Problem, Severity};
 use crate::domain::run::{ApkOutput, BuildResult, ModuleInfo, TaskRunner};
 
-/// How long an idle Gradle daemon stays up (IntelliJ leaves Gradle's 3
-/// hours; Junction lets it go sooner to give the memory back).
-const DAEMON_IDLE_MS: u32 = 15 * 60 * 1000;
-
 pub struct GradleBuild;
 
 impl BuildSystem for GradleBuild {
@@ -28,6 +24,9 @@ impl BuildSystem for GradleBuild {
         let task = module.compile_task(variant);
         let mut command = gradle(&module.build_root);
         command.arg(&task);
+        // After a build of the project running now, so the daemon it uses
+        // takes this one too (a busy daemon makes Gradle start another).
+        let _turn = BuildTurn::wait(&module.build_root, &mut |_| {}, &|| false);
         match command.output() {
             Ok(out) => {
                 let mut output = String::from_utf8_lossy(&out.stdout).into_owned();
@@ -76,8 +75,57 @@ impl TaskRunner for GradleBuild {
 /// Runs Gradle, passing its output (both pipes, in the order lines
 /// arrive) a line at a time; stops it when `cancelled` says so. Whether it
 /// succeeded, whether it was stopped, and the whole output.
+/// Waits for any other Gradle run of the same build first (see
+/// [`BuildTurn`]).
 pub fn stream(command: Command, line: &mut dyn FnMut(&str), cancelled: &dyn Fn() -> bool) -> (bool, bool, String) {
+    let root = command.get_current_dir().map(Path::to_path_buf).unwrap_or_default();
+    let Some(_turn) = BuildTurn::wait(&root, line, cancelled) else {
+        return (false, true, String::new());
+    };
     stream_named(command, "Gradle", line, cancelled)
+}
+
+/// Builds of the project whose Gradle runs now, by build root.
+static RUNNING: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+static RUNNING_DONE: std::sync::Condvar = std::sync::Condvar::new();
+
+/// One Gradle run of a build at a time, as Android Studio queues its
+/// builds: a daemon runs one build at a time, so a second client while one
+/// runs (compile on save while Run builds, or two modules saved together)
+/// makes Gradle start another daemon, which configures the whole project
+/// cold and doubles the memory, and both then wait on the same task
+/// outputs anyway. Dropping it lets the next run go.
+pub struct BuildTurn(PathBuf);
+
+impl BuildTurn {
+    /// Waits for this build's turn, telling `line` once when it has to;
+    /// none when `cancelled` says so meanwhile.
+    pub fn wait(build_root: &Path, line: &mut dyn FnMut(&str), cancelled: &dyn Fn() -> bool) -> Option<BuildTurn> {
+        let mut running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+        let mut told = false;
+        while running.iter().any(|r| r == build_root) {
+            if cancelled() {
+                return None;
+            }
+            if !told {
+                told = true;
+                line("Waiting for the Gradle build already running in this project to finish...");
+            }
+            running = RUNNING_DONE.wait_timeout(running, std::time::Duration::from_millis(100)).unwrap_or_else(|e| e.into_inner()).0;
+        }
+        running.push(build_root.to_path_buf());
+        Some(BuildTurn(build_root.to_path_buf()))
+    }
+}
+
+impl Drop for BuildTurn {
+    fn drop(&mut self) {
+        let mut running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(i) = running.iter().position(|r| *r == self.0) {
+            running.remove(i);
+        }
+        RUNNING_DONE.notify_all();
+    }
 }
 
 /// [`stream`] for any program, `what` naming it when it can't start.
@@ -302,15 +350,19 @@ fn os_version() -> Option<String> {
     None
 }
 
-/// Gradle for a build: its wrapper, plain output, the daemon's idle
-/// timeout, the build's Gradle JDK, no console window on Windows.
+/// Gradle for a build: its wrapper, plain output, the build's Gradle JDK,
+/// no console window on Windows. As Android Studio, every run tells the
+/// Android Gradle plugin it comes from the IDE, and leaves the daemon's
+/// idle timeout to Gradle (3 hours unless `gradle.properties` says
+/// otherwise): a daemon gone after a coffee break makes the next build
+/// start cold, configuring every project again with nothing JIT-compiled.
 pub fn gradle(build_root: &Path) -> Command {
     let options = options();
     let mut command = match distribution_for(build_root) {
         GradleDistribution::Local(home) => Command::new(local_gradle(&home)),
         GradleDistribution::Wrapper => gradle_command(build_root),
     };
-    command.arg("--console=plain").arg(format!("-Dorg.gradle.daemon.idletimeout={DAEMON_IDLE_MS}")).current_dir(build_root);
+    command.arg("--console=plain").arg(format!("-P{INVOKED_FROM_IDE}=true")).current_dir(build_root);
     if options.offline {
         command.arg("--offline");
     }
@@ -327,6 +379,10 @@ pub fn gradle(build_root: &Path) -> Command {
     }
     command
 }
+
+/// AGP's `AndroidProject.PROPERTY_INVOKED_FROM_IDE`, which Android
+/// Studio's `GradleTasksExecutorImpl` passes to every build.
+const INVOKED_FROM_IDE: &str = "android.injected.invoked.from.ide";
 
 /// The wrapper in the build root, else `gradle` on the PATH. On Windows the
 /// batch file is run as it is: Rust quotes its arguments for cmd, so a
@@ -451,6 +507,26 @@ FAILURE: Build failed with an exception.
         assert_eq!(p[3].problem.message, "cannot find symbol\nsymbol:   method bar()\nlocation: class B");
         assert_eq!(p[4].file, PathBuf::from("C:/Users/j/app/A.kt"));
         assert_eq!((p[5].problem.start.line, p[5].problem.message.as_str()), (9, "attribute android:foo not found."));
+    }
+
+    #[test]
+    fn one_gradle_run_per_build_at_a_time() {
+        let root = std::env::temp_dir().join(format!("junction-turn-{}", std::process::id()));
+        let first = BuildTurn::wait(&root, &mut |_| {}, &|| false).unwrap();
+        // Another build doesn't wait.
+        drop(BuildTurn::wait(&root.join("other"), &mut |_| panic!("waited"), &|| false).unwrap());
+        // The same build waits, says so once, and can be cancelled.
+        let mut lines = Vec::new();
+        let start = std::time::Instant::now();
+        let cancelled = || start.elapsed() > std::time::Duration::from_millis(300);
+        assert!(BuildTurn::wait(&root, &mut |l| lines.push(l.to_owned()), &cancelled).is_none());
+        assert_eq!(lines.len(), 1);
+        // It goes once the running one ends.
+        let r = root.clone();
+        let waiter = std::thread::spawn(move || BuildTurn::wait(&r, &mut |_| {}, &|| false).is_some());
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        drop(first);
+        assert!(waiter.join().unwrap());
     }
 
     #[test]

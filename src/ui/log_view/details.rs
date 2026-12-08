@@ -319,18 +319,23 @@ impl LogView {
                         .gap_2()
                         // The text is selectable and copies (Ctrl+C), as IntelliJ's details pane.
                         .child(message_text(&d.message, palette.link, &entity_for_links))
-                        .child(
-                            h_flex()
-                                .gap_1()
-                                .flex_wrap()
-                                .child(selectable("commit-hash", 1, &d.hash[..d.hash.len().min(10)], palette.link).font_family(Some(cx.theme().mono_font_family.clone())))
-                                .child(selectable(
-                                    "commit-author",
-                                    2,
-                                    &format!("{} <{}> on {}", d.author_name, d.author_email, common::format_full_date(d.author_time)),
-                                    palette.text_secondary,
-                                )),
-                        )
+                        // One run of text, as IntelliJ's: the hash is a link to the
+                        // commit, and a long author line wraps under it.
+                        .child({
+                            let short = d.hash[..d.hash.len().min(10)].to_owned();
+                            let text = format!(
+                                "{short} {} <{}> on {}",
+                                d.author_name,
+                                d.author_email,
+                                common::format_full_date(d.author_time)
+                            );
+                            let entity = entity_for_links.clone();
+                            selectable_text("commit-author", text).order(1).color(palette.text_secondary).links(
+                                vec![0..short.len()],
+                                palette.link,
+                                move |_, window, cx| entity.update(cx, |this, cx| this.go_to(&short, window, cx)),
+                            )
+                        })
                         .when(d.committer_email != d.author_email || d.committer_time != d.author_time, |el| {
                             el.child(selectable(
                                 "commit-committer",

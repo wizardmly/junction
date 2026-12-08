@@ -226,7 +226,7 @@ impl Render for ProblemsView {
             .flex_shrink_0()
             .border_b_1()
             .border_color(palette.border)
-            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("Problems:"))
+            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("Problems"))
             .child(tab("problems-tab-file", file_label, file_count, Tab::File, self.tab == Tab::File))
             .child(tab("problems-tab-project", "Project Errors".into(), project_count, Tab::Project, self.tab == Tab::Project))
             .when_some(inspection, |el, (label, count)| el.child(tab("problems-tab-inspection", label, count, Tab::Inspection, self.tab == Tab::Inspection)))

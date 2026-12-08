@@ -939,6 +939,9 @@ impl FileEditor {
         }
         // The error stripe shows the Find bar's matches.
         this._subscriptions.push(cx.observe(&this.find, |_, _, cx| cx.notify()));
+        // The "Gradle files have changed" banner comes and goes.
+        let sync = crate::ui::sync_service::SyncService::global(cx);
+        this._subscriptions.push(cx.observe(&sync, |_, _, cx| cx.notify()));
         this.watch_coverage(cx);
         if this.bookmark_file().is_some_and(|f| crate::domain::testing::test_kind(&f).is_some()) {
             // The run icons show the last run's outcomes.
@@ -3653,6 +3656,8 @@ impl Render for FileEditor {
         let annotated = self.annotation.is_some();
         let gutter_click = self.gutter_click.clone();
         let gutter_line = self.gutter_line.clone();
+        // The context menu's Run / Debug of the test at the caret.
+        let menu_editor = cx.entity().downgrade();
         let bookmark_file = self.bookmark_file();
         let bookmark_strip = self.bookmark_strip(cx);
         let breakpoint_strip = self.breakpoint_strip(cx);
@@ -3892,6 +3897,7 @@ impl Render for FileEditor {
             .when_some(self.error.clone().or_else(|| self.notice.clone()), |el, error| {
                 el.child(div().px_2().py_1().text_sm().text_color(palette.status_conflict).child(error))
             })
+            .when_some(self.revision.is_none().then(|| crate::ui::sync_service::SyncService::editor_banner(cx)).flatten(), |el, banner| el.child(banner))
             .when_some(self.strings_banner(cx), |el, banner| el.child(banner))
             .when_some(self.decompiled_banner(cx), |el, banner| el.child(banner))
             .child(self.find.clone())
@@ -3988,7 +3994,20 @@ impl Render for FileEditor {
                                         .menu_with_disabled("Safe Delete…", read_only, Box::new(editing::SafeDelete)),
                                 )
                                 .menu_with_disabled("Generate…", read_only, Box::new(Generate))
-                                .separator()
+                                .separator();
+                            // In a test, IntelliJ's run context group: "Run 'ExampleUnitTest'".
+                            // (The input is being updated: the caret's line comes with the menu.)
+                            let test = menu_editor.upgrade().and_then(|editor| {
+                                crate::domain::testing::test_at(&editor.read(cx).test_marks, capabilities.caret_line() as _).map(|mark| mark.name())
+                            });
+                            let menu = match test {
+                                Some(name) => menu
+                                    .menu(format!("Run '{name}'"), Box::new(test_marks::RunTestAtCaret))
+                                    .menu(format!("Debug '{name}'"), Box::new(breakpoints::DebugTestAtCaret))
+                                    .separator(),
+                                None => menu,
+                            };
+                            let menu = menu
                                 .submenu(
                                     "Open In",
                                     NativeMenu::new()

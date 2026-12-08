@@ -662,6 +662,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             .masked(self.masked)
             .go_to_definition(go_to_definition)
             .code_actions(code_actions)
+            .cursor_line(self.cursor_position().line as usize)
     }
 
     pub fn set_text_align(&mut self, text_align: TextAlign, cx: &mut Context<Self>) {

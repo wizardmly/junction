@@ -67,15 +67,21 @@ impl Workspace {
     }
 
     /// The Welcome screen shown when no repository is open.
-    pub(super) fn render_welcome(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_welcome(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
         let palette = cx.palette().clone();
         let recent = crate::settings::recent_projects();
+        let has_recent = !recent.is_empty();
+        // "Search projects" matches a project's name or path.
+        let query = self.welcome_search.read(cx).value().to_lowercase();
+        // (Each keeps its place in the full list, so its icon keeps its color.)
+        let recent: Vec<_> = recent.into_iter().enumerate().filter(|(_, p)| query.is_empty() || p.display().to_string().to_lowercase().contains(&query)).collect();
         let error = self.model.read(cx).error().map(str::to_owned);
         let action = |id: &'static str, icon: Icon, label: &'static str| {
             Button::new(id).small().icon(Icon::new(icon)).label(label)
         };
         let mut list = v_flex().gap_px();
-        for (ix, path) in recent.iter().enumerate() {
+        for (ix, path) in &recent {
+            let ix = *ix;
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let open = path.clone();
             let forget = path.clone();
@@ -131,14 +137,7 @@ impl Workspace {
                     ),
             );
         }
-        v_flex()
-            .size_full()
-            .items_center()
-            .justify_center()
-            .gap_4()
-            .child(div().text_xl().font_weight(FontWeight::BOLD).child(format!("Welcome to {APP_NAME}")))
-            .child(
-                h_flex()
+        let buttons = h_flex()
                     .gap_2()
                     .child(action("welcome-open", Icon::from(icons::FOLDER), "Open").on_click(cx.listener(
                         |this, _, window, cx| this.open_repository(window, cx),
@@ -148,9 +147,9 @@ impl Workspace {
                     )))
                     .child(action("welcome-init", Icon::from(icons::ADD), "New Repository").on_click(cx.listener(
                         |this, _, _, cx| clone_dialog::init(this.model.clone(), cx),
-                    ))),
-            )
-            .when_some(error, |el, error| {
+                    )));
+        let error = error.map(|error| {
+            let el = div();
                 let problem = self.model.read(cx).open_problem().cloned();
                 let (title, hint) = match &problem {
                     Some(OpenProblem::GitMissing) => (
@@ -196,16 +195,46 @@ impl Workspace {
                         .when(!hint.is_empty(), |el| el.child(div().text_xs().child(hint)))
                         .child(buttons),
                 )
-            })
-            .when(!recent.is_empty(), |el| {
-                el.child(
-                    v_flex()
-                        .w(px(460.))
-                        .gap_1()
-                        .child(div().text_xs().text_color(palette.text_secondary).child("Recent Projects"))
-                        .child(list),
-                )
-            })
+                    });
+        // No recent projects: the centered welcome, as Android Studio's.
+        if !has_recent {
+            return v_flex()
+                .size_full()
+                .items_center()
+                .justify_center()
+                .gap_4()
+                .child(div().text_xl().font_weight(FontWeight::BOLD).child(format!("Welcome to {APP_NAME}")))
+                .child(buttons)
+                .children(error)
+                .into_any_element();
+        }
+        // Android Studio's Projects page: the search field and the
+        // actions on one row, the recent projects under them.
+        v_flex()
+            .size_full()
+            .items_center()
+            .pt(px(48.))
+            .child(
+                v_flex()
+                    .w(px(640.))
+                    .max_w_full()
+                    .min_h_0()
+                    .gap_3()
+                    .child(div().text_xl().font_weight(FontWeight::BOLD).child(format!("Welcome to {APP_NAME}")))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(div().flex_1().min_w_0().child(gpui_kit::component::input::Input::new(&self.welcome_search).small().cleanable(true).prefix(Icon::new(icons::SEARCH).xsmall())))
+                            .child(buttons),
+                    )
+                    .children(error)
+                    .child(if recent.is_empty() {
+                        div().p_2().text_sm().text_color(palette.text_secondary).child("No projects found").into_any_element()
+                    } else {
+                        div().id("welcome-recent").flex_1().min_h_0().overflow_y_scroll().child(list).into_any_element()
+                    }),
+            )
+            .into_any_element()
     }
 
     pub(super) fn render_title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -228,7 +257,9 @@ impl Workspace {
             .map(|r| (r.behind, r.ahead))
             .filter(|&(behind, ahead)| behind > 0 || ahead > 0);
         let busy = model.busy().map(str::to_owned);
-        let gradle = crate::ui::sync_service::SyncService::global(cx).read(cx).has_builds();
+        // (Sync keeps a closed project's builds: the Welcome screen has no run widget.)
+        let open = { let m = self.model.read(cx); m.project_root().is_some() || m.repository().is_some() };
+        let gradle = open && crate::ui::sync_service::SyncService::global(cx).read(cx).has_builds();
         let entity = cx.entity();
         let popup = self.branches_popup.clone();
         TitleBar::new().child(
@@ -585,7 +616,6 @@ impl Workspace {
         let model = self.model.read(cx);
         let project = model.project_root().or_else(|| model.repository().map(|r| r.root())).and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned());
         let file = self.editor().map(|e| e.read(cx).path().to_owned());
-        let branch = branches_popup::branch_widget_label(model);
         let task = model.busy().map(|b| format!("{b}…")).or_else(|| model.is_loading().then(|| "Refreshing VCS history…".to_owned())).or(syncing).or(compiling);
         let index = self.code_index.read(cx).summary();
         let compact = Settings::get(cx).compact;
@@ -643,15 +673,8 @@ impl Workspace {
             })
             .child(index)
             .child(self.caret.clone())
-            .child(
-                div()
-                    .id("status-branch")
-                    .px_1()
-                    .rounded_sm()
-                    .cursor_pointer()
-                    .hover(|s| s.bg(palette.hover))
-                    .child(h_flex().gap_1().child(Icon::new(icons::BRANCH).xsmall()).child(branch))
-                    .on_click(cx.listener(|this, _, window, cx| this.open_branches(window, cx))),
-            )
+        // No Git branch widget: the new UI shows the branch in the title bar
+        // only (IntelliJ's GitBranchWidget is off by default with the main
+        // toolbar shown).
     }
 }

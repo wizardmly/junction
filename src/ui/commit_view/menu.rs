@@ -152,6 +152,7 @@ pub(super) fn commit_menu(
     let (e_move, p_move) = (entity.clone(), tracked.clone());
     let (e_diff, e_tab, d_diff, d_tab) = (entity.clone(), entity.clone(), diff_source.clone(), diff_source);
     let (e_source, p_source) = (entity.clone(), first.clone());
+    let (m_copy, p_copy) = (model.clone(), paths.clone());
     let (a_delete, p_delete, r_delete) = (actions.clone(), paths.clone(), root);
     let (m_add, p_add) = (model.clone(), unversioned.iter().chain(&conflicted).cloned().collect::<Vec<_>>());
     let m_resolve = model.clone();
@@ -195,6 +196,10 @@ pub(super) fn commit_menu(
             if let Some(path) = p_source.clone() {
                 e_source.update(cx, |_, cx| cx.emit(CommitEvent::EditSource(path)))
             }
+        }))
+        .item(entry("Copy Path/Reference…", "").disabled(nothing).on_click(move |_, window, cx| {
+            let at = window.mouse_position();
+            crate::ui::copy_path::open_for(&m_copy, p_copy.clone(), None, Some(at), window, cx);
         }))
         .separator()
         .item(entry("Delete…", "Delete").disabled(nothing).on_click(move |_, window, cx| {

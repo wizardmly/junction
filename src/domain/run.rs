@@ -87,6 +87,57 @@ impl ModuleInfo {
     }
 }
 
+/// What Run knows of a target device for the build: its API level (and
+/// codename for a preview) and its ABIs in the device's order.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DeviceSpec {
+    pub api: Option<u32>,
+    pub codename: Option<String>,
+    pub abis: Vec<String>,
+}
+
+impl DeviceSpec {
+    /// From `getprop`: `ro.build.version.sdk`, `ro.build.version.codename`
+    /// (`REL` on a release) and `ro.product.cpu.abilist`; without them
+    /// (an AVD not booted yet) what is known otherwise.
+    pub fn from_props(props: &std::collections::HashMap<String, String>, api: Option<u32>, codename: Option<&str>, abi: Option<&str>) -> DeviceSpec {
+        let api = props.get("ro.build.version.sdk").and_then(|v| v.trim().parse().ok()).or(api);
+        let codename = match props.get("ro.build.version.codename") {
+            Some(c) => Some(c.trim().to_owned()).filter(|c| !c.is_empty() && c != "REL"),
+            None => codename.map(str::to_owned),
+        };
+        let mut abis: Vec<String> = props.get("ro.product.cpu.abilist").map(|l| l.split(',').map(|a| a.trim().to_owned()).filter(|a| !a.is_empty()).collect()).unwrap_or_default();
+        if abis.is_empty() {
+            abis.extend(abi.map(str::to_owned));
+        }
+        DeviceSpec { api, codename, abis }
+    }
+}
+
+/// The Gradle properties a Run build gets for its target devices, as
+/// Android Studio's `MakeBeforeRunTaskProvider.getDeviceSpecificArguments`
+/// (with `AndroidDeviceSpecUtil.createTargetDeviceSpec`) passes them:
+/// the API level when every device has the same one, so AGP dexes a
+/// debuggable build for it (native multidex, no desugaring of what the
+/// device has), and the ABIs when there is one device, so only its native
+/// code is built and packaged.
+pub fn device_properties(devices: &[&DeviceSpec]) -> Vec<(String, String)> {
+    let mut properties = Vec::new();
+    let Some(first) = devices.first() else {
+        return properties;
+    };
+    if first.api.is_some() && devices.iter().all(|d| d.api == first.api && d.codename == first.codename) {
+        properties.push(("android.injected.build.api".to_owned(), first.api.unwrap_or_default().to_string()));
+        if let Some(codename) = &first.codename {
+            properties.push(("android.injected.build.codename".to_owned(), codename.clone()));
+        }
+    }
+    if devices.len() == 1 && !first.abis.is_empty() {
+        properties.push(("android.injected.build.abi".to_owned(), first.abis.join(",")));
+    }
+    properties
+}
+
 pub fn capitalize(s: &str) -> String {
     let mut chars = s.chars();
     chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default()
@@ -528,6 +579,22 @@ pub fn duration_label(d: Duration) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn device_properties_as_android_studio() {
+        let props: std::collections::HashMap<String, String> =
+            [("ro.build.version.sdk", "35"), ("ro.build.version.codename", "REL"), ("ro.product.cpu.abilist", "arm64-v8a,armeabi-v7a,armeabi")].into_iter().map(|(k, v)| (k.into(), v.into())).collect();
+        let phone = DeviceSpec::from_props(&props, None, None, None);
+        assert_eq!(phone, DeviceSpec { api: Some(35), codename: None, abis: vec!["arm64-v8a".into(), "armeabi-v7a".into(), "armeabi".into()] });
+        // A virtual device not booted yet: what its AVD says.
+        let avd = DeviceSpec::from_props(&Default::default(), Some(34), None, Some("x86_64"));
+        assert_eq!(device_properties(&[&avd]), vec![("android.injected.build.api".into(), "34".into()), ("android.injected.build.abi".into(), "x86_64".into())]);
+        // Different API levels: neither.
+        assert!(device_properties(&[&phone, &avd]).is_empty());
+        let preview = DeviceSpec { api: Some(36), codename: Some("Baklava".into()), abis: Vec::new() };
+        assert_eq!(device_properties(&[&preview]), vec![("android.injected.build.api".into(), "36".into()), ("android.injected.build.codename".into(), "Baklava".into())]);
+        assert!(device_properties(&[]).is_empty());
+    }
 
     #[test]
     fn instrumentation_arguments() {
