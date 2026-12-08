@@ -5,7 +5,7 @@ features: [Commit 工具窗口]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-commit-empty-selection
-pr:
+pr: 418
 claimed: 2026-12-08
 files: [src/ui/commit_view.rs]
 ---
