@@ -5,7 +5,7 @@ features: [Recent Files]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/fix-switcher-path-trim
-pr:
+pr: 419
 claimed: 2026-12-08
 files: [src/ui/switcher.rs]
 ---
