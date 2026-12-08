@@ -5,7 +5,7 @@ features: [对话框与弹窗]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/fix-tooltip-over-context-menu
-pr:
+pr: 422
 claimed: 2026-12-08
 files: [vendor/gpui-component/src/menu/context_menu.rs, vendor/gpui-component/src/menu/mod.rs, vendor/gpui-component/src/tooltip.rs]
 ---
