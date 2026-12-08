@@ -477,6 +477,14 @@ impl CodeIndex {
         let (Some(root), Some(lang)) = (self.root.clone(), Self::lang_of(&path, &text)) else { return Task::ready(Nav::Targets(Vec::new())) };
         let (index, lsp) = (self.index.clone(), self.lsp.clone());
         cx.background_spawn(async move {
+            // `name = …` in a call: the callee's parameter, even when a
+            // local of the same name is in scope (`key = key`).
+            if let Some(special @ super::special::Special::NamedArg { .. }) = super::special::classify(lang, &text, offset) {
+                let targets = super::special::targets(&index.read().unwrap(), &root, &path, lang, &text, offset, special);
+                if targets.iter().any(|t| t.label.starts_with("parameter")) {
+                    return Nav::Targets(targets);
+                }
+            }
             // A parameter or local variable: its declaration in this file.
             if let Some(local) = super::locals::resolve(lang, &text, offset) {
                 if local.on_decl {
@@ -577,6 +585,20 @@ impl CodeIndex {
                 if let Ok(Some(markdown)) = client.hover(&root.join(&path), lang, &text, line, col, Duration::from_secs(2)) {
                     return Some(markdown);
                 }
+            }
+            // A parameter or local variable, a named argument: the binding,
+            // as Go to Declaration finds it.
+            if let Some(special @ super::special::Special::NamedArg { .. }) = super::special::classify(lang, &text, offset) {
+                let targets = super::special::targets(&index.read().unwrap(), &root, &path, lang, &text, offset, special);
+                if let Some(t) = targets.first().filter(|t| t.label.starts_with("parameter")) {
+                    let file = if ProjectIndex::is_external(&t.path) { PathBuf::from(&t.path) } else { root.join(&t.path) };
+                    let source = if t.path == path { text.clone() } else { std::fs::read_to_string(file).ok()? };
+                    let at = super::special::byte_offset(&source, t.line, t.col)?;
+                    return binding_doc(lang, &source, at, &t.path);
+                }
+            }
+            if let Some(local) = super::locals::resolve(lang, &text, offset) {
+                return binding_doc(lang, &text, local.decl, &path);
             }
             let targets = {
                 let index = index.read().unwrap();
@@ -1191,6 +1213,21 @@ fn server_references(lsp: &LspManager, root: &Path, lang: Lang, path: &str, text
 /// The identifier at `offset` is the name of a symbol the index has for
 /// this file. A C / C++ / Objective-C prototype counts only when
 /// `prototypes` (otherwise it goes on to its definition).
+/// Quick Documentation for a parameter or local variable named at byte `at`
+/// of `source`: its declaration, and a parameter's `@param` text.
+fn binding_doc(lang: Lang, source: &str, at: usize, path: &str) -> Option<String> {
+    let (shown, list) = super::quick_doc::binding(source, at)?;
+    let mut out = format!("```{}\n{shown}\n```\n", lang.language_id());
+    let name = nav::word_at(source, at).map(|(w, _)| w).unwrap_or_default();
+    if let Some(doc) = list.and_then(|line| super::quick_doc::parameter_doc(source, line, &name)) {
+        out.push_str(&doc);
+        out.push_str("\n\n");
+    }
+    let kind = if list.is_some() { "parameter" } else { "local variable" };
+    out.push_str(&format!("{kind} · {} · {path}", lang.name()));
+    Some(out)
+}
+
 fn symbol_declared_at(index: &ProjectIndex, path: &str, text: &str, offset: usize, prototypes: bool) -> bool {
     let Some((word, range)) = nav::word_at(text, offset) else { return false };
     let (line, col) = nav::position(text, range.start);

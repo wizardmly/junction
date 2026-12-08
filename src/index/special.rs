@@ -389,7 +389,7 @@ fn find_param(node: Node, text: &str, name: &str, constructors: bool) -> Option<
     None
 }
 
-fn byte_offset(text: &str, line: u32, col: u32) -> Option<usize> {
+pub(super) fn byte_offset(text: &str, line: u32, col: u32) -> Option<usize> {
     let start = if line == 0 { 0 } else { text.match_indices('\n').nth(line as usize - 1)?.0 + 1 };
     let rest = &text[start..];
     let mut units = 0;
