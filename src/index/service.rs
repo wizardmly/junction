@@ -547,7 +547,8 @@ impl CodeIndex {
         .detach();
     }
 
-    /// Quick Documentation: the server's hover, else the declaration line.
+    /// Quick Documentation: the server's hover, else the declaration and its
+    /// doc comment.
     pub fn hover(&self, path: String, text: String, offset: usize, cx: &App) -> Task<Option<String>> {
         if let Some((catalog, entry, _)) = catalog_entry_at(&self.catalogs.read().unwrap(), &path, &text, offset) {
             let value = catalog.describe(&entry);
@@ -591,8 +592,12 @@ impl CodeIndex {
             };
             let target = targets.first()?;
             let source = std::fs::read_to_string(root.join(&target.path)).ok()?;
-            let line = source.lines().nth(target.line as usize)?.trim();
-            let mut out = format!("```{}\n{line}\n```\n", lang.language_id());
+            let declaration = super::quick_doc::declaration(&source, target.line)?;
+            let mut out = format!("```{}\n{declaration}\n```\n", lang.language_id());
+            if let Some(doc) = super::quick_doc::doc_comment(&source, target.line) {
+                out.push_str(&doc);
+                out.push_str("\n\n");
+            }
             let location = match &target.container {
                 Some(c) => format!("{} · {c} · {}", target.label, target.path),
                 None => format!("{} · {}", target.label, target.path),
