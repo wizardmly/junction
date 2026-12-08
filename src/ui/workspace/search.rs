@@ -265,6 +265,7 @@ impl Workspace {
             ("Problems", "", op(|this, window, cx| this.shortcut_tool(ToolWindow::Problems, window, cx))),
             ("TODO", "", op(|this, window, cx| this.shortcut_tool(ToolWindow::Todo, window, cx))),
             ("Structure", "Alt+7", op(|this, window, cx| this.shortcut_tool(ToolWindow::Structure, window, cx))),
+            ("Bookmarks", "Alt+2", op(|this, window, cx| this.shortcut_tool(ToolWindow::Bookmarks, window, cx))),
             ("Build Variants", "", op(|this, window, cx| this.shortcut_tool(ToolWindow::BuildVariants, window, cx))),
             ("Make Project", "Ctrl+F9", op(|this, _, cx| this.run.update(cx, |r, cx| r.make_project(cx)))),
             ("Run 'app'", "Shift+F10", op(|this, _, cx| this.run.update(cx, |r, cx| r.run(cx)))),

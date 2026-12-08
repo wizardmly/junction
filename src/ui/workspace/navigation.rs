@@ -199,7 +199,7 @@ impl Workspace {
     }
 
     /// A bookmark's place: a project path for files in the project.
-    fn bookmark_target(&self, bookmark: &crate::bookmarks::Bookmark, cx: &gpui_kit::App) -> crate::index::nav::Target {
+    pub(super) fn bookmark_target(&self, bookmark: &crate::bookmarks::Bookmark, cx: &gpui_kit::App) -> crate::index::nav::Target {
         let file = std::path::Path::new(&bookmark.file);
         let path = match self.model.read(cx).project_root().and_then(|root| file.strip_prefix(root).ok()) {
             Some(own) => own.to_string_lossy().replace('\\', "/"),
@@ -212,8 +212,7 @@ impl Workspace {
     /// A bookmark of this project's files or of library sources (which sit
     /// in no other repository), not another project's.
     fn in_project(bookmark: &crate::bookmarks::Bookmark, root: Option<&std::path::Path>) -> bool {
-        let file = std::path::Path::new(&bookmark.file);
-        root.is_none_or(|r| file.starts_with(r) || !file.ancestors().skip(1).any(|d| d.join(".git").exists()))
+        bookmark.in_project(root)
     }
 
     /// Show All Bookmarks (Shift+F11): the project's bookmarks, mnemonic
