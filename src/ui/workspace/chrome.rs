@@ -616,7 +616,6 @@ impl Workspace {
         let model = self.model.read(cx);
         let project = model.project_root().or_else(|| model.repository().map(|r| r.root())).and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned());
         let file = self.editor().map(|e| e.read(cx).path().to_owned());
-        let branch = branches_popup::branch_widget_label(model);
         let task = model.busy().map(|b| format!("{b}…")).or_else(|| model.is_loading().then(|| "Refreshing VCS history…".to_owned())).or(syncing).or(compiling);
         let index = self.code_index.read(cx).summary();
         let compact = Settings::get(cx).compact;
@@ -674,15 +673,8 @@ impl Workspace {
             })
             .child(index)
             .child(self.caret.clone())
-            .child(
-                div()
-                    .id("status-branch")
-                    .px_1()
-                    .rounded_sm()
-                    .cursor_pointer()
-                    .hover(|s| s.bg(palette.hover))
-                    .child(h_flex().gap_1().child(Icon::new(icons::BRANCH).xsmall()).child(branch))
-                    .on_click(cx.listener(|this, _, window, cx| this.open_branches(window, cx))),
-            )
+        // No Git branch widget: the new UI shows the branch in the title bar
+        // only (IntelliJ's GitBranchWidget is off by default with the main
+        // toolbar shown).
     }
 }
