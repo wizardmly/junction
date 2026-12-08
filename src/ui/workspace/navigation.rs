@@ -227,10 +227,6 @@ impl Workspace {
             .cloned()
             .collect();
         list.sort_by(|a, b| (a.mnemonic.is_none(), a.mnemonic, &a.file, a.place()).cmp(&(b.mnemonic.is_none(), b.mnemonic, &b.file, b.place())));
-        if list.is_empty() {
-            Self::nav_hint("No bookmarks. Add one with F11 or the gutter menu", window, cx);
-            return;
-        }
         let items: Vec<crate::ui::find_view::FoundItem> = list
             .iter()
             .map(|b| {
@@ -247,8 +243,25 @@ impl Workspace {
                 }
             })
             .collect();
-        let n = items.len();
-        crate::ui::navigate::pick_from_list("Bookmarks", items, vec![0; n], self.picker_callback(cx), window, cx);
+        // With none, IntelliJ still opens the popup, with its status text
+        // (BookmarkBundle: status.text.no.bookmarks.added and the add hint).
+        let shortcut = {
+            let keymap = cx.key_bindings();
+            let keymap = keymap.borrow();
+            keymap
+                .bindings_for_action(&crate::ui::file_editor::ToggleBookmark)
+                .last()
+                .map(|b| b.keystrokes().iter().map(|k| gpui_kit::component::kbd::Kbd::format(k.inner())).collect::<Vec<_>>().join(" "))
+        };
+        let empty = vec![
+            "No bookmarks added.".into(),
+            match shortcut {
+                Some(shortcut) => format!("Add Bookmark ({shortcut}) to code lines,").into(),
+                None => "Add Bookmark to code lines,".into(),
+            },
+            "symbols, files, and directories.".into(),
+        ];
+        crate::ui::navigate::pick_from_list_or_empty("Bookmarks", items, empty, self.picker_callback(cx), window, cx);
     }
 
     /// Go to Bookmark 0–9 (Ctrl+digit).
