@@ -575,7 +575,7 @@ Linux 实测：去掉 `JAVA_HOME`、PATH 中不含 `java` 启动（即用户截�
 | 功能 | 状态 |
 |---|---|
 | 编辑器里 Shift+F6，或右键 Refactor › Rename…：AS 的 Rename 对话框，标题 “Rename Class / Method / Variable…”，“Rename class 'Calc' and its usages to:” 加新名字输入框 | ✅ |
-| 参数和局部变量：只改所在作用域里的声明和使用 | ✅ |
+| 参数和局部变量：只改所在作用域里的声明和使用 | ✅（2026-12-08：参数（对话框标题 Rename Parameter）还会改全工程调用处的命名参数 `f(key = …)`，同 IntelliJ；光标在命名参数上时重命名的是被调函数的参数。nowinandroid 实测：把 NiaAppState.kt 的 `deepLinkKey` 参数改成 `deepLink`，改了声明、函数里的一处用处和 MainActivity.kt、NiaAppStateTest.kt 两处命名参数，`deepLinkKey = deepLinkKey` 只改右边） |
 | 类、方法、属性等：先找到声明（本文件的声明或 Go to Declaration 的结果，库里的声明拒绝），再在项目所有已索引文件里找整词出现；注释和字符串里的出现默认不改，勾选 “Search in comments and strings” 后列出并一起改；Kotlin `"$name"` 模板里的算代码 | ✅ |
 | 对话框列出每一处出现（文件:行 + 该行文本），可逐条取消勾选；底部 “N occurrences in M files” | ✅ |
 | 新名字校验：Java / Kotlin 关键字、非法标识符时显示 AS 的 “'class' is not a valid identifier”，Refactor 不生效 | ✅ |
