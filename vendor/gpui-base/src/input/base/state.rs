@@ -712,7 +712,17 @@ impl<M: InputModeKind> InputBaseState<M> {
                 }
             }),
             // Observe the blink cursor to repaint the view when it changes.
-            cx.observe(&blink_cursor, |_, _, cx| cx.notify()),
+            // An input that never got the focus `focus()` asked for (another
+            // element took it in the same turn, or the input isn't drawn)
+            // gets no blur to stop its blink; the loop would repaint the
+            // window twice a second for nothing, so it stops here.
+            cx.observe_in(&blink_cursor, window, |input, cursor, window, cx| {
+                if input.focus_handle.is_focused(window) || M::is_context_menu_open(input, cx) {
+                    cx.notify();
+                } else if cursor.read(cx).is_blinking() {
+                    cursor.update(cx, |cursor, cx| cursor.stop(cx));
+                }
+            }),
             // Blink the cursor when the window is active, pause when it's not.
             cx.observe_window_activation(window, |input, window, cx| {
                 if window.is_window_active() {

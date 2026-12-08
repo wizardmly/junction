@@ -78,6 +78,11 @@ impl BlinkCursor {
         });
     }
 
+    /// Whether a blink loop runs (started and not stopped since).
+    pub(crate) fn is_blinking(&self) -> bool {
+        self.epoch != 0
+    }
+
     pub(crate) fn visible(&self) -> bool {
         // Keep showing the cursor if paused
         self.paused || self.visible
