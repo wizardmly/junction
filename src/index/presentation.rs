@@ -1,0 +1,146 @@
+//! How IntelliJ's Structure view and File Structure popup write a Kotlin or
+//! Java member: a function with its parameter types and return type
+//! (`onCreate(Bundle?): Unit`, `get(int): String`), a property or field with
+//! its type (`isOffline: Boolean`). Kotlin's renderer
+//! (`KotlinFirStructureElementPresentation`) puts `vararg` before a
+//! parameter's type and an extension's receiver before the name. Types are
+//! as written: one the code leaves to inference isn't shown.
+
+use std::collections::HashMap;
+
+use tree_sitter::Node;
+
+use super::extract_method::{children, descendants};
+use super::lang::Lang;
+use super::symbols;
+
+/// Each member's text, by the 0-based line of its name and the name.
+pub fn member_texts(lang: Lang, text: &str) -> HashMap<(u32, String), String> {
+    let mut out = HashMap::new();
+    if !matches!(lang, Lang::Kotlin | Lang::Java) {
+        return out;
+    }
+    let Some(tree) = symbols::parse(lang, text) else { return out };
+    let src = |n: Node| squash(&text[n.byte_range()]);
+    let mut put = |name: Node, shown: String| {
+        out.insert((name.start_position().row as u32, text[name.byte_range()].to_owned()), shown);
+    };
+    for node in descendants(tree.root_node()) {
+        match (lang, node.kind()) {
+            (Lang::Kotlin, "function_declaration") => {
+                let named = children(node);
+                let Some(at) = named.iter().position(|c| c.kind() == "simple_identifier") else { continue };
+                let Some(params_at) = named.iter().position(|c| c.kind() == "function_value_parameters") else { continue };
+                let name = named[at];
+                // `fun String.trimmed()`: the receiver's type before the name.
+                let receiver = named[..at].iter().rev().find(|c| !matches!(c.kind(), "modifiers" | "type_parameters")).map(|r| format!("{}.", src(*r))).unwrap_or_default();
+                let params = kotlin_params(named[params_at], text);
+                let returns = match named[params_at + 1..].first() {
+                    Some(ty) if !matches!(ty.kind(), "function_body" | "type_constraints") => Some(src(*ty)),
+                    // A block body, or none, returns Unit; `= expr` is inferred.
+                    Some(body) if body.kind() == "function_body" && !text[body.byte_range()].trim_start().starts_with('{') => None,
+                    _ => Some("Unit".to_owned()),
+                };
+                put(name, format!("{receiver}{}({}){}", src(name), params.join(", "), returns.map(|r| format!(": {r}")).unwrap_or_default()));
+            }
+            (Lang::Kotlin, "property_declaration") => {
+                let Some(var) = children(node).into_iter().find(|c| c.kind() == "variable_declaration") else { continue };
+                let named = children(var);
+                let Some(name) = named.iter().copied().find(|c| c.kind() == "simple_identifier") else { continue };
+                put(name, typed(src(name), named.iter().find(|c| c.kind() != "simple_identifier").map(|t| src(*t))));
+            }
+            (Lang::Kotlin, "class_parameter") => {
+                let named = children(node);
+                let Some(at) = named.iter().position(|c| c.kind() == "simple_identifier") else { continue };
+                let name = named[at];
+                put(name, typed(src(name), named.get(at + 1).filter(|t| t.kind() != "expression" && !t.kind().ends_with("_literal")).map(|t| src(*t))));
+            }
+            (Lang::Java, "method_declaration" | "constructor_declaration") => {
+                let (Some(name), Some(params)) = (node.child_by_field_name("name"), node.child_by_field_name("parameters")) else { continue };
+                let types: Vec<String> = children(params)
+                    .into_iter()
+                    .filter_map(|p| match p.kind() {
+                        "formal_parameter" => p.child_by_field_name("type").map(src),
+                        "spread_parameter" => children(p).into_iter().find(|c| c.kind() != "modifiers" && c.kind() != "variable_declarator").map(|t| format!("{}...", src(t))),
+                        _ => None,
+                    })
+                    .collect();
+                let returns = node.child_by_field_name("type").map(|t| format!(": {}", src(t))).unwrap_or_default();
+                put(name, format!("{}({}){returns}", src(name), types.join(", ")));
+            }
+            (Lang::Java, "field_declaration" | "constant_declaration") => {
+                let Some(ty) = node.child_by_field_name("type") else { continue };
+                for declarator in children(node).into_iter().filter(|c| c.kind() == "variable_declarator") {
+                    if let Some(name) = declarator.child_by_field_name("name") {
+                        put(name, format!("{}: {}", src(name), src(ty)));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// A Kotlin function's parameter types, `vararg` before a vararg's.
+fn kotlin_params(list: Node, text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut vararg = false;
+    for child in children(list) {
+        match child.kind() {
+            "parameter_modifiers" => vararg = text[child.byte_range()].split_whitespace().any(|w| w == "vararg"),
+            "parameter" => {
+                let named = children(child);
+                let ty = named.iter().skip_while(|c| c.kind() != "simple_identifier").nth(1).map(|t| squash(&text[t.byte_range()])).unwrap_or_default();
+                out.push(if vararg { format!("vararg {ty}") } else { ty });
+                vararg = false;
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn typed(name: String, ty: Option<String>) -> String {
+    match ty {
+        Some(ty) => format!("{name}: {ty}"),
+        None => name,
+    }
+}
+
+/// A type written over several lines, on one.
+fn squash(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ").replace("< ", "<").replace(" >", ">").replace("( ", "(").replace(" )", ")")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(texts: &HashMap<(u32, String), String>, line: u32, name: &str) -> Option<String> {
+        texts.get(&(line, name.to_owned())).cloned()
+    }
+
+    #[test]
+    fn kotlin_members() {
+        let src = "class A(val repo: Repo, other: Int) {\n    val offline: Boolean = false\n    val inferred = 1\n    override fun onCreate(state: Bundle?) {}\n    fun sum(vararg xs: Int, f: (Int) -> String): Map<String,\n        Int> = TODO()\n    fun guess(x: Int) = x\n    fun String.trimmed(): String = trim()\n}\n";
+        let texts = member_texts(Lang::Kotlin, src);
+        assert_eq!(at(&texts, 0, "repo").as_deref(), Some("repo: Repo"));
+        assert_eq!(at(&texts, 1, "offline").as_deref(), Some("offline: Boolean"));
+        assert_eq!(at(&texts, 2, "inferred").as_deref(), Some("inferred"));
+        assert_eq!(at(&texts, 3, "onCreate").as_deref(), Some("onCreate(Bundle?): Unit"));
+        assert_eq!(at(&texts, 4, "sum").as_deref(), Some("sum(vararg Int, (Int) -> String): Map<String, Int>"));
+        assert_eq!(at(&texts, 6, "guess").as_deref(), Some("guess(Int)"));
+        assert_eq!(at(&texts, 7, "trimmed").as_deref(), Some("String.trimmed(): String"));
+    }
+
+    #[test]
+    fn java_members() {
+        let src = "class A {\n    private int count, total;\n    A(String name) {}\n    String get(int i, String... rest) { return null; }\n}\n";
+        let texts = member_texts(Lang::Java, src);
+        assert_eq!(at(&texts, 1, "count").as_deref(), Some("count: int"));
+        assert_eq!(at(&texts, 1, "total").as_deref(), Some("total: int"));
+        assert_eq!(at(&texts, 2, "A").as_deref(), Some("A(String)"));
+        assert_eq!(at(&texts, 3, "get").as_deref(), Some("get(int, String...): String"));
+    }
+}

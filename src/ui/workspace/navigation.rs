@@ -462,14 +462,20 @@ impl Workspace {
         let Some(editor) = self.editor() else { return };
         let path = editor.read(cx).path().to_owned();
         let symbols = self.code_index.read(cx).file_symbols(&path);
+        let mut texts = self.code_index.read(cx).member_texts(&path);
+        // IntelliJ writes a member with its types (`onCreate(Bundle?): Unit`)
+        // and no kind; where the language has no types here, the kind
+        // follows the name.
+        let typed = !texts.is_empty();
         let mut indents = Vec::new();
         let items = symbols
             .into_iter()
             .map(|m| {
                 indents.push(m.target.container.as_deref().map(|c| c.split('.').count()).unwrap_or(0));
+                let text = texts.remove(&(m.target.line, m.target.name.clone()));
                 crate::ui::find_view::FoundItem {
-                    title: m.target.name.clone(),
-                    detail: m.target.label.split(" · ").next().unwrap_or_default().to_owned(),
+                    detail: if typed { String::new() } else { m.target.label.split(" · ").next().unwrap_or_default().to_owned() },
+                    title: text.unwrap_or_else(|| m.target.name.clone()),
                     icon: crate::ui::navigate::symbol_icon(m.kind),
                     target: m.target,
                 }
