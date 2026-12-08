@@ -1,18 +1,18 @@
 use std::rc::Rc;
 
 use gpui::{
-    Action, AnyElement, App, AppContext, Context, DismissEvent, Empty, Entity, EventEmitter,
+    Action, AnyElement, App, AppContext, Context, DismissEvent, Empty, Entity, EventEmitter, Global,
     Half as _, HighlightStyle, InteractiveElement as _, IntoElement, ParentElement, Pixels, Point,
     Render, RenderOnce, SharedString, Styled, StyledText, Subscription, WeakEntity, Window,
     anchored, deferred, div, prelude::FluentBuilder, px, relative,
 };
-use lsp_types::CompletionItem;
+use lsp_types::{CompletionItem, CompletionItemKind};
 
 const MAX_MENU_HEIGHT: Pixels = px(240.);
 const POPOVER_GAP: Pixels = px(4.);
 
 use crate::{
-    ActiveTheme, IndexPath, Selectable, actions, h_flex,
+    ActiveTheme, Icon, IndexPath, Selectable, Sizable as _, actions, h_flex,
     input::{
         self, EditorState,
         popovers::{editor_popover, render_markdown},
@@ -20,6 +20,12 @@ use crate::{
     label::Label,
     list::{List, ListDelegate, ListEvent, ListState},
 };
+
+/// Junction: the icon drawn left of a completion item for its kind, as
+/// IntelliJ's lookup list shows one. The app sets it; unset, items show none.
+pub struct CompletionKindIcons(pub Rc<dyn Fn(CompletionItemKind) -> Option<Icon>>);
+
+impl Global for CompletionKindIcons {}
 
 struct ContextMenuDelegate {
     query: SharedString,
@@ -112,6 +118,16 @@ impl RenderOnce for CompletionMenuItem {
             .when(self.selected, |this| {
                 this.bg(cx.theme().tokens.accent)
                     .text_color(cx.theme().accent_foreground)
+            })
+            .when_some(cx.try_global::<CompletionKindIcons>().map(|icons| icons.0.clone()), |this, icon_of| {
+                // A blank of the same width keeps the labels lined up.
+                let icon = item.kind.and_then(|kind| icon_of(kind));
+                this.child(
+                    div()
+                        .flex_none()
+                        .size_4()
+                        .when_some(icon, |this, icon| this.child(icon.xsmall())),
+                )
             })
             .child(div().child(StyledText::new(item.label.clone()).with_highlights(highlights)))
             .when(item.detail.is_some(), |this| {
