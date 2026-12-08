@@ -297,6 +297,7 @@
 | 编辑器内 Find / Replace（Ctrl+F / Ctrl+R），Find Next / Previous（F3 / Shift+F3） | M8 | ✅（编辑器上方查找栏：Cc / W / .* 开关（Alt+C / W / X）、命中数 “3/17”、无结果或正则错误时红色、所有命中高亮当前项加框；↑↓、Enter / Shift+Enter、F3 / Shift+F3；Replace 行：Replace、Replace All（正则支持 `$1`）、Exclude；Esc 关闭（焦点回到编辑器后在编辑器里按 Esc 也关闭）；F3 无查询时用光标处单词） |
 | Recent Files（Ctrl+E） | M8 | ✅（IntelliJ Switcher 的样子（2026-12-06）：标题栏左边粗体 Recent Files、右边“Show edited only”（再按 Ctrl+E 也切换）；左栏条带上的工具窗口（按 Alt+数字助记排序），右栏最近文件，当前文件排第一、默认选中第二行，Enter 即切回，文件名按 VCS 状态着色，同名文件后面灰字区分目录；底部一行显示选中文件所在目录，放不下时才从左边截断成 “…”；没有输入框，直接打字 speed search 两栏一起过滤并高亮，Esc 先清搜索；←→ 换栏，Enter 打开文件或激活工具窗口，Delete / Backspace 关掉文件标签并移出列表或隐藏工具窗口；库文件显示库名与目录。Linux 实测） |
 | File Structure（Ctrl+F12） | M8 | ✅（当前文件的声明，按容器缩进，可过滤，↑↓ 选择、Enter 跳转；像 IntelliJ 一样标题是文件名。没做：Kotlin 成员的参数和返回类型（IntelliJ 显示 `name(Set<String>): Unit`），这里只显示种类） |
+| Structure 工具窗口（Alt+7，macOS ⌘7，2026-12-08） | M8 | ✅（左侧工具窗口条上的 Structure 按钮，树形显示当前编辑器文件的声明：根是文件，类下面是成员，可折叠；像 IntelliJ 默认开着的 Navigate with Single Click 一样，单击或用方向键选中就在编辑器里跳到声明、焦点留在工具窗口，Enter / 双击跳过去并把焦点交给编辑器，←→ 折叠 / 展开或到父节点；标题栏 Sort Alphabetically（每层按名字排序）、Expand All、Collapse All、Hide；切换编辑器跟着换文件，索引更新后刷新；没有声明或没打开文件时显示 “No structure”。Find Action、Help › Keyboard Shortcuts 里也有。没做：成员的参数和返回类型、可见性图标、Sort by Visibility / Show Fields 等过滤器、Always Select Opened Element（跟随光标），排序开关不记住。Linux 实测） |
 | Go to Line:Column（Ctrl+G） | M8 | ✅（预填当前“行:列”并全选，直接输入即替换；`行[:列]`，记入 Back 历史） |
 | 文件编辑器：语法高亮、撤销重做、删除行 | M8 | ✅（tree-sitter 高亮 Kotlin、Java、C、C++、Rust、Go、Swift、Dart、Python、JS/TS、TOML、YAML 等；IntelliJ keymap：Ctrl+Z 撤销、Ctrl+Shift+Z 重做、Ctrl+Y 删除行（macOS：⌘Z / ⇧⌘Z / ⌘⌫）） |
 

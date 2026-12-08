@@ -77,6 +77,7 @@ pub const ENTRIES: &[Entry] = &[
     entry("Tool Windows", "Logcat", "workspace::ToggleLogcatWindow"),
     entry("Tool Windows", "Problems", "workspace::ToggleProblemsWindow"),
     entry("Tool Windows", "TODO", "workspace::ToggleTodoWindow"),
+    entry("Tool Windows", "Structure", "workspace::ToggleStructureWindow"),
     entry("Window", "Close Tab", "workspace::CloseTab"),
     entry("Window", "Select Next Tab", "workspace::NextTab"),
     entry("Window", "Select Previous Tab", "workspace::PreviousTab"),

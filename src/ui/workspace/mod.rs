@@ -133,6 +133,7 @@ actions!(
         PutLocalHistoryLabel,
         ToggleProblemsWindow,
         ToggleTodoWindow,
+        ToggleStructureWindow,
         ToggleBuildWindow,
         ToggleBuildVariantsWindow
     ]
@@ -220,6 +221,7 @@ pub fn init(cx: &mut gpui_kit::App) {
         KeyBinding::new("shift-f8", DebugStepOut, Some(CONTEXT)),
         KeyBinding::new("secondary-shift-f8", ViewBreakpoints, Some(CONTEXT)),
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-6" } else { "alt-6" }, ToggleLogcatWindow, Some(CONTEXT)),
+        KeyBinding::new(if cfg!(target_os = "macos") { "cmd-7" } else { "alt-7" }, ToggleStructureWindow, Some(CONTEXT)),
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-0" } else { "alt-0" }, ToggleCommitWindow, Some(CONTEXT)),
         KeyBinding::new("secondary-shift-f12", HideAllToolWindows, Some(CONTEXT)),
         KeyBinding::new("shift-escape", HideActiveToolWindow, Some(CONTEXT)),
@@ -334,6 +336,7 @@ pub struct Workspace {
     debug_view: Entity<crate::ui::debug_view::DebugView>,
     problems_view: Entity<crate::ui::problems_view::ProblemsView>,
     todo_view: Entity<crate::ui::todo_view::TodoView>,
+    structure_view: Entity<crate::ui::structure_view::StructureView>,
     variants_view: Entity<crate::ui::run_views::VariantsView>,
     /// Find / Replace in Files, kept between uses like IntelliJ's.
     find_popup: Option<(Entity<crate::ui::find_popup::FindPopup>, Subscription)>,
@@ -446,6 +449,7 @@ impl Workspace {
         let logcat_project = android_project.clone();
         let problems_view = cx.new(|cx| crate::ui::problems_view::ProblemsView::new(android_project.clone(), cx));
         let todo_view = cx.new(|cx| crate::ui::todo_view::TodoView::new(code_index.clone(), android_project.clone(), cx));
+        let structure_view = cx.new(|cx| crate::ui::structure_view::StructureView::new(code_index.clone(), cx));
         let device_manager = cx.new(|_| crate::ui::device_manager::DeviceManager::new(android_project.clone()));
         let running_devices = cx.new(|cx| crate::ui::running_devices::RunningDevices::new(device_manager.clone(), cx));
         let profiler = cx.new(|cx| crate::ui::profiler_view::ProfilerView::new(device_manager.clone(), android_project.clone(), window, cx));
@@ -729,6 +733,7 @@ impl Workspace {
             cx.subscribe_in(&run_view, window, |this, _, event, window, cx| this.on_run_view_event(ToolWindow::Run, event, window, cx)),
             cx.subscribe_in(&problems_view, window, |this, _, event, window, cx| this.on_problems_event(event, window, cx)),
             cx.subscribe_in(&todo_view, window, |this, _, event, window, cx| this.on_todo_event(event, window, cx)),
+            cx.subscribe_in(&structure_view, window, |this, _, event, window, cx| this.on_structure_event(event, window, cx)),
             cx.subscribe_in(&logcat_view, window, |this, _, event, window, cx| this.on_logcat_event(event, window, cx)),
             cx.subscribe_in(&variants_view, window, |this, _, event, window, cx| this.on_run_view_event(ToolWindow::BuildVariants, event, window, cx)),
             cx.observe(&run, |_, _, cx| cx.notify()),
@@ -865,6 +870,7 @@ impl Workspace {
             debug_view,
             problems_view,
             todo_view,
+            structure_view,
             variants_view,
             find_popup: None,
             show_find_popup: false,
@@ -932,6 +938,11 @@ impl Render for Workspace {
         self.problems_view.update(cx, |p, cx| p.set_editor(active.clone(), cx));
         let todo_shown = self.tools.is_open(ToolWindow::Todo);
         let current = active.as_ref().map(|e| e.read(cx).path().to_owned());
+        let structure_shown = self.tools.is_open(ToolWindow::Structure);
+        self.structure_view.update(cx, |s, cx| {
+            s.set_file(current.clone(), cx);
+            s.set_shown(structure_shown, cx);
+        });
         self.todo_view.update(cx, |t, cx| {
             t.set_current_file(current, cx);
             t.set_shown(todo_shown, cx);
@@ -1158,6 +1169,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &RecentChanges, window, cx| this.recent_changes(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleProblemsWindow, window, cx| this.shortcut_tool(ToolWindow::Problems, window, cx)))
             .on_action(cx.listener(|this, _: &ToggleTodoWindow, window, cx| this.shortcut_tool(ToolWindow::Todo, window, cx)))
+            .on_action(cx.listener(|this, _: &ToggleStructureWindow, window, cx| this.shortcut_tool(ToolWindow::Structure, window, cx)))
             .on_action(cx.listener(|this, _: &ToggleBuildWindow, window, cx| this.shortcut_tool(ToolWindow::Build, window, cx)))
             .on_action(cx.listener(|this, _: &ToggleBuildVariantsWindow, window, cx| this.shortcut_tool(ToolWindow::BuildVariants, window, cx)))
             .on_action(cx.listener(|this, _: &ToggleDeviceManagerWindow, window, cx| this.shortcut_tool(ToolWindow::DeviceManager, window, cx)))
