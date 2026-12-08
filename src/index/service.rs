@@ -1034,6 +1034,17 @@ impl CodeIndex {
         self.index.read().map(|index| nav::file_symbols(&index, path)).unwrap_or_default()
     }
 
+    /// A file's members as the Structure view writes them, with their types
+    /// (see [`super::presentation`]), by name line and name.
+    pub fn member_texts(&self, path: &str) -> std::collections::HashMap<(u32, String), String> {
+        let Some(lang) = self.index.read().ok().and_then(|index| index.file(path).map(|entry| entry.lang)) else { return Default::default() };
+        let full = match &self.root {
+            Some(root) => root.join(path),
+            None => PathBuf::from(path),
+        };
+        std::fs::read_to_string(full).map(|text| super::presentation::member_texts(lang, &text)).unwrap_or_default()
+    }
+
     pub fn search_files(&self, query: String, libraries: bool, cx: &App) -> Task<Vec<(String, i32)>> {
         let index = self.index.clone();
         cx.background_spawn(async move { nav::search_files(&index.read().unwrap(), &query, libraries, 200) })

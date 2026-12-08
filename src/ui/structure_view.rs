@@ -32,6 +32,8 @@ pub enum StructureEvent {
 /// One declaration and the declarations inside it.
 struct Node {
     target: Target,
+    /// The name with its parameter and return types.
+    text: SharedString,
     icon: Icon,
     children: Vec<usize>,
 }
@@ -150,14 +152,20 @@ impl StructureView {
 
     fn read(&mut self, cx: &mut Context<Self>) {
         self.stale = false;
-        let symbols = match &self.path {
-            Some(path) => self.index.read(cx).file_symbols(path),
-            None => Vec::new(),
+        let (symbols, mut texts) = match &self.path {
+            Some(path) => {
+                let index = self.index.read(cx);
+                (index.file_symbols(path), index.member_texts(path))
+            }
+            None => Default::default(),
         };
         let depths: Vec<usize> = symbols.iter().map(|m| m.target.container.as_deref().map_or(0, |c| c.split('.').count())).collect();
         let (roots, children) = nest(&depths);
         let keep = self.selected.and_then(|row| row.node).map(|n| key(&self.nodes[n].target));
-        self.nodes = symbols.into_iter().zip(children).map(|(m, children)| Node { icon: crate::ui::navigate::symbol_icon(m.kind), target: m.target, children }).collect();
+        self.nodes = symbols.into_iter().zip(children).map(|(m, children)| {
+                let text = texts.remove(&(m.target.line, m.target.name.clone())).unwrap_or_else(|| m.target.name.clone());
+                Node { icon: crate::ui::navigate::symbol_icon(m.kind), text: text.into(), target: m.target, children }
+            }).collect();
         self.roots = roots;
         self.rebuild();
         self.selected = keep.and_then(|k| self.rows.iter().copied().find(|r| r.node.is_some_and(|n| key(&self.nodes[n].target) == k)));
@@ -298,7 +306,7 @@ impl StructureView {
                 let expandable = self.has_children(row);
                 let collapsed = self.collapsed.contains(&self.row_key(row));
                 let (icon, name): (Icon, SharedString) = match row.node {
-                    Some(n) => (self.nodes[n].icon.clone(), self.nodes[n].target.name.clone().into()),
+                    Some(n) => (self.nodes[n].icon.clone(), self.nodes[n].text.clone()),
                     None => {
                         let path = self.path.clone().unwrap_or_default();
                         let name = path.rsplit('/').next().unwrap_or_default().to_owned();
