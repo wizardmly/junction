@@ -657,11 +657,34 @@ impl Workspace {
         // a newly selected tab is scrolled into view.
         let scroll = self.tab_scroll[group].clone();
         let mut revealed = self.tab_revealed.get();
-        if revealed[group] != Some((self.front, tabs.len())) {
-            revealed[group] = Some((self.front, tabs.len()));
-            self.tab_revealed.set(revealed);
-            if let Some(n) = tabs.iter().position(|f| *f == self.front) {
-                scroll.scroll_to_item(n);
+        if let Some(n) = tabs.iter().position(|f| *f == self.front) {
+            let key = (self.front, tabs.len());
+            let tries = match revealed[group] {
+                Some((front, len, tries)) if (front, len) == key => tries,
+                // A new front tab: up to a few frames to bring it in.
+                _ => 4,
+            };
+            if tries > 0 {
+                // The scroll uses the tabs' bounds from the last layout: on the
+                // first frames (a project just reopened, a tab just added) they
+                // aren't there yet or the row hasn't its final width, and the
+                // request can be spent without scrolling. Ask again until the
+                // tab shows; after that the row is the user's to scroll.
+                let view = scroll.bounds();
+                let off = scroll.offset().x;
+                let shown = view.size.width > px(0.)
+                    && scroll.bounds_for_item(n).is_some_and(|b| b.left() + off >= view.left() - px(1.) && b.right() + off <= view.right() + px(1.));
+                if shown {
+                    revealed[group] = Some((key.0, key.1, 0));
+                } else {
+                    scroll.scroll_to_item(n);
+                    revealed[group] = Some((key.0, key.1, tries - 1));
+                    let this = cx.entity().downgrade();
+                    cx.defer(move |cx| {
+                        this.update(cx, |_, cx| cx.notify()).ok();
+                    });
+                }
+                self.tab_revealed.set(revealed);
             }
         }
         let rows = tab_settings.tab_multiple_rows;

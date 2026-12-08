@@ -395,7 +395,9 @@ pub struct Workspace {
     split: Option<tabs::SplitGroup>,
     /// Each tab group's tab row scroll, and the tab it last scrolled into view.
     tab_scroll: [gpui_kit::ScrollHandle; 2],
-    tab_revealed: std::cell::Cell<[Option<(tabs::Front, usize)>; 2]>,
+    /// Each group's tab scrolled into view (the front tab and the tab
+    /// count), with the frames left to check that it shows.
+    tab_revealed: std::cell::Cell<[Option<(tabs::Front, usize, u8)>; 2]>,
     window_title: String,
     active_group: usize,
     /// Reopen Closed Tab, newest last.
