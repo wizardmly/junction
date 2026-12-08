@@ -30,6 +30,13 @@ impl Bookmark {
         (!self.whole_file).then_some(self.line)
     }
 
+    /// Whether it belongs to the project at `root`: a file inside it, or a
+    /// library source that sits in no other repository.
+    pub fn in_project(&self, root: Option<&std::path::Path>) -> bool {
+        let file = std::path::Path::new(&self.file);
+        root.is_none_or(|r| file.starts_with(r) || !file.ancestors().skip(1).any(|d| d.join(".git").exists()))
+    }
+
     fn is(&self, file: &str, line: Option<u32>) -> bool {
         self.file == file && self.place() == line
     }

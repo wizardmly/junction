@@ -468,6 +468,20 @@ impl Workspace {
         }
     }
 
+    pub(super) fn on_bookmarks_event(&mut self, event: &crate::ui::bookmarks_view::BookmarksEvent, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::ui::bookmarks_view::BookmarksEvent;
+        match event {
+            BookmarksEvent::Open(bookmark) => {
+                let target = self.bookmark_target(bookmark, cx);
+                self.go_to_target(target, window, cx);
+            }
+            BookmarksEvent::Hide => {
+                self.tools.hide(ToolWindow::Bookmarks);
+                cx.notify();
+            }
+        }
+    }
+
     /// Opens a file given on disk at a 0-based line and column.
     fn open_absolute(&mut self, path: &std::path::Path, line: u32, col: u32, window: &mut Window, cx: &mut Context<Self>) {
         let root = self.model.read(cx).project_root().map(std::path::Path::to_path_buf);
