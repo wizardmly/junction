@@ -5,7 +5,7 @@ features: [File Structure（Ctrl+F12）]
 status: claimed
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-structure-tool-window
-pr:
+pr: 424
 claimed: 2026-12-08
 files: [src/ui/structure_view.rs, src/ui/tool_windows.rs, src/ui/workspace/panels.rs, src/ui/workspace/mod.rs, src/ui/workspace/events.rs, src/ui/workspace/search.rs, src/ui/keymap.rs]
 ---
