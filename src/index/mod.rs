@@ -32,6 +32,7 @@ pub mod catches;
 pub mod types;
 pub mod change_signature;
 pub mod presentation;
+pub mod quick_doc;
 pub mod extract_method;
 pub mod introduce_parameter;
 pub mod method_breakpoint;
