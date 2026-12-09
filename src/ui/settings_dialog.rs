@@ -144,7 +144,7 @@ impl Page {
             Page::System => &["System", "Startup", "Reopen projects on startup", "Confirm before exiting", "Exit", "Sync external changes", "Synchronize", "Switching to the IDE window"],
             Page::Keymap => &["Shortcut", "Keyboard"],
             Page::EditorGeneral => &["Soft Wraps", "Soft-wrap", "Highlight on Caret Movement", "Highlight usages of element at caret"],
-            Page::EditorAppearance => &["Show line numbers", "Show whitespaces", "Show indent guides", "Diff", "Merge"],
+            Page::EditorAppearance => &["Show line numbers", "Show whitespaces", "Show indent guides", "Diff", "Merge", "Code Assistance", "Show code lens on scrollbar hover"],
             Page::Console => &["Console", "Override console cycle buffer size", "Cycle buffer"],
             Page::CodeEditing => &["Code Editing", "Refactorings", "Specify refactoring options", "In modal dialogs", "In the editor"],
             Page::AutoImport => &["Auto Import", "Java", "Kotlin", "Optimize imports on the fly", "Imports"],
@@ -1587,6 +1587,8 @@ impl SettingsView {
             .child(self.check("settings-line-numbers", "Show line numbers", d.show_line_numbers, query, |s, v| s.diff.show_line_numbers = v, cx))
             .child(self.check("settings-whitespaces", "Show whitespaces", d.show_whitespaces, query, |s, v| s.diff.show_whitespaces = v, cx))
             .child(self.check("settings-indent-guides", "Show indent guides", d.show_indent_guides, query, |s, v| s.diff.show_indent_guides = v, cx))
+            .child(self.section("Code Assistance", cx))
+            .child(self.check("settings-code-lens", "Show code lens on scrollbar hover", d.show_code_lens, query, |s, v| s.diff.show_code_lens = v, cx))
     }
 
     /// Editor › General › Console.
