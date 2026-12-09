@@ -8,6 +8,7 @@
 pub mod android_view;
 pub mod android_resources;
 pub mod modules;
+pub mod named_arguments;
 pub mod android_theme;
 pub mod path_length;
 pub mod default_folds;
