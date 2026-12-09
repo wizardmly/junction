@@ -68,6 +68,41 @@ pub fn candidates(overloads: &[Vec<String>], site: &Site) -> Vec<(String, String
     out
 }
 
+/// What picking parameter `name` puts in place of the typed word
+/// `start..offset`, as IntelliJ's `NamedArgumentInsertHandler`: the text
+/// and the caret's offset in it. `name = `, or only the name when an `=`
+/// follows already (renaming a named argument), or `name = , ` when a
+/// named argument follows without a comma; a space after a `,` right
+/// before the word; a keyword name in backticks.
+pub fn insertion(text: &str, start: usize, offset: usize, name: &str) -> (String, usize) {
+    let name = if KOTLIN_KEYWORDS.contains(&name) { format!("`{name}`") } else { name.to_owned() };
+    let after = &text[offset..];
+    let next = after.trim_start();
+    let (mut out, mut caret) = if next.starts_with('=') && !next.starts_with("==") {
+        let len = name.len();
+        (name, len)
+    } else if argument_name(next.split([',', ')']).next().unwrap_or("")).is_some() {
+        let head = format!("{name} = ");
+        let caret = head.len();
+        (if after.starts_with(char::is_whitespace) { head + "," } else { head + ", " }, caret)
+    } else {
+        let head = format!("{name} = ");
+        let caret = head.len();
+        (head, caret)
+    };
+    if text[..start].ends_with(',') {
+        out.insert(0, ' ');
+        caret += 1;
+    }
+    (out, caret)
+}
+
+/// Kotlin's hard keywords: a parameter named so is written in backticks.
+const KOTLIN_KEYWORDS: &[&str] = &[
+    "as", "break", "class", "continue", "do", "else", "false", "for", "fun", "if", "in", "interface", "is", "null", "object", "package",
+    "return", "super", "this", "throw", "true", "try", "typealias", "typeof", "val", "var", "when", "while",
+];
+
 /// `Boolean` of `darkTheme: Boolean = false`: after the name's `:`, up to
 /// a default value's `=` outside brackets.
 fn parameter_type(param: &str) -> &str {
@@ -105,6 +140,28 @@ mod tests {
         assert!(super::site("foo(a.b", 7).is_none());
         assert!(super::site("foo(x = y", 9).is_none());
         assert!(super::site("if (a", 5).is_none());
+    }
+
+    #[test]
+    fn insertion_follows_the_surroundings() {
+        let at = |text: &str| {
+            let offset = text.find('|').unwrap();
+            let text = text.replace('|', "");
+            let start = offset - text[..offset].chars().rev().take_while(|c| c.is_alphanumeric()).count();
+            let (out, caret) = insertion(&text, start, offset, "darkTheme");
+            format!("{}|{}", &out[..caret], &out[caret..])
+        };
+        assert_eq!(at("NiaTheme(da|)"), "darkTheme = |");
+        // A named argument already: its new name only.
+        assert_eq!(at("NiaTheme(da| = true)"), "darkTheme|");
+        // Before a named argument with no comma between.
+        assert_eq!(at("NiaTheme(da| content = {})"), "darkTheme = |,");
+        assert_eq!(at("NiaTheme(da|content = {})"), "darkTheme = |, ");
+        // Right after a comma.
+        assert_eq!(at("NiaTheme(true,da|)"), " darkTheme = |");
+        assert_eq!(at("NiaTheme(true, da|)"), "darkTheme = |");
+        let (out, _) = insertion("f(i", 2, 3, "in");
+        assert_eq!(out, "`in` = ");
     }
 
     #[test]
