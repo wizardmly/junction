@@ -201,26 +201,33 @@ impl FileEditor {
         let palette = cx.palette().clone();
         // The overload the written arguments pick, highlighted.
         let best = pi::best_overload(&info.overloads, &info.arguments.0);
+        // A declaration without a parameter some written `name =` names
+        // can't take the call: grayed, as IntelliJ grays it.
+        let written = pi::arguments(&text, info.open);
+        let fits = |params: &[String]| pi::fits(params, &call) && pi::names_fit(params, &written);
         let mut rows = v_flex().gap_0p5();
         for (ix, params) in info.overloads.iter().enumerate() {
-            let fits = pi::fits(params, &call);
+            let fits = fits(params);
             let current = pi::current_parameter(params, &call).filter(|_| fits);
             let color = if fits { palette.text } else { palette.text_disabled };
-            let mut row = h_flex().text_color(color).whitespace_nowrap().px_1().rounded_sm().when(best == Some(ix), |el| el.bg(palette.selection_inactive));
+            // A long list wraps between parameters, as IntelliJ's does.
+            let mut row = h_flex().flex_wrap().text_color(color).whitespace_nowrap().px_1().rounded_sm().when(best == Some(ix), |el| el.bg(palette.selection_inactive));
             if params.is_empty() {
                 row = row.child("<no parameters>");
             }
             for (i, p) in params.iter().enumerate() {
-                row = row.child(div().when(current == Some(i), |el| el.font_weight(FontWeight::BOLD)).child(p.clone()));
-                if i + 1 < params.len() {
-                    row = row.child(div().pr_1().child(","));
-                }
+                // A parameter and its comma stay together on a line.
+                row = row.child(
+                    h_flex()
+                        .child(div().when(current == Some(i), |el| el.font_weight(FontWeight::BOLD)).child(p.clone()))
+                        .when(i + 1 < params.len(), |el| el.child(div().pr_1().child(","))),
+                );
             }
             rows = rows.child(row);
         }
         // The doc of the overload the call picks (else the only one, else
         // the first that fits): its summary and the current parameter's.
-        let shown = best.or_else(|| (info.overloads.len() == 1).then_some(0)).or_else(|| info.overloads.iter().position(|p| pi::fits(p, &call)));
+        let shown = best.or_else(|| (info.overloads.len() == 1).then_some(0)).or_else(|| info.overloads.iter().position(|p| fits(p)));
         let mut doc_lines = Vec::new();
         if let Some(ix) = shown
             && let Some(Some(doc)) = info.docs.get(ix)
@@ -236,15 +243,17 @@ impl FileEditor {
                 doc_lines.push(h_flex().gap_1().child(div().font_weight(FontWeight::BOLD).child(name)).child(div().text_color(palette.text_secondary).child(clipped(text))));
             }
         }
-        let doc_height = if doc_lines.is_empty() { px(0.) } else { px(7.) + px(20.) * doc_lines.len() as f32 };
         if !doc_lines.is_empty() {
             rows = rows.child(v_flex().mt_1().pt_1().px_1().border_t_1().border_color(palette.border).whitespace_nowrap().children(doc_lines));
         }
-        let height = px(8.) + px(20.) * info.overloads.len() as f32 + doc_height;
+        // Above the call's line, its left edge at the `(`, no wider than
+        // the editor: the popup grows upwards from its bottom-left corner.
+        let max_width = (state.input_bounds().size.width - px(16.)).max(px(240.));
         Some(
             deferred(
-                anchored().position(point(at.left() - px(8.), at.top() - height - px(2.))).snap_to_window_with_margin(px(8.)).child(
+                anchored().anchor(gpui_kit::Anchor::BottomLeft).position(point(at.left() - px(8.), at.top() - px(2.))).snap_to_window_with_margin(px(8.)).child(
                     div()
+                        .max_w(max_width)
                         .px_1()
                         .py_1()
                         .text_sm()

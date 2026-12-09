@@ -902,7 +902,7 @@ pub fn takes_arguments(params: &[String], args: &[String]) -> bool {
     let vararg = params.iter().any(|p| p.starts_with("vararg ") || p.contains("..."));
     let required = params.iter().filter(|p| !p.contains(" = ") && !p.starts_with("vararg ") && !p.contains("...")).count();
     if args.iter().any(|a| named_argument(a).is_some()) {
-        return args.iter().all(|a| named_argument(a).is_none_or(|n| params.iter().any(|p| p.trim_start_matches("vararg ").split([':', ' ']).next() == Some(n))));
+        return names_fit(params, args);
     }
     if args.len() < required || (!vararg && args.len() > params.len()) {
         return false;
@@ -911,6 +911,12 @@ pub fn takes_arguments(params: &[String], args: &[String]) -> bool {
         let p = params.get(i).or_else(|| params.last());
         p.is_none_or(|p| accepts(parameter_type(p).trim_end_matches("...").trim(), a))
     })
+}
+
+/// Whether every named argument written (`name = value`) names one of
+/// the parameters.
+pub fn names_fit(params: &[String], args: &[String]) -> bool {
+    args.iter().filter_map(|a| named_argument(a)).all(|n| params.iter().any(|p| p.trim_start_matches("vararg ").split([':', ' ']).next() == Some(n)))
 }
 
 /// `name = value` → `name` (a Kotlin named argument).
@@ -923,6 +929,16 @@ fn named_argument(arg: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_overload_without_a_named_argument_does_not_fit() {
+        let screen = vec!["onTopicClick: (String) -> Unit".to_owned(), "modifier: Modifier = Modifier".to_owned(), "viewModel: ForYouViewModel".to_owned()];
+        let content = vec!["isSyncing: Boolean".to_owned(), "onTopicClick: (String) -> Unit".to_owned(), "vararg rest: Int".to_owned()];
+        let args = vec!["isSyncing = isSyncing".to_owned(), "onTopicClick = onTopicClick".to_owned(), "a == b".to_owned()];
+        assert!(!names_fit(&screen, &args));
+        assert!(names_fit(&content, &args));
+        assert!(names_fit(&screen, &["x".to_owned()]));
+    }
 
     #[test]
     fn finds_the_call() {
