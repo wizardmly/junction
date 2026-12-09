@@ -108,7 +108,7 @@ impl CodeModel for IndexCodeModel<'_> {
     fn locals(&self, text: &str, offset: usize) -> Vec<Candidate> {
         crate::index::locals::visible(self.lang, text, offset)
             .into_iter()
-            .map(|v| Candidate { flavor: Flavor { read_only: v.read_only, ..Flavor::default() }, ..Candidate::new(v.name, if v.param { CandidateKind::Parameter } else { CandidateKind::Local }, Scope::Local) })
+            .map(|v| Candidate { flavor: Flavor { read_only: v.read_only, ..Flavor::default() }, type_text: v.ty, ..Candidate::new(v.name, if v.param { CandidateKind::Parameter } else { CandidateKind::Local }, Scope::Local) })
             .collect()
     }
 
@@ -486,6 +486,30 @@ mod tests {
         assert_eq!(shown("Re", "Repo"), (" (com.a)".to_owned(), String::new()));
         // The edited file's own declarations, from its live text.
         assert_eq!(shown("loc", "local"), ("(flag: Boolean) (com.b)".to_owned(), "Unit".to_owned()));
+    }
+
+    #[test]
+    fn locals_and_parameters_show_their_types() {
+        let (_dir, index) = project(&[]);
+        let types = |lang: Lang, path: &str, text: &str| {
+            let at = text.find('X').unwrap();
+            let text = text.replacen('X', "", 1);
+            let model = IndexCodeModel::new(&index, lang, path);
+            model.locals(&text, at).into_iter().map(|c| (c.name, c.type_text.unwrap_or_default())).collect::<Vec<_>>()
+        };
+        let kotlin = "fun main(id: String?, onClick: () -> Unit) {\n    val count = 1\n    val big = 2L\n    val ratio = 0.5f\n    var on = false\n    val name = \"\"\n    val list = ArrayList<Map<String,\n Int>>()\n    val user: User = load()\n    val other = load()\n    val cast = other as Repo\n    for (item in list) { X }\n}\n";
+        let mut got = types(Lang::Kotlin, "Main.kt", kotlin);
+        got.sort();
+        let want = [
+            ("big", "Long"), ("cast", "Repo"), ("count", "Int"), ("id", "String?"), ("item", ""), ("list", "ArrayList<Map<String, Int>>"),
+            ("name", "String"), ("on", "Boolean"), ("onClick", "() -> Unit"), ("other", ""), ("ratio", "Float"), ("user", "User"),
+        ];
+        assert_eq!(got, want.map(|(n, t)| (n.to_owned(), t.to_owned())));
+        let java = "class A {\n    void run(int id, List<String> names) {\n        var repo = new Repo<>();\n        var n = 3L;\n        String s = null;\n        for (String name : names) { X }\n    }\n}\n";
+        let mut got = types(Lang::Java, "A.java", java);
+        got.sort();
+        let want = [("id", "int"), ("n", "long"), ("name", "String"), ("names", "List<String>"), ("repo", "Repo"), ("s", "String")];
+        assert_eq!(got, want.map(|(n, t)| (n.to_owned(), t.to_owned())));
     }
 
     #[test]

@@ -198,6 +198,9 @@ pub struct Visible {
     /// Kotlin: `Some(true)` for a `val` (or a loop variable), `Some(false)`
     /// for a `var`; IntelliJ draws the two differently.
     pub read_only: Option<bool>,
+    /// Its type as written, or as its initializer shows it plainly (a
+    /// literal, a constructor call); None when that takes inference.
+    pub ty: Option<String>,
 }
 
 /// The locals visible at `offset`, nearest scope first. For completion.
@@ -227,11 +230,93 @@ pub fn visible(lang: Lang, text: &str, offset: usize) -> Vec<Visible> {
         }
         let Ok(name) = ident.utf8_text(text.as_bytes()) else { continue };
         let read_only = if lang == Lang::Kotlin { kotlin_read_only(binding, text) } else { None };
-        found.push((scope.end_byte() - scope.start_byte(), Visible { name: name.to_owned(), param: is_parameter(binding.kind()), read_only }));
+        let ty = if matches!(lang, Lang::Kotlin | Lang::Java) {
+            declared_type(binding, text).or_else(|| initializer(binding).and_then(|v| plain_type(lang, v, text)))
+        } else {
+            None
+        };
+        found.push((scope.end_byte() - scope.start_byte(), Visible { name: name.to_owned(), param: is_parameter(binding.kind()), read_only, ty }));
     }
     found.sort_by_key(|f| f.0);
     let mut seen = std::collections::HashSet::new();
     found.into_iter().filter(|f| seen.insert(f.1.name.clone())).map(|(_, v)| v).collect()
+}
+
+/// The type a Kotlin / Java local or parameter declares: `x: Foo`,
+/// `Foo x`. Java's `var` declares none.
+fn declared_type(binding: Node, text: &str) -> Option<String> {
+    let is_type = |k: &str| k.ends_with("_type") && k != "inferred_type" || matches!(k, "type_identifier" | "generic_type" | "scoped_type_identifier");
+    let mut cursor = binding.walk();
+    let own = binding.named_children(&mut cursor).find(|c| matches!(c.kind(), "user_type" | "nullable_type" | "function_type" | "parenthesized_type" | "non_nullable_type"));
+    let java = binding
+        .child_by_field_name("type")
+        .or_else(|| if matches!(binding.kind(), "variable_declarator") { binding.parent()?.child_by_field_name("type") } else { None })
+        .filter(|t| is_type(t.kind()));
+    let ty = squeeze(own.or(java)?.utf8_text(text.as_bytes()).ok()?);
+    (ty != "var").then_some(ty)
+}
+
+/// The value a local starts with: Kotlin's `val x = value` (not a
+/// delegate's `by`), Java's `x = value`.
+fn initializer(binding: Node) -> Option<Node> {
+    if let Some(value) = binding.child_by_field_name("value") {
+        return Some(value);
+    }
+    let property = binding.parent().filter(|p| binding.kind() == "variable_declaration" && p.kind() == "property_declaration")?;
+    let mut cursor = property.walk();
+    let mut after_eq = false;
+    for child in property.children(&mut cursor) {
+        if after_eq && child.is_named() {
+            return Some(child);
+        }
+        after_eq |= child.kind() == "=";
+    }
+    None
+}
+
+/// The type an initializer shows without inference: a literal's, a
+/// constructor call's (Kotlin `Foo(…)`, Java `new Foo<>(…)`), a cast's.
+fn plain_type(lang: Lang, value: Node, text: &str) -> Option<String> {
+    let src = |n: Node| n.utf8_text(text.as_bytes()).ok();
+    let literal = src(value)?;
+    let ty = match (lang, value.kind()) {
+        (_, "string_literal" | "line_string_literal" | "multi_line_string_literal" | "text_block") => "String".to_owned(),
+        (Lang::Kotlin, "integer_literal" | "hex_literal" | "bin_literal") => "Int".to_owned(),
+        (Lang::Kotlin, "long_literal") => "Long".to_owned(),
+        (Lang::Kotlin, "real_literal") => if literal.ends_with(['f', 'F']) { "Float" } else { "Double" }.to_owned(),
+        (Lang::Kotlin, "boolean_literal") => "Boolean".to_owned(),
+        (Lang::Kotlin, "character_literal") => "Char".to_owned(),
+        (Lang::Kotlin, "as_expression") => squeeze(src(value.named_child(value.named_child_count().checked_sub(1)? as u32)?)?),
+        (Lang::Kotlin, "call_expression") => {
+            let callee = value.named_child(0)?;
+            let name = match callee.kind() {
+                "simple_identifier" => src(callee)?,
+                "navigation_expression" => src(callee)?.rsplit('.').next()?.trim(),
+                _ => return None,
+            };
+            if !name.starts_with(|c: char| c.is_uppercase()) {
+                return None;
+            }
+            let suffix = value.named_child(1)?;
+            let mut cursor = suffix.walk();
+            let args = suffix.named_children(&mut cursor).find(|c| c.kind() == "type_arguments").and_then(src).map(squeeze).unwrap_or_default();
+            format!("{name}{args}")
+        }
+        (Lang::Java, "decimal_integer_literal" | "hex_integer_literal" | "octal_integer_literal" | "binary_integer_literal") => {
+            if literal.ends_with(['l', 'L']) { "long" } else { "int" }.to_owned()
+        }
+        (Lang::Java, "decimal_floating_point_literal" | "hex_floating_point_literal") => if literal.ends_with(['f', 'F']) { "float" } else { "double" }.to_owned(),
+        (Lang::Java, "true" | "false") => "boolean".to_owned(),
+        (Lang::Java, "character_literal") => "char".to_owned(),
+        (Lang::Java, "object_creation_expression" | "cast_expression") => squeeze(src(value.child_by_field_name("type")?)?).replace("<>", ""),
+        _ => return None,
+    };
+    Some(ty)
+}
+
+/// A type's text on one line: `Map<String,\n Int>` is `Map<String, Int>`.
+fn squeeze(ty: &str) -> String {
+    ty.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// A Kotlin local's `val` / `var`: its property declaration's keyword
