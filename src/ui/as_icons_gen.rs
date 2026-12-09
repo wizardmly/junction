@@ -211,6 +211,7 @@ pub const OPEN_NEW_TAB: AsIcon = AsIcon { light: &[("as/open-new-tab.l0.svg", 0x
 pub const OVERFLOW: AsIcon = AsIcon { light: &[("as/overflow.l0.svg", 0x6c707eff)], dark: &[("as/overflow.d0.svg", 0xced0d6ff)] };
 pub const PACKAGE: AsIcon = AsIcon { light: &[("as/package.l0.svg", 0xebecf0ff), ("as/package.l1.svg", 0x6c707eff)], dark: &[("as/package.d0.svg", 0x43454aff), ("as/package.d1.svg", 0xced0d6ff)] };
 pub const PAIR_OVER_WIFI: AsIcon = AsIcon { light: &[("as/pair-over-wifi.l0.svg", 0x6c707eff), ("as/pair-over-wifi.l1.svg", 0x208a3cff)], dark: &[("as/pair-over-wifi.d0.svg", 0xced0d6ff), ("as/pair-over-wifi.d1.svg", 0x57965cff)] };
+pub const PARAMETER: AsIcon = AsIcon { light: &[("as/parameter.l0.svg", 0xfff4ebff), ("as/parameter.l1.svg", 0xe66d17ff)], dark: &[("as/parameter.d0.svg", 0x45322bff), ("as/parameter.d1.svg", 0xc77d55ff)] };
 pub const PASTE: AsIcon = AsIcon { light: &[("as/paste.l0.svg", 0x6c707eff)], dark: &[("as/paste.d0.svg", 0xced0d6ff)] };
 pub const PAUSE: AsIcon = AsIcon { light: &[("as/pause.l0.svg", 0x6c707eff)], dark: &[("as/pause.d0.svg", 0xced0d6ff)] };
 pub const PHYSICAL_DEVICE_CAR: AsIcon = AsIcon { light: &[("as/physical-device-car.l0.svg", 0x6c707eff)], dark: &[("as/physical-device-car.d0.svg", 0xced0d6ff)] };
@@ -1046,6 +1047,10 @@ pub static FILES: &[(&str, &[u8])] = &[
     ("as/pair-over-wifi.l1.svg", include_bytes!("../../assets/as-icons/gen/pair-over-wifi.l1.svg")),
     ("as/pair-over-wifi.d0.svg", include_bytes!("../../assets/as-icons/gen/pair-over-wifi.d0.svg")),
     ("as/pair-over-wifi.d1.svg", include_bytes!("../../assets/as-icons/gen/pair-over-wifi.d1.svg")),
+    ("as/parameter.l0.svg", include_bytes!("../../assets/as-icons/gen/parameter.l0.svg")),
+    ("as/parameter.l1.svg", include_bytes!("../../assets/as-icons/gen/parameter.l1.svg")),
+    ("as/parameter.d0.svg", include_bytes!("../../assets/as-icons/gen/parameter.d0.svg")),
+    ("as/parameter.d1.svg", include_bytes!("../../assets/as-icons/gen/parameter.d1.svg")),
     ("as/paste.l0.svg", include_bytes!("../../assets/as-icons/gen/paste.l0.svg")),
     ("as/paste.d0.svg", include_bytes!("../../assets/as-icons/gen/paste.d0.svg")),
     ("as/pause.l0.svg", include_bytes!("../../assets/as-icons/gen/pause.l0.svg")),

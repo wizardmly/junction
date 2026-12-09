@@ -33,6 +33,7 @@ fn kind_icon(kind: CompletionItemKind) -> Option<crate::ui::as_icons::AsIcon> {
         CompletionItemKind::FIELD | CompletionItemKind::ENUM_MEMBER => icons::FIELD,
         CompletionItemKind::PROPERTY => icons::PROPERTY,
         CompletionItemKind::VARIABLE => icons::VARIABLE,
+        CompletionItemKind::VALUE => icons::PARAMETER,
         CompletionItemKind::CONSTANT => icons::CONSTANT,
         CompletionItemKind::MODULE => icons::PACKAGE,
         CompletionItemKind::TYPE_PARAMETER => icons::TYPE_ALIAS,
@@ -209,7 +210,7 @@ fn named_argument_items(targets: crate::index::service::Nav, root: Option<std::p
         .map(|(name, ty)| CompletionItem {
             label: format!("{name} ="),
             filter_text: Some(typed.to_owned()),
-            kind: Some(CompletionItemKind::VARIABLE),
+            kind: Some(CompletionItemKind::VALUE),
             detail: (!ty.is_empty()).then_some(ty),
             text_edit: Some(CompletionTextEdit::Edit(TextEdit { range, new_text: format!("{name} = ") })),
             ..Default::default()
@@ -326,7 +327,9 @@ fn template_items(lang: crate::index::lang::Lang, text: &str, start: usize, type
 fn kind_of(kind: CandidateKind) -> CompletionItemKind {
     match kind {
         CandidateKind::Keyword => CompletionItemKind::KEYWORD,
-        CandidateKind::Local | CandidateKind::Parameter => CompletionItemKind::VARIABLE,
+        CandidateKind::Local => CompletionItemKind::VARIABLE,
+        // LSP has no kind for a parameter; VALUE stands in, drawn as one.
+        CandidateKind::Parameter => CompletionItemKind::VALUE,
         CandidateKind::Class => CompletionItemKind::CLASS,
         CandidateKind::Interface => CompletionItemKind::INTERFACE,
         CandidateKind::Enum => CompletionItemKind::ENUM,
