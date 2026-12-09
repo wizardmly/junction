@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use crate::domain::completion::{self, Candidate, CandidateKind, CodeContext, CodeModel, Scope};
+use crate::domain::completion::{self, Candidate, CandidateKind, CodeContext, CodeModel, Flavor, Scope};
 use crate::domain::imports::ImportStyle;
 use crate::index::lang::Lang;
 use crate::index::nav;
@@ -54,7 +54,7 @@ impl<'a> IndexCodeModel<'a> {
 
     fn candidate(&self, path: &str, lang: Lang, s: &symbols::Symbol, scope: Scope) -> Candidate {
         let mut c = Candidate::new(s.name.clone(), kind_of(s.kind), scope);
-        c.read_only = read_only(s);
+        c.flavor = flavor(s);
         c.owner = s.container.as_deref().map(|o| o.rsplit(['.', ':']).next().unwrap_or(o).to_owned()).filter(|o| !o.is_empty());
         // Top-level types and Kotlin top-level functions are imported.
         if self.jvm() && matches!(lang, Lang::Java | Lang::Kotlin) && c.owner.is_none() {
@@ -82,7 +82,7 @@ impl CodeModel for IndexCodeModel<'_> {
     fn locals(&self, text: &str, offset: usize) -> Vec<Candidate> {
         crate::index::locals::visible(self.lang, text, offset)
             .into_iter()
-            .map(|v| Candidate { read_only: v.read_only, ..Candidate::new(v.name, if v.param { CandidateKind::Parameter } else { CandidateKind::Local }, Scope::Local) })
+            .map(|v| Candidate { flavor: Flavor { read_only: v.read_only, ..Flavor::default() }, ..Candidate::new(v.name, if v.param { CandidateKind::Parameter } else { CandidateKind::Local }, Scope::Local) })
             .collect()
     }
 
@@ -99,7 +99,7 @@ impl CodeModel for IndexCodeModel<'_> {
                 let own = s.container.as_deref().and_then(|c| c.rsplit(['.', ':']).next()).is_some_and(|c| enclosing.contains(&c));
                 let mut c = Candidate::new(s.name.clone(), kind_of(s.kind), if own { Scope::Member } else { Scope::File });
                 c.owner = s.container.clone();
-                c.read_only = read_only(s);
+                c.flavor = flavor(s);
                 c
             })
             .collect()
@@ -120,7 +120,7 @@ impl CodeModel for IndexCodeModel<'_> {
                     if owner == Some(ty.as_str()) && !matches!(m.kind, SymbolKind::Constructor) {
                         let mut c = Candidate::new(m.name.clone(), kind_of(m.kind), scope);
                         c.owner = Some(ty.clone());
-                        c.read_only = read_only(m);
+                        c.flavor = flavor(m);
                         out.push(c);
                     }
                 }
@@ -163,13 +163,13 @@ impl CodeModel for IndexCodeModel<'_> {
     }
 }
 
-/// A Kotlin property's `val` / `var`, as the index recorded it.
-fn read_only(s: &symbols::Symbol) -> Option<bool> {
-    match s.detail.as_deref() {
-        Some("val") => Some(true),
-        Some("var") => Some(false),
-        _ => None,
-    }
+/// A Kotlin declaration's `val` / `var`, `suspend`, abstract, extension,
+/// as the index recorded them.
+fn flavor(s: &symbols::Symbol) -> Flavor {
+    let words: Vec<&str> = s.detail.as_deref().unwrap_or_default().split(' ').collect();
+    let read_only = if words.contains(&"val") { Some(true) } else if words.contains(&"var") { Some(false) } else { None };
+    let callable = s.kind.is_callable();
+    Flavor { read_only, suspend: callable && words.contains(&"suspend"), is_abstract: callable && words.contains(&"abstract"), extension: callable && words.contains(&"extension") }
 }
 
 fn kind_of(kind: SymbolKind) -> CandidateKind {
@@ -290,6 +290,25 @@ mod tests {
             index.insert_for_test(path, FileEntry { lang, mtime: 0, size: 0, symbols: symbols::extract(lang, text), bridges: Vec::new() });
         }
         (dir, index)
+    }
+
+    #[test]
+    fn members_carry_their_kotlin_flavor() {
+        let repo = "interface Repo {\n    val items: List<Int>\n    var count: Int\n    suspend fun sync(): Boolean\n    fun all(): List<Int>\n    fun Int.twice(): Int\n}\n";
+        let (_dir, index) = project(&[("Repo.kt", repo)]);
+        let model = IndexCodeModel::new(&index, Lang::Kotlin, "Main.kt");
+        let got: Vec<(String, Flavor)> = model.members(&["Repo".to_owned()]).into_iter().map(|c| (c.name, c.flavor)).collect();
+        let f = |read_only, suspend, is_abstract, extension| Flavor { read_only, suspend, is_abstract, extension };
+        assert_eq!(
+            got,
+            [
+                ("items".to_owned(), f(Some(true), false, false, false)),
+                ("count".to_owned(), f(Some(false), false, false, false)),
+                ("sync".to_owned(), f(None, true, true, false)),
+                ("all".to_owned(), f(None, false, true, false)),
+                ("twice".to_owned(), f(None, false, true, true)),
+            ]
+        );
     }
 
     mod tempfile_dir {
