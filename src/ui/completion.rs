@@ -34,27 +34,50 @@ fn item_icon(item: &CompletionItem) -> Option<crate::ui::as_icons::AsIcon> {
     if let Some((flavor, kotlin)) = typed {
         return Some(crate::ui::project_view::class_icon(flavor, kotlin));
     }
-    // Kotlin's `val` / `var` (`KotlinIconProvider`): a property's is
-    // FIELD_VAL / FIELD_VAR, a local `val` is VAL, a local `var` the
-    // platform's Variable.
-    let read_only = item.data.as_ref().and_then(|d| d.get(READ_ONLY)).and_then(|v| v.as_bool());
-    match (item.kind, read_only) {
-        (Some(CompletionItemKind::PROPERTY), Some(true)) => Some(icons::FIELD_VALUE),
-        (Some(CompletionItemKind::PROPERTY), Some(false)) => Some(icons::FIELD_VARIABLE),
-        (Some(CompletionItemKind::VARIABLE), Some(true)) => Some(icons::VALUE),
+    match item.data.as_ref().and_then(|d| d.get(FLAVOR_ICON)).and_then(|v| v.as_str()) {
+        Some("field-value") => Some(icons::FIELD_VALUE),
+        Some("field-variable") => Some(icons::FIELD_VARIABLE),
+        Some("value") => Some(icons::VALUE),
+        Some("function") => Some(icons::FUNCTION),
+        Some("suspend-function") => Some(icons::SUSPEND_FUNCTION),
+        Some("suspend-method") => Some(icons::SUSPEND_METHOD),
+        Some("method-abstract") => Some(icons::METHOD_ABSTRACT),
+        Some("abstract-extension-function") => Some(icons::ABSTRACT_EXTENSION_FUNCTION),
         _ => item.kind.and_then(kind_icon),
     }
 }
 
-/// Where an index item keeps a Kotlin `val` (true) / `var` (false).
-const READ_ONLY: &str = "junction_read_only";
+/// Where an index item keeps the icon its flavor picks.
+const FLAVOR_ICON: &str = "junction_flavor_icon";
+
+/// The icon IntelliJ's `KotlinIconProvider` picks for a Kotlin `val` /
+/// `var` or a `suspend`, abstract or extension function, when it isn't the
+/// kind's: a property's `val` is FIELD_VAL, a local `val` VAL (a local
+/// `var` the platform's Variable); an extension function is a Function
+/// (an abstract one ABSTRACT_EXTENSION_FUNCTION); a `suspend` member is
+/// SUSPEND_METHOD, a top-level one SUSPEND_FUNCTION; an abstract member
+/// the platform's abstract method.
+fn flavor_icon(kind: CandidateKind, f: crate::domain::completion::Flavor) -> Option<&'static str> {
+    Some(match kind {
+        CandidateKind::Property => match f.read_only? {
+            true => "field-value",
+            false => "field-variable",
+        },
+        CandidateKind::Local if f.read_only == Some(true) => "value",
+        CandidateKind::Function | CandidateKind::Method if f.extension => if f.is_abstract { "abstract-extension-function" } else { "function" },
+        CandidateKind::Method if f.suspend => "suspend-method",
+        CandidateKind::Method if f.is_abstract => "method-abstract",
+        CandidateKind::Function if f.suspend => "suspend-function",
+        _ => return None,
+    })
+}
 
 /// What an index item's icon needs beyond its kind.
-fn icon_data(flavor: Option<(crate::ui::project_view::ClassIcon, bool)>, read_only: Option<bool>) -> Option<serde_json::Value> {
+fn icon_data(flavor: Option<(crate::ui::project_view::ClassIcon, bool)>, candidate: &crate::domain::completion::Candidate) -> Option<serde_json::Value> {
     if let Some(f) = flavor.and_then(|f| serde_json::to_value(f).ok()) {
         return Some(serde_json::json!({ TYPE_ICON: f }));
     }
-    read_only.map(|r| serde_json::json!({ READ_ONLY: r }))
+    flavor_icon(candidate.kind, candidate.flavor).map(|icon| serde_json::json!({ FLAVOR_ICON: icon }))
 }
 
 /// The declaration of a type candidate, for its icon: (flavor, Kotlin).
@@ -221,7 +244,7 @@ impl CompletionProvider for IndexCompletion {
                             let at = rope.offset_to_position(at);
                             vec![TextEdit { range: lsp_types::Range { start: at, end: at }, new_text: text }]
                         }),
-                        data: icon_data(flavor, c.candidate.read_only),
+                        data: icon_data(flavor, &c.candidate),
                         ..Default::default()
                     }
                 })
