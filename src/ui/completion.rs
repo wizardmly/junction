@@ -8,8 +8,8 @@ use std::rc::Rc;
 use gpui_kit::component::input::{CompletionProvider, Rope, RopeExt as _};
 use gpui_kit::{App, AppContext as _, Entity, Task, Window};
 use lsp_types::{
-    CompletionContext, CompletionItem, CompletionItemKind, CompletionResponse, CompletionTextEdit, CompletionTriggerKind, InsertTextFormat,
-    TextEdit,
+    CompletionContext, CompletionItem, CompletionItemKind, CompletionItemLabelDetails, CompletionResponse, CompletionTextEdit, CompletionTriggerKind,
+    InsertTextFormat, TextEdit,
 };
 
 use crate::domain::completion::CandidateKind;
@@ -228,13 +228,21 @@ impl CompletionProvider for IndexCompletion {
                 .map(|(c, flavor)| {
                     let callable = c.candidate.kind.is_callable() && !call_follows;
                     let name = c.candidate.name.clone();
+                    // A member whose declaration was read: its parameters
+                    // greyed after the name and its type at the right, as
+                    // IntelliJ's lookup shows them, instead of the owner.
+                    let signature = (c.candidate.tail.is_some() || c.candidate.type_text.is_some())
+                        .then(|| CompletionItemLabelDetails { detail: c.candidate.tail.clone(), description: c.candidate.type_text.clone().filter(|t| !t.is_empty()) });
                     let detail = match (&c.candidate.location, &c.candidate.owner) {
+                        _ if signature.is_some() => None,
                         (Some(location), _) => Some(location.clone()),
                         (None, Some(owner)) if c.candidate.kind != CandidateKind::Keyword => Some(owner.clone()),
                         _ => None,
                     };
+                    let parens = callable && c.candidate.tail.is_none();
                     CompletionItem {
-                        label: if callable { format!("{name}()") } else { name.clone() },
+                        label: if parens { format!("{name}()") } else { name.clone() },
+                        label_details: signature,
                         filter_text: Some(typed.clone()),
                         kind: Some(kind_of(c.candidate.kind)),
                         detail,

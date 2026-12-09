@@ -62,6 +62,12 @@ pub struct Candidate {
     pub import: Option<String>,
     /// What its icon tells apart beyond the kind.
     pub flavor: Flavor,
+    /// A member's parameters, greyed after its name (IntelliJ's "tail
+    /// text"): `(topicId: String, isChecked: Boolean)`.
+    pub tail: Option<String>,
+    /// A member's type or return type, at the right; empty when its
+    /// declaration was read but leaves the type to inference.
+    pub type_text: Option<String>,
 }
 
 /// What a Kotlin declaration's icon tells apart beyond its kind, as
@@ -77,7 +83,7 @@ pub struct Flavor {
 
 impl Candidate {
     pub fn new(name: impl Into<String>, kind: CandidateKind, scope: Scope) -> Self {
-        Self { name: name.into(), kind, scope, owner: None, location: None, import: None, flavor: Flavor::default() }
+        Self { name: name.into(), kind, scope, owner: None, location: None, import: None, flavor: Flavor::default(), tail: None, type_text: None }
     }
 }
 

@@ -10,8 +10,12 @@ use crate::domain::completion::{self, Candidate, CandidateKind, CodeContext, Cod
 use crate::domain::imports::ImportStyle;
 use crate::index::lang::Lang;
 use crate::index::nav;
-use crate::index::store::ProjectIndex;
+use crate::index::presentation;
+use crate::index::store::{FileEntry, ProjectIndex};
 use crate::index::symbols::{self, SymbolKind};
+
+/// [presentation::completion_texts] of a file.
+type CompletionTexts = HashMap<(u32, String), (Option<String>, Option<String>)>;
 
 pub struct IndexCodeModel<'a> {
     index: &'a ProjectIndex,
@@ -50,6 +54,27 @@ impl<'a> IndexCodeModel<'a> {
         let package = package_line(&head);
         self.packages.borrow_mut().insert(path.to_owned(), package.clone());
         package
+    }
+
+    /// A declaring file's members as completion writes them, read again
+    /// only when the file changed.
+    fn completion_texts(&self, path: &str, entry: &FileEntry) -> std::sync::Arc<CompletionTexts> {
+        type Cache = std::collections::HashMap<String, (u64, std::sync::Arc<CompletionTexts>)>;
+        static CACHE: std::sync::OnceLock<std::sync::Mutex<Cache>> = std::sync::OnceLock::new();
+        const KEEP: usize = 64;
+        let cache = CACHE.get_or_init(Default::default);
+        if let Some((_, texts)) = cache.lock().ok().and_then(|c| c.get(path).filter(|(mtime, _)| *mtime == entry.mtime).cloned()) {
+            return texts;
+        }
+        let full = if ProjectIndex::is_external(path) { PathBuf::from(path) } else { self.index.root.join(path) };
+        let texts = std::sync::Arc::new(std::fs::read_to_string(full).map(|text| presentation::completion_texts(entry.lang, &text)).unwrap_or_default());
+        if let Ok(mut cache) = cache.lock() {
+            if cache.len() >= KEEP {
+                cache.clear();
+            }
+            cache.insert(path.to_owned(), (entry.mtime, texts.clone()));
+        }
+        texts
     }
 
     fn candidate(&self, path: &str, lang: Lang, s: &symbols::Symbol, scope: Scope) -> Candidate {
@@ -115,12 +140,18 @@ impl CodeModel for IndexCodeModel<'_> {
                     continue;
                 }
                 let scope = if ProjectIndex::is_external(path) { Scope::Library } else { Scope::Project };
+                let mut texts = None;
                 for m in &entry.symbols {
                     let owner = m.container.as_deref().and_then(|c| c.rsplit(['.', ':']).next());
                     if owner == Some(ty.as_str()) && !matches!(m.kind, SymbolKind::Constructor) {
                         let mut c = Candidate::new(m.name.clone(), kind_of(m.kind), scope);
                         c.owner = Some(ty.clone());
                         c.flavor = flavor(m);
+                        let texts = texts.get_or_insert_with(|| self.completion_texts(path, entry));
+                        if let Some((tail, type_text)) = texts.get(&(m.line, m.name.clone())) {
+                            c.tail = tail.clone();
+                            c.type_text = Some(type_text.clone().unwrap_or_default());
+                        }
                         out.push(c);
                     }
                 }
@@ -275,7 +306,6 @@ fn keywords(lang: Lang) -> &'static [&'static str] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::index::store::FileEntry;
     use crate::usecase::complete_code;
 
     fn project(files: &[(&str, &str)]) -> (tempfile_dir::Dir, ProjectIndex) {
@@ -307,6 +337,22 @@ mod tests {
                 ("sync".to_owned(), f(None, true, true, false)),
                 ("all".to_owned(), f(None, false, true, false)),
                 ("twice".to_owned(), f(None, false, true, true)),
+            ]
+        );
+    }
+
+    #[test]
+    fn members_carry_their_parameters_and_type() {
+        let vm = "class Vm {\n    val feed: Flow<Feed> = flow\n    val inferred = 1\n    fun update(topicId: String, isChecked: Boolean) {}\n}\n";
+        let (_dir, index) = project(&[("Vm.kt", vm)]);
+        let model = IndexCodeModel::new(&index, Lang::Kotlin, "Main.kt");
+        let got: Vec<(String, Option<String>, Option<String>)> = model.members(&["Vm".to_owned()]).into_iter().map(|c| (c.name, c.tail, c.type_text)).collect();
+        assert_eq!(
+            got,
+            [
+                ("feed".to_owned(), None, Some("Flow<Feed>".to_owned())),
+                ("inferred".to_owned(), None, Some(String::new())),
+                ("update".to_owned(), Some("(topicId: String, isChecked: Boolean)".to_owned()), Some("Unit".to_owned())),
             ]
         );
     }
