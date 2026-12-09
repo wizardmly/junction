@@ -68,6 +68,9 @@ pub struct Candidate {
     /// A member's type or return type, at the right; empty when its
     /// declaration was read but leaves the type to inference.
     pub type_text: Option<String>,
+    /// Where the code model found its declaration (file, line), for
+    /// [CodeModel::describe].
+    pub source: Option<(String, u32)>,
 }
 
 /// What a Kotlin declaration's icon tells apart beyond its kind, as
@@ -83,7 +86,7 @@ pub struct Flavor {
 
 impl Candidate {
     pub fn new(name: impl Into<String>, kind: CandidateKind, scope: Scope) -> Self {
-        Self { name: name.into(), kind, scope, owner: None, location: None, import: None, flavor: Flavor::default(), tail: None, type_text: None }
+        Self { name: name.into(), kind, scope, owner: None, location: None, import: None, flavor: Flavor::default(), tail: None, type_text: None, source: None }
     }
 }
 
@@ -123,6 +126,9 @@ pub trait CodeModel {
     fn declarations(&self, prefix: &str, limit: usize) -> Vec<Candidate>;
     /// The language's keywords.
     fn keywords(&self) -> &'static [&'static str];
+    /// Fills the tail and type text of the candidates the list shows, the
+    /// ones not described yet (reading their declarations costs).
+    fn describe(&self, _candidates: &mut [Candidate]) {}
 }
 
 /// How well `name` matches the typed `prefix`, IntelliJ-style, or `None`.

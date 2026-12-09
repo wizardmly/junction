@@ -133,12 +133,14 @@ impl RenderOnce for CompletionMenuItem {
             })
             // Junction: IntelliJ's tail text right after the name (a
             // member's parameters) and its type text at the right.
+            // A long tail is cut with an ellipsis; the name and the type stay.
             .child(
                 h_flex()
-                    .flex_none()
-                    .child(StyledText::new(item.label.clone()).with_highlights(highlights))
+                    .min_w_0()
+                    .overflow_hidden()
+                    .child(div().flex_none().child(StyledText::new(item.label.clone()).with_highlights(highlights)))
                     .when_some(item.label_details.as_ref().and_then(|d| d.detail.clone()), |this, tail| {
-                        this.child(div().text_color(muted).child(tail))
+                        this.child(div().min_w_0().truncate().text_color(muted).child(tail))
                     }),
             )
             .when_some(item.label_details.as_ref().and_then(|d| d.description.clone()), |this, ty| {

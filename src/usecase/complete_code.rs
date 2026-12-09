@@ -54,7 +54,8 @@ pub fn complete(model: &dyn CodeModel, text: &str, offset: usize, explicit: bool
         }
         all
     };
-    let ranked = completion::rank(prefix, candidates, LIMIT);
+    let mut ranked = completion::rank(prefix, candidates, LIMIT);
+    model.describe(&mut ranked);
     let items = ranked
         .into_iter()
         .map(|candidate| {

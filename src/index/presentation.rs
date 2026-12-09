@@ -94,8 +94,9 @@ pub fn member_texts(lang: Lang, text: &str) -> HashMap<(u32, String), String> {
 /// `CompletionShortNamesRenderer` renders them; Java's `(int index)`) and
 /// the type text at the right (the return type, Kotlin's `Unit` for a block
 /// body; a property's or field's type). Types are as written: one left to
-/// inference isn't shown. By the 0-based line of the name and the name.
-pub fn completion_texts(lang: Lang, text: &str) -> HashMap<(u32, String), (Option<String>, Option<String>)> {
+/// inference isn't shown. An extension's receiver type too. By the 0-based
+/// line of the name and the name.
+pub fn completion_texts(lang: Lang, text: &str) -> HashMap<(u32, String), CompletionText> {
     let mut out = HashMap::new();
     if !matches!(lang, Lang::Kotlin | Lang::Java) {
         return out;
@@ -107,8 +108,8 @@ pub fn completion_texts(lang: Lang, text: &str) -> HashMap<(u32, String), (Optio
         None => (text, tree),
     };
     let src = |n: Node| squash(&text[n.byte_range()]);
-    let mut put = |name: Node, tail: Option<String>, ty: Option<String>| {
-        out.insert((name.start_position().row as u32, text[name.byte_range()].to_owned()), (tail, ty));
+    let mut put = |name: Node, params: Option<String>, ty: Option<String>, receiver: Option<String>| {
+        out.insert((name.start_position().row as u32, text[name.byte_range()].to_owned()), CompletionText { params, ty, receiver });
     };
     for node in descendants(tree.root_node()) {
         match (lang, node.kind()) {
@@ -121,18 +122,21 @@ pub fn completion_texts(lang: Lang, text: &str) -> HashMap<(u32, String), (Optio
                     Some(body) if body.kind() == "function_body" && !text[body.byte_range()].trim_start().starts_with('{') => None,
                     _ => Some("Unit".to_owned()),
                 };
-                put(named[at], Some(format!("({})", kotlin_named_params(named[params_at], text).join(", "))), returns);
+                let receiver = named[..at].iter().rev().find(|c| !matches!(c.kind(), "modifiers" | "type_parameters")).map(|r| src(*r));
+                put(named[at], Some(format!("({})", kotlin_named_params(named[params_at], text).join(", "))), returns, receiver);
             }
             (Lang::Kotlin, "property_declaration") => {
                 let Some(var) = children(node).into_iter().find(|c| c.kind() == "variable_declaration") else { continue };
                 let named = children(var);
                 let Some(name) = named.iter().copied().find(|c| c.kind() == "simple_identifier") else { continue };
-                put(name, None, named.iter().find(|c| !matches!(c.kind(), "simple_identifier" | "type_modifiers")).map(|t| src(*t)));
+                // `val String.size: Int`: the receiver comes before the name.
+                let receiver = children(node).into_iter().take_while(|c| c.kind() != "variable_declaration").filter(|c| !matches!(c.kind(), "modifiers" | "binding_pattern_kind" | "type_parameters")).last().map(src);
+                put(name, None, named.iter().find(|c| !matches!(c.kind(), "simple_identifier" | "type_modifiers")).map(|t| src(*t)), receiver);
             }
             (Lang::Kotlin, "class_parameter") => {
                 let named = children(node);
                 let Some(at) = named.iter().position(|c| c.kind() == "simple_identifier") else { continue };
-                put(named[at], None, named.get(at + 1).filter(|t| t.kind() != "expression" && !t.kind().ends_with("_literal")).map(|t| src(*t)));
+                put(named[at], None, named.get(at + 1).filter(|t| t.kind() != "expression" && !t.kind().ends_with("_literal")).map(|t| src(*t)), None);
             }
             (Lang::Java, "method_declaration") => {
                 let (Some(name), Some(params)) = (node.child_by_field_name("name"), node.child_by_field_name("parameters")) else { continue };
@@ -149,13 +153,13 @@ pub fn completion_texts(lang: Lang, text: &str) -> HashMap<(u32, String), (Optio
                         _ => None,
                     })
                     .collect();
-                put(name, Some(format!("({})", list.join(", "))), node.child_by_field_name("type").map(src));
+                put(name, Some(format!("({})", list.join(", "))), node.child_by_field_name("type").map(src), None);
             }
             (Lang::Java, "field_declaration" | "constant_declaration") => {
                 let Some(ty) = node.child_by_field_name("type") else { continue };
                 for declarator in children(node).into_iter().filter(|c| c.kind() == "variable_declarator") {
                     if let Some(name) = declarator.child_by_field_name("name") {
-                        put(name, None, Some(src(ty)));
+                        put(name, None, Some(src(ty)), None);
                     }
                 }
             }
@@ -163,6 +167,17 @@ pub fn completion_texts(lang: Lang, text: &str) -> HashMap<(u32, String), (Optio
         }
     }
     out
+}
+
+/// A declaration as the completion list shows it (see [completion_texts]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CompletionText {
+    /// A function's parameters, `(name: Type)`.
+    pub params: Option<String>,
+    /// Its return type, or a property's type.
+    pub ty: Option<String>,
+    /// An extension's receiver type.
+    pub receiver: Option<String>,
 }
 
 /// A Kotlin function's parameters as completion writes them: `name: Type`,
@@ -231,18 +246,24 @@ mod tests {
 
     #[test]
     fn completion_writes_parameters_with_names_and_the_type_at_the_right() {
-        let kt = "class Vm {\n    val feed: StateFlow<Feed> = flow\n    val inferred = 1\n    fun update(topicId: String, isChecked: Boolean) {}\n    fun load(vararg ids: Int, force: Boolean = false): List<Int> = ids.toList()\n    fun short() = 1\n}\n";
+        let kt = "class Vm {\n    val feed: StateFlow<Feed> = flow\n    val inferred = 1\n    fun update(topicId: String, isChecked: Boolean) {}\n    fun load(vararg ids: Int, force: Boolean = false): List<Int> = ids.toList()\n    fun short() = 1\n}\nfun String.twice(): String = this + this\nval String.size: Int get() = length\n";
         let texts = completion_texts(Lang::Kotlin, kt);
-        let get = |line: u32, name: &str| texts.get(&(line, name.to_owned())).cloned().unwrap();
-        assert_eq!(get(1, "feed"), (None, Some("StateFlow<Feed>".to_owned())));
-        assert_eq!(get(2, "inferred"), (None, None));
-        assert_eq!(get(3, "update"), (Some("(topicId: String, isChecked: Boolean)".to_owned()), Some("Unit".to_owned())));
-        assert_eq!(get(4, "load"), (Some("(vararg ids: Int, force: Boolean = ...)".to_owned()), Some("List<Int>".to_owned())));
-        assert_eq!(get(5, "short"), (Some("()".to_owned()), None));
+        let get = |line: u32, name: &str| {
+            let t = texts.get(&(line, name.to_owned())).cloned().unwrap();
+            (t.params, t.ty, t.receiver)
+        };
+        let some = |s: &str| Some(s.to_owned());
+        assert_eq!(get(1, "feed"), (None, some("StateFlow<Feed>"), None));
+        assert_eq!(get(2, "inferred"), (None, None, None));
+        assert_eq!(get(3, "update"), (some("(topicId: String, isChecked: Boolean)"), some("Unit"), None));
+        assert_eq!(get(4, "load"), (some("(vararg ids: Int, force: Boolean = ...)"), some("List<Int>"), None));
+        assert_eq!(get(5, "short"), (some("()"), None, None));
+        assert_eq!(get(7, "twice"), (some("()"), some("String"), some("String")));
+        assert_eq!(get(8, "size"), (None, some("Int"), some("String")));
         let java = "class A {\n    int count;\n    String get(int index, String... rest) { return null; }\n}\n";
         let texts = completion_texts(Lang::Java, java);
-        assert_eq!(texts.get(&(1, "count".to_owned())), Some(&(None, Some("int".to_owned()))));
-        assert_eq!(texts.get(&(2, "get".to_owned())), Some(&(Some("(int index, String... rest)".to_owned()), Some("String".to_owned()))));
+        assert_eq!(texts[&(1, "count".to_owned())], CompletionText { ty: some("int"), ..Default::default() });
+        assert_eq!(texts[&(2, "get".to_owned())], CompletionText { params: some("(int index, String... rest)"), ty: some("String"), receiver: None });
     }
 
     #[test]
