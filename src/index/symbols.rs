@@ -332,6 +332,11 @@ fn is_body(kind: &str) -> bool {
 pub fn parse(lang: Lang, text: &str) -> Option<Tree> {
     let blanked = if lang == Lang::Kotlin { blank_type_annotations(text) } else { std::borrow::Cow::Borrowed(text) };
     let text = blanked.as_ref();
+    let tree = parse_reusing(lang, text)?;
+    Some(if lang == Lang::Kotlin { kotlin_declarations_reread(text, &tree).unwrap_or(tree) } else { tree })
+}
+
+fn parse_reusing(lang: Lang, text: &str) -> Option<Tree> {
     let mut parser = Parser::new();
     parser.set_language(&lang.grammar()).ok()?;
     if text.len() < RECENT_MIN {
@@ -381,6 +386,106 @@ pub fn blank_type_annotations(text: &str) -> std::borrow::Cow<'_, str> {
     }
     // Only ASCII bytes were replaced, with ASCII.
     std::borrow::Cow::Owned(String::from_utf8(out).unwrap_or_else(|_| text.to_owned()))
+}
+
+/// Kotlin's modifiers, which the grammar also reads as identifiers.
+const KOTLIN_MODIFIERS: &[&str] = &[
+    "public", "private", "protected", "internal", "abstract", "final", "open", "sealed", "data", "enum", "annotation",
+    "inner", "value", "companion", "override", "lateinit", "suspend", "inline", "infix", "operator", "tailrec",
+    "external", "const", "expect", "actual",
+];
+
+/// The keywords a declaration's modifiers come before.
+const KOTLIN_DECLARATION_KEYWORDS: &[&str] = &["fun", "class", "object", "interface", "val", "var", "typealias"];
+
+/// The grammar gives a call a dynamic precedence, so a top-level
+/// declaration with a call-like part (`private fun RowScope.Line() {`
+/// after an annotation, `internal data object X {`) can be read as an
+/// infix expression of identifiers (`private` `fun` `RowScope.Line() {}`)
+/// and drop out of the file's declarations. Top-level statements aren't
+/// Kotlin (outside scripts), so such an expression that starts with
+/// modifiers and a declaration keyword is a misreading: the modifier next
+/// to the keyword is blanked (spaces, so every offset holds) and the text
+/// parsed again, a few rounds while misreadings remain. None when there
+/// was none. The re-read declaration lacks that modifier in the tree.
+fn kotlin_declarations_reread(text: &str, tree: &Tree) -> Option<Tree> {
+    let mut spans = misread_modifiers(text, tree.root_node());
+    if spans.is_empty() {
+        return None;
+    }
+    if let Some(tree) = reread_cache().lock().ok().and_then(|c| c.as_ref().filter(|(t, _)| t == text).map(|(_, tree)| tree.clone())) {
+        return Some(tree);
+    }
+    let mut bytes = text.as_bytes().to_vec();
+    let mut parser = Parser::new();
+    parser.set_language(&Lang::Kotlin.grammar()).ok()?;
+    let mut reread = None;
+    for _ in 0..RECOVER_ROUNDS {
+        for span in spans {
+            bytes[span].fill(b' ');
+        }
+        let tree = parser.parse(&bytes, None)?;
+        spans = misread_modifiers(std::str::from_utf8(&bytes).ok()?, tree.root_node());
+        reread = Some(tree);
+        if spans.is_empty() {
+            break;
+        }
+    }
+    if text.len() >= RECENT_MIN {
+        if let (Ok(mut cache), Some(tree)) = (reread_cache().lock(), &reread) {
+            *cache = Some((text.to_owned(), tree.clone()));
+        }
+    }
+    reread
+}
+
+/// The last re-read big file, as it was before the re-read, and its tree.
+fn reread_cache() -> &'static std::sync::Mutex<Option<(String, Tree)>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<Option<(String, Tree)>>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+/// For each top-level expression that is a misread declaration (see
+/// [kotlin_declarations_reread]), the modifier right before its keyword.
+fn misread_modifiers(text: &str, root: Node) -> Vec<std::ops::Range<usize>> {
+    let mut spans = Vec::new();
+    let mut cursor = root.walk();
+    for node in root.children(&mut cursor) {
+        if !node.kind().ends_with("_expression") {
+            continue;
+        }
+        // The identifiers it starts with, annotations skipped.
+        let mut words = Vec::new();
+        let mut stack = vec![node];
+        while let Some(n) = stack.pop() {
+            match n.kind() {
+                "annotation" | "line_comment" | "multiline_comment" => continue,
+                // `object` before a name reads as an empty object literal.
+                "simple_identifier" | "object_literal" => {
+                    let word = &text[n.byte_range()];
+                    if KOTLIN_MODIFIERS.contains(&word) {
+                        words.push((word, n.byte_range()));
+                        continue;
+                    }
+                    if KOTLIN_DECLARATION_KEYWORDS.contains(&word) {
+                        // The one nearest the keyword, but not one that
+                        // tells the kind while another can go.
+                        let kind_word = |w: &str| matches!(w, "enum" | "annotation");
+                        let at = words.iter().rposition(|(w, _)| !kind_word(w)).or(words.len().checked_sub(1));
+                        spans.extend(at.map(|i| words[i].1.clone()));
+                    }
+                    break;
+                }
+                _ if n.child_count() == 0 => break,
+                _ => {
+                    let mut c = n.walk();
+                    let children: Vec<Node> = n.children(&mut c).collect();
+                    stack.extend(children.into_iter().rev());
+                }
+            }
+        }
+    }
+    spans
 }
 
 fn memchr_at(bytes: &[u8], byte: u8, from: usize) -> Option<usize> {
@@ -566,7 +671,8 @@ fn parse_fresh(lang: Lang, text: &str) -> Option<Tree> {
     let blanked = if lang == Lang::Kotlin { blank_type_annotations(text) } else { std::borrow::Cow::Borrowed(text) };
     let mut parser = Parser::new();
     parser.set_language(&lang.grammar()).ok()?;
-    parser.parse(blanked.as_ref(), None)
+    let tree = parser.parse(blanked.as_ref(), None)?;
+    Some(if lang == Lang::Kotlin { kotlin_declarations_reread(&blanked, &tree).unwrap_or(tree) } else { tree })
 }
 
 pub fn extract_from(lang: Lang, text: &str, tree: &Tree) -> Vec<Symbol> {
@@ -1033,6 +1139,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn kotlin_declarations_misread_as_expressions_are_reread() {
+        let text = "@Composable\nprivate fun RowScope.DayHeaderLine() {\n    HorizontalDivider()\n}\n\n@Preview(widthDp = 259)\nprivate annotation class Previews\n\n/** Docs. */\n@Previews\n@Composable\nprivate fun LayoutPreview() {\n    val context = LocalContext.current\n}\n\ninternal data object Defaults {\n    val gap = Gap()\n}\n\nfun last() {}\n";
+        let tree = parse(Lang::Kotlin, text).unwrap();
+        let root = tree.root_node();
+        let kinds: Vec<&str> = root.named_children(&mut root.walk()).map(|n| n.kind()).collect();
+        assert_eq!(kinds, ["function_declaration", "class_declaration", "multiline_comment", "function_declaration", "object_declaration", "function_declaration"], "{}", root.to_sexp());
+        let names: Vec<(String, SymbolKind)> = extract(Lang::Kotlin, text).into_iter().map(|s| (s.name, s.kind)).collect();
+        for name in ["DayHeaderLine", "Previews", "LayoutPreview", "Defaults", "gap", "last"] {
+            assert!(names.iter().any(|(n, _)| n == name), "{name}: {names:?}");
+        }
+        // The modifier that tells the kind stays; a visibility one goes.
+        let class = root.named_child(1).unwrap();
+        let modifiers = class.named_children(&mut class.walk()).find(|c| c.kind() == "modifiers").unwrap();
+        assert!(text[modifiers.byte_range()].contains("annotation"), "{}", class.to_sexp());
+        // A script's top-level calls are left alone.
+        let script = "plugins {\n    id(\"app\")\n}\nprivate val x = 1\n";
+        let tree = parse(Lang::Kotlin, script).unwrap();
+        assert_eq!(tree.root_node().named_child(0).unwrap().kind(), "call_expression");
+    }
+
+    #[test]
     fn kotlin_annotated_function_types_parse() {
         let text = "@Composable\nfun Bar(\n    icon: @Composable () -> Unit,\n    label: @Composable (() -> Unit)? = null,\n    header: @androidx.compose.runtime.Composable (ColumnScope.() -> Unit)? = null,\n    content: @Composable (desc: String) -> Unit,\n    map: Map<String, @Composable () -> Unit>,\n    @Suppress(\"x\") onClick: () -> Unit,\n) {\n    Text(\"@Ann (x)\")\n}\n";
         let blanked = blank_type_annotations(text);
@@ -1223,4 +1350,5 @@ mod kotlin_kinds {
         assert_eq!(got, ["interface:Map:", "enum:Mode:", "class:Exp:annotation", "class:Base:abstract", "class:Utils:object", "class:Plain:"]);
     }
 }
+
 
