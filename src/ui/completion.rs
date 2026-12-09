@@ -261,13 +261,20 @@ fn named_argument_items(targets: crate::index::service::Nav, root: Option<std::p
     crate::domain::named_arguments::candidates(&overloads, site)
         .into_iter()
         .filter(|(name, _)| crate::domain::completion::match_score(typed, name).is_some())
-        .map(|(name, ty)| CompletionItem {
-            label: format!("{name} ="),
-            filter_text: Some(typed.to_owned()),
-            kind: Some(CompletionItemKind::VALUE),
-            detail: (!ty.is_empty()).then_some(ty),
-            text_edit: Some(CompletionTextEdit::Edit(TextEdit { range, new_text: format!("{name} = ") })),
-            ..Default::default()
+        .map(|(name, ty)| {
+            // IntelliJ's insert handler: the caret may go before a `,` it adds.
+            let (new_text, caret) = crate::domain::named_arguments::insertion(text, start, offset, &name);
+            let snippet = caret < new_text.len();
+            let new_text = if snippet { format!("{}$0{}", &new_text[..caret], &new_text[caret..]) } else { new_text };
+            CompletionItem {
+                label: format!("{name} ="),
+                filter_text: Some(typed.to_owned()),
+                kind: Some(CompletionItemKind::VALUE),
+                detail: (!ty.is_empty()).then_some(ty),
+                insert_text_format: snippet.then_some(InsertTextFormat::SNIPPET),
+                text_edit: Some(CompletionTextEdit::Edit(TextEdit { range, new_text })),
+                ..Default::default()
+            }
         })
         .collect()
 }
