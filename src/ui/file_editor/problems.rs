@@ -158,7 +158,8 @@ impl FileEditor {
         let own = self.server_problems.as_ref().unwrap_or(&self.syntax_problems);
         let mut all: Vec<Problem> = own.iter().chain(&self.compiler_problems).chain(&self.inspection_problems).cloned().collect();
         all.sort_by_key(|p| (p.start, p.end));
-        all
+        // The file's highlighting level (the inspection widget's popup).
+        super::inspection_popup::shown_at(self.highlight_level(), all, &self.syntax_problems)
     }
 
     /// The file on disk.
@@ -166,7 +167,7 @@ impl FileEditor {
         self.repository.root().join(&self.own)
     }
 
-    fn show_problems(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn show_problems(&mut self, cx: &mut Context<Self>) {
         let all = self.problems();
         self.state.update(cx, |state, cx| {
             let text = state.text().clone();
