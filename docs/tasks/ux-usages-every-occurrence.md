@@ -5,7 +5,7 @@ features: "Find Usages"
 status: claimed
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-usages-every-occurrence
-pr:
+pr: 440
 claimed: 2026-12-09
 files:
   - src/index/nav.rs
