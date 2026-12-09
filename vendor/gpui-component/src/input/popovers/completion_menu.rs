@@ -6,7 +6,7 @@ use gpui::{
     Render, RenderOnce, SharedString, Styled, StyledText, Subscription, WeakEntity, Window,
     anchored, deferred, div, prelude::FluentBuilder, px, relative,
 };
-use lsp_types::{CompletionItem, CompletionItemKind};
+use lsp_types::CompletionItem;
 
 const MAX_MENU_HEIGHT: Pixels = px(240.);
 const POPOVER_GAP: Pixels = px(4.);
@@ -21,9 +21,10 @@ use crate::{
     list::{List, ListDelegate, ListEvent, ListState},
 };
 
-/// Junction: the icon drawn left of a completion item for its kind, as
-/// IntelliJ's lookup list shows one. The app sets it; unset, items show none.
-pub struct CompletionKindIcons(pub Rc<dyn Fn(CompletionItemKind) -> Option<Icon>>);
+/// Junction: the icon drawn left of a completion item (for its kind, or
+/// what the app put in its `data`), as IntelliJ's lookup list shows one.
+/// The app sets it; unset, items show none.
+pub struct CompletionKindIcons(pub Rc<dyn Fn(&CompletionItem) -> Option<Icon>>);
 
 impl Global for CompletionKindIcons {}
 
@@ -121,7 +122,7 @@ impl RenderOnce for CompletionMenuItem {
             })
             .when_some(cx.try_global::<CompletionKindIcons>().map(|icons| icons.0.clone()), |this, icon_of| {
                 // A blank of the same width keeps the labels lined up.
-                let icon = item.kind.and_then(|kind| icon_of(kind));
+                let icon = icon_of(&item);
                 this.child(
                     div()
                         .flex_none()

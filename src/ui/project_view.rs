@@ -84,8 +84,8 @@ enum RowKind {
 }
 
 /// The icon of a library class, after IntelliJ's.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum ClassIcon {
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
+pub(crate) enum ClassIcon {
     Class,
     Abstract,
     Interface,
@@ -1495,7 +1495,7 @@ fn file_type_icon(name: &str, palette: &crate::theme::Palette) -> gpui_kit::AnyE
     as_icon(icon)
 }
 
-fn class_kind(symbol: &Symbol) -> ClassIcon {
+pub(crate) fn class_kind(symbol: &Symbol) -> ClassIcon {
     match (symbol.kind, symbol.detail.as_deref()) {
         (_, Some("annotation")) => ClassIcon::Annotation,
         (_, Some("object")) => ClassIcon::Object,
@@ -1512,7 +1512,7 @@ pub fn type_icon(symbol: &Symbol, kotlin: bool) -> AsIcon {
 }
 
 /// Android Studio's class icons; Kotlin's carry its mark.
-fn class_icon(kind: ClassIcon, kotlin: bool) -> AsIcon {
+pub(crate) fn class_icon(kind: ClassIcon, kotlin: bool) -> AsIcon {
     match (kind, kotlin) {
         (ClassIcon::Class, false) => icons::CLASS,
         (ClassIcon::Class, true) => icons::CLASS_KOTLIN,

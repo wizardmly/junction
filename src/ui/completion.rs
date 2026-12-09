@@ -19,7 +19,36 @@ use crate::usecase::complete_code;
 
 /// Android Studio's kind icons left of each completion item.
 pub fn init(cx: &mut App) {
-    cx.set_global(gpui_kit::component::input::CompletionKindIcons(Rc::new(|kind| kind_icon(kind).map(Into::into))));
+    cx.set_global(gpui_kit::component::input::CompletionKindIcons(Rc::new(|item| item_icon(item).map(Into::into))));
+}
+
+/// Where an index item keeps its type's icon: (class flavor, Kotlin).
+const TYPE_ICON: &str = "junction_type_icon";
+
+/// A type's own icon (a Kotlin class, an `object`, an abstract class), as
+/// IntelliJ's `KotlinIconProvider` and the Project view draw it; else the
+/// item kind's.
+fn item_icon(item: &CompletionItem) -> Option<crate::ui::as_icons::AsIcon> {
+    let typed = item.data.as_ref().and_then(|d| d.get(TYPE_ICON)).and_then(|v| serde_json::from_value::<(crate::ui::project_view::ClassIcon, bool)>(v.clone()).ok());
+    match typed {
+        Some((flavor, kotlin)) => Some(crate::ui::project_view::class_icon(flavor, kotlin)),
+        None => item.kind.and_then(kind_icon),
+    }
+}
+
+/// The declaration of a type candidate, for its icon: (flavor, Kotlin).
+fn type_flavor(index: &crate::index::store::ProjectIndex, c: &crate::domain::completion::Candidate) -> Option<(crate::ui::project_view::ClassIcon, bool)> {
+    if !matches!(c.kind, CandidateKind::Class | CandidateKind::Interface | CandidateKind::Enum | CandidateKind::Constructor) {
+        return None;
+    }
+    let owned = |s: &crate::index::symbols::Symbol| match (&c.owner, s.container.as_deref()) {
+        (Some(owner), Some(container)) => container == owner || container.ends_with(&format!(".{owner}")),
+        (Some(_), None) => false,
+        (None, _) => true,
+    };
+    let types: Vec<_> = index.symbols_named(&c.name).filter(|(_, _, s)| s.kind.is_type()).collect();
+    let (_, entry, symbol) = types.iter().find(|(_, _, s)| owned(s)).or_else(|| types.first())?;
+    Some((crate::ui::project_view::class_kind(symbol), entry.lang == crate::index::lang::Lang::Kotlin))
 }
 
 fn kind_icon(kind: CompletionItemKind) -> Option<crate::ui::as_icons::AsIcon> {
@@ -132,10 +161,12 @@ impl CompletionProvider for IndexCompletion {
             if let Some(items) = server.await {
                 return Ok(CompletionResponse::Array(named.into_iter().chain(server_items(lang, &text, offset, explicit, &rope, items)).collect()));
             }
-            let found = {
+            let (found, flavors) = {
                 let Ok(index) = index.read() else { return Ok(CompletionResponse::Array(Vec::new())) };
                 let model = IndexCodeModel::new(&index, lang, &path);
-                complete_code::complete(&model, &text, offset, explicit, IndexCodeModel::import_style(lang))
+                let found = complete_code::complete(&model, &text, offset, explicit, IndexCodeModel::import_style(lang));
+                let flavors: Vec<_> = found.items.iter().map(|c| type_flavor(&index, &c.candidate)).collect();
+                (found, flavors)
             };
             let range = lsp_types::Range { start: rope.offset_to_position(found.replace.start), end: rope.offset_to_position(found.replace.end) };
             // A call is followed by `(` already: complete the name alone.
@@ -149,7 +180,8 @@ impl CompletionProvider for IndexCompletion {
             let mut items: Vec<CompletionItem> = found
                 .items
                 .into_iter()
-                .map(|c| {
+                .zip(flavors)
+                .map(|(c, flavor)| {
                     let callable = c.candidate.kind.is_callable() && !call_follows;
                     let name = c.candidate.name.clone();
                     let detail = match (&c.candidate.location, &c.candidate.owner) {
@@ -168,6 +200,7 @@ impl CompletionProvider for IndexCompletion {
                             let at = rope.offset_to_position(at);
                             vec![TextEdit { range: lsp_types::Range { start: at, end: at }, new_text: text }]
                         }),
+                        data: flavor.and_then(|f| serde_json::to_value(f).ok()).map(|f| serde_json::json!({ TYPE_ICON: f })),
                         ..Default::default()
                     }
                 })
