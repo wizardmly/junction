@@ -5,7 +5,7 @@ features: "语法错误检查"
 status: claimed
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-kotlin-call-on-next-line
-pr:
+pr: 454
 claimed: 2026-12-09
 files:
   - src/index/symbols.rs
