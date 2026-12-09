@@ -29,11 +29,32 @@ const TYPE_ICON: &str = "junction_type_icon";
 /// IntelliJ's `KotlinIconProvider` and the Project view draw it; else the
 /// item kind's.
 fn item_icon(item: &CompletionItem) -> Option<crate::ui::as_icons::AsIcon> {
+    use crate::ui::as_icons as icons;
     let typed = item.data.as_ref().and_then(|d| d.get(TYPE_ICON)).and_then(|v| serde_json::from_value::<(crate::ui::project_view::ClassIcon, bool)>(v.clone()).ok());
-    match typed {
-        Some((flavor, kotlin)) => Some(crate::ui::project_view::class_icon(flavor, kotlin)),
-        None => item.kind.and_then(kind_icon),
+    if let Some((flavor, kotlin)) = typed {
+        return Some(crate::ui::project_view::class_icon(flavor, kotlin));
     }
+    // Kotlin's `val` / `var` (`KotlinIconProvider`): a property's is
+    // FIELD_VAL / FIELD_VAR, a local `val` is VAL, a local `var` the
+    // platform's Variable.
+    let read_only = item.data.as_ref().and_then(|d| d.get(READ_ONLY)).and_then(|v| v.as_bool());
+    match (item.kind, read_only) {
+        (Some(CompletionItemKind::PROPERTY), Some(true)) => Some(icons::FIELD_VALUE),
+        (Some(CompletionItemKind::PROPERTY), Some(false)) => Some(icons::FIELD_VARIABLE),
+        (Some(CompletionItemKind::VARIABLE), Some(true)) => Some(icons::VALUE),
+        _ => item.kind.and_then(kind_icon),
+    }
+}
+
+/// Where an index item keeps a Kotlin `val` (true) / `var` (false).
+const READ_ONLY: &str = "junction_read_only";
+
+/// What an index item's icon needs beyond its kind.
+fn icon_data(flavor: Option<(crate::ui::project_view::ClassIcon, bool)>, read_only: Option<bool>) -> Option<serde_json::Value> {
+    if let Some(f) = flavor.and_then(|f| serde_json::to_value(f).ok()) {
+        return Some(serde_json::json!({ TYPE_ICON: f }));
+    }
+    read_only.map(|r| serde_json::json!({ READ_ONLY: r }))
 }
 
 /// The declaration of a type candidate, for its icon: (flavor, Kotlin).
@@ -200,7 +221,7 @@ impl CompletionProvider for IndexCompletion {
                             let at = rope.offset_to_position(at);
                             vec![TextEdit { range: lsp_types::Range { start: at, end: at }, new_text: text }]
                         }),
-                        data: flavor.and_then(|f| serde_json::to_value(f).ok()).map(|f| serde_json::json!({ TYPE_ICON: f })),
+                        data: icon_data(flavor, c.candidate.read_only),
                         ..Default::default()
                     }
                 })

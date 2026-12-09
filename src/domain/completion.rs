@@ -60,11 +60,13 @@ pub struct Candidate {
     /// The qualified name to import when the candidate is picked, when the
     /// file does not see it yet.
     pub import: Option<String>,
+    /// A Kotlin `val` (`Some(true)`) or `var` (`Some(false)`), for its icon.
+    pub read_only: Option<bool>,
 }
 
 impl Candidate {
     pub fn new(name: impl Into<String>, kind: CandidateKind, scope: Scope) -> Self {
-        Self { name: name.into(), kind, scope, owner: None, location: None, import: None }
+        Self { name: name.into(), kind, scope, owner: None, location: None, import: None, read_only: None }
     }
 }
 

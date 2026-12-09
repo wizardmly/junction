@@ -556,6 +556,8 @@ impl Walker<'_> {
             _ if node.kind() == "annotation_type_declaration" => Some("annotation".into()),
             _ if self.lang == Lang::Kotlin && kind == K::Class && self.declared_with(node, "annotation") => Some("annotation".into()),
             _ if self.declared_with(node, "abstract") && kind == K::Class => Some("abstract".into()),
+            // A Kotlin property's `val` / `var`, for its icon.
+            _ if self.lang == Lang::Kotlin && kind == K::Property => binding_keyword(node, self.text).map(str::to_owned),
             _ => None,
         };
         // An impl block is a container, not a symbol of its own; a bodiless
@@ -771,6 +773,14 @@ impl Walker<'_> {
     }
 }
 
+/// A Kotlin `val` / `var` declaration's keyword (a property, a local, a
+/// constructor's `val x`).
+pub fn binding_keyword<'a>(node: Node, text: &'a str) -> Option<&'a str> {
+    let mut cursor = node.walk();
+    let found = node.children(&mut cursor).find(|c| c.kind() == "binding_pattern_kind").and_then(|c| c.utf8_text(text.as_bytes()).ok());
+    found.filter(|k| matches!(*k, "val" | "var"))
+}
+
 fn contains_function_declarator(node: Node) -> bool {
     let mut n = Some(node);
     while let Some(cur) = n {
@@ -983,6 +993,13 @@ mod kotlin_kinds {
         assert_eq!(same_member(Lang::Kotlin, stub, 2, Lang::Kotlin, source), Some((3, 6)));
         // Outside any declaration.
         assert_eq!(same_member(Lang::Kotlin, stub, 0, Lang::Kotlin, source), None);
+    }
+
+    #[test]
+    fn kotlin_properties_keep_val_or_var() {
+        let src = "val top = 1\nclass A(val id: Int, var name: String, plain: Int) {\n    var count = 0\n    private val items: List<Int> get() = emptyList()\n}\n";
+        let got: Vec<String> = extract(Lang::Kotlin, src).into_iter().filter(|s| s.kind == SymbolKind::Property).map(|s| format!("{}:{}", s.name, s.detail.unwrap_or_default())).collect();
+        assert_eq!(got, ["top:val", "id:val", "name:var", "count:var", "items:val"]);
     }
 
     #[test]
