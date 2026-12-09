@@ -164,7 +164,7 @@ impl StructureView {
         let keep = self.selected.and_then(|row| row.node).map(|n| key(&self.nodes[n].target));
         self.nodes = symbols.into_iter().zip(children).map(|(m, children)| {
                 let text = texts.remove(&(m.target.line, m.target.name.clone())).unwrap_or_else(|| m.target.name.clone());
-                Node { icon: crate::ui::navigate::symbol_icon(m.kind), text: text.into(), target: m.target, children }
+                Node { icon: crate::ui::navigate::match_icon(&m), text: text.into(), target: m.target, children }
             }).collect();
         self.roots = roots;
         self.rebuild();

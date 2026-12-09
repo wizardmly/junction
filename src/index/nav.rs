@@ -1207,6 +1207,9 @@ fn line_of(root: &Path, path: &str, line: u32) -> String {
 pub struct SymbolMatch {
     pub target: Target,
     pub kind: SymbolKind,
+    /// The symbol's tags (`object`, `abstract`, Kotlin's `val`, `suspend`
+    /// …), for its icon.
+    pub detail: Option<String>,
     pub score: i32,
 }
 
@@ -1472,7 +1475,7 @@ fn symbols_matching(index: &ProjectIndex, query: &str, qualifier: &[&str], types
     }
     found.sort_by(|a, b| b.0.cmp(&a.0).then(a.3.name.len().cmp(&b.3.name.len())).then(a.1.cmp(b.1)));
     found.truncate(limit);
-    found.into_iter().map(|(score, p, e, s)| SymbolMatch { target: symbol_target(p, e.lang, s), kind: s.kind, score }).collect()
+    found.into_iter().map(|(score, p, e, s)| SymbolMatch { target: symbol_target(p, e.lang, s), kind: s.kind, detail: s.detail.clone(), score }).collect()
 }
 
 /// File Structure (Ctrl+F12): the file's symbols in source order.
@@ -1481,7 +1484,7 @@ pub fn file_symbols(index: &ProjectIndex, path: &str) -> Vec<SymbolMatch> {
     let mut out: Vec<SymbolMatch> = entry
         .symbols
         .iter()
-        .map(|s| SymbolMatch { target: symbol_target(path, entry.lang, s), kind: s.kind, score: 0 })
+        .map(|s| SymbolMatch { target: symbol_target(path, entry.lang, s), kind: s.kind, detail: s.detail.clone(), score: 0 })
         .collect();
     out.sort_by_key(|m| (m.target.line, m.target.col));
     out

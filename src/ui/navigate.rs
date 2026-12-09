@@ -44,6 +44,42 @@ pub fn symbol_icon(kind: crate::index::symbols::SymbolKind) -> Icon {
     .into()
 }
 
+/// A Go to Symbol / Structure entry's icon, as the element's own icon in
+/// IntelliJ: a type's as the Project view draws it (Kotlin's with its
+/// mark, `object`, abstract, annotation); a Kotlin member's as
+/// `KotlinIconProvider` draws its declaration (FIELD_VAL / FIELD_VAR for
+/// `val` / `var`; extension, abstract, `suspend` functions); else the
+/// kind's.
+pub fn match_icon(m: &crate::index::nav::SymbolMatch) -> Icon {
+    let kotlin = m.target.path.ends_with(".kt") || m.target.path.ends_with(".kts");
+    if m.kind.is_type() && m.kind != crate::index::symbols::SymbolKind::TypeAlias {
+        let flavor = crate::ui::project_view::class_kind_of(m.kind, m.detail.as_deref());
+        return crate::ui::project_view::class_icon(flavor, kotlin).into();
+    }
+    if kotlin {
+        if let Some(icon) = kotlin_member_icon(m.kind, m.detail.as_deref().unwrap_or_default()) {
+            return icon.into();
+        }
+    }
+    symbol_icon(m.kind)
+}
+
+/// `KotlinIconProvider`'s icon for a declaration (its PSI order: an
+/// extension first, then a member's abstract before `suspend`).
+fn kotlin_member_icon(kind: crate::index::symbols::SymbolKind, detail: &str) -> Option<crate::ui::as_icons::AsIcon> {
+    use crate::index::symbols::SymbolKind as K;
+    let has = |word: &str| detail.split(' ').any(|w| w == word);
+    Some(match kind {
+        K::Property if has("val") => icons::FIELD_VALUE,
+        K::Property if has("var") => icons::FIELD_VARIABLE,
+        K::Function | K::Method if has("extension") => if has("abstract") { icons::ABSTRACT_EXTENSION_FUNCTION } else { icons::FUNCTION },
+        K::Method if has("abstract") => icons::METHOD_ABSTRACT,
+        K::Method if has("suspend") => icons::SUSPEND_METHOD,
+        K::Function if has("suspend") => icons::SUSPEND_FUNCTION,
+        _ => return None,
+    })
+}
+
 /// "Choose Declaration": several targets for one name. `locations` is what
 /// each row shows on the right (file and line, or library and path).
 pub fn choose_target(
