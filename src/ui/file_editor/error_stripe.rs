@@ -173,8 +173,9 @@ impl FileEditor {
     }
 
     /// IntelliJ's inspection widget above the stripe: an icon and a count
-    /// for errors and for warnings, or a check when there are none. A click
-    /// opens the Problems tool window.
+    /// for errors and for warnings, or a check when there are none (a click
+    /// opens the Problems tool window), then Previous / Next Highlighted
+    /// Error while there are problems.
     fn render_traffic_light(&self, errors: usize, warnings: usize, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let palette = cx.palette();
         let item = |icon: icons::AsIcon, count: usize| h_flex().gap_0p5().child(Icon::new(icon).xsmall()).child(count.to_string());
@@ -187,18 +188,12 @@ impl FileEditor {
                 .collect::<Vec<_>>()
                 .join(", "),
         };
-        h_flex()
+        let counts = h_flex()
             .id("editor-traffic-light")
-            .absolute()
-            .top(px(2.))
-            .right(px(2.))
-            .h(px(TOP - 4.))
+            .h_full()
             .px_1()
             .gap_1p5()
             .rounded_sm()
-            .text_xs()
-            .text_color(palette.text_secondary)
-            .bg(palette.panel)
             .hover(|s| s.bg(palette.hover))
             .cursor_pointer()
             .when(errors > 0, |el| el.child(item(icons::STATUS_ERROR, errors)))
@@ -206,7 +201,40 @@ impl FileEditor {
             .when(errors == 0 && warnings == 0, |el| el.child(Icon::new(icons::STATUS_SUCCESS).xsmall()))
             .tooltip(move |window, cx| Tooltip::new(format!("{summary}. Click to open Problems")).build(window, cx))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(|_, window, cx| window.dispatch_action(Box::new(crate::ui::workspace::ToggleProblemsWindow), cx))
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(crate::ui::workspace::ToggleProblemsWindow), cx));
+        // IntelliJ's Previous / Next Highlighted Error next to the counts,
+        // while there are problems (`withNavigation`).
+        let hover = palette.hover;
+        let arrow = |id: &'static str, icon: icons::AsIcon, tip: &'static str, forward: bool| {
+            div()
+                .id(id)
+                .h_full()
+                .px_0p5()
+                .flex()
+                .items_center()
+                .rounded_sm()
+                .hover(move |s| s.bg(hover))
+                .cursor_pointer()
+                .child(Icon::new(icon).xsmall())
+                .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |this, _, window, cx| this.goto_error(forward, window, cx)))
+        };
+        let problems = errors + warnings > 0;
+        h_flex()
+            .absolute()
+            .top(px(2.))
+            .right(px(2.))
+            .h(px(TOP - 4.))
+            .text_xs()
+            .text_color(palette.text_secondary)
+            .bg(palette.panel)
+            .rounded_sm()
+            .child(counts)
+            .when(problems, |el| {
+                el.child(arrow("editor-previous-problem", icons::CHEVRON_UP, "Previous Highlighted Error  Shift+F2", false))
+                    .child(arrow("editor-next-problem", icons::CHEVRON_DOWN, "Next Highlighted Error  F2", true))
+            })
     }
 }
 
