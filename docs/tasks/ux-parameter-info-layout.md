@@ -5,7 +5,7 @@ features: "Parameter Info"
 status: claimed
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-parameter-info-layout
-pr:
+pr: 457
 claimed: 2026-12-09
 files:
   - src/ui/file_editor/parameter_info.rs
