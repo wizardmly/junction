@@ -5,7 +5,7 @@ features: "代码补全"
 status: claimed
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-completion-member-signatures
-pr:
+pr: 455
 claimed: 2026-12-09
 files:
   - src/index/presentation.rs
