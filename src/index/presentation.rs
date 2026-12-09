@@ -21,6 +21,12 @@ pub fn member_texts(lang: Lang, text: &str) -> HashMap<(u32, String), String> {
         return out;
     }
     let Some(tree) = symbols::parse(lang, text) else { return out };
+    // Past an error that swallowed declarations, as the symbols are.
+    let recovered = if tree.root_node().has_error() { symbols::recovered(lang, text, &tree) } else { None };
+    let (text, tree) = match &recovered {
+        Some((text, tree)) => (text.as_str(), tree.clone()),
+        None => (text, tree),
+    };
     let src = |n: Node| squash(&text[n.byte_range()]);
     let mut put = |name: Node, shown: String| {
         out.insert((name.start_position().row as u32, text[name.byte_range()].to_owned()), shown);
