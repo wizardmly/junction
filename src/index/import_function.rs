@@ -36,7 +36,7 @@ pub fn candidates(index: &ProjectIndex, path: &str, text: &str, offset: usize) -
     }
     // The file's own declarations, locals and parameters.
     let own = symbols::extract(lang, text);
-    if own.iter().any(|s| s.name == name) || super::locals::visible(lang, text, call.start).iter().any(|(n, _)| n == name) {
+    if own.iter().any(|s| s.name == name) || super::locals::visible(lang, text, call.start).iter().any(|v| v.name == name) {
         return None;
     }
     let header = imports::header(text);
@@ -133,7 +133,7 @@ pub fn static_methods(index: &ProjectIndex, path: &str, text: &str, offset: usiz
     }
     // A method of the file (or its classes' supertypes), a local.
     let own = symbols::extract(lang, text);
-    if own.iter().any(|s| s.name == name) || super::locals::visible(lang, text, call.start).iter().any(|(n, _)| n == name) {
+    if own.iter().any(|s| s.name == name) || super::locals::visible(lang, text, call.start).iter().any(|v| v.name == name) {
         return None;
     }
     let supers: Vec<String> = own.iter().filter(|s| s.kind.is_type()).flat_map(|s| s.supers.clone()).collect();

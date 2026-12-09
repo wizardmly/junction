@@ -54,6 +54,7 @@ impl<'a> IndexCodeModel<'a> {
 
     fn candidate(&self, path: &str, lang: Lang, s: &symbols::Symbol, scope: Scope) -> Candidate {
         let mut c = Candidate::new(s.name.clone(), kind_of(s.kind), scope);
+        c.read_only = read_only(s);
         c.owner = s.container.as_deref().map(|o| o.rsplit(['.', ':']).next().unwrap_or(o).to_owned()).filter(|o| !o.is_empty());
         // Top-level types and Kotlin top-level functions are imported.
         if self.jvm() && matches!(lang, Lang::Java | Lang::Kotlin) && c.owner.is_none() {
@@ -81,7 +82,7 @@ impl CodeModel for IndexCodeModel<'_> {
     fn locals(&self, text: &str, offset: usize) -> Vec<Candidate> {
         crate::index::locals::visible(self.lang, text, offset)
             .into_iter()
-            .map(|(name, param)| Candidate::new(name, if param { CandidateKind::Parameter } else { CandidateKind::Local }, Scope::Local))
+            .map(|v| Candidate { read_only: v.read_only, ..Candidate::new(v.name, if v.param { CandidateKind::Parameter } else { CandidateKind::Local }, Scope::Local) })
             .collect()
     }
 
@@ -98,6 +99,7 @@ impl CodeModel for IndexCodeModel<'_> {
                 let own = s.container.as_deref().and_then(|c| c.rsplit(['.', ':']).next()).is_some_and(|c| enclosing.contains(&c));
                 let mut c = Candidate::new(s.name.clone(), kind_of(s.kind), if own { Scope::Member } else { Scope::File });
                 c.owner = s.container.clone();
+                c.read_only = read_only(s);
                 c
             })
             .collect()
@@ -118,6 +120,7 @@ impl CodeModel for IndexCodeModel<'_> {
                     if owner == Some(ty.as_str()) && !matches!(m.kind, SymbolKind::Constructor) {
                         let mut c = Candidate::new(m.name.clone(), kind_of(m.kind), scope);
                         c.owner = Some(ty.clone());
+                        c.read_only = read_only(m);
                         out.push(c);
                     }
                 }
@@ -157,6 +160,15 @@ impl CodeModel for IndexCodeModel<'_> {
 
     fn keywords(&self) -> &'static [&'static str] {
         keywords(self.lang)
+    }
+}
+
+/// A Kotlin property's `val` / `var`, as the index recorded it.
+fn read_only(s: &symbols::Symbol) -> Option<bool> {
+    match s.detail.as_deref() {
+        Some("val") => Some(true),
+        Some("var") => Some(false),
+        _ => None,
     }
 }
 

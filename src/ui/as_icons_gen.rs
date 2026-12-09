@@ -117,6 +117,8 @@ pub const EXPAND_ALL: AsIcon = AsIcon { light: &[("as/expand-all.l0.svg", 0x6c70
 pub const EXPORT: AsIcon = AsIcon { light: &[("as/export.l0.svg", 0x6c707eff)], dark: &[("as/export.d0.svg", 0xced0d6ff)] };
 pub const EXTERNAL_LINK: AsIcon = AsIcon { light: &[("as/external-link.l0.svg", 0x6c707eff)], dark: &[("as/external-link.d0.svg", 0xced0d6ff)] };
 pub const FIELD: AsIcon = AsIcon { light: &[("as/field.l0.svg", 0xfff4ebff), ("as/field.l1.svg", 0xe66d17ff)], dark: &[("as/field.d0.svg", 0x45322bff), ("as/field.d1.svg", 0xc77d55ff)] };
+pub const FIELD_VALUE: AsIcon = AsIcon { light: &[("as/field-value.l0.svg", 0xfaf5ffff), ("as/field-value.l1.svg", 0x834df0ff)], dark: &[("as/field-value.d0.svg", 0x2f2936ff), ("as/field-value.d1.svg", 0xa571e6ff)] };
+pub const FIELD_VARIABLE: AsIcon = AsIcon { light: &[("as/field-variable.l0.svg", 0xfaf5ffff), ("as/field-variable.l1.svg", 0x834df0ff)], dark: &[("as/field-variable.d0.svg", 0x2f2936ff), ("as/field-variable.d1.svg", 0xa571e6ff)] };
 pub const FILE_ANY: AsIcon = AsIcon { light: &[("as/file-any.l0.svg", 0x6c707eff), ("as/file-any.l1.svg", 0xebecf0ff)], dark: &[("as/file-any.d0.svg", 0xced0d6ff), ("as/file-any.d1.svg", 0x43454aff)] };
 pub const FILE_ARCHIVE: AsIcon = AsIcon { light: &[("as/file-archive.l0.svg", 0xe7effdff), ("as/file-archive.l1.svg", 0x3574f0ff)], dark: &[("as/file-archive.d0.svg", 0x25324dff), ("as/file-archive.d1.svg", 0x548af7ff)] };
 pub const FILE_BINARY: AsIcon = AsIcon { light: &[("as/file-binary.l0.svg", 0x6c707eff)], dark: &[("as/file-binary.d0.svg", 0xced0d6ff)] };
@@ -321,6 +323,7 @@ pub const UNSELECT_ALL: AsIcon = AsIcon { light: &[("as/unselect-all.l0.svg", 0x
 pub const UP: AsIcon = AsIcon { light: &[("as/up.l0.svg", 0x6c707eff)], dark: &[("as/up.d0.svg", 0xced0d6ff)] };
 pub const UPLOAD: AsIcon = AsIcon { light: &[("as/upload.l0.svg", 0x6c707eff)], dark: &[("as/upload.d0.svg", 0xced0d6ff)] };
 pub const USER: AsIcon = AsIcon { light: &[("as/user.l0.svg", 0xebecf0ff), ("as/user.l1.svg", 0x6c707eff)], dark: &[("as/user.d0.svg", 0x43454aff), ("as/user.d1.svg", 0xced0d6ff)] };
+pub const VALUE: AsIcon = AsIcon { light: &[("as/value.l0.svg", 0xfff4ebff), ("as/value.l1.svg", 0xe66d17ff)], dark: &[("as/value.d0.svg", 0x45322bff), ("as/value.d1.svg", 0xc77d55ff)] };
 pub const VARIABLE: AsIcon = AsIcon { light: &[("as/variable.l0.svg", 0xfff4ebff), ("as/variable.l1.svg", 0xe66d17ff)], dark: &[("as/variable.d0.svg", 0x45322bff), ("as/variable.d1.svg", 0xc77d55ff)] };
 pub const VARIABLES_TAB: AsIcon = AsIcon { light: &[("as/variables-tab.l0.svg", 0xebecf0ff), ("as/variables-tab.l1.svg", 0x6c707eff), ("as/variables-tab.l2.svg", 0xebecf0ff), ("as/variables-tab.l3.svg", 0x6c707eff), ("as/variables-tab.l4.svg", 0xebecf0ff), ("as/variables-tab.l5.svg", 0x6c707eff)], dark: &[("as/variables-tab.d0.svg", 0x43454aff), ("as/variables-tab.d1.svg", 0xced0d6ff), ("as/variables-tab.d2.svg", 0x43454aff), ("as/variables-tab.d3.svg", 0xced0d6ff), ("as/variables-tab.d4.svg", 0x43454aff), ("as/variables-tab.d5.svg", 0xced0d6ff)] };
 pub const VCS_ARROW_LEFT: AsIcon = AsIcon { light: &[("as/vcs-arrow-left.l0.svg", 0x369650ff)], dark: &[("as/vcs-arrow-left.d0.svg", 0x57965cff)] };
@@ -681,6 +684,14 @@ pub static FILES: &[(&str, &[u8])] = &[
     ("as/field.l1.svg", include_bytes!("../../assets/as-icons/gen/field.l1.svg")),
     ("as/field.d0.svg", include_bytes!("../../assets/as-icons/gen/field.d0.svg")),
     ("as/field.d1.svg", include_bytes!("../../assets/as-icons/gen/field.d1.svg")),
+    ("as/field-value.l0.svg", include_bytes!("../../assets/as-icons/gen/field-value.l0.svg")),
+    ("as/field-value.l1.svg", include_bytes!("../../assets/as-icons/gen/field-value.l1.svg")),
+    ("as/field-value.d0.svg", include_bytes!("../../assets/as-icons/gen/field-value.d0.svg")),
+    ("as/field-value.d1.svg", include_bytes!("../../assets/as-icons/gen/field-value.d1.svg")),
+    ("as/field-variable.l0.svg", include_bytes!("../../assets/as-icons/gen/field-variable.l0.svg")),
+    ("as/field-variable.l1.svg", include_bytes!("../../assets/as-icons/gen/field-variable.l1.svg")),
+    ("as/field-variable.d0.svg", include_bytes!("../../assets/as-icons/gen/field-variable.d0.svg")),
+    ("as/field-variable.d1.svg", include_bytes!("../../assets/as-icons/gen/field-variable.d1.svg")),
     ("as/file-any.l0.svg", include_bytes!("../../assets/as-icons/gen/file-any.l0.svg")),
     ("as/file-any.l1.svg", include_bytes!("../../assets/as-icons/gen/file-any.l1.svg")),
     ("as/file-any.d0.svg", include_bytes!("../../assets/as-icons/gen/file-any.d0.svg")),
@@ -1339,6 +1350,10 @@ pub static FILES: &[(&str, &[u8])] = &[
     ("as/user.l1.svg", include_bytes!("../../assets/as-icons/gen/user.l1.svg")),
     ("as/user.d0.svg", include_bytes!("../../assets/as-icons/gen/user.d0.svg")),
     ("as/user.d1.svg", include_bytes!("../../assets/as-icons/gen/user.d1.svg")),
+    ("as/value.l0.svg", include_bytes!("../../assets/as-icons/gen/value.l0.svg")),
+    ("as/value.l1.svg", include_bytes!("../../assets/as-icons/gen/value.l1.svg")),
+    ("as/value.d0.svg", include_bytes!("../../assets/as-icons/gen/value.d0.svg")),
+    ("as/value.d1.svg", include_bytes!("../../assets/as-icons/gen/value.d1.svg")),
     ("as/variable.l0.svg", include_bytes!("../../assets/as-icons/gen/variable.l0.svg")),
     ("as/variable.l1.svg", include_bytes!("../../assets/as-icons/gen/variable.l1.svg")),
     ("as/variable.d0.svg", include_bytes!("../../assets/as-icons/gen/variable.d0.svg")),
