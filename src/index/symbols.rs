@@ -333,7 +333,7 @@ pub fn parse(lang: Lang, text: &str) -> Option<Tree> {
     let blanked = if lang == Lang::Kotlin { blank_type_annotations(text) } else { std::borrow::Cow::Borrowed(text) };
     let text = blanked.as_ref();
     let tree = parse_reusing(lang, text)?;
-    Some(if lang == Lang::Kotlin { kotlin_declarations_reread(text, &tree).unwrap_or(tree) } else { tree })
+    Some(if lang == Lang::Kotlin { kotlin_reread(text, &tree).unwrap_or(tree) } else { tree })
 }
 
 fn parse_reusing(lang: Lang, text: &str) -> Option<Tree> {
@@ -405,12 +405,14 @@ const KOTLIN_DECLARATION_KEYWORDS: &[&str] = &["fun", "class", "object", "interf
 /// and drop out of the file's declarations. Top-level statements aren't
 /// Kotlin (outside scripts), so such an expression that starts with
 /// modifiers and a declaration keyword is a misreading: the modifier next
-/// to the keyword is blanked (spaces, so every offset holds) and the text
-/// parsed again, a few rounds while misreadings remain. None when there
-/// was none. The re-read declaration lacks that modifier in the tree.
-fn kotlin_declarations_reread(text: &str, tree: &Tree) -> Option<Tree> {
-    let mut spans = misread_modifiers(text, tree.root_node());
-    if spans.is_empty() {
+/// to the keyword is blanked (spaces, so every offset holds). A `when`
+/// branch's `(condition)` glued to the branch above as a call gets a `;`
+/// before it ([glued_when_conditions]). The text is parsed again, a few
+/// rounds while misreadings remain. None when there was none. The re-read
+/// declaration lacks that modifier in the tree.
+fn kotlin_reread(text: &str, tree: &Tree) -> Option<Tree> {
+    let mut edits = misreadings(text, tree.root_node());
+    if edits.is_empty() {
         return None;
     }
     if let Some(tree) = reread_cache().lock().ok().and_then(|c| c.as_ref().filter(|(t, _)| t == text).map(|(_, tree)| tree.clone())) {
@@ -421,13 +423,13 @@ fn kotlin_declarations_reread(text: &str, tree: &Tree) -> Option<Tree> {
     parser.set_language(&Lang::Kotlin.grammar()).ok()?;
     let mut reread = None;
     for _ in 0..RECOVER_ROUNDS {
-        for span in spans {
-            bytes[span].fill(b' ');
+        for (span, byte) in edits {
+            bytes[span].fill(byte);
         }
         let tree = parser.parse(&bytes, None)?;
-        spans = misread_modifiers(std::str::from_utf8(&bytes).ok()?, tree.root_node());
+        edits = misreadings(std::str::from_utf8(&bytes).ok()?, tree.root_node());
         reread = Some(tree);
-        if spans.is_empty() {
+        if edits.is_empty() {
             break;
         }
     }
@@ -439,6 +441,70 @@ fn kotlin_declarations_reread(text: &str, tree: &Tree) -> Option<Tree> {
     reread
 }
 
+/// What to change for [kotlin_reread]: bytes ranges and what to fill them
+/// with.
+fn misreadings(text: &str, root: Node) -> Vec<(std::ops::Range<usize>, u8)> {
+    let mut edits: Vec<_> = misread_modifiers(text, root).into_iter().map(|span| (span, b' ')).collect();
+    edits.extend(glued_when_conditions(text, root).into_iter().map(|span| (span, b';')));
+    edits
+}
+
+/// A `when` branch whose condition starts with `(` on its own line:
+///
+/// ```kotlin
+/// when {
+///     (width <= 300) -> Layout.VERTICAL
+///     (width <= 700) -> Layout.HORIZONTAL
+/// ```
+///
+/// Kotlin never continues a call on the next line, but the grammar reads
+/// `Layout.VERTICAL\n(width <= 700)` as a call, leaving the arrow without
+/// a condition: a syntax error. The space before each such `(` (it is
+/// indented), to become a `;`, which ends the branch before it.
+fn glued_when_conditions(text: &str, root: Node) -> Vec<std::ops::Range<usize>> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::new();
+    let mut line = 0;
+    loop {
+        let indent = bytes[line..].iter().take_while(|c| matches!(c, b' ' | b'\t')).count();
+        let at = line + indent;
+        if indent > 0 && bytes.get(at) == Some(&b'(') && glued_call_at(text, root, at) {
+            out.push(at - 1..at);
+        }
+        match memchr_at(bytes, b'\n', at) {
+            Some(nl) => line = nl + 1,
+            None => break,
+        }
+    }
+    out
+}
+
+/// Whether the `(` at `at` was read as the arguments of a call on an
+/// earlier line, inside a `when` branch, and is followed by a branch's
+/// arrow (or the comma before another condition).
+fn glued_call_at(text: &str, root: Node, at: usize) -> bool {
+    let Some(paren) = root.descendant_for_byte_range(at, at + 1) else { return false };
+    let args = paren.parent().filter(|n| n.kind() == "value_arguments" && n.start_byte() == at);
+    let suffix = args.and_then(|a| a.parent()).filter(|n| n.kind() == "call_suffix");
+    let Some(call) = suffix.and_then(|s| s.parent()).filter(|n| n.kind() == "call_expression") else { return false };
+    let Some(callee) = call.child(0) else { return false };
+    if callee.end_position().row >= paren.start_position().row {
+        return false;
+    }
+    let mut up = call.parent();
+    while let Some(n) = up.filter(|n| n.kind() != "when_entry") {
+        if matches!(n.kind(), "function_body" | "class_body" | "lambda_literal" | "source_file") {
+            return false;
+        }
+        up = n.parent();
+    }
+    if up.is_none() {
+        return false;
+    }
+    let rest = text[call.end_byte()..].trim_start_matches([' ', '\t']);
+    rest.starts_with("->") || rest.starts_with(',')
+}
+
 /// The last re-read big file, as it was before the re-read, and its tree.
 fn reread_cache() -> &'static std::sync::Mutex<Option<(String, Tree)>> {
     static CACHE: std::sync::OnceLock<std::sync::Mutex<Option<(String, Tree)>>> = std::sync::OnceLock::new();
@@ -446,7 +512,7 @@ fn reread_cache() -> &'static std::sync::Mutex<Option<(String, Tree)>> {
 }
 
 /// For each top-level expression that is a misread declaration (see
-/// [kotlin_declarations_reread]), the modifier right before its keyword.
+/// [kotlin_reread]), the modifier right before its keyword.
 fn misread_modifiers(text: &str, root: Node) -> Vec<std::ops::Range<usize>> {
     let mut spans = Vec::new();
     let mut cursor = root.walk();
@@ -672,7 +738,7 @@ fn parse_fresh(lang: Lang, text: &str) -> Option<Tree> {
     let mut parser = Parser::new();
     parser.set_language(&lang.grammar()).ok()?;
     let tree = parser.parse(blanked.as_ref(), None)?;
-    Some(if lang == Lang::Kotlin { kotlin_declarations_reread(&blanked, &tree).unwrap_or(tree) } else { tree })
+    Some(if lang == Lang::Kotlin { kotlin_reread(&blanked, &tree).unwrap_or(tree) } else { tree })
 }
 
 pub fn extract_from(lang: Lang, text: &str, tree: &Tree) -> Vec<Symbol> {
@@ -1160,6 +1226,21 @@ mod tests {
     }
 
     #[test]
+    fn kotlin_when_conditions_in_parentheses_are_not_calls() {
+        let text = "fun DpSize.layout(): Layout {\n    return when {\n        (width <= 300.dp) -> Layout.VERTICAL\n        (width <= 700.dp), (height < 10.dp) -> Layout.HORIZONTAL\n        else -> Layout.LARGE\n    }\n}\n\nfun other() {\n    val x = foo\n    (bar)\n}\n";
+        let tree = parse(Lang::Kotlin, text).unwrap();
+        let root = tree.root_node();
+        assert!(!root.has_error(), "{}", root.to_sexp());
+        let sexp = root.to_sexp();
+        assert_eq!(sexp.matches("(when_entry (when_condition (parenthesized_expression").count(), 2, "{sexp}");
+        // Outside a `when` nothing changes.
+        assert!(glued_when_conditions(text, root).is_empty());
+        let other = &text[text.find("fun other").unwrap()..];
+        let tree = parse(Lang::Kotlin, other).unwrap();
+        assert!(tree.root_node().to_sexp().contains("call_suffix"), "{}", tree.root_node().to_sexp());
+    }
+
+    #[test]
     fn kotlin_annotated_function_types_parse() {
         let text = "@Composable\nfun Bar(\n    icon: @Composable () -> Unit,\n    label: @Composable (() -> Unit)? = null,\n    header: @androidx.compose.runtime.Composable (ColumnScope.() -> Unit)? = null,\n    content: @Composable (desc: String) -> Unit,\n    map: Map<String, @Composable () -> Unit>,\n    @Suppress(\"x\") onClick: () -> Unit,\n) {\n    Text(\"@Ann (x)\")\n}\n";
         let blanked = blank_type_annotations(text);
@@ -1350,5 +1431,6 @@ mod kotlin_kinds {
         assert_eq!(got, ["interface:Map:", "enum:Mode:", "class:Exp:annotation", "class:Base:abstract", "class:Utils:object", "class:Plain:"]);
     }
 }
+
 
 
