@@ -100,7 +100,11 @@ pub fn message_of(repository: &Repository, hash: &str) -> String {
 }
 
 fn temp_file(name: &str, content: &str) -> Result<PathBuf> {
-    let path = std::env::temp_dir().join(format!("junction-{}-{name}", std::process::id()));
+    // Unique per call: two todo lists built at once (parallel tests) must
+    // not overwrite each other's messages.
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let path = std::env::temp_dir().join(format!("junction-{}-{n}-{name}", std::process::id()));
     std::fs::write(&path, content).with_context(|| format!("writing {}", path.display()))?;
     Ok(path)
 }

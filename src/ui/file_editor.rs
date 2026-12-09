@@ -31,6 +31,7 @@ mod test_marks;
 mod caret_usages;
 mod goto_error;
 mod error_stripe;
+mod stripe_lens;
 pub mod documents;
 
 use std::cell::RefCell;
@@ -512,6 +513,7 @@ pub struct FileEditor {
     import_hint_task: Option<gpui_kit::Task<()>>,
     import_hint_key: (usize, usize),
     caret_usages: caret_usages::CaretUsages,
+    stripe_lens: stripe_lens::StripeLens,
     /// Where F2 left the caret with a problem's description showing.
     error_popup_at: Option<gpui_kit::component::input::Position>,
     import_hint_dismissed: Vec<String>,
@@ -805,6 +807,7 @@ impl FileEditor {
                 // IntelliJ closes the change popup on typing.
                 this.popup = None;
                 this.notice = None;
+                this.hide_stripe_lens(cx);
                 this.update_markers(cx);
                 this.update_hierarchy(true, cx);
                 this.update_problems(true, cx);
@@ -888,6 +891,7 @@ impl FileEditor {
             import_hint_task: None,
             import_hint_key: (0, 0),
             caret_usages: Default::default(),
+            stripe_lens: Default::default(),
             error_popup_at: None,
             import_hint_dismissed: Vec::new(),
             test_marks: Vec::new(),

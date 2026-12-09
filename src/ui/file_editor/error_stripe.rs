@@ -13,7 +13,7 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::component::{Icon, Sizable as _, h_flex};
 use gpui_kit::{
-    Bounds, Context, Hsla, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Pixels, StatefulInteractiveElement as _, Styled as _,
+    Bounds, Context, Hsla, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement as _, Pixels, StatefulInteractiveElement as _, Styled as _,
     canvas, div, fill, point, px, relative, size,
 };
 
@@ -132,6 +132,7 @@ impl FileEditor {
         });
         let bounds: Rc<Cell<Bounds<Pixels>>> = Rc::default();
         let at = bounds.clone();
+        let hover_at = bounds.clone();
         let marks_area = div()
             .id("editor-error-stripe-marks")
             .absolute()
@@ -148,6 +149,20 @@ impl FileEditor {
                     this.focus(window, cx);
                 }),
             )
+            // IntelliJ's code lens for lines out of view.
+            .on_mouse_move(cx.listener(move |this, e: &MouseMoveEvent, _, cx| {
+                let b = hover_at.get();
+                if !b.contains(&e.position) {
+                    return;
+                }
+                let line = line_at(f32::from(e.position.y - b.origin.y), f32::from(b.size.height), lines, &[]);
+                this.stripe_hover(line, e.position.y, b.origin.x, cx);
+            }))
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                if !*hovered {
+                    this.hide_stripe_lens(cx);
+                }
+            }))
             .child(
                 canvas(
                     move |b, _, _| bounds.set(b),
@@ -168,8 +183,16 @@ impl FileEditor {
                 )
                 .size_full(),
             )
-            .children(hover);
-        div().id("editor-error-stripe").relative().w(px(WIDTH)).h_full().flex_shrink_0().child(marks_area).child(self.render_traffic_light(errors, warnings, cx))
+            .when(!self.stripe_lens.active(), |el| el.children(hover));
+        div()
+            .id("editor-error-stripe")
+            .relative()
+            .w(px(WIDTH))
+            .h_full()
+            .flex_shrink_0()
+            .child(marks_area)
+            .child(self.render_traffic_light(errors, warnings, cx))
+            .children(self.render_stripe_lens(cx))
     }
 
     /// IntelliJ's inspection widget above the stripe: an icon and a count
