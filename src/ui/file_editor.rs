@@ -32,6 +32,7 @@ mod caret_usages;
 mod goto_error;
 mod error_stripe;
 mod stripe_lens;
+mod inspection_popup;
 pub mod documents;
 
 use std::cell::RefCell;

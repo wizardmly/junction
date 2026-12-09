@@ -18,6 +18,8 @@ use gpui_kit::{
 };
 
 use super::FileEditor;
+use super::inspection_popup::InspectionPopup;
+use crate::settings::HighlightingLevel;
 use crate::domain::diagnostics::Severity;
 use crate::theme::ActivePalette as _;
 use crate::ui::as_icons as icons;
@@ -197,20 +199,13 @@ impl FileEditor {
 
     /// IntelliJ's inspection widget above the stripe: an icon and a count
     /// for errors and for warnings, or a check when there are none (a click
-    /// opens the Problems tool window), then Previous / Next Highlighted
-    /// Error while there are problems.
+    /// opens the Problems tool window, hovering shows its popup), then
+    /// Previous / Next Highlighted Error while there are problems.
     fn render_traffic_light(&self, errors: usize, warnings: usize, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let palette = cx.palette();
         let item = |icon: icons::AsIcon, count: usize| h_flex().gap_0p5().child(Icon::new(icon).xsmall()).child(count.to_string());
-        let summary = match (errors, warnings) {
-            (0, 0) => "No problems found".to_owned(),
-            _ => [(errors, "error"), (warnings, "warning")]
-                .iter()
-                .filter(|(n, _)| *n > 0)
-                .map(|(n, what)| format!("{n} {what}{}", if *n == 1 { "" } else { "s" }))
-                .collect::<Vec<_>>()
-                .join(", "),
-        };
+        let level = self.highlight_level();
+        let editor = cx.entity().downgrade();
         let counts = h_flex()
             .id("editor-traffic-light")
             .h_full()
@@ -221,8 +216,12 @@ impl FileEditor {
             .cursor_pointer()
             .when(errors > 0, |el| el.child(item(icons::STATUS_ERROR, errors)))
             .when(warnings > 0, |el| el.child(item(icons::STATUS_WARNING, warnings)))
-            .when(errors == 0 && warnings == 0, |el| el.child(Icon::new(icons::STATUS_SUCCESS).xsmall()))
-            .tooltip(move |window, cx| Tooltip::new(format!("{summary}. Click to open Problems")).build(window, cx))
+            // Highlighting None: IntelliJ's "traffic off" icon.
+            .when(errors == 0 && warnings == 0, |el| {
+                el.child(Icon::new(if level == HighlightingLevel::None { icons::INSPECTIONS_TRAFFIC_OFF } else { icons::STATUS_SUCCESS }).xsmall())
+            })
+            // IntelliJ's TrafficLightPopup, which the mouse can move into.
+            .hoverable_tooltip(move |_, cx| gpui_kit::AppContext::new(cx, |_| InspectionPopup::new(editor.clone(), errors, warnings, level)).into())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(|_, window, cx| window.dispatch_action(Box::new(crate::ui::workspace::ToggleProblemsWindow), cx));
         // IntelliJ's Previous / Next Highlighted Error next to the counts,
