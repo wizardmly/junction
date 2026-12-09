@@ -612,6 +612,51 @@ pub struct Usage {
     pub group: String,
 }
 
+/// Where a usage is in its row's text: the byte range, in `text` (the
+/// usage's line with its whitespace trimmed), of `word` at UTF-16 `col` of
+/// the file's `line`. When the word isn't right there (an `R.string.x`
+/// reference found from its start), its first whole-word occurrence after
+/// `col`; failing that, the name at `col` (a getter of a property). None
+/// when `text` isn't that line any more.
+pub fn usage_range(line: &str, text: &str, col: u32, word: &str) -> Option<std::ops::Range<usize>> {
+    if line.trim() != text {
+        return None;
+    }
+    let lead = line.len() - line.trim_start().len();
+    let mut units = 0;
+    let at = line.char_indices().find(|(_, c)| {
+        let found = units >= col as usize;
+        units += c.len_utf16();
+        found
+    })?.0;
+    let whole = |i: usize| !line[..i].chars().next_back().is_some_and(is_word_char) && !line[i + word.len()..].chars().next().is_some_and(is_word_char);
+    let start = if word.is_empty() { None } else { line[at..].match_indices(word).map(|(i, _)| at + i).find(|&i| whole(i)) };
+    let range = match start {
+        Some(i) if i == at || !line[at..i].contains(char::is_whitespace) => i..i + word.len(),
+        _ => {
+            let end = line[at..].find(|c: char| !is_word_char(c)).map_or(line.len(), |e| at + e);
+            if end == at {
+                return None;
+            }
+            at..end
+        }
+    };
+    (range.start >= lead && range.end <= lead + text.len()).then(|| range.start - lead..range.end - lead)
+}
+
+/// `usage_range` for each of `usages`, reading each file once.
+pub fn usage_ranges(root: &Path, usages: &[Usage], word: &str) -> Vec<Option<std::ops::Range<usize>>> {
+    let mut files: std::collections::HashMap<&str, Option<String>> = std::collections::HashMap::new();
+    usages
+        .iter()
+        .map(|u| {
+            let source = files.entry(u.path.as_str()).or_insert_with(|| std::fs::read_to_string(root.join(&u.path)).ok());
+            let line = source.as_deref()?.lines().nth(u.line as usize)?;
+            usage_range(line, &u.text, u.col, word)
+        })
+        .collect()
+}
+
 /// Find Usages: whole-word occurrences in indexed source files (via
 /// `git grep`), plus the other side of any bridge the symbol crosses.
 pub fn usages(index: &ProjectIndex, root: &Path, word: &str, lang: Option<Lang>) -> Vec<Usage> {
@@ -1267,6 +1312,24 @@ fn combine<T: PartialEq>(q: &[T], lower: &[T], starts: &[bool]) -> Option<i32> {
     };
     let prefix = if lower.starts_with(q) { 15 } else { 0 };
     Some(score + prefix - (lower.len() as i32 - q.len() as i32).max(0) / 4)
+}
+
+#[cfg(test)]
+#[test]
+fn usage_ranges_in_rows() {
+    let line = "        deepLinkKey = deepLinkKey,";
+    let text = line.trim();
+    // The named argument, then the value.
+    assert_eq!(usage_range(line, text, 8, "deepLinkKey"), Some(0..11));
+    assert_eq!(usage_range(line, text, 22, "deepLinkKey"), Some(14..25));
+    // A resource reference found from its start.
+    assert_eq!(usage_range("    getString(R.string.app_name)", "getString(R.string.app_name)", 14, "app_name"), Some(19..27));
+    // A getter of the property `name`.
+    assert_eq!(usage_range("  x.getName()", "x.getName()", 4, "name"), Some(2..9));
+    // UTF-16 columns past a wide character.
+    assert_eq!(usage_range("val s = \"😀\" + foo", "val s = \"😀\" + foo", 15, "foo"), Some(17..20));
+    // The file changed since.
+    assert_eq!(usage_range("  other()", "foo()", 2, "foo"), None);
 }
 
 #[cfg(test)]
