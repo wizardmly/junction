@@ -23,7 +23,7 @@ impl FileEditor {
         let at: Vec<_> = problems.iter().map(|p| (p.start, p.severity)).collect();
         let caret = self.state.read(cx).cursor_position();
         let caret = crate::domain::diagnostics::Pos::new(caret.line, caret.character);
-        let Some(ix) = crate::domain::goto_error::target(&at, caret, forward) else {
+        let Some(ix) = crate::domain::goto_error::target(&at, caret, forward, crate::settings::Settings::get(cx).diff.next_error_errors_first) else {
             Self::hint("Problems", "No errors found in this file", window, cx);
             return;
         };

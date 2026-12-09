@@ -294,6 +294,13 @@ pub struct DiffSettings {
     /// Editor › General › Appearance › Code Assistance: Show code lens on
     /// scrollbar hover (IntelliJ's `showEditorToolTip`, on by default).
     pub show_code_lens: bool,
+    /// The inspection widget's ⋮ › 'Next Error' Action Goes Through:
+    /// Problems with Highest Priority (true, IntelliJ's default) or All
+    /// Problems (`NEXT_ERROR_ACTION_GOES_TO_ERRORS_FIRST`).
+    pub next_error_errors_first: bool,
+    /// The editor's inspection widget shows its counts; off is the ⋮ menu's
+    /// Compact View (IntelliJ's `showInspectionWidget`).
+    pub show_inspection_widget: bool,
 }
 
 impl Default for DiffSettings {
@@ -320,6 +327,8 @@ impl Default for DiffSettings {
             fold_imports: true,
             highlight_usages_at_caret: true,
             show_code_lens: true,
+            next_error_errors_first: true,
+            show_inspection_widget: true,
         }
     }
 }
@@ -384,8 +393,10 @@ impl Breadcrumbs {
 }
 
 impl DiffSettings {
-    fn fields(&mut self) -> [(&'static str, &mut bool); 17] {
+    fn fields(&mut self) -> [(&'static str, &mut bool); 19] {
         [
+            ("diff_next_error_errors_first", &mut self.next_error_errors_first),
+            ("diff_show_inspection_widget", &mut self.show_inspection_widget),
             ("diff_show_code_lens", &mut self.show_code_lens),
             ("diff_highlight_usages_at_caret", &mut self.highlight_usages_at_caret),
             ("diff_fold_android_strings", &mut self.fold_android_strings),
