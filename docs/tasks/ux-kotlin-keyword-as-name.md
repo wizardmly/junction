@@ -5,7 +5,7 @@ features: "语法错误检查"
 status: claimed
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-kotlin-keyword-as-name
-pr:
+pr: 452
 claimed: 2026-12-09
 files:
   - src/infra/tree_sitter_syntax.rs
