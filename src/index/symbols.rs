@@ -463,7 +463,110 @@ fn memchr_count(bytes: &[u8]) -> usize {
 
 pub fn extract(lang: Lang, text: &str) -> Vec<Symbol> {
     let Some(tree) = parse(lang, text) else { return Vec::new() };
-    extract_from(lang, text, &tree)
+    let symbols = extract_from(lang, text, &tree);
+    if !tree.root_node().has_error() {
+        return symbols;
+    }
+    // One unfinished line (`val x = (1 + )`) can make the parser's
+    // recovery swallow the rest of the file; IntelliJ's PSI keeps the
+    // declarations around an error.
+    match recovered(lang, text, &tree).map(|(text, tree)| extract_from(lang, &text, &tree)) {
+        Some(more) if more.len() > symbols.len() => more,
+        _ => symbols,
+    }
+}
+
+/// Files bigger than this aren't parsed again to recover from errors.
+const RECOVER_MAX: usize = 1 << 20;
+/// How many times the error lines are blanked and the text parsed again.
+const RECOVER_ROUNDS: usize = 5;
+
+/// `text` with the lines of the syntax errors that made the parser swallow
+/// code blanked out (spaces, so every other position holds), and its tree:
+/// parsed again a few times while such errors remain. None when `tree`
+/// (the parse of `text`) swallowed nothing.
+pub fn recovered(lang: Lang, text: &str, tree: &Tree) -> Option<(String, Tree)> {
+    if text.len() > RECOVER_MAX {
+        return None;
+    }
+    let mut bytes = text.as_bytes().to_vec();
+    let mut tree = tree.clone();
+    let mut blanked_any = false;
+    for _ in 0..RECOVER_ROUNDS {
+        let rows = error_rows(tree.root_node());
+        let mut changed = false;
+        for row in rows {
+            changed |= blank_line(&mut bytes, row);
+        }
+        if !changed {
+            break;
+        }
+        blanked_any = true;
+        let blanked = std::str::from_utf8(&bytes).ok()?;
+        tree = parse_fresh(lang, blanked)?;
+        if !tree.root_node().has_error() {
+            break;
+        }
+    }
+    if !blanked_any {
+        return None;
+    }
+    Some((String::from_utf8(bytes).ok()?, tree))
+}
+
+/// Whether an ERROR node spans more than this many rows: the parser's
+/// recovery has swallowed declarations.
+const SWALLOWED_ROWS: usize = 3;
+
+/// The rows to blank for the error that made the parser swallow code: the
+/// earliest short ERROR node (at most two lines) inside a long one. The
+/// errors after it are often its echo, gone once it is. None while no
+/// ERROR node is long (the declarations are all there).
+pub fn error_rows(root: tree_sitter::Node) -> Vec<usize> {
+    let mut first: Option<(usize, usize)> = None;
+    // (node, inside a long ERROR)
+    let mut stack = vec![(root, false)];
+    while let Some((node, inside)) = stack.pop() {
+        if !node.has_error() || first.is_some_and(|(row, _)| node.start_position().row > row) {
+            continue;
+        }
+        let (start, end) = (node.start_position().row, node.end_position().row);
+        let long = node.is_error() && end - start > SWALLOWED_ROWS;
+        if node.is_error() && !long {
+            if inside && first.is_none_or(|(row, _)| start < row) {
+                first = Some((start, end.min(start + 1)));
+            }
+            continue;
+        }
+        let mut cursor = node.walk();
+        stack.extend(node.children(&mut cursor).map(|c| (c, inside || long)));
+    }
+    first.map(|(start, end)| (start..=end).collect()).unwrap_or_default()
+}
+
+/// Replaces line `row`'s bytes (not its line break) with spaces; whether
+/// anything changed.
+fn blank_line(bytes: &mut [u8], row: usize) -> bool {
+    let mut start = 0;
+    for _ in 0..row {
+        match bytes[start..].iter().position(|b| *b == b'\n') {
+            Some(i) => start += i + 1,
+            None => return false,
+        }
+    }
+    let end = bytes[start..].iter().position(|b| *b == b'\n' || *b == b'\r').map_or(bytes.len(), |i| start + i);
+    let line = &mut bytes[start..end];
+    let changed = line.iter().any(|b| *b != b' ');
+    line.fill(b' ');
+    changed
+}
+
+/// A parse of `text` that neither uses nor fills the recent trees.
+fn parse_fresh(lang: Lang, text: &str) -> Option<Tree> {
+    let blanked = if lang == Lang::Kotlin { blank_type_annotations(text) } else { std::borrow::Cow::Borrowed(text) };
+    let mut parser = Parser::new();
+    parser.set_language(&lang.grammar()).ok()?;
+    parser.parse(blanked.as_ref(), None)
 }
 
 pub fn extract_from(lang: Lang, text: &str, tree: &Tree) -> Vec<Symbol> {
@@ -941,6 +1044,31 @@ mod tests {
         let tree = parse(Lang::Kotlin, text).unwrap();
         assert!(!tree.root_node().has_error(), "{}", tree.root_node().to_sexp());
         assert!(matches!(blank_type_annotations("fun f(x: Int) = 1"), std::borrow::Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn a_syntax_error_keeps_the_declarations_around_it() {
+        // nowinandroid's NiaAppState.kt with an unfinished line typed in.
+        let text = "@Composable\nfun rememberNiaAppState(\n    networkMonitor: NetworkMonitor,\n    userNewsResourceRepository: UserNewsResourceRepository,\n    timeZoneMonitor: TimeZoneMonitor,\n    deepLinkKey: NavKey? = null,\n    coroutineScope: CoroutineScope = rememberCoroutineScope(),\n): NiaAppState {\n    val navigationState = rememberNavigationState(\n    val broken = (1 + )\n        startKey = ForYouNavKey(),\n        topLevelKeys = TOP_LEVEL_NAV_ITEMS.keys,\n        deepLinkKey = deepLinkKey,\n    )\n\n    NavigationTrackingSideEffect(navigationState)\n\n    return remember(\n        navigationState,\n        coroutineScope,\n        networkMonitor,\n        userNewsResourceRepository,\n        timeZoneMonitor,\n    ) {\n        NiaAppState(\n            navigationState = navigationState,\n            coroutineScope = coroutineScope,\n            networkMonitor = networkMonitor,\n            userNewsResourceRepository = userNewsResourceRepository,\n            timeZoneMonitor = timeZoneMonitor,\n        )\n    }\n}\n\n@Stable\nclass NiaAppState(\n    val navigationState: NavigationState,\n) {\n    val isOffline = 1\n}\n";
+        let names: Vec<String> = extract(Lang::Kotlin, text).into_iter().map(|s| s.name).collect();
+        // The parse alone loses what follows the error.
+        let plain = extract_from(Lang::Kotlin, text, &parse(Lang::Kotlin, text).unwrap());
+        assert!(plain.len() < names.len(), "{plain:?}");
+        for name in ["rememberNiaAppState", "NiaAppState", "navigationState", "isOffline"] {
+            assert!(names.iter().any(|n| n == name), "{name} missing from {names:?}");
+        }
+        // Positions are the text's own.
+        let class = extract(Lang::Kotlin, text).into_iter().find(|s| s.name == "NiaAppState").unwrap();
+        assert_eq!(class.line, 35);
+        // The structure view's texts too.
+        let texts = crate::index::presentation::member_texts(Lang::Kotlin, text);
+        assert_eq!(texts.get(&(1, "rememberNiaAppState".to_owned())).map(String::as_str), Some("rememberNiaAppState(NetworkMonitor, UserNewsResourceRepository, TimeZoneMonitor, NavKey?, CoroutineScope): NiaAppState"));
+        // A file without errors is untouched.
+        assert_eq!(extract(Lang::Kotlin, "class A {\n    fun f() = 1\n}\n").len(), 2);
+        let mut bytes = b"one\ntwo\r\nthree".to_vec();
+        assert!(blank_line(&mut bytes, 1));
+        assert_eq!(bytes, b"one\n   \r\nthree");
+        assert!(!blank_line(&mut bytes, 5));
     }
 
     #[test]
