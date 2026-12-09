@@ -5,7 +5,7 @@ features: "Structure 窗口；Go to Symbol"
 status: claimed
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-structure-kotlin-icons
-pr:
+pr: 445
 claimed: 2026-12-09
 files:
   - src/index/nav.rs
