@@ -693,12 +693,13 @@ pub fn usages(index: &ProjectIndex, root: &Path, word: &str, lang: Option<Lang>)
         let (Some(path), Some(l), Some(c), Some(text)) = (parts.next(), parts.next(), parts.next(), parts.next()) else { continue };
         let Some((path, entry)) = index.files.get_key_value(path) else { continue };
         let (Ok(l), Ok(c)) = (l.parse::<u32>(), c.parse::<u32>()) else { continue };
-        // git reports a byte column; editors want UTF-16.
-        let byte_col = (c.saturating_sub(1) as usize).min(text.len());
-        let hit = (l.saturating_sub(1), byte_col, text.to_owned());
+        // git reports the first match's byte column; the line's later
+        // ones are usages too (`foo(foo)`).
+        let first = (c.saturating_sub(1) as usize).min(text.len());
+        let hits = word_columns(text, word, first).map(|col| (l.saturating_sub(1), col, text.to_owned()));
         match groups.last_mut() {
-            Some((p, _, hits)) if *p == path.as_str() => hits.push(hit),
-            _ => groups.push((path.as_str(), entry, vec![hit])),
+            Some((p, _, found)) if *p == path.as_str() => found.extend(hits),
+            _ => groups.push((path.as_str(), entry, hits.collect())),
         }
     }
     // Each file's comments and string literals: text there isn't a usage.
@@ -723,8 +724,9 @@ pub fn usages(index: &ProjectIndex, root: &Path, word: &str, lang: Option<Lang>)
         workers.into_iter().flat_map(|w| w.join().unwrap_or_default()).collect()
     });
     per_file.sort_by_key(|(i, _)| *i);
+    // A line a bridge listed already isn't listed again.
     for usage in per_file.into_iter().flat_map(|(_, u)| u) {
-        if seen.insert((usage.path.clone(), usage.line)) {
+        if !seen.contains(&(usage.path.clone(), usage.line)) {
             out.push(usage);
         }
     }
@@ -732,8 +734,17 @@ pub fn usages(index: &ProjectIndex, root: &Path, word: &str, lang: Option<Lang>)
         let lang = index.files.get(&u.path).map(|e| e.lang);
         (u.group != "Declarations", !lang.is_some_and(|l| family.contains(&l)))
     };
-    out.sort_by(|a, b| rank(a).cmp(&rank(b)).then(a.group.cmp(&b.group)).then(a.path.cmp(&b.path)).then(a.line.cmp(&b.line)));
+    out.sort_by(|a, b| rank(a).cmp(&rank(b)).then(a.group.cmp(&b.group)).then(a.path.cmp(&b.path)).then(a.line.cmp(&b.line)).then(a.col.cmp(&b.col)));
     out
+}
+
+/// Byte columns of `word`'s whole-word occurrences in `line`, from `from`.
+fn word_columns<'a>(line: &'a str, word: &'a str, from: usize) -> impl Iterator<Item = usize> + 'a {
+    let from = from.min(line.len());
+    line[from..]
+        .match_indices(word)
+        .map(move |(i, _)| from + i)
+        .filter(move |&i| !word.is_empty() && !line[..i].chars().next_back().is_some_and(is_word_char) && !line[i + word.len()..].chars().next().is_some_and(is_word_char))
 }
 
 /// The usages among `hits` (0-based line, byte column, line text) in one
@@ -742,6 +753,13 @@ fn usages_in_file(root: &Path, path: &str, entry: &super::store::FileEntry, hits
     let source = std::fs::read_to_string(root.join(path)).unwrap_or_default();
     let starts: Vec<usize> = std::iter::once(0).chain(source.match_indices('\n').map(|(i, _)| i + 1)).collect();
     let skip = comments_and_strings(&source, entry.lang);
+    // Lines declaring `word`: the UTF-16 columns of the names.
+    let mut declared: std::collections::HashMap<u32, Vec<u32>> = std::collections::HashMap::new();
+    for s in entry.symbols.iter().filter(|s| s.name == word) {
+        declared.entry(s.line).or_default().push(s.col);
+    }
+    // UTF-16 columns of `word`'s whole-word occurrences in `line`.
+    let text_cols = |line: &'_ str, word: &'_ str| word_columns(line, word, 0).map(|b| line[..b].encode_utf16().count() as u32).collect::<Vec<_>>().into_iter();
     let mut out = Vec::new();
     for (line0, byte_col, text) in hits {
         if entry.lang == Lang::Kotlin && kotlin_soft_keyword(text, *byte_col, word) {
@@ -754,7 +772,11 @@ fn usages_in_file(root: &Path, path: &str, entry: &super::store::FileEntry, hits
             }
         }
         let col = text.get(..*byte_col).map_or(0, |s| s.encode_utf16().count() as u32);
-        let is_decl = entry.symbols.iter().any(|s| s.line == *line0 && s.name == word);
+        // The declared name itself; on a line with several occurrences
+        // (`fun foo(foo: Int)`) the one at the symbol's column, or the
+        // first when no occurrence is at it.
+        let declared = declared.get(line0);
+        let is_decl = declared.is_some_and(|cols| cols.contains(&col) || !text_cols(text, word).any(|c| cols.contains(&c)) && !text[..*byte_col].contains(word));
         let group = if is_decl { "Declarations".to_owned() } else { entry.lang.name().to_owned() };
         out.push(Usage { path: path.to_owned(), line: *line0, col, text: text.trim().to_owned(), group });
     }
@@ -1312,6 +1334,13 @@ fn combine<T: PartialEq>(q: &[T], lower: &[T], starts: &[bool]) -> Option<i32> {
     };
     let prefix = if lower.starts_with(q) { 15 } else { 0 };
     Some(score + prefix - (lower.len() as i32 - q.len() as i32).max(0) / 4)
+}
+
+#[cfg(test)]
+#[test]
+fn every_occurrence_on_a_line() {
+    assert_eq!(word_columns("foo(foo, food, xfoo)", "foo", 0).collect::<Vec<_>>(), vec![0, 4]);
+    assert_eq!(word_columns("a.name = b.name // name", "name", 2).collect::<Vec<_>>(), vec![2, 11, 19]);
 }
 
 #[cfg(test)]
