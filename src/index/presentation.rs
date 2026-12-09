@@ -47,7 +47,7 @@ pub fn member_texts(lang: Lang, text: &str) -> HashMap<(u32, String), String> {
                 let Some(var) = children(node).into_iter().find(|c| c.kind() == "variable_declaration") else { continue };
                 let named = children(var);
                 let Some(name) = named.iter().copied().find(|c| c.kind() == "simple_identifier") else { continue };
-                put(name, typed(src(name), named.iter().find(|c| c.kind() != "simple_identifier").map(|t| src(*t))));
+                put(name, typed(src(name), named.iter().find(|c| !matches!(c.kind(), "simple_identifier" | "type_modifiers")).map(|t| src(*t))));
             }
             (Lang::Kotlin, "class_parameter") => {
                 let named = children(node);
@@ -91,7 +91,8 @@ fn kotlin_params(list: Node, text: &str) -> Vec<String> {
             "parameter_modifiers" => vararg = text[child.byte_range()].split_whitespace().any(|w| w == "vararg"),
             "parameter" => {
                 let named = children(child);
-                let ty = named.iter().skip_while(|c| c.kind() != "simple_identifier").nth(1).map(|t| squash(&text[t.byte_range()])).unwrap_or_default();
+                // IntelliJ shows the type element, without its annotations.
+                let ty = named.iter().skip_while(|c| c.kind() != "simple_identifier").skip(1).find(|c| c.kind() != "type_modifiers").map(|t| squash(&text[t.byte_range()])).unwrap_or_default();
                 out.push(if vararg { format!("vararg {ty}") } else { ty });
                 vararg = false;
             }
@@ -132,6 +133,13 @@ mod tests {
         assert_eq!(at(&texts, 4, "sum").as_deref(), Some("sum(vararg Int, (Int) -> String): Map<String, Int>"));
         assert_eq!(at(&texts, 6, "guess").as_deref(), Some("guess(Int)"));
         assert_eq!(at(&texts, 7, "trimmed").as_deref(), Some("String.trimmed(): String"));
+    }
+
+    #[test]
+    fn kotlin_composable_parameters_show_their_function_types() {
+        let src = "@Composable\nfun Bar(\n    icon: @Composable () -> Unit,\n    label: @Composable (() -> Unit)? = null,\n    content: @Composable RowScope.() -> Unit,\n) {}\n";
+        let texts = member_texts(Lang::Kotlin, src);
+        assert_eq!(at(&texts, 1, "Bar").as_deref(), Some("Bar(() -> Unit, (() -> Unit)?, RowScope.() -> Unit): Unit"));
     }
 
     #[test]

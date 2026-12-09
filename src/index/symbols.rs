@@ -330,6 +330,8 @@ fn is_body(kind: &str) -> bool {
 /// it with a small edit, as while typing) reuses that tree: the same text
 /// gets it back, an edit is parsed incrementally from it.
 pub fn parse(lang: Lang, text: &str) -> Option<Tree> {
+    let blanked = if lang == Lang::Kotlin { blank_type_annotations(text) } else { std::borrow::Cow::Borrowed(text) };
+    let text = blanked.as_ref();
     let mut parser = Parser::new();
     parser.set_language(&lang.grammar()).ok()?;
     if text.len() < RECENT_MIN {
@@ -342,6 +344,47 @@ pub fn parse(lang: Lang, text: &str) -> Option<Tree> {
     let tree = parser.parse(text, old.as_ref().map(|(t, _)| t))?;
     remember_tree(lang, text, &tree);
     Some(tree)
+}
+
+/// Kotlin's annotations on a function type, `content: @Composable () ->
+/// Unit`, blanked out (with spaces, so every offset holds). The grammar
+/// reads a `(` after an annotation's name as the annotation's arguments,
+/// so the arrow and everything after it fail to parse; Kotlin, in a type,
+/// reads a function type when space comes between the name and the `(`.
+/// Only annotations where a type starts (after `:`, `,`, `<`, `(`, `->`
+/// or `=`) and followed by space and `(` are blanked.
+pub fn blank_type_annotations(text: &str) -> std::borrow::Cow<'_, str> {
+    let bytes = text.as_bytes();
+    let mut spans: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut from = 0;
+    while let Some(at) = memchr_at(bytes, b'@', from) {
+        from = at + 1;
+        let before = bytes[..at].iter().rposition(|c| !c.is_ascii_whitespace()).map(|i| bytes[i]);
+        if !matches!(before, Some(b':' | b',' | b'<' | b'(' | b'>' | b'=')) {
+            continue;
+        }
+        let name_end = at + 1 + bytes[at + 1..].iter().take_while(|c| c.is_ascii_alphanumeric() || **c == b'_' || **c == b'.').count();
+        if name_end == at + 1 || !bytes[at + 1].is_ascii_alphabetic() && bytes[at + 1] != b'_' {
+            continue;
+        }
+        let space = bytes[name_end..].iter().take_while(|c| matches!(c, b' ' | b'\t')).count();
+        if space > 0 && bytes.get(name_end + space) == Some(&b'(') {
+            spans.push(at..name_end);
+        }
+    }
+    if spans.is_empty() {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    let mut out = bytes.to_vec();
+    for span in spans {
+        out[span].fill(b' ');
+    }
+    // Only ASCII bytes were replaced, with ASCII.
+    std::borrow::Cow::Owned(String::from_utf8(out).unwrap_or_else(|_| text.to_owned()))
+}
+
+fn memchr_at(bytes: &[u8], byte: u8, from: usize) -> Option<usize> {
+    bytes.get(from..)?.iter().position(|c| *c == byte).map(|i| from + i)
 }
 
 /// Files smaller than this parse fast enough to not be worth the copy.
@@ -885,6 +928,20 @@ pub fn same_member(from_lang: Lang, from: &str, line: u32, to_lang: Lang, to: &s
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kotlin_annotated_function_types_parse() {
+        let text = "@Composable\nfun Bar(\n    icon: @Composable () -> Unit,\n    label: @Composable (() -> Unit)? = null,\n    header: @androidx.compose.runtime.Composable (ColumnScope.() -> Unit)? = null,\n    content: @Composable (desc: String) -> Unit,\n    map: Map<String, @Composable () -> Unit>,\n    @Suppress(\"x\") onClick: () -> Unit,\n) {\n    Text(\"@Ann (x)\")\n}\n";
+        let blanked = blank_type_annotations(text);
+        assert_eq!(blanked.len(), text.len());
+        assert!(blanked.contains("icon:             () -> Unit"), "{blanked}");
+        // Declaration annotations and ones followed by their arguments stay.
+        assert!(blanked.starts_with("@Composable\nfun") && blanked.contains("@Suppress(\"x\")"), "{blanked}");
+        assert_eq!(blanked.matches('@').count(), 3, "{blanked}");
+        let tree = parse(Lang::Kotlin, text).unwrap();
+        assert!(!tree.root_node().has_error(), "{}", tree.root_node().to_sexp());
+        assert!(matches!(blank_type_annotations("fun f(x: Int) = 1"), std::borrow::Cow::Borrowed(_)));
+    }
 
     #[test]
     fn reparses_a_recent_big_file_incrementally() {
