@@ -15,7 +15,7 @@ use crate::index::store::{FileEntry, ProjectIndex};
 use crate::index::symbols::{self, SymbolKind};
 
 /// [presentation::completion_texts] of a file.
-type CompletionTexts = HashMap<(u32, String), (Option<String>, Option<String>)>;
+type CompletionTexts = HashMap<(u32, String), presentation::CompletionText>;
 
 pub struct IndexCodeModel<'a> {
     index: &'a ProjectIndex,
@@ -80,6 +80,7 @@ impl<'a> IndexCodeModel<'a> {
     fn candidate(&self, path: &str, lang: Lang, s: &symbols::Symbol, scope: Scope) -> Candidate {
         let mut c = Candidate::new(s.name.clone(), kind_of(s.kind), scope);
         c.flavor = flavor(s);
+        c.source = Some((path.to_owned(), s.line));
         c.owner = s.container.as_deref().map(|o| o.rsplit(['.', ':']).next().unwrap_or(o).to_owned()).filter(|o| !o.is_empty());
         // Top-level types and Kotlin top-level functions are imported.
         if self.jvm() && matches!(lang, Lang::Java | Lang::Kotlin) && c.owner.is_none() {
@@ -116,6 +117,8 @@ impl CodeModel for IndexCodeModel<'_> {
         let symbols = symbols::extract(self.lang, text);
         // The types around the caret: their members are `this`'s.
         let enclosing: Vec<&str> = symbols.iter().filter(|s| s.kind.is_type() && s.line <= line && line <= s.end_line).map(|s| s.name.as_str()).collect();
+        let texts = presentation::completion_texts(self.lang, text);
+        let package = if self.jvm() { package_line(text) } else { None };
         symbols
             .iter()
             // Not the declaration being typed.
@@ -125,6 +128,11 @@ impl CodeModel for IndexCodeModel<'_> {
                 let mut c = Candidate::new(s.name.clone(), kind_of(s.kind), if own { Scope::Member } else { Scope::File });
                 c.owner = s.container.clone();
                 c.flavor = flavor(s);
+                match texts.get(&(s.line, s.name.clone())) {
+                    Some(text) => describe(&mut c, text, package.as_deref()),
+                    None if s.kind.is_type() && c.owner.is_none() => describe_type(&mut c, package.as_deref()),
+                    None => {}
+                }
                 c
             })
             .collect()
@@ -148,9 +156,8 @@ impl CodeModel for IndexCodeModel<'_> {
                         c.owner = Some(ty.clone());
                         c.flavor = flavor(m);
                         let texts = texts.get_or_insert_with(|| self.completion_texts(path, entry));
-                        if let Some((tail, type_text)) = texts.get(&(m.line, m.name.clone())) {
-                            c.tail = tail.clone();
-                            c.type_text = Some(type_text.clone().unwrap_or_default());
+                        if let Some(text) = texts.get(&(m.line, m.name.clone())) {
+                            describe(&mut c, text, None);
                         }
                         out.push(c);
                     }
@@ -191,6 +198,57 @@ impl CodeModel for IndexCodeModel<'_> {
 
     fn keywords(&self) -> &'static [&'static str] {
         keywords(self.lang)
+    }
+
+    fn describe(&self, candidates: &mut [Candidate]) {
+        for c in candidates {
+            let Some((path, line)) = c.source.clone() else { continue };
+            // A JVM top-level declaration's location is its package.
+            let package = c.import.is_some().then(|| c.location.clone()).flatten();
+            if c.kind.is_type() {
+                if c.owner.is_none() {
+                    describe_type(c, package.as_deref());
+                }
+                continue;
+            }
+            let Some(entry) = self.index.file(&path) else { continue };
+            if let Some(text) = self.completion_texts(&path, entry).get(&(line, c.name.clone())) {
+                describe(c, text, package.as_deref());
+            }
+        }
+    }
+}
+
+/// A callable's or property's tail and type text, as IntelliJ's Kotlin
+/// lookup writes them (`TailTextProvider`): the parameters; an extension's
+/// ` for Receiver in Container`; a top-level declaration's ` (package)`.
+/// The type text is empty when the declaration leaves it to inference.
+fn describe(c: &mut Candidate, text: &presentation::CompletionText, package: Option<&str>) {
+    let mut tail = text.params.clone().unwrap_or_default();
+    match (&text.receiver, &c.owner) {
+        (Some(receiver), owner) => {
+            tail.push_str(&format!(" for {receiver}"));
+            let owner = owner.as_deref().map(|o| o.rsplit(['.', ':']).next().unwrap_or(o));
+            if let Some(container) = owner.or(package) {
+                tail.push_str(&format!(" in {container}"));
+            }
+        }
+        (None, None) => {
+            if let Some(package) = package {
+                tail.push_str(&format!(" ({package})"));
+            }
+        }
+        (None, Some(_)) => {}
+    }
+    c.tail = (!tail.is_empty()).then_some(tail);
+    c.type_text = Some(text.ty.clone().unwrap_or_default());
+}
+
+/// A top-level type's tail: ` (package)`.
+fn describe_type(c: &mut Candidate, package: Option<&str>) {
+    if let Some(package) = package {
+        c.tail = Some(format!(" ({package})"));
+        c.type_text = Some(String::new());
     }
 }
 
@@ -408,6 +466,26 @@ mod tests {
         let out = complete_code::complete(&model, text, at, false, Some(ImportStyle::Kotlin));
         assert_eq!(names(&out), ["count", "show"]);
         assert!(out.items.iter().all(|c| c.import.is_none()));
+    }
+
+    #[test]
+    fn top_level_declarations_show_their_package_and_receiver() {
+        let util = "package com.a\n\nclass Repo\nfun load(id: Int): String = \"\"\nfun String.twice(): String = this + this\n";
+        let (_dir, index) = project(&[("a/Util.kt", util)]);
+        let text = "package com.b\n\nfun local(flag: Boolean) {}\n\nfun main() {\n    X\n}\n";
+        let model = IndexCodeModel::new(&index, Lang::Kotlin, "Main.kt");
+        let shown = |typed: &str, name: &str| {
+            let text = text.replace('X', typed);
+            let at = text.find(typed).unwrap() + typed.len();
+            let out = complete_code::complete(&model, &text, at, false, Some(ImportStyle::Kotlin));
+            let c = out.items.into_iter().map(|c| c.candidate).find(|c| c.name == name).unwrap();
+            (c.tail.unwrap_or_default(), c.type_text.unwrap_or_default())
+        };
+        assert_eq!(shown("loa", "load"), ("(id: Int) (com.a)".to_owned(), "String".to_owned()));
+        assert_eq!(shown("tw", "twice"), ("() for String in com.a".to_owned(), "String".to_owned()));
+        assert_eq!(shown("Re", "Repo"), (" (com.a)".to_owned(), String::new()));
+        // The edited file's own declarations, from its live text.
+        assert_eq!(shown("loc", "local"), ("(flag: Boolean) (com.b)".to_owned(), "Unit".to_owned()));
     }
 
     #[test]
