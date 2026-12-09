@@ -23,6 +23,28 @@ pub(super) struct ImportHint {
     pub classes: Vec<String>,
 }
 
+/// The files whose hint is off (the inspection widget's ⋮ › Show
+/// Auto-Import Tooltip, IntelliJ's `myDisabledHintsFiles`): until Junction
+/// quits.
+fn disabled() -> &'static std::sync::Mutex<std::collections::HashSet<std::path::PathBuf>> {
+    static DISABLED: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<std::path::PathBuf>>> = std::sync::OnceLock::new();
+    DISABLED.get_or_init(Default::default)
+}
+
+pub fn hints_enabled(path: &std::path::Path) -> bool {
+    disabled().lock().map_or(true, |d| !d.contains(path))
+}
+
+fn set_hints_enabled(path: std::path::PathBuf, enabled: bool) {
+    if let Ok(mut d) = disabled().lock() {
+        if enabled {
+            d.remove(&path);
+        } else {
+            d.insert(path);
+        }
+    }
+}
+
 /// After typing or moving stops, as IntelliJ's daemon pass runs.
 const DELAY: std::time::Duration = std::time::Duration::from_millis(500);
 
@@ -30,7 +52,7 @@ impl FileEditor {
     /// The caret moved or the text changed: the hint goes unless it's
     /// still right, and the caret's line is looked at again after a pause.
     pub(super) fn follow_import_hint(&mut self, cx: &mut Context<Self>) {
-        if self.read_only() || self.jvm_style().is_none() {
+        if !self.import_hints_available() || !hints_enabled(&self.absolute_path()) {
             return;
         }
         let state = self.state.read(cx);
@@ -89,6 +111,23 @@ impl FileEditor {
     }
 
     /// Alt+Enter while the hint shows: its import. Whether there was one.
+    /// The hint can show in this file (Kotlin and Java, not read-only).
+    pub(super) fn import_hints_available(&self) -> bool {
+        !self.read_only() && self.jvm_style().is_some()
+    }
+
+    pub(super) fn set_import_hints_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        set_hints_enabled(self.absolute_path(), enabled);
+        self.import_hint_key = (usize::MAX, usize::MAX);
+        if enabled {
+            self.follow_import_hint(cx);
+        } else {
+            self.import_hint = None;
+            self.import_hint_task = None;
+        }
+        cx.notify();
+    }
+
     pub(super) fn accept_import_hint(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(hint) = self.import_hint.take() else { return false };
         let at = self.state.read(cx).range_to_bounds(&(hint.range.start..hint.range.start)).map_or(point(px(80.), px(80.)), |b| b.bottom_left() + point(px(0.), px(4.)));

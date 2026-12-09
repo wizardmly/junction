@@ -4,6 +4,12 @@
 //! file's highlighting level: None, Syntax or All Problems
 //! (`TrafficLightRenderer.getAvailableLevels`). The mouse can move into it.
 //! The level holds for the file until Junction quits.
+//!
+//! The ⋮ at the top right opens IntelliJ's menu (`TrafficLightPopup.MenuAction`:
+//! the controller's actions, then Compact View), here inside the popup so
+//! the mouse stays in it: 'Next Error' Action (F2) Goes Through › Problems
+//! with Highest Priority / All Problems, Show Auto-Import Tooltip (for the
+//! file, until Junction quits) and Compact View (the widget shows one icon).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -12,7 +18,7 @@ use std::sync::Mutex;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Context, FontWeight, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _,
+    App, Context, FontWeight, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _,
     WeakEntity, Window, div, px,
 };
 
@@ -99,11 +105,15 @@ pub struct InspectionPopup {
     level: HighlightingLevel,
     /// The level list is open.
     choosing: bool,
+    /// The ⋮ menu is open.
+    menu: bool,
+    /// Its 'Next Error' Action Goes Through group is open.
+    next_error: bool,
 }
 
 impl InspectionPopup {
     pub fn new(editor: WeakEntity<FileEditor>, errors: usize, warnings: usize, level: HighlightingLevel) -> Self {
-        Self { editor, errors, warnings, level, choosing: false }
+        Self { editor, errors, warnings, level, choosing: false, menu: false, next_error: false }
     }
 
     fn pick(&mut self, level: HighlightingLevel, cx: &mut Context<Self>) {
@@ -117,6 +127,78 @@ impl InspectionPopup {
             }
         }
         cx.notify();
+    }
+}
+
+/// The label of the 'Next Error' group, with F2 as IntelliJ adds the
+/// action's shortcut (`popup.title.next.error.action.0.goes.through`).
+pub const NEXT_ERROR_GROUP: &str = "'Next Error' Action (F2) Goes Through";
+
+impl InspectionPopup {
+    fn menu_item(id: &'static str, checked: bool, label: &'static str, enabled: bool, cx: &App) -> gpui_kit::Stateful<gpui_kit::Div> {
+        let palette = cx.palette();
+        h_flex()
+            .id(id)
+            .px(px(10.))
+            .py_0p5()
+            .gap_2()
+            .when(enabled, |el| el.cursor_pointer().hover(|s| s.bg(palette.hover)))
+            .when(!enabled, |el| el.text_color(palette.text_secondary))
+            .child(div().w(px(14.)).flex_none().when(checked, |el| el.child(Icon::new(icons::CHECKED).xsmall())))
+            .child(div().flex_1().child(label))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+    }
+
+    /// The ⋮ menu's rows.
+    fn render_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let palette = cx.palette().clone();
+        let errors_first = crate::settings::Settings::get(cx).diff.next_error_errors_first;
+        let compact = !crate::settings::Settings::get(cx).diff.show_inspection_widget;
+        let editor = self.editor.upgrade();
+        let imports_available = editor.as_ref().is_some_and(|e| e.read(cx).import_hints_available());
+        let imports = imports_available && editor.as_ref().is_some_and(|e| super::import_hint::hints_enabled(&e.read(cx).absolute_path()));
+        let go_through = |errors: bool| {
+            move |_: &mut Self, _: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut Context<Self>| {
+                crate::settings::Settings::update(cx, |s| s.diff.next_error_errors_first = errors);
+            }
+        };
+        v_flex()
+            .py_1()
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .child(
+                h_flex()
+                    .id("inspection-menu-next-error")
+                    .px(px(10.))
+                    .py_0p5()
+                    .gap_2()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(palette.hover))
+                    .child(div().w(px(14.)).flex_none())
+                    .child(div().flex_1().child(NEXT_ERROR_GROUP))
+                    .child(Icon::new(if self.next_error { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT }).xsmall())
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.next_error = !this.next_error;
+                        cx.notify();
+                    })),
+            )
+            .when(self.next_error, |el| {
+                el.child(Self::menu_item("inspection-menu-errors-first", errors_first, "Problems with Highest Priority", true, cx).pl(px(24.)).on_click(cx.listener(go_through(true))))
+                    .child(Self::menu_item("inspection-menu-all-problems", !errors_first, "All Problems", true, cx).pl(px(24.)).on_click(cx.listener(go_through(false))))
+            })
+            .child(div().my_1().h(px(1.)).bg(cx.theme().border))
+            .child(Self::menu_item("inspection-menu-import-tooltip", imports, "Show Auto-Import Tooltip", imports_available, cx).when(imports_available, |el| {
+                el.on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(editor) = this.editor.upgrade() {
+                        editor.update(cx, |editor, cx| editor.set_import_hints_enabled(!imports, cx));
+                    }
+                    cx.notify();
+                }))
+            }))
+            .child(Self::menu_item("inspection-menu-compact", compact, "Compact View", true, cx).on_click(cx.listener(move |_, _, _, cx| {
+                crate::settings::Settings::update(cx, |s| s.diff.show_inspection_widget = compact);
+            })))
     }
 }
 
@@ -165,7 +247,29 @@ impl Render for InspectionPopup {
                 .rounded(theme.radius)
                 .shadow_md()
                 .overflow_hidden()
-                .child(v_flex().p(px(10.)).gap_1().child(title).children(details.map(|d| div().text_color(palette.text_secondary).child(d))))
+                .child(
+                    h_flex()
+                        .items_start()
+                        .child(v_flex().flex_1().min_w_0().p(px(10.)).gap_1().child(title).children(details.map(|d| div().text_color(palette.text_secondary).child(d))))
+                        .child(
+                            div()
+                                .id("inspection-menu-button")
+                                .mt(px(6.))
+                                .mr(px(6.))
+                                .p_0p5()
+                                .rounded_sm()
+                                .cursor_pointer()
+                                .hover(|s| s.bg(palette.hover))
+                                .when(self.menu, |el| el.bg(palette.hover))
+                                .child(Icon::new(icons::MORE_VERTICAL).small())
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.menu = !this.menu;
+                                    cx.notify();
+                                })),
+                        ),
+                )
+                .children(self.menu.then(|| self.render_menu(cx)))
                 // IntelliJ's lower panel, on the tooltip action background.
                 .child(
                     h_flex()

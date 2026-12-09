@@ -205,6 +205,7 @@ impl FileEditor {
         let palette = cx.palette();
         let item = |icon: icons::AsIcon, count: usize| h_flex().gap_0p5().child(Icon::new(icon).xsmall()).child(count.to_string());
         let level = self.highlight_level();
+        let compact = !crate::settings::Settings::get(cx).diff.show_inspection_widget;
         let editor = cx.entity().downgrade();
         let counts = h_flex()
             .id("editor-traffic-light")
@@ -214,8 +215,12 @@ impl FileEditor {
             .rounded_sm()
             .hover(|s| s.bg(palette.hover))
             .cursor_pointer()
-            .when(errors > 0, |el| el.child(item(icons::STATUS_ERROR, errors)))
-            .when(warnings > 0, |el| el.child(item(icons::STATUS_WARNING, warnings)))
+            // Compact View: only the most severe icon (IntelliJ's
+            // `smallIconLabel` with the analyzer status icon).
+            .when(compact && errors > 0, |el| el.child(Icon::new(icons::STATUS_ERROR).xsmall()))
+            .when(compact && errors == 0 && warnings > 0, |el| el.child(Icon::new(icons::STATUS_WARNING).xsmall()))
+            .when(!compact && errors > 0, |el| el.child(item(icons::STATUS_ERROR, errors)))
+            .when(!compact && warnings > 0, |el| el.child(item(icons::STATUS_WARNING, warnings)))
             // Highlighting None: IntelliJ's "traffic off" icon.
             .when(errors == 0 && warnings == 0, |el| {
                 el.child(Icon::new(if level == HighlightingLevel::None { icons::INSPECTIONS_TRAFFIC_OFF } else { icons::STATUS_SUCCESS }).xsmall())
@@ -242,7 +247,7 @@ impl FileEditor {
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |this, _, window, cx| this.goto_error(forward, window, cx)))
         };
-        let problems = errors + warnings > 0;
+        let problems = !compact && errors + warnings > 0;
         h_flex()
             .absolute()
             .top(px(2.))
