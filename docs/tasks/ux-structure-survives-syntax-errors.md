@@ -5,7 +5,7 @@ features: "Structure 工具窗口"
 status: claimed
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-structure-survives-syntax-errors
-pr:
+pr: 451
 claimed: 2026-12-09
 files:
   - src/index/symbols.rs
