@@ -186,10 +186,21 @@ pub fn init(cx: &mut gpui_kit::App) {
         KeyBinding::new("secondary-v", crate::ui::text_panes::Paste, Some(crate::ui::text_panes::PANE_CONTEXT)),
         KeyBinding::new("shift-insert", crate::ui::text_panes::Paste, Some(crate::ui::text_panes::PANE_CONTEXT)),
         KeyBinding::new("shift-f7", PreviousDifference, Some(CONTEXT)),
-        // Navigation, IntelliJ's default keymap.
-        KeyBinding::new("secondary-shift-n", GotoFile, Some(CONTEXT)),
-        KeyBinding::new("secondary-n", GotoClass, Some(CONTEXT)),
-        KeyBinding::new("secondary-alt-shift-n", GotoSymbol, Some(CONTEXT)),
+        // Navigation: Ctrl+N / Ctrl+Shift+N / Ctrl+Alt+Shift+N in IntelliJ's
+        // default keymap; ⌘O / ⇧⌘O / ⌥⌘O in its macOS keymap, where ⌘N is
+        // the editor's Generate.
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new("ctrl-shift-n", GotoFile, Some(CONTEXT)),
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new("ctrl-n", GotoClass, Some(CONTEXT)),
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new("ctrl-alt-shift-n", GotoSymbol, Some(CONTEXT)),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("cmd-shift-o", GotoFile, Some(CONTEXT)),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("cmd-o", GotoClass, Some(CONTEXT)),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("cmd-alt-o", GotoSymbol, Some(CONTEXT)),
         // Tool windows and navigation: Alt+digit and Ctrl+Alt+arrows on Windows / Linux,
         // ⌘digit and ⌘[ / ⌘] in IntelliJ's macOS keymap.
         #[cfg(not(target_os = "macos"))]
@@ -205,7 +216,9 @@ pub fn init(cx: &mut gpui_kit::App) {
         KeyBinding::new("alt-f12", ToggleTerminalWindow, Some(CONTEXT)),
         KeyBinding::new("alt-shift-c", RecentChanges, Some(CONTEXT)),
         // Android Studio's.
-        KeyBinding::new("secondary-shift-o", SyncProjectWithGradleFiles, Some(CONTEXT)),
+        // (⇧⌘O is Go to File in the macOS keymap.)
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new("ctrl-shift-o", SyncProjectWithGradleFiles, Some(CONTEXT)),
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-;" } else { "ctrl-alt-shift-s" }, ProjectStructure, Some(CONTEXT)),
         KeyBinding::new("secondary-f9", MakeProject, Some(CONTEXT)),
         KeyBinding::new(if cfg!(target_os = "macos") { "ctrl-r" } else { "shift-f10" }, RunApp, Some(CONTEXT)),

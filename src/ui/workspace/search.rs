@@ -10,14 +10,15 @@ impl Workspace {
         let local_changes: Vec<String> = self.model.read(cx).project_status().entries.iter().map(|e| e.path.clone()).collect();
         let mut recently_changed = self.recently_changed.to_vec();
         recently_changed.extend(local_changes.iter().filter(|p| !self.recently_changed.contains(p)).cloned());
-        let modules = self.code_index.read(cx).root().map(|root| modules_of(&crate::index::store::list_files(root))).unwrap_or_default();
         crate::ui::find_popup::ScopeData {
             open_files,
             current_file,
             recent_files: self.recent_files.to_vec(),
             recently_changed,
             local_changes,
-            modules,
+            // Listed off the UI thread (`load_find_modules`): a large
+            // project's file list takes a while.
+            modules: Vec::new(),
         }
     }
 
@@ -58,7 +59,23 @@ impl Workspace {
             });
         }
         self.show_find_popup = true;
+        self.load_find_modules(cx);
         cx.notify();
+    }
+
+    /// The Module tab's modules: the project's files are listed (git
+    /// ls-files, nested repositories) in the background, so the popup
+    /// opens at once, as IntelliJ's does.
+    fn load_find_modules(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.code_index.read(cx).root().map(|r| r.to_path_buf()) else { return };
+        let Some((popup, _)) = &self.find_popup else { return };
+        let popup = popup.downgrade();
+        let modules = cx.background_spawn(async move { modules_of(&crate::index::store::list_files(&root)) });
+        cx.spawn(async move |_, cx| {
+            let modules = modules.await;
+            popup.update(cx, |p, cx| p.set_modules(modules, cx)).ok();
+        })
+        .detach();
     }
 
     pub(super) fn close_popups(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -103,11 +120,13 @@ impl Workspace {
         use crate::ui::search_everywhere::ActionEntry;
         let weak = cx.entity().downgrade();
         let mut out = Vec::new();
+        // The active keymap's shortcuts where the Keymap page knows the action.
+        let labels = crate::ui::keymap::labels_by_name(cx);
         let mut add = |name: &str, shortcut: &str, group: &str, run: VcsRun| {
             let weak = weak.clone();
             out.push(ActionEntry {
                 name: name.to_owned(),
-                shortcut: crate::ui::file_menus::shortcut_label(shortcut),
+                shortcut: labels.get(name).cloned().unwrap_or_else(|| crate::ui::file_menus::shortcut_label(shortcut)),
                 group: group.to_owned(),
                 synonyms: Vec::new(),
                 run: Rc::new(move |window, cx| {
@@ -272,7 +291,7 @@ impl Workspace {
             ("Stop", "Ctrl+F2", op(|this, _, cx| this.run.update(cx, |r, cx| r.stop(cx)))),
             ("Attach Debugger to Android Process", "", op(|this, window, cx| this.attach_debugger(window, cx))),
             ("Import Tests from File…", "", op(|_, _, cx| crate::ui::test_view::import_from_file(cx))),
-            ("Sync Project with Gradle Files", "Ctrl+Shift+O", op(|_, _, cx| crate::ui::sync_service::SyncService::global(cx).update(cx, |s, cx| s.sync_all(cx)))),
+            ("Sync Project with Gradle Files", if cfg!(target_os = "macos") { "" } else { "Ctrl+Shift+O" }, op(|_, _, cx| crate::ui::sync_service::SyncService::global(cx).update(cx, |s, cx| s.sync_all(cx)))),
             ("Git", "Alt+9", op(|this, window, cx| this.on_toggle_git(&ToggleGitWindow, window, cx))),
             ("Commit", "Alt+0", op(|this, window, cx| this.show_left_tab(LeftTab::Commit, window, cx))),
             ("Refresh", "Ctrl+Alt+Y", op(|this, window, cx| this.on_refresh(&Refresh, window, cx))),

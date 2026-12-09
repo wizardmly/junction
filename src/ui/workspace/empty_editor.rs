@@ -11,7 +11,7 @@ pub(super) fn hints(project_visible: bool) -> Vec<(&'static str, &'static str)> 
     if !project_visible {
         lines.push(("Project View", if mac { "⌘1" } else { "Alt+1" }));
     }
-    lines.push(("Go to File", if mac { "⇧⌘N" } else { "Ctrl+Shift+N" }));
+    lines.push(("Go to File", if mac { "⇧⌘O" } else { "Ctrl+Shift+N" }));
     lines.push(("Recent Files", if mac { "⌘E" } else { "Ctrl+E" }));
     lines
 }
@@ -25,6 +25,18 @@ impl Workspace {
             if dark { (gpui_kit::rgb(0xa0a0a0).into(), gpui_kit::rgb(0x589df6).into()) } else { (gpui_kit::rgb(0x505050).into(), gpui_kit::rgb(0x52639b).into()) };
         let mut lines = v_flex().text_size(px(16.)).line_height(px(16. * 1.8)).text_color(text);
         for (action, keys) in hints(self.tools.is_open(ToolWindow::Project)) {
+            // The active keymap's shortcut; no line for an action without one.
+            let bound = match action {
+                "Project View" => "workspace::ToggleProjectWindow",
+                "Go to File" => "workspace::GotoFile",
+                "Recent Files" => "workspace::RecentFiles",
+                _ => "",
+            };
+            let keys = match crate::ui::keymap::first_shortcut(bound, cx) {
+                Some(Some(keys)) => keys,
+                Some(None) => continue,
+                None => keys.to_owned(),
+            };
             lines = lines.child(h_flex().gap(px(5.)).child(action).child(div().text_color(shortcut).child(keys)));
         }
         lines = lines.child("Drop files here to open them");

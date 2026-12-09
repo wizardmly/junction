@@ -3,7 +3,6 @@
 //! Options are changed on a draft that Apply or OK puts into effect; the
 //! account and directory mapping pages save as they go, as their dialogs did.
 
-use std::collections::BTreeMap;
 
 use gpui_kit::component::{
     Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex,
@@ -17,7 +16,7 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClickEvent, Context, Entity, FontWeight, InteractiveElement as _, IntoElement, Keystroke, ParentElement as _,
+    AnyElement, App, AppContext as _, ClickEvent, Context, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
     Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
 
@@ -241,11 +240,8 @@ pub struct SettingsView {
     github: Entity<AccountsView>,
     gitlab: Entity<AccountsView>,
     mappings: Option<Entity<MappingsView>>,
-    /// Keymap changes not applied yet: action → shortcuts (`None`: the defaults).
-    keymap: BTreeMap<&'static str, Option<Vec<String>>>,
-    /// The action waiting for its new shortcut to be pressed.
-    recording: Option<&'static str>,
-    intercept: Option<Subscription>,
+    /// Settings › Keymap (`ui::keymap_page`).
+    keymap_page: Entity<crate::ui::keymap_page::KeymapPage>,
     /// Build Tools › Gradle: the JDKs on this machine, and the project's
     /// Gradle builds.
     jdks: Vec<crate::domain::jdk::Jdk>,
@@ -421,9 +417,7 @@ impl SettingsView {
             github,
             gitlab,
             mappings,
-            keymap: BTreeMap::new(),
-            recording: None,
-            intercept: None,
+            keymap_page: cx.new(|cx| crate::ui::keymap_page::KeymapPage::new(window, cx)),
             jdks,
             gradle_builds,
             gradle_user_home,
@@ -523,9 +517,7 @@ impl SettingsView {
         crate::theme::refresh(cx);
         self.sync_template(window, cx);
         crate::infra::template_store::save(self.templates.clone());
-        for (action, keys) in std::mem::take(&mut self.keymap) {
-            keymap::set(action, keys, cx);
-        }
+        self.keymap_page.update(cx, |page, cx| page.apply(cx));
         if let Some(sdk) = &self.sdk_manager {
             sdk.update(cx, |sdk, cx| sdk.apply(window, cx));
         }
@@ -616,45 +608,6 @@ fn all_pages() -> impl Iterator<Item = Page> {
     TREE.iter().flat_map(|(_, page, pages)| page.iter().copied().chain(pages.iter().copied()))
 }
 
-// Keymap recording.
-impl SettingsView {
-    fn record(&mut self, action: &'static str, cx: &mut Context<Self>) {
-        self.recording = Some(action);
-        let entity = cx.entity().downgrade();
-        self.intercept = Some(cx.intercept_keystrokes(move |event, _, cx| {
-            let keystroke = event.keystroke.clone();
-            // Modifiers alone wait for the key.
-            if matches!(keystroke.key.as_str(), "shift" | "control" | "alt" | "platform" | "function") {
-                return;
-            }
-            cx.stop_propagation();
-            entity.update(cx, |this, cx| this.recorded(keystroke, cx)).ok();
-        }));
-        cx.notify();
-    }
-
-    fn recorded(&mut self, keystroke: Keystroke, cx: &mut Context<Self>) {
-        let Some(action) = self.recording.take() else { return };
-        let plain = !keystroke.modifiers.control && !keystroke.modifiers.alt && !keystroke.modifiers.shift && !keystroke.modifiers.platform;
-        if !(plain && keystroke.key == "escape") {
-            self.keymap.insert(action, Some(vec![keystroke.unparse()]));
-        }
-        // Dropped after this keystroke is handled.
-        if let Some(intercept) = self.intercept.take() {
-            cx.defer(move |_| drop(intercept));
-        }
-        cx.notify();
-    }
-
-    fn shortcuts(&self, action: &'static str, cx: &App) -> Vec<String> {
-        match self.keymap.get(action) {
-            Some(Some(keys)) => keys.clone(),
-            Some(None) => keymap::defaults(action, cx),
-            None => keymap::shortcuts(action, cx),
-        }
-    }
-}
-
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = cx.palette().clone();
@@ -708,7 +661,7 @@ impl Render for SettingsView {
             match self.page {
                 Page::Appearance => self.appearance(&query, cx).into_any_element(),
                 Page::System => self.system(&query, cx).into_any_element(),
-                Page::Keymap => self.keymap_page(&query, cx).into_any_element(),
+                Page::Keymap => self.keymap_page.clone().into_any_element(),
                 Page::EditorGeneral => self.editor_general(&query, cx).into_any_element(),
                 Page::EditorAppearance => self.editor_appearance(&query, cx).into_any_element(),
                 Page::Console => self.console_page(&query, cx).into_any_element(),
@@ -2389,87 +2342,6 @@ impl SettingsView {
             .children(rows)
     }
 
-    fn keymap_page(&self, query: &str, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = cx.palette().clone();
-        let entity = cx.entity();
-        // Who else uses each shortcut, for IntelliJ's conflict note.
-        let mut users: BTreeMap<String, Vec<&'static str>> = BTreeMap::new();
-        for entry in keymap::ENTRIES {
-            for keys in self.shortcuts(entry.action, cx) {
-                users.entry(keys).or_default().push(entry.name);
-            }
-        }
-        let mut list = v_flex().gap_px();
-        let mut group = "";
-        for (ix, entry) in keymap::ENTRIES.iter().enumerate() {
-            let keys = self.shortcuts(entry.action, cx);
-            // X11 reports Ctrl+Shift+` as Ctrl+~ too: those twins aren't listed.
-            let shown = keys
-                .iter()
-                .filter(|k| !(k.contains('~') && keys.iter().any(|o| o.contains('`'))))
-                .map(|k| keymap::display(k))
-                .collect::<Vec<_>>()
-                .join(", ");
-            if !query.is_empty() && !matches(entry.name, query) && !matches(&shown, query) && !matches(entry.group, query) {
-                continue;
-            }
-            if entry.group != group {
-                group = entry.group;
-                list = list.child(div().pt_2().pb_0p5().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(palette.text_secondary).child(group));
-            }
-            let recording = self.recording == Some(entry.action);
-            let changed = match self.keymap.get(entry.action) {
-                Some(Some(_)) => true,
-                Some(None) => false,
-                None => !keymap::is_default(entry.action, cx),
-            };
-            let conflicts: Vec<&str> = keys
-                .iter()
-                .flat_map(|k| users.get(k).into_iter().flatten().copied())
-                .filter(|name| *name != entry.name)
-                .collect();
-            let action = entry.action;
-            let (change, remove, reset) = (entity.clone(), entity.clone(), entity.clone());
-            list = list.child(
-                h_flex()
-                    .h(px(28.))
-                    .px_1()
-                    .gap_2()
-                    .text_sm()
-                    .rounded(px(3.))
-                    .hover(|s| s.bg(palette.hover))
-                    .child(self.found(entry.name, query, cx).flex_1().min_w_0().child(entry.name))
-                    .when(!conflicts.is_empty(), |el| {
-                        el.child(div().text_xs().text_color(palette.status_conflict).child(format!("Also: {}", conflicts.join(", "))))
-                    })
-                    .child(
-                        div()
-                            .w(px(170.))
-                            .text_color(if recording { palette.link } else if changed { palette.status_modified } else { palette.text_secondary })
-                            .child(if recording { "Press keys… (Esc cancels)".to_owned() } else if shown.is_empty() { "—".to_owned() } else { shown }),
-                    )
-                    .child(Button::new(("keymap-change", ix)).xsmall().outline().label("Change").on_click(move |_, _, cx| {
-                        change.update(cx, |this, cx| this.record(action, cx))
-                    }))
-                    .child(Button::new(("keymap-remove", ix)).xsmall().ghost().label("Remove").disabled(keys.is_empty()).on_click(move |_, _, cx| {
-                        remove.update(cx, |this, cx| {
-                            this.keymap.insert(action, Some(Vec::new()));
-                            cx.notify();
-                        })
-                    }))
-                    .child(Button::new(("keymap-reset", ix)).xsmall().ghost().label("Reset").disabled(!changed).on_click(move |_, _, cx| {
-                        reset.update(cx, |this, cx| {
-                            this.keymap.insert(action, None);
-                            cx.notify();
-                        })
-                    })),
-            );
-        }
-        v_flex()
-            .gap_1()
-            .child(div().text_xs().text_color(palette.text_secondary).child("IntelliJ's default keymap; Change records the next shortcut pressed."))
-            .child(list)
-    }
 }
 
 /// Opens Settings; `model` gives the Directory Mappings page its project.
@@ -2513,6 +2385,11 @@ pub fn open_page(model: Option<Entity<RepoModel>>, page: &str, window: &mut Wind
                 let naming = ok_view.read(cx).new_group.as_ref().is_some_and(|g| gpui_kit::Focusable::focus_handle(g, cx).is_focused(window));
                 if naming {
                     ok_view.update(cx, |this, cx| this.create_group(window, cx));
+                    return false;
+                }
+                // Enter in the Keymap page's Duplicate / Rename field names the keymap.
+                let keymap_page = ok_view.read(cx).keymap_page.clone();
+                if keymap_page.update(cx, |page, cx| page.take_enter(window, cx)) {
                     return false;
                 }
                 ok_view.update(cx, |this, cx| this.apply(window, cx));

@@ -281,6 +281,7 @@ impl Render for BuildView {
         let Some(log) = self.log(self.tab, cx) else {
             let empty = match self.tab {
                 BuildTab::Build => "No builds yet. Make Project (Ctrl+F9) or Run (Shift+F10).",
+                BuildTab::Sync if cfg!(target_os = "macos") => "No syncs yet. Sync Project with Gradle Files.",
                 BuildTab::Sync => "No syncs yet. Sync Project with Gradle Files (Ctrl+Shift+O).",
             };
             return v_flex().size_full().bg(palette.panel).child(top).child(div().p_4().text_sm().text_color(palette.text_secondary).child(empty)).into_any_element();

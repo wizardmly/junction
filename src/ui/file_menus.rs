@@ -93,7 +93,7 @@ pub fn entry(label: impl Into<SharedString>, shortcut: &'static str) -> PopupMen
 /// A Windows / Linux shortcut as written in the menus ("Ctrl+Alt+Z"), in the
 /// platform's own form: macOS uses IntelliJ's mac keymap symbols (⌥⌘Z).
 pub fn shortcut_label(shortcut: &str) -> String {
-    if !cfg!(target_os = "macos") {
+    if !cfg!(target_os = "macos") || shortcut.is_empty() {
         return shortcut.to_owned();
     }
     // IntelliJ's macOS keymap moves a few shortcuts rather than swapping Ctrl for ⌘.
@@ -107,6 +107,10 @@ pub fn shortcut_label(shortcut: &str) -> String {
         "Ctrl+Alt+Right" => Some("⌘]"),
         "Ctrl+Alt+S" => Some("⌘,"),
         "Alt+`" => Some("⌃V"),
+        "Ctrl+N" => Some("⌘O"),
+        "Ctrl+Shift+N" => Some("⇧⌘O"),
+        "Ctrl+Alt+Shift+N" => Some("⌥⌘O"),
+        "Alt+Insert" => Some("⌘N"),
         _ => None,
     };
     if let Some(moved) = moved {

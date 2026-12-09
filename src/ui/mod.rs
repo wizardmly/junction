@@ -33,6 +33,7 @@ pub mod coverage_view;
 pub mod recent_locations;
 pub mod switcher;
 pub mod keymap;
+pub mod keymap_page;
 pub mod search_everywhere;
 pub mod settings_dialog;
 pub mod sdk_manager;
