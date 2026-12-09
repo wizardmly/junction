@@ -112,12 +112,24 @@ impl CompletionProvider for IndexCompletion {
         // A language server for the file answers first; without one, or
         // when it doesn't answer in time, the index does.
         let server = if self.index_only { Task::ready(None) } else { self.index.read(cx).server_completions(self.path.clone(), text.clone(), offset, cx) };
+        // At a Kotlin call's argument: its parameters, as named arguments.
+        let named = (lang == crate::index::lang::Lang::Kotlin)
+            .then(|| crate::domain::named_arguments::site(&text, offset))
+            .flatten()
+            .map(|site| {
+                let code = self.index.read(cx);
+                (code.go_to(self.path.clone(), text.clone(), site.call.name_at, cx), code.root().map(|r| r.to_path_buf()), site)
+            });
         let index = self.index.read(cx).index.clone();
         let path = self.path.clone();
         let rope = rope.clone();
         cx.background_spawn(async move {
+            let named = match named {
+                Some((targets, root, site)) => named_argument_items(targets.await, root, &site, &text, offset, &rope),
+                None => Vec::new(),
+            };
             if let Some(items) = server.await {
-                return Ok(CompletionResponse::Array(server_items(lang, &text, offset, explicit, &rope, items)));
+                return Ok(CompletionResponse::Array(named.into_iter().chain(server_items(lang, &text, offset, explicit, &rope, items)).collect()));
             }
             let found = {
                 let Ok(index) = index.read() else { return Ok(CompletionResponse::Array(Vec::new())) };
@@ -162,7 +174,7 @@ impl CompletionProvider for IndexCompletion {
             for (exact, item) in templates.into_iter().rev() {
                 items.insert(if exact { 0 } else { starting.min(items.len()) }, item);
             }
-            Ok(CompletionResponse::Array(items))
+            Ok(CompletionResponse::Array(named.into_iter().chain(items).collect()))
         })
     }
 
@@ -174,6 +186,35 @@ impl CompletionProvider for IndexCompletion {
             _ => false,
         }
     }
+}
+
+/// The callee's parameters not passed yet, as `name =` items matching the
+/// typed word (IntelliJ lists these first), the type at the right. The
+/// parameters come from each declaration Go to Declaration finds.
+fn named_argument_items(targets: crate::index::service::Nav, root: Option<std::path::PathBuf>, site: &crate::domain::named_arguments::Site, text: &str, offset: usize, rope: &Rope) -> Vec<CompletionItem> {
+    use crate::domain::parameter_info as pi;
+    let (crate::index::service::Nav::Targets(targets), Some(root)) = (targets, root) else { return Vec::new() };
+    let mut overloads = Vec::new();
+    for t in targets {
+        let Ok(source) = std::fs::read_to_string(root.join(&t.path)) else { continue };
+        let at = crate::index::call_hierarchy::offset_of(&source, t.line, t.col);
+        overloads.extend(pi::declaration_parameters(&source, at));
+    }
+    let start = offset - text[..offset].chars().rev().take_while(|c| c.is_alphanumeric() || *c == '_').map(char::len_utf8).sum::<usize>();
+    let typed = &text[start..offset];
+    let range = lsp_types::Range { start: rope.offset_to_position(start), end: rope.offset_to_position(offset) };
+    crate::domain::named_arguments::candidates(&overloads, site)
+        .into_iter()
+        .filter(|(name, _)| crate::domain::completion::match_score(typed, name).is_some())
+        .map(|(name, ty)| CompletionItem {
+            label: format!("{name} ="),
+            filter_text: Some(typed.to_owned()),
+            kind: Some(CompletionItemKind::VARIABLE),
+            detail: (!ty.is_empty()).then_some(ty),
+            text_edit: Some(CompletionTextEdit::Edit(TextEdit { range, new_text: format!("{name} = ") })),
+            ..Default::default()
+        })
+        .collect()
 }
 
 /// The command a server completion carries when it needs resolving once
