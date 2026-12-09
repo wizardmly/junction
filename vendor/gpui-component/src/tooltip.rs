@@ -79,6 +79,11 @@ impl Tooltip {
 
     /// Build the tooltip and return it as an `AnyView`.
     pub fn build(self, _: &mut Window, cx: &mut App) -> AnyView {
+        // Junction: no tooltip over an open right-click menu (IntelliJ hides
+        // tooltips while a popup shows).
+        if crate::menu::is_context_menu_open() {
+            return cx.new(|_| gpui::EmptyView).into();
+        }
         cx.new(|_| self).into()
     }
 }

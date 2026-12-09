@@ -612,6 +612,51 @@ pub struct Usage {
     pub group: String,
 }
 
+/// Where a usage is in its row's text: the byte range, in `text` (the
+/// usage's line with its whitespace trimmed), of `word` at UTF-16 `col` of
+/// the file's `line`. When the word isn't right there (an `R.string.x`
+/// reference found from its start), its first whole-word occurrence after
+/// `col`; failing that, the name at `col` (a getter of a property). None
+/// when `text` isn't that line any more.
+pub fn usage_range(line: &str, text: &str, col: u32, word: &str) -> Option<std::ops::Range<usize>> {
+    if line.trim() != text {
+        return None;
+    }
+    let lead = line.len() - line.trim_start().len();
+    let mut units = 0;
+    let at = line.char_indices().find(|(_, c)| {
+        let found = units >= col as usize;
+        units += c.len_utf16();
+        found
+    })?.0;
+    let whole = |i: usize| !line[..i].chars().next_back().is_some_and(is_word_char) && !line[i + word.len()..].chars().next().is_some_and(is_word_char);
+    let start = if word.is_empty() { None } else { line[at..].match_indices(word).map(|(i, _)| at + i).find(|&i| whole(i)) };
+    let range = match start {
+        Some(i) if i == at || !line[at..i].contains(char::is_whitespace) => i..i + word.len(),
+        _ => {
+            let end = line[at..].find(|c: char| !is_word_char(c)).map_or(line.len(), |e| at + e);
+            if end == at {
+                return None;
+            }
+            at..end
+        }
+    };
+    (range.start >= lead && range.end <= lead + text.len()).then(|| range.start - lead..range.end - lead)
+}
+
+/// `usage_range` for each of `usages`, reading each file once.
+pub fn usage_ranges(root: &Path, usages: &[Usage], word: &str) -> Vec<Option<std::ops::Range<usize>>> {
+    let mut files: std::collections::HashMap<&str, Option<String>> = std::collections::HashMap::new();
+    usages
+        .iter()
+        .map(|u| {
+            let source = files.entry(u.path.as_str()).or_insert_with(|| std::fs::read_to_string(root.join(&u.path)).ok());
+            let line = source.as_deref()?.lines().nth(u.line as usize)?;
+            usage_range(line, &u.text, u.col, word)
+        })
+        .collect()
+}
+
 /// Find Usages: whole-word occurrences in indexed source files (via
 /// `git grep`), plus the other side of any bridge the symbol crosses.
 pub fn usages(index: &ProjectIndex, root: &Path, word: &str, lang: Option<Lang>) -> Vec<Usage> {
@@ -648,12 +693,13 @@ pub fn usages(index: &ProjectIndex, root: &Path, word: &str, lang: Option<Lang>)
         let (Some(path), Some(l), Some(c), Some(text)) = (parts.next(), parts.next(), parts.next(), parts.next()) else { continue };
         let Some((path, entry)) = index.files.get_key_value(path) else { continue };
         let (Ok(l), Ok(c)) = (l.parse::<u32>(), c.parse::<u32>()) else { continue };
-        // git reports a byte column; editors want UTF-16.
-        let byte_col = (c.saturating_sub(1) as usize).min(text.len());
-        let hit = (l.saturating_sub(1), byte_col, text.to_owned());
+        // git reports the first match's byte column; the line's later
+        // ones are usages too (`foo(foo)`).
+        let first = (c.saturating_sub(1) as usize).min(text.len());
+        let hits = word_columns(text, word, first).map(|col| (l.saturating_sub(1), col, text.to_owned()));
         match groups.last_mut() {
-            Some((p, _, hits)) if *p == path.as_str() => hits.push(hit),
-            _ => groups.push((path.as_str(), entry, vec![hit])),
+            Some((p, _, found)) if *p == path.as_str() => found.extend(hits),
+            _ => groups.push((path.as_str(), entry, hits.collect())),
         }
     }
     // Each file's comments and string literals: text there isn't a usage.
@@ -678,8 +724,9 @@ pub fn usages(index: &ProjectIndex, root: &Path, word: &str, lang: Option<Lang>)
         workers.into_iter().flat_map(|w| w.join().unwrap_or_default()).collect()
     });
     per_file.sort_by_key(|(i, _)| *i);
+    // A line a bridge listed already isn't listed again.
     for usage in per_file.into_iter().flat_map(|(_, u)| u) {
-        if seen.insert((usage.path.clone(), usage.line)) {
+        if !seen.contains(&(usage.path.clone(), usage.line)) {
             out.push(usage);
         }
     }
@@ -687,8 +734,17 @@ pub fn usages(index: &ProjectIndex, root: &Path, word: &str, lang: Option<Lang>)
         let lang = index.files.get(&u.path).map(|e| e.lang);
         (u.group != "Declarations", !lang.is_some_and(|l| family.contains(&l)))
     };
-    out.sort_by(|a, b| rank(a).cmp(&rank(b)).then(a.group.cmp(&b.group)).then(a.path.cmp(&b.path)).then(a.line.cmp(&b.line)));
+    out.sort_by(|a, b| rank(a).cmp(&rank(b)).then(a.group.cmp(&b.group)).then(a.path.cmp(&b.path)).then(a.line.cmp(&b.line)).then(a.col.cmp(&b.col)));
     out
+}
+
+/// Byte columns of `word`'s whole-word occurrences in `line`, from `from`.
+fn word_columns<'a>(line: &'a str, word: &'a str, from: usize) -> impl Iterator<Item = usize> + 'a {
+    let from = from.min(line.len());
+    line[from..]
+        .match_indices(word)
+        .map(move |(i, _)| from + i)
+        .filter(move |&i| !word.is_empty() && !line[..i].chars().next_back().is_some_and(is_word_char) && !line[i + word.len()..].chars().next().is_some_and(is_word_char))
 }
 
 /// The usages among `hits` (0-based line, byte column, line text) in one
@@ -697,6 +753,13 @@ fn usages_in_file(root: &Path, path: &str, entry: &super::store::FileEntry, hits
     let source = std::fs::read_to_string(root.join(path)).unwrap_or_default();
     let starts: Vec<usize> = std::iter::once(0).chain(source.match_indices('\n').map(|(i, _)| i + 1)).collect();
     let skip = comments_and_strings(&source, entry.lang);
+    // Lines declaring `word`: the UTF-16 columns of the names.
+    let mut declared: std::collections::HashMap<u32, Vec<u32>> = std::collections::HashMap::new();
+    for s in entry.symbols.iter().filter(|s| s.name == word) {
+        declared.entry(s.line).or_default().push(s.col);
+    }
+    // UTF-16 columns of `word`'s whole-word occurrences in `line`.
+    let text_cols = |line: &'_ str, word: &'_ str| word_columns(line, word, 0).map(|b| line[..b].encode_utf16().count() as u32).collect::<Vec<_>>().into_iter();
     let mut out = Vec::new();
     for (line0, byte_col, text) in hits {
         if entry.lang == Lang::Kotlin && kotlin_soft_keyword(text, *byte_col, word) {
@@ -709,7 +772,11 @@ fn usages_in_file(root: &Path, path: &str, entry: &super::store::FileEntry, hits
             }
         }
         let col = text.get(..*byte_col).map_or(0, |s| s.encode_utf16().count() as u32);
-        let is_decl = entry.symbols.iter().any(|s| s.line == *line0 && s.name == word);
+        // The declared name itself; on a line with several occurrences
+        // (`fun foo(foo: Int)`) the one at the symbol's column, or the
+        // first when no occurrence is at it.
+        let declared = declared.get(line0);
+        let is_decl = declared.is_some_and(|cols| cols.contains(&col) || !text_cols(text, word).any(|c| cols.contains(&c)) && !text[..*byte_col].contains(word));
         let group = if is_decl { "Declarations".to_owned() } else { entry.lang.name().to_owned() };
         out.push(Usage { path: path.to_owned(), line: *line0, col, text: text.trim().to_owned(), group });
     }
@@ -1140,6 +1207,9 @@ fn line_of(root: &Path, path: &str, line: u32) -> String {
 pub struct SymbolMatch {
     pub target: Target,
     pub kind: SymbolKind,
+    /// The symbol's tags (`object`, `abstract`, Kotlin's `val`, `suspend`
+    /// …), for its icon.
+    pub detail: Option<String>,
     pub score: i32,
 }
 
@@ -1271,6 +1341,31 @@ fn combine<T: PartialEq>(q: &[T], lower: &[T], starts: &[bool]) -> Option<i32> {
 
 #[cfg(test)]
 #[test]
+fn every_occurrence_on_a_line() {
+    assert_eq!(word_columns("foo(foo, food, xfoo)", "foo", 0).collect::<Vec<_>>(), vec![0, 4]);
+    assert_eq!(word_columns("a.name = b.name // name", "name", 2).collect::<Vec<_>>(), vec![2, 11, 19]);
+}
+
+#[cfg(test)]
+#[test]
+fn usage_ranges_in_rows() {
+    let line = "        deepLinkKey = deepLinkKey,";
+    let text = line.trim();
+    // The named argument, then the value.
+    assert_eq!(usage_range(line, text, 8, "deepLinkKey"), Some(0..11));
+    assert_eq!(usage_range(line, text, 22, "deepLinkKey"), Some(14..25));
+    // A resource reference found from its start.
+    assert_eq!(usage_range("    getString(R.string.app_name)", "getString(R.string.app_name)", 14, "app_name"), Some(19..27));
+    // A getter of the property `name`.
+    assert_eq!(usage_range("  x.getName()", "x.getName()", 4, "name"), Some(2..9));
+    // UTF-16 columns past a wide character.
+    assert_eq!(usage_range("val s = \"😀\" + foo", "val s = \"😀\" + foo", 15, "foo"), Some(17..20));
+    // The file changed since.
+    assert_eq!(usage_range("  other()", "foo()", 2, "foo"), None);
+}
+
+#[cfg(test)]
+#[test]
 fn intellij_matching() {
     assert!(fuzzy_score("search", "NvAPI_SYS_GetDriverAndBranchVersion_t").is_none());
     assert!(fuzzy_score("dap", "DiffApplier").is_some());
@@ -1380,7 +1475,7 @@ fn symbols_matching(index: &ProjectIndex, query: &str, qualifier: &[&str], types
     }
     found.sort_by(|a, b| b.0.cmp(&a.0).then(a.3.name.len().cmp(&b.3.name.len())).then(a.1.cmp(b.1)));
     found.truncate(limit);
-    found.into_iter().map(|(score, p, e, s)| SymbolMatch { target: symbol_target(p, e.lang, s), kind: s.kind, score }).collect()
+    found.into_iter().map(|(score, p, e, s)| SymbolMatch { target: symbol_target(p, e.lang, s), kind: s.kind, detail: s.detail.clone(), score }).collect()
 }
 
 /// File Structure (Ctrl+F12): the file's symbols in source order.
@@ -1389,7 +1484,7 @@ pub fn file_symbols(index: &ProjectIndex, path: &str) -> Vec<SymbolMatch> {
     let mut out: Vec<SymbolMatch> = entry
         .symbols
         .iter()
-        .map(|s| SymbolMatch { target: symbol_target(path, entry.lang, s), kind: s.kind, score: 0 })
+        .map(|s| SymbolMatch { target: symbol_target(path, entry.lang, s), kind: s.kind, detail: s.detail.clone(), score: 0 })
         .collect();
     out.sort_by_key(|m| (m.target.line, m.target.col));
     out

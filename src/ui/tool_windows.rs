@@ -35,6 +35,10 @@ pub enum ToolWindow {
     Hierarchy,
     /// Run with Coverage's results.
     Coverage,
+    /// The open file's declarations (Alt+7).
+    Structure,
+    /// The project's bookmarks (Alt+2).
+    Bookmarks,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -73,12 +77,14 @@ impl Side {
 }
 
 impl ToolWindow {
-    pub const ALL: [ToolWindow; 23] = [
+    pub const ALL: [ToolWindow; 25] = [
         ToolWindow::Project,
         ToolWindow::Commit,
         ToolWindow::PullRequests,
         ToolWindow::Changes,
+        ToolWindow::Bookmarks,
         ToolWindow::BuildVariants,
+        ToolWindow::Structure,
         ToolWindow::Find,
         ToolWindow::Build,
         ToolWindow::Run,
@@ -124,6 +130,8 @@ impl ToolWindow {
             ToolWindow::BuildVariants => "variants",
             ToolWindow::Hierarchy => "hierarchy",
             ToolWindow::Coverage => "coverage",
+            ToolWindow::Structure => "structure",
+            ToolWindow::Bookmarks => "bookmarks",
         }
     }
 

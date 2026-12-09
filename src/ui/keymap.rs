@@ -252,6 +252,8 @@ pub const ENTRIES: &[Entry] = &[
     entry(TW, "Logcat", "workspace::ToggleLogcatWindow", ""),
     entry(TW, "Problems", "workspace::ToggleProblemsWindow", "ActivateProblemsViewToolWindow"),
     entry(TW, "TODO", "workspace::ToggleTodoWindow", "ActivateTODOToolWindow"),
+    entry(TW, "Structure", "workspace::ToggleStructureWindow", "ActivateStructureToolWindow"),
+    entry(TW, "Bookmarks", "workspace::ToggleBookmarksWindow", "ActivateBookmarksToolWindow"),
     entry(TW, "Terminal", "workspace::ToggleTerminalWindow", "ActivateTerminalToolWindow"),
     entry(TW, "Device Manager", "workspace::ToggleDeviceManagerWindow", ""),
     entry(TW, "Running Devices", "workspace::ToggleRunningDevicesWindow", ""),

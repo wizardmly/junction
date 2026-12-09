@@ -60,11 +60,24 @@ pub struct Candidate {
     /// The qualified name to import when the candidate is picked, when the
     /// file does not see it yet.
     pub import: Option<String>,
+    /// What its icon tells apart beyond the kind.
+    pub flavor: Flavor,
+}
+
+/// What a Kotlin declaration's icon tells apart beyond its kind, as
+/// IntelliJ's `KotlinIconProvider` draws it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Flavor {
+    /// A `val` (`Some(true)`) or `var` (`Some(false)`).
+    pub read_only: Option<bool>,
+    pub suspend: bool,
+    pub is_abstract: bool,
+    pub extension: bool,
 }
 
 impl Candidate {
     pub fn new(name: impl Into<String>, kind: CandidateKind, scope: Scope) -> Self {
-        Self { name: name.into(), kind, scope, owner: None, location: None, import: None }
+        Self { name: name.into(), kind, scope, owner: None, location: None, import: None, flavor: Flavor::default() }
     }
 }
 

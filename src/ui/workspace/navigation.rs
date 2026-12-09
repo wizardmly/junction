@@ -199,7 +199,7 @@ impl Workspace {
     }
 
     /// A bookmark's place: a project path for files in the project.
-    fn bookmark_target(&self, bookmark: &crate::bookmarks::Bookmark, cx: &gpui_kit::App) -> crate::index::nav::Target {
+    pub(super) fn bookmark_target(&self, bookmark: &crate::bookmarks::Bookmark, cx: &gpui_kit::App) -> crate::index::nav::Target {
         let file = std::path::Path::new(&bookmark.file);
         let path = match self.model.read(cx).project_root().and_then(|root| file.strip_prefix(root).ok()) {
             Some(own) => own.to_string_lossy().replace('\\', "/"),
@@ -212,8 +212,7 @@ impl Workspace {
     /// A bookmark of this project's files or of library sources (which sit
     /// in no other repository), not another project's.
     fn in_project(bookmark: &crate::bookmarks::Bookmark, root: Option<&std::path::Path>) -> bool {
-        let file = std::path::Path::new(&bookmark.file);
-        root.is_none_or(|r| file.starts_with(r) || !file.ancestors().skip(1).any(|d| d.join(".git").exists()))
+        bookmark.in_project(root)
     }
 
     /// Show All Bookmarks (Shift+F11): the project's bookmarks, mnemonic
@@ -227,10 +226,6 @@ impl Workspace {
             .cloned()
             .collect();
         list.sort_by(|a, b| (a.mnemonic.is_none(), a.mnemonic, &a.file, a.place()).cmp(&(b.mnemonic.is_none(), b.mnemonic, &b.file, b.place())));
-        if list.is_empty() {
-            Self::nav_hint("No bookmarks. Add one with F11 or the gutter menu", window, cx);
-            return;
-        }
         let items: Vec<crate::ui::find_view::FoundItem> = list
             .iter()
             .map(|b| {
@@ -247,8 +242,25 @@ impl Workspace {
                 }
             })
             .collect();
-        let n = items.len();
-        crate::ui::navigate::pick_from_list("Bookmarks", items, vec![0; n], self.picker_callback(cx), window, cx);
+        // With none, IntelliJ still opens the popup, with its status text
+        // (BookmarkBundle: status.text.no.bookmarks.added and the add hint).
+        let shortcut = {
+            let keymap = cx.key_bindings();
+            let keymap = keymap.borrow();
+            keymap
+                .bindings_for_action(&crate::ui::file_editor::ToggleBookmark)
+                .last()
+                .map(|b| b.keystrokes().iter().map(|k| gpui_kit::component::kbd::Kbd::format(k.inner())).collect::<Vec<_>>().join(" "))
+        };
+        let empty = vec![
+            "No bookmarks added.".into(),
+            match shortcut {
+                Some(shortcut) => format!("Add Bookmark ({shortcut}) to code lines,").into(),
+                None => "Add Bookmark to code lines,".into(),
+            },
+            "symbols, files, and directories.".into(),
+        ];
+        crate::ui::navigate::pick_from_list_or_empty("Bookmarks", items, empty, self.picker_callback(cx), window, cx);
     }
 
     /// Go to Bookmark 0–9 (Ctrl+digit).
@@ -449,21 +461,29 @@ impl Workspace {
         let Some(editor) = self.editor() else { return };
         let path = editor.read(cx).path().to_owned();
         let symbols = self.code_index.read(cx).file_symbols(&path);
+        let mut texts = self.code_index.read(cx).member_texts(&path);
+        // IntelliJ writes a member with its types (`onCreate(Bundle?): Unit`)
+        // and no kind; where the language has no types here, the kind
+        // follows the name.
+        let typed = !texts.is_empty();
         let mut indents = Vec::new();
         let items = symbols
             .into_iter()
             .map(|m| {
                 indents.push(m.target.container.as_deref().map(|c| c.split('.').count()).unwrap_or(0));
+                let text = texts.remove(&(m.target.line, m.target.name.clone()));
                 crate::ui::find_view::FoundItem {
-                    title: m.target.name.clone(),
-                    detail: m.target.label.split(" · ").next().unwrap_or_default().to_owned(),
-                    icon: crate::ui::navigate::symbol_icon(m.kind),
+                    detail: if typed { String::new() } else { m.target.label.split(" · ").next().unwrap_or_default().to_owned() },
+                    title: text.unwrap_or_else(|| m.target.name.clone()),
+                    icon: crate::ui::navigate::match_icon(&m),
                     target: m.target,
                 }
             })
             .collect();
         let on_pick = self.picker_callback(cx);
-        crate::ui::navigate::pick_from_list("File Structure", items, indents, on_pick, window, cx);
+        // IntelliJ titles the popup with the file's name (ViewStructureAction).
+        let title = std::path::Path::new(&path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "File Structure".into());
+        crate::ui::navigate::pick_from_list_at(title, items, indents, 0, on_pick, window, cx);
     }
 
     /// Go to Line:Column (Ctrl+G).

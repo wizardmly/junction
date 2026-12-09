@@ -24,6 +24,11 @@ pub fn candidates(model: &dyn CodeModel, text: &str, offset: usize) -> Option<(S
     if model.file_symbols(text, end).iter().chain(model.locals(text, end).iter()).any(|c| c.name == name) {
         return None;
     }
+    // Built-ins and `java.lang` resolve without an import, indexed or not.
+    let style = if ctx.implicit_packages.iter().any(|p| p == "kotlin") { imports::ImportStyle::Kotlin } else { imports::ImportStyle::Java };
+    if imports::is_implicit_type(style, name) {
+        return None;
+    }
     let types = [CandidateKind::Class, CandidateKind::Interface, CandidateKind::Enum, CandidateKind::TypeAlias];
     let found: Vec<_> = model.declarations(name, 500).into_iter().filter(|c| c.name == name && types.contains(&c.kind)).collect();
     let mut qualified: Vec<String> = Vec::new();
@@ -91,5 +96,34 @@ mod tests {
         for (text, at) in [("val l: List<Int>", 8), ("val s: String", 8), ("Helper()", 2), ("Mine()", 1), ("Local", 1), ("x.Date", 3), ("date", 1)] {
             assert_eq!(candidates(&Model, text, at), None, "{text}");
         }
+    }
+
+    #[test]
+    fn kotlin_built_ins_need_no_import() {
+        struct Kotlin;
+        impl CodeModel for Kotlin {
+            fn context(&self, text: &str, offset: usize) -> CodeContext {
+                CodeContext { implicit_packages: imports::implicit_packages(imports::ImportStyle::Kotlin), ..Model.context(text, offset) }
+            }
+            fn locals(&self, _: &str, _: usize) -> Vec<Candidate> {
+                Vec::new()
+            }
+            fn file_symbols(&self, _: &str, _: usize) -> Vec<Candidate> {
+                Vec::new()
+            }
+            fn members(&self, _: &[String]) -> Vec<Candidate> {
+                Vec::new()
+            }
+            fn declarations(&self, prefix: &str, _: usize) -> Vec<Candidate> {
+                // A library's `Set`; Kotlin's own isn't in any class file.
+                let class = |name: &str, q: &str| Candidate { import: Some(q.into()), ..Candidate::new(name, CandidateKind::Class, Scope::Project) };
+                [class("Set", "javaslang.collection.Set"), class("Date", "java.util.Date")].into_iter().filter(|c| c.name.starts_with(prefix)).collect()
+            }
+            fn keywords(&self) -> &'static [&'static str] {
+                &[]
+            }
+        }
+        assert_eq!(candidates(&Kotlin, "val keys: Set<NavKey>", 11), None);
+        assert_eq!(candidates(&Kotlin, "val d = Date()", 9).map(|c| c.1), Some(vec!["java.util.Date".to_owned()]));
     }
 }

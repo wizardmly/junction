@@ -450,6 +450,38 @@ impl Workspace {
         }
     }
 
+    pub(super) fn on_structure_event(&mut self, event: &crate::ui::structure_view::StructureEvent, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::ui::structure_view::StructureEvent;
+        match event {
+            StructureEvent::Navigate { target, focus } => {
+                self.go_to_target(target.clone(), window, cx);
+                // A single click leaves the focus in the Structure window.
+                if !focus {
+                    let handle = gpui_kit::Focusable::focus_handle(self.structure_view.read(cx), cx);
+                    window.focus(&handle, cx);
+                }
+            }
+            StructureEvent::Hide => {
+                self.tools.hide(ToolWindow::Structure);
+                cx.notify();
+            }
+        }
+    }
+
+    pub(super) fn on_bookmarks_event(&mut self, event: &crate::ui::bookmarks_view::BookmarksEvent, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::ui::bookmarks_view::BookmarksEvent;
+        match event {
+            BookmarksEvent::Open(bookmark) => {
+                let target = self.bookmark_target(bookmark, cx);
+                self.go_to_target(target, window, cx);
+            }
+            BookmarksEvent::Hide => {
+                self.tools.hide(ToolWindow::Bookmarks);
+                cx.notify();
+            }
+        }
+    }
+
     /// Opens a file given on disk at a 0-based line and column.
     fn open_absolute(&mut self, path: &std::path::Path, line: u32, col: u32, window: &mut Window, cx: &mut Context<Self>) {
         let root = self.model.read(cx).project_root().map(std::path::Path::to_path_buf);

@@ -5,6 +5,7 @@
 use super::as_icons::AsIcon;
 
 pub const ABBREVIATE_PACKAGE_NAMES: AsIcon = AsIcon { light: &[("as/abbreviate-package-names.l0.svg", 0xebecf0ff), ("as/abbreviate-package-names.l1.svg", 0x3574f0ff), ("as/abbreviate-package-names.l2.svg", 0x6c707eff)], dark: &[("as/abbreviate-package-names.d0.svg", 0x43454aff), ("as/abbreviate-package-names.d1.svg", 0x548af7ff), ("as/abbreviate-package-names.d2.svg", 0xced0d6ff)] };
+pub const ABSTRACT_EXTENSION_FUNCTION: AsIcon = AsIcon { light: &[("as/abstract-extension-function.l0.svg", 0xfff7f7ff), ("as/abstract-extension-function.l1.svg", 0xdb3b4bff)], dark: &[("as/abstract-extension-function.d0.svg", 0x402929ff), ("as/abstract-extension-function.d1.svg", 0xdb5c5cff)] };
 pub const ACTUAL_ZOOM: AsIcon = AsIcon { light: &[("as/actual-zoom.l0.svg", 0x6c707eff)], dark: &[("as/actual-zoom.d0.svg", 0xced0d6ff)] };
 pub const ADD: AsIcon = AsIcon { light: &[("as/add.l0.svg", 0x6c707eff)], dark: &[("as/add.d0.svg", 0xced0d6ff)] };
 pub const ADD_FILE: AsIcon = AsIcon { light: &[("as/add-file.l0.svg", 0x3574f0ff), ("as/add-file.l1.svg", 0x6c707eff)], dark: &[("as/add-file.d0.svg", 0x548af7ff), ("as/add-file.d1.svg", 0xced0d6ff)] };
@@ -117,6 +118,8 @@ pub const EXPAND_ALL: AsIcon = AsIcon { light: &[("as/expand-all.l0.svg", 0x6c70
 pub const EXPORT: AsIcon = AsIcon { light: &[("as/export.l0.svg", 0x6c707eff)], dark: &[("as/export.d0.svg", 0xced0d6ff)] };
 pub const EXTERNAL_LINK: AsIcon = AsIcon { light: &[("as/external-link.l0.svg", 0x6c707eff)], dark: &[("as/external-link.d0.svg", 0xced0d6ff)] };
 pub const FIELD: AsIcon = AsIcon { light: &[("as/field.l0.svg", 0xfff4ebff), ("as/field.l1.svg", 0xe66d17ff)], dark: &[("as/field.d0.svg", 0x45322bff), ("as/field.d1.svg", 0xc77d55ff)] };
+pub const FIELD_VALUE: AsIcon = AsIcon { light: &[("as/field-value.l0.svg", 0xfaf5ffff), ("as/field-value.l1.svg", 0x834df0ff)], dark: &[("as/field-value.d0.svg", 0x2f2936ff), ("as/field-value.d1.svg", 0xa571e6ff)] };
+pub const FIELD_VARIABLE: AsIcon = AsIcon { light: &[("as/field-variable.l0.svg", 0xfaf5ffff), ("as/field-variable.l1.svg", 0x834df0ff)], dark: &[("as/field-variable.d0.svg", 0x2f2936ff), ("as/field-variable.d1.svg", 0xa571e6ff)] };
 pub const FILE_ANY: AsIcon = AsIcon { light: &[("as/file-any.l0.svg", 0x6c707eff), ("as/file-any.l1.svg", 0xebecf0ff)], dark: &[("as/file-any.d0.svg", 0xced0d6ff), ("as/file-any.d1.svg", 0x43454aff)] };
 pub const FILE_ARCHIVE: AsIcon = AsIcon { light: &[("as/file-archive.l0.svg", 0xe7effdff), ("as/file-archive.l1.svg", 0x3574f0ff)], dark: &[("as/file-archive.d0.svg", 0x25324dff), ("as/file-archive.d1.svg", 0x548af7ff)] };
 pub const FILE_BINARY: AsIcon = AsIcon { light: &[("as/file-binary.l0.svg", 0x6c707eff)], dark: &[("as/file-binary.d0.svg", 0xced0d6ff)] };
@@ -194,6 +197,7 @@ pub const MAGIC_RESOLVE: AsIcon = AsIcon { light: &[("as/magic-resolve.l0.svg", 
 pub const MATCH_CASE: AsIcon = AsIcon { light: &[("as/match-case.l0.svg", 0x6c707eff)], dark: &[("as/match-case.d0.svg", 0xced0d6ff)] };
 pub const MENU_OPEN: AsIcon = AsIcon { light: &[("as/menu-open.l0.svg", 0x6c707eff)], dark: &[("as/menu-open.d0.svg", 0xced0d6ff)] };
 pub const METHOD: AsIcon = AsIcon { light: &[("as/method.l0.svg", 0xfff7f7ff), ("as/method.l1.svg", 0xdb3b4bff)], dark: &[("as/method.d0.svg", 0x402929ff), ("as/method.d1.svg", 0xdb5c5cff)] };
+pub const METHOD_ABSTRACT: AsIcon = AsIcon { light: &[("as/method-abstract.l0.svg", 0xfff7f7ff), ("as/method-abstract.l1.svg", 0xdb3b4bff)], dark: &[("as/method-abstract.d0.svg", 0x402929ff), ("as/method-abstract.d1.svg", 0xdb5c5cff)] };
 pub const METHOD_DEFINED: AsIcon = AsIcon { light: &[("as/method-defined.l0.svg", 0x59a869ff)], dark: &[("as/method-defined.d0.svg", 0x499c54ff)] };
 pub const METHOD_NOT_DEFINED: AsIcon = AsIcon { light: &[("as/method-not-defined.l0.svg", 0xdb5860ff)], dark: &[("as/method-not-defined.d0.svg", 0xc75450ff)] };
 pub const MODULE: AsIcon = AsIcon { light: &[("as/module.l0.svg", 0xe7effdff), ("as/module.l1.svg", 0x3574f0ff), ("as/module.l2.svg", 0xebecf0ff), ("as/module.l3.svg", 0x6c707eff)], dark: &[("as/module.d0.svg", 0x25324dff), ("as/module.d1.svg", 0x548af7ff), ("as/module.d2.svg", 0x43454aff), ("as/module.d3.svg", 0xced0d6ff)] };
@@ -211,6 +215,7 @@ pub const OPEN_NEW_TAB: AsIcon = AsIcon { light: &[("as/open-new-tab.l0.svg", 0x
 pub const OVERFLOW: AsIcon = AsIcon { light: &[("as/overflow.l0.svg", 0x6c707eff)], dark: &[("as/overflow.d0.svg", 0xced0d6ff)] };
 pub const PACKAGE: AsIcon = AsIcon { light: &[("as/package.l0.svg", 0xebecf0ff), ("as/package.l1.svg", 0x6c707eff)], dark: &[("as/package.d0.svg", 0x43454aff), ("as/package.d1.svg", 0xced0d6ff)] };
 pub const PAIR_OVER_WIFI: AsIcon = AsIcon { light: &[("as/pair-over-wifi.l0.svg", 0x6c707eff), ("as/pair-over-wifi.l1.svg", 0x208a3cff)], dark: &[("as/pair-over-wifi.d0.svg", 0xced0d6ff), ("as/pair-over-wifi.d1.svg", 0x57965cff)] };
+pub const PARAMETER: AsIcon = AsIcon { light: &[("as/parameter.l0.svg", 0xfff4ebff), ("as/parameter.l1.svg", 0xe66d17ff)], dark: &[("as/parameter.d0.svg", 0x45322bff), ("as/parameter.d1.svg", 0xc77d55ff)] };
 pub const PASTE: AsIcon = AsIcon { light: &[("as/paste.l0.svg", 0x6c707eff)], dark: &[("as/paste.d0.svg", 0xced0d6ff)] };
 pub const PAUSE: AsIcon = AsIcon { light: &[("as/pause.l0.svg", 0x6c707eff)], dark: &[("as/pause.d0.svg", 0xced0d6ff)] };
 pub const PHYSICAL_DEVICE_CAR: AsIcon = AsIcon { light: &[("as/physical-device-car.l0.svg", 0x6c707eff)], dark: &[("as/physical-device-car.d0.svg", 0xced0d6ff)] };
@@ -276,6 +281,8 @@ pub const STUDIO_REFRESH: AsIcon = AsIcon { light: &[("as/studio-refresh.l0.svg"
 pub const SUBTYPES: AsIcon = AsIcon { light: &[("as/subtypes.l0.svg", 0xebecf0ff), ("as/subtypes.l1.svg", 0x6c707eff)], dark: &[("as/subtypes.d0.svg", 0x43454aff), ("as/subtypes.d1.svg", 0xced0d6ff)] };
 pub const SUCCESS: AsIcon = AsIcon { light: &[("as/success.l0.svg", 0x55a76aff), ("as/success.l1.svg", 0xffffffff)], dark: &[("as/success.d0.svg", 0x57965cff), ("as/success.d1.svg", 0xffffffff)] };
 pub const SUPERTYPES: AsIcon = AsIcon { light: &[("as/supertypes.l0.svg", 0xebecf0ff), ("as/supertypes.l1.svg", 0x6c707eff)], dark: &[("as/supertypes.d0.svg", 0x43454aff), ("as/supertypes.d1.svg", 0xced0d6ff)] };
+pub const SUSPEND_FUNCTION: AsIcon = AsIcon { light: &[("as/suspend-function.l0.svg", 0x6c707eff), ("as/suspend-function.l1.svg", 0x208a3cff), ("as/suspend-function.l2.svg", 0xfff7f7ff), ("as/suspend-function.l3.svg", 0xdb3b4bff)], dark: &[("as/suspend-function.d0.svg", 0xced0d6ff), ("as/suspend-function.d1.svg", 0x57965cff), ("as/suspend-function.d2.svg", 0x402929ff), ("as/suspend-function.d3.svg", 0xdb5c5cff)] };
+pub const SUSPEND_METHOD: AsIcon = AsIcon { light: &[("as/suspend-method.l0.svg", 0x6c707eff), ("as/suspend-method.l1.svg", 0x208a3cff), ("as/suspend-method.l2.svg", 0xfff7f7ff), ("as/suspend-method.l3.svg", 0xdb3b4bff)], dark: &[("as/suspend-method.d0.svg", 0xced0d6ff), ("as/suspend-method.d1.svg", 0x57965cff), ("as/suspend-method.d2.svg", 0x402929ff), ("as/suspend-method.d3.svg", 0xdb5c5cff)] };
 pub const SWAP_PANELS: AsIcon = AsIcon { light: &[("as/swap-panels.l0.svg", 0x6c707eff)], dark: &[("as/swap-panels.d0.svg", 0xced0d6ff)] };
 pub const SYMLINK: AsIcon = AsIcon { light: &[("as/symlink.l0.svg", 0x6c707eff)], dark: &[("as/symlink.d0.svg", 0xced0d6ff)] };
 pub const SYNCHRONIZE_SCROLLING: AsIcon = AsIcon { light: &[("as/synchronize-scrolling.l0.svg", 0x3574f0ff), ("as/synchronize-scrolling.l1.svg", 0x6c707eff)], dark: &[("as/synchronize-scrolling.d0.svg", 0x548af7ff), ("as/synchronize-scrolling.d1.svg", 0xced0d6ff)] };
@@ -320,6 +327,7 @@ pub const UNSELECT_ALL: AsIcon = AsIcon { light: &[("as/unselect-all.l0.svg", 0x
 pub const UP: AsIcon = AsIcon { light: &[("as/up.l0.svg", 0x6c707eff)], dark: &[("as/up.d0.svg", 0xced0d6ff)] };
 pub const UPLOAD: AsIcon = AsIcon { light: &[("as/upload.l0.svg", 0x6c707eff)], dark: &[("as/upload.d0.svg", 0xced0d6ff)] };
 pub const USER: AsIcon = AsIcon { light: &[("as/user.l0.svg", 0xebecf0ff), ("as/user.l1.svg", 0x6c707eff)], dark: &[("as/user.d0.svg", 0x43454aff), ("as/user.d1.svg", 0xced0d6ff)] };
+pub const VALUE: AsIcon = AsIcon { light: &[("as/value.l0.svg", 0xfff4ebff), ("as/value.l1.svg", 0xe66d17ff)], dark: &[("as/value.d0.svg", 0x45322bff), ("as/value.d1.svg", 0xc77d55ff)] };
 pub const VARIABLE: AsIcon = AsIcon { light: &[("as/variable.l0.svg", 0xfff4ebff), ("as/variable.l1.svg", 0xe66d17ff)], dark: &[("as/variable.d0.svg", 0x45322bff), ("as/variable.d1.svg", 0xc77d55ff)] };
 pub const VARIABLES_TAB: AsIcon = AsIcon { light: &[("as/variables-tab.l0.svg", 0xebecf0ff), ("as/variables-tab.l1.svg", 0x6c707eff), ("as/variables-tab.l2.svg", 0xebecf0ff), ("as/variables-tab.l3.svg", 0x6c707eff), ("as/variables-tab.l4.svg", 0xebecf0ff), ("as/variables-tab.l5.svg", 0x6c707eff)], dark: &[("as/variables-tab.d0.svg", 0x43454aff), ("as/variables-tab.d1.svg", 0xced0d6ff), ("as/variables-tab.d2.svg", 0x43454aff), ("as/variables-tab.d3.svg", 0xced0d6ff), ("as/variables-tab.d4.svg", 0x43454aff), ("as/variables-tab.d5.svg", 0xced0d6ff)] };
 pub const VCS_ARROW_LEFT: AsIcon = AsIcon { light: &[("as/vcs-arrow-left.l0.svg", 0x369650ff)], dark: &[("as/vcs-arrow-left.d0.svg", 0x57965cff)] };
@@ -360,6 +368,10 @@ pub static FILES: &[(&str, &[u8])] = &[
     ("as/abbreviate-package-names.d0.svg", include_bytes!("../../assets/as-icons/gen/abbreviate-package-names.d0.svg")),
     ("as/abbreviate-package-names.d1.svg", include_bytes!("../../assets/as-icons/gen/abbreviate-package-names.d1.svg")),
     ("as/abbreviate-package-names.d2.svg", include_bytes!("../../assets/as-icons/gen/abbreviate-package-names.d2.svg")),
+    ("as/abstract-extension-function.l0.svg", include_bytes!("../../assets/as-icons/gen/abstract-extension-function.l0.svg")),
+    ("as/abstract-extension-function.l1.svg", include_bytes!("../../assets/as-icons/gen/abstract-extension-function.l1.svg")),
+    ("as/abstract-extension-function.d0.svg", include_bytes!("../../assets/as-icons/gen/abstract-extension-function.d0.svg")),
+    ("as/abstract-extension-function.d1.svg", include_bytes!("../../assets/as-icons/gen/abstract-extension-function.d1.svg")),
     ("as/actual-zoom.l0.svg", include_bytes!("../../assets/as-icons/gen/actual-zoom.l0.svg")),
     ("as/actual-zoom.d0.svg", include_bytes!("../../assets/as-icons/gen/actual-zoom.d0.svg")),
     ("as/add.l0.svg", include_bytes!("../../assets/as-icons/gen/add.l0.svg")),
@@ -680,6 +692,14 @@ pub static FILES: &[(&str, &[u8])] = &[
     ("as/field.l1.svg", include_bytes!("../../assets/as-icons/gen/field.l1.svg")),
     ("as/field.d0.svg", include_bytes!("../../assets/as-icons/gen/field.d0.svg")),
     ("as/field.d1.svg", include_bytes!("../../assets/as-icons/gen/field.d1.svg")),
+    ("as/field-value.l0.svg", include_bytes!("../../assets/as-icons/gen/field-value.l0.svg")),
+    ("as/field-value.l1.svg", include_bytes!("../../assets/as-icons/gen/field-value.l1.svg")),
+    ("as/field-value.d0.svg", include_bytes!("../../assets/as-icons/gen/field-value.d0.svg")),
+    ("as/field-value.d1.svg", include_bytes!("../../assets/as-icons/gen/field-value.d1.svg")),
+    ("as/field-variable.l0.svg", include_bytes!("../../assets/as-icons/gen/field-variable.l0.svg")),
+    ("as/field-variable.l1.svg", include_bytes!("../../assets/as-icons/gen/field-variable.l1.svg")),
+    ("as/field-variable.d0.svg", include_bytes!("../../assets/as-icons/gen/field-variable.d0.svg")),
+    ("as/field-variable.d1.svg", include_bytes!("../../assets/as-icons/gen/field-variable.d1.svg")),
     ("as/file-any.l0.svg", include_bytes!("../../assets/as-icons/gen/file-any.l0.svg")),
     ("as/file-any.l1.svg", include_bytes!("../../assets/as-icons/gen/file-any.l1.svg")),
     ("as/file-any.d0.svg", include_bytes!("../../assets/as-icons/gen/file-any.d0.svg")),
@@ -982,6 +1002,10 @@ pub static FILES: &[(&str, &[u8])] = &[
     ("as/method.l1.svg", include_bytes!("../../assets/as-icons/gen/method.l1.svg")),
     ("as/method.d0.svg", include_bytes!("../../assets/as-icons/gen/method.d0.svg")),
     ("as/method.d1.svg", include_bytes!("../../assets/as-icons/gen/method.d1.svg")),
+    ("as/method-abstract.l0.svg", include_bytes!("../../assets/as-icons/gen/method-abstract.l0.svg")),
+    ("as/method-abstract.l1.svg", include_bytes!("../../assets/as-icons/gen/method-abstract.l1.svg")),
+    ("as/method-abstract.d0.svg", include_bytes!("../../assets/as-icons/gen/method-abstract.d0.svg")),
+    ("as/method-abstract.d1.svg", include_bytes!("../../assets/as-icons/gen/method-abstract.d1.svg")),
     ("as/method-defined.l0.svg", include_bytes!("../../assets/as-icons/gen/method-defined.l0.svg")),
     ("as/method-defined.d0.svg", include_bytes!("../../assets/as-icons/gen/method-defined.d0.svg")),
     ("as/method-not-defined.l0.svg", include_bytes!("../../assets/as-icons/gen/method-not-defined.l0.svg")),
@@ -1046,6 +1070,10 @@ pub static FILES: &[(&str, &[u8])] = &[
     ("as/pair-over-wifi.l1.svg", include_bytes!("../../assets/as-icons/gen/pair-over-wifi.l1.svg")),
     ("as/pair-over-wifi.d0.svg", include_bytes!("../../assets/as-icons/gen/pair-over-wifi.d0.svg")),
     ("as/pair-over-wifi.d1.svg", include_bytes!("../../assets/as-icons/gen/pair-over-wifi.d1.svg")),
+    ("as/parameter.l0.svg", include_bytes!("../../assets/as-icons/gen/parameter.l0.svg")),
+    ("as/parameter.l1.svg", include_bytes!("../../assets/as-icons/gen/parameter.l1.svg")),
+    ("as/parameter.d0.svg", include_bytes!("../../assets/as-icons/gen/parameter.d0.svg")),
+    ("as/parameter.d1.svg", include_bytes!("../../assets/as-icons/gen/parameter.d1.svg")),
     ("as/paste.l0.svg", include_bytes!("../../assets/as-icons/gen/paste.l0.svg")),
     ("as/paste.d0.svg", include_bytes!("../../assets/as-icons/gen/paste.d0.svg")),
     ("as/pause.l0.svg", include_bytes!("../../assets/as-icons/gen/pause.l0.svg")),
@@ -1230,6 +1258,22 @@ pub static FILES: &[(&str, &[u8])] = &[
     ("as/supertypes.l1.svg", include_bytes!("../../assets/as-icons/gen/supertypes.l1.svg")),
     ("as/supertypes.d0.svg", include_bytes!("../../assets/as-icons/gen/supertypes.d0.svg")),
     ("as/supertypes.d1.svg", include_bytes!("../../assets/as-icons/gen/supertypes.d1.svg")),
+    ("as/suspend-function.l0.svg", include_bytes!("../../assets/as-icons/gen/suspend-function.l0.svg")),
+    ("as/suspend-function.l1.svg", include_bytes!("../../assets/as-icons/gen/suspend-function.l1.svg")),
+    ("as/suspend-function.l2.svg", include_bytes!("../../assets/as-icons/gen/suspend-function.l2.svg")),
+    ("as/suspend-function.l3.svg", include_bytes!("../../assets/as-icons/gen/suspend-function.l3.svg")),
+    ("as/suspend-function.d0.svg", include_bytes!("../../assets/as-icons/gen/suspend-function.d0.svg")),
+    ("as/suspend-function.d1.svg", include_bytes!("../../assets/as-icons/gen/suspend-function.d1.svg")),
+    ("as/suspend-function.d2.svg", include_bytes!("../../assets/as-icons/gen/suspend-function.d2.svg")),
+    ("as/suspend-function.d3.svg", include_bytes!("../../assets/as-icons/gen/suspend-function.d3.svg")),
+    ("as/suspend-method.l0.svg", include_bytes!("../../assets/as-icons/gen/suspend-method.l0.svg")),
+    ("as/suspend-method.l1.svg", include_bytes!("../../assets/as-icons/gen/suspend-method.l1.svg")),
+    ("as/suspend-method.l2.svg", include_bytes!("../../assets/as-icons/gen/suspend-method.l2.svg")),
+    ("as/suspend-method.l3.svg", include_bytes!("../../assets/as-icons/gen/suspend-method.l3.svg")),
+    ("as/suspend-method.d0.svg", include_bytes!("../../assets/as-icons/gen/suspend-method.d0.svg")),
+    ("as/suspend-method.d1.svg", include_bytes!("../../assets/as-icons/gen/suspend-method.d1.svg")),
+    ("as/suspend-method.d2.svg", include_bytes!("../../assets/as-icons/gen/suspend-method.d2.svg")),
+    ("as/suspend-method.d3.svg", include_bytes!("../../assets/as-icons/gen/suspend-method.d3.svg")),
     ("as/swap-panels.l0.svg", include_bytes!("../../assets/as-icons/gen/swap-panels.l0.svg")),
     ("as/swap-panels.d0.svg", include_bytes!("../../assets/as-icons/gen/swap-panels.d0.svg")),
     ("as/symlink.l0.svg", include_bytes!("../../assets/as-icons/gen/symlink.l0.svg")),
@@ -1334,6 +1378,10 @@ pub static FILES: &[(&str, &[u8])] = &[
     ("as/user.l1.svg", include_bytes!("../../assets/as-icons/gen/user.l1.svg")),
     ("as/user.d0.svg", include_bytes!("../../assets/as-icons/gen/user.d0.svg")),
     ("as/user.d1.svg", include_bytes!("../../assets/as-icons/gen/user.d1.svg")),
+    ("as/value.l0.svg", include_bytes!("../../assets/as-icons/gen/value.l0.svg")),
+    ("as/value.l1.svg", include_bytes!("../../assets/as-icons/gen/value.l1.svg")),
+    ("as/value.d0.svg", include_bytes!("../../assets/as-icons/gen/value.d0.svg")),
+    ("as/value.d1.svg", include_bytes!("../../assets/as-icons/gen/value.d1.svg")),
     ("as/variable.l0.svg", include_bytes!("../../assets/as-icons/gen/variable.l0.svg")),
     ("as/variable.l1.svg", include_bytes!("../../assets/as-icons/gen/variable.l1.svg")),
     ("as/variable.d0.svg", include_bytes!("../../assets/as-icons/gen/variable.d0.svg")),

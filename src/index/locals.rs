@@ -190,9 +190,18 @@ fn collect<'t>(node: Node<'t>, word: &str, text: &str, out: &mut Vec<Node<'t>>) 
     }
 }
 
-/// The locals visible at `offset`, nearest scope first: (name, whether
-/// it is a parameter). For completion.
-pub fn visible(lang: Lang, text: &str, offset: usize) -> Vec<(String, bool)> {
+/// A local completion lists.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Visible {
+    pub name: String,
+    pub param: bool,
+    /// Kotlin: `Some(true)` for a `val` (or a loop variable), `Some(false)`
+    /// for a `var`; IntelliJ draws the two differently.
+    pub read_only: Option<bool>,
+}
+
+/// The locals visible at `offset`, nearest scope first. For completion.
+pub fn visible(lang: Lang, text: &str, offset: usize) -> Vec<Visible> {
     let Some(tree) = symbols::parse(lang, text) else { return Vec::new() };
     // Only locals whose scope holds `offset` count, so only the outermost
     // such scopes need walking, not the whole file.
@@ -202,8 +211,8 @@ pub fn visible(lang: Lang, text: &str, offset: usize) -> Vec<(String, bool)> {
     for scope in scopes {
         collect_all(scope, &mut idents);
     }
-    // (scope size, name, parameter): smaller scopes are nearer.
-    let mut found: Vec<(usize, String, bool)> = Vec::new();
+    // (scope size, local): smaller scopes are nearer.
+    let mut found: Vec<(usize, Visible)> = Vec::new();
     for ident in idents {
         if ident.start_byte() <= offset && offset <= ident.end_byte() {
             continue;
@@ -217,11 +226,28 @@ pub fn visible(lang: Lang, text: &str, offset: usize) -> Vec<(String, bool)> {
             continue;
         }
         let Ok(name) = ident.utf8_text(text.as_bytes()) else { continue };
-        found.push((scope.end_byte() - scope.start_byte(), name.to_owned(), is_parameter(binding.kind())));
+        let read_only = if lang == Lang::Kotlin { kotlin_read_only(binding, text) } else { None };
+        found.push((scope.end_byte() - scope.start_byte(), Visible { name: name.to_owned(), param: is_parameter(binding.kind()), read_only }));
     }
     found.sort_by_key(|f| f.0);
     let mut seen = std::collections::HashSet::new();
-    found.into_iter().filter(|f| seen.insert(f.1.clone())).map(|(_, name, param)| (name, param)).collect()
+    found.into_iter().filter(|f| seen.insert(f.1.name.clone())).map(|(_, v)| v).collect()
+}
+
+/// A Kotlin local's `val` / `var`: its property declaration's keyword
+/// (through a destructuring's parentheses); a `for` loop's variable is a
+/// `val`.
+fn kotlin_read_only(binding: Node, text: &str) -> Option<bool> {
+    let mut node = Some(binding);
+    for _ in 0..3 {
+        let n = node?;
+        match n.kind() {
+            "property_declaration" | "class_parameter" => return symbols::binding_keyword(n, text).map(|k| k == "val"),
+            "for_statement" => return Some(true),
+            _ => node = n.parent(),
+        }
+    }
+    None
 }
 
 /// The outermost scopes (not a class's) holding `offset`, ends included.
@@ -250,6 +276,18 @@ fn collect_all<'t>(node: Node<'t>, out: &mut Vec<Node<'t>>) {
     }
 }
 
+/// The name of a named argument (`f(key = 1)`, Swift's and Dart's
+/// `f(key: 1)`): the callee's parameter, not a local in scope.
+fn is_argument_label(lang: Lang, node: Node, text: &str) -> bool {
+    let after = text[node.end_byte()..].trim_start();
+    let named = match lang {
+        Lang::Kotlin | Lang::Python => after.starts_with('=') && !after.starts_with("=="),
+        Lang::Swift | Lang::Dart => after.starts_with(':') && !after.starts_with("::"),
+        _ => false,
+    };
+    named && std::iter::successors(node.parent(), |n| n.parent()).take(2).any(|n| matches!(n.kind(), "value_argument" | "keyword_argument" | "named_argument"))
+}
+
 /// Resolves the identifier at `offset` to a local declaration.
 pub fn resolve(lang: Lang, text: &str, offset: usize) -> Option<Local> {
     let (mut word, mut range) = super::nav::word_at(text, offset)?;
@@ -264,7 +302,7 @@ pub fn resolve(lang: Lang, text: &str, offset: usize) -> Option<Local> {
     let tree = symbols::parse(lang, text)?;
     let root = tree.root_node();
     let at = root.descendant_for_byte_range(range.start, range.end)?;
-    if !is_ident(at.kind()) {
+    if !is_ident(at.kind()) || is_argument_label(lang, at, text) {
         return None;
     }
     let mut same: Vec<Node> = Vec::new();
@@ -299,6 +337,8 @@ pub fn resolve(lang: Lang, text: &str, offset: usize) -> Option<Local> {
         .iter()
         .filter(|n| n.id() != decl.id() && scope.start_byte() <= n.start_byte() && n.end_byte() <= scope.end_byte() && n.start_byte() >= decl.start_byte().min(scope.start_byte()))
         .filter(|n| !is_member_access(text, n.start_byte()))
+        // `f(key = key)`: the left one names the callee's parameter.
+        .filter(|n| !is_argument_label(lang, **n, text))
         // A nearer declaration of the same name shadows this one.
         .filter(|n| binding_of(**n).is_none())
         .filter(|n| !own.is_some_and(|b| in_own_value(b, **n)))
@@ -311,6 +351,21 @@ pub fn resolve(lang: Lang, text: &str, offset: usize) -> Option<Local> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn named_argument_labels_are_not_uses() {
+        let text = "fun f(key: Int) {\n    g(key = key, other = key == 1)\n}\n";
+        let decl = text.find("key:").unwrap();
+        let label = text.find("key =").unwrap();
+        let value = text.find("= key,").unwrap() + 2;
+        let local = resolve(Lang::Kotlin, text, decl).unwrap();
+        assert_eq!(local.uses, vec![value, text.find("key ==").unwrap()]);
+        assert!(resolve(Lang::Kotlin, text, label).is_none());
+        assert_eq!(resolve(Lang::Kotlin, text, value).unwrap().decl, decl);
+        let py = "def f(key):\n    g(key=key)\n";
+        let local = resolve(Lang::Python, py, py.find("key)").unwrap()).unwrap();
+        assert_eq!(local.uses, vec![py.find("=key").unwrap() + 1]);
+    }
 
     #[test]
     fn not_bound_in_its_own_value() {
@@ -335,9 +390,18 @@ mod tests {
     fn visible_locals() {
         let text = "fun f(size: Int) {\n    val label = 1\n    run { x -> \n    }\n    \n    val later = 2\n}\nfun g(other: Int) {}\n";
         let at = text.find("    \n    val later").unwrap() + 4;
-        let names: Vec<String> = visible(Lang::Kotlin, text, at).into_iter().map(|(n, _)| n).collect();
+        let names: Vec<String> = visible(Lang::Kotlin, text, at).into_iter().map(|v| v.name).collect();
         assert!(names.contains(&"size".to_owned()) && names.contains(&"label".to_owned()), "{names:?}");
         assert!(!names.contains(&"later".to_owned()) && !names.contains(&"other".to_owned()) && !names.contains(&"x".to_owned()), "{names:?}");
+    }
+
+    #[test]
+    fn kotlin_locals_keep_val_or_var() {
+        let text = "fun f(size: Int) {\n    val label = 1\n    var count = 0\n    val (a, b) = pair\n    for (item in items) {\n        \n    }\n}\n";
+        let at = text.find("        \n").unwrap() + 8;
+        let mut got: Vec<String> = visible(Lang::Kotlin, text, at).into_iter().map(|v| format!("{}:{}:{:?}", v.name, v.param, v.read_only)).collect();
+        got.sort();
+        assert_eq!(got, ["a:false:Some(true)", "b:false:Some(true)", "count:false:Some(false)", "item:false:Some(true)", "label:false:Some(true)", "size:true:None"]);
     }
 
     /// (declaration line, on it, use lines) for the `n`th occurrence of `word`.

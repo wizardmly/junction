@@ -22,6 +22,39 @@ pub fn implicit_packages(style: ImportStyle) -> Vec<String> {
     packages.iter().map(|p| p.to_string()).collect()
 }
 
+/// Kotlin's built-in types and the type aliases of its default imports,
+/// which no library class file declares (`kotlin.collections.Set` maps to
+/// `java.util.Set`): always visible, never imported.
+const KOTLIN_BUILTINS: &[&str] = &[
+    "Any", "Nothing", "Unit", "Boolean", "Char", "Byte", "Short", "Int", "Long", "Float", "Double", "UByte", "UShort", "UInt", "ULong", "String",
+    "CharSequence", "Number", "Comparable", "Enum", "Annotation", "Array", "BooleanArray", "CharArray", "ByteArray", "ShortArray", "IntArray",
+    "LongArray", "FloatArray", "DoubleArray", "Throwable", "Function", "Iterable", "MutableIterable", "Collection", "MutableCollection", "List",
+    "MutableList", "Set", "MutableSet", "Map", "MutableMap", "Iterator", "MutableIterator", "ListIterator", "MutableListIterator", "Sequence",
+    "Pair", "Triple", "Result", "Lazy", "Comparator", "Error", "Exception", "RuntimeException", "IllegalArgumentException",
+    "IllegalStateException", "IndexOutOfBoundsException", "UnsupportedOperationException", "ArithmeticException", "NumberFormatException",
+    "NullPointerException", "ClassCastException", "AssertionError", "NoSuchElementException", "ConcurrentModificationException",
+    "ArrayList", "HashMap", "LinkedHashMap", "HashSet", "LinkedHashSet", "RandomAccess", "ArrayDeque", "Regex", "StringBuilder",
+    "IntRange", "LongRange", "CharRange", "ClosedRange", "Deprecated", "Suppress", "JvmStatic", "JvmField", "JvmOverloads", "JvmName",
+    "Volatile", "Synchronized", "Transient", "Throws", "PublishedApi", "OptIn", "DslMarker",
+];
+
+/// `java.lang`'s common classes, for when the JDK isn't indexed.
+const JAVA_LANG: &[&str] = &[
+    "Object", "String", "Integer", "Long", "Short", "Byte", "Character", "Boolean", "Float", "Double", "Number", "Void", "Math", "System",
+    "Thread", "Runnable", "Iterable", "Comparable", "CharSequence", "StringBuilder", "StringBuffer", "Class", "Enum", "Record", "Throwable",
+    "Exception", "RuntimeException", "Error", "AutoCloseable", "Cloneable", "Override", "Deprecated", "SuppressWarnings", "FunctionalInterface",
+    "SafeVarargs", "IllegalArgumentException", "IllegalStateException", "NullPointerException", "UnsupportedOperationException",
+    "IndexOutOfBoundsException", "ArrayIndexOutOfBoundsException", "ClassCastException", "ArithmeticException", "NumberFormatException",
+    "InterruptedException", "CloneNotSupportedException", "ReflectiveOperationException", "SecurityException", "AssertionError",
+    "OutOfMemoryError", "StackOverflowError", "Process", "ProcessBuilder", "Runtime", "ThreadLocal", "ClassLoader",
+];
+
+/// Whether `name` is a type every file of the language sees without an
+/// import (Kotlin's built-ins and default imports, `java.lang`).
+pub fn is_implicit_type(style: ImportStyle, name: &str) -> bool {
+    JAVA_LANG.contains(&name) || style == ImportStyle::Kotlin && KOTLIN_BUILTINS.contains(&name)
+}
+
 /// Whether `qualified` (`a.b.C`) is visible in a file of `package` with
 /// these imports and implicitly imported packages.
 pub fn is_visible(qualified: &str, package: Option<&str>, imports: &[String], implicit: &[String]) -> bool {

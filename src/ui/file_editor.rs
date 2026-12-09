@@ -2104,7 +2104,9 @@ impl FileEditor {
                 .into_iter()
                 .filter(|u| u.group != "Declarations" && !(u.path == path && (first..=last).contains(&u.line)))
                 .partition(|u| crate::index::safe_delete::safe_use(decl.kind, &decl.name, &u.text).is_some());
-            let uses: Vec<String> = unsafe_uses.iter().map(|u| format!("{}:{}", u.path, u.line + 1)).collect();
+            let mut uses: Vec<String> = unsafe_uses.iter().map(|u| format!("{}:{}", u.path, u.line + 1)).collect();
+            // Several uses on one line are listed once.
+            uses.dedup();
             let imports = safe.iter().filter(|u| crate::index::safe_delete::safe_use(decl.kind, &decl.name, &u.text) == Some(crate::index::safe_delete::SafeUse::Import)).count();
             let assignments = safe.len() - imports;
             let safe: Vec<(String, u32, String)> = safe.into_iter().map(|u| (u.path, u.line, u.text)).collect();

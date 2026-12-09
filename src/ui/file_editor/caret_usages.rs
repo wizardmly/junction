@@ -6,8 +6,9 @@
 //!
 //! Also Highlight Usages in File (Ctrl+Shift+F7, ⇧⌘F7 on macOS): the same
 //! occurrences in IntelliJ's search-result colors, kept while the caret
-//! moves; F3 / Shift+F3 go from one to the next, Esc (or Ctrl+Shift+F7 on
-//! one of them again) removes them, as does typing.
+//! moves and the text is edited (they move with it); F3 / Shift+F3 go
+//! from one to the next, Esc (or Ctrl+Shift+F7 on one of them again)
+//! removes them.
 
 use std::ops::Range;
 
@@ -50,7 +51,7 @@ pub(crate) struct CaretUsages {
     /// The highlighted ranges, while the text they were found in is unchanged.
     ranges: Vec<Range<usize>>,
     text_len: usize,
-    /// Highlight Usages in File's: kept until Esc or an edit.
+    /// Highlight Usages in File's: kept until Esc, through edits.
     pinned: bool,
     /// The highlighted usages' lines, each with whether it's a write, for
     /// the error stripe.
@@ -106,6 +107,10 @@ fn same_symbol(index: &ProjectIndex, path: &str, lang: Lang, text: &str, caret: 
         return found;
     }
     let Some((word, at)) = nav::word_at(text, caret) else { return found };
+    // `f(key = …)`: the callee's parameter, named only here.
+    if matches!(crate::index::special::classify(lang, text, caret), Some(crate::index::special::Special::NamedArg { .. })) {
+        return found.into_iter().filter(|(r, _)| *r == at).collect();
+    }
     // One parse, however many there are: a name common as a parameter
     // (`threadId` 410 times in Signal's MessageTable.kt) is mostly locals.
     if let Some(local) = crate::index::locals::resolve(lang, text, caret).filter(|l| !l.member) {
@@ -141,10 +146,12 @@ impl FileEditor {
         }
         usages.key = key;
         let edited = usages.text_len != key.0;
-        if usages.pinned && !edited {
+        if usages.pinned {
+            if edited {
+                self.follow_pinned_edit(key.0, cx);
+            }
             return;
         }
-        usages.pinned = false;
         // Still on one of the highlighted names: nothing changes.
         if !edited && usages.ranges.iter().any(|r| r.start <= key.1 && key.1 <= r.end) {
             return;
@@ -156,6 +163,34 @@ impl FileEditor {
             cx.background_executor().timer(DELAY).await;
             this.update(cx, |this, cx| this.show_caret_usages(cx)).ok();
         }));
+    }
+
+    /// Highlight Usages in File's highlighting outlives an edit, as
+    /// IntelliJ's (`addRangeHighlight` with `hideByTextChange` off): the
+    /// ranges as the editor moved them, a usage typed away dropped.
+    fn follow_pinned_edit(&mut self, len: usize, cx: &mut Context<Self>) {
+        let ranges: Vec<Range<usize>> = match &self.caret_usages.shown {
+            Some(shown) => shown.get_ranges(cx).into_iter().filter(|r| !r.is_empty()).collect(),
+            None => Vec::new(),
+        };
+        if ranges.is_empty() {
+            self.caret_usages.pinned = false;
+            self.clear_caret_usages(cx);
+            return;
+        }
+        let text = self.state.read(cx).value().to_string();
+        let lang = CodeIndex::lang_of(&self.path, &text);
+        let (mut line, mut at) = (0u32, 0usize);
+        self.caret_usages.lines = ranges
+            .iter()
+            .map(|r| {
+                line += text[at..r.start].matches('\n').count() as u32;
+                at = r.start;
+                (line, lang.is_some_and(|lang| is_write(&text, lang, r)))
+            })
+            .collect();
+        self.caret_usages.ranges = ranges;
+        self.caret_usages.text_len = len;
     }
 
     fn clear_caret_usages(&mut self, cx: &mut Context<Self>) {

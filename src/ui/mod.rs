@@ -83,6 +83,8 @@ pub mod apk_analyzer;
 pub mod logcat_view;
 pub mod translations_editor;
 pub mod problems_view;
+pub mod bookmarks_view;
+pub mod structure_view;
 pub mod todo_view;
 pub mod run_views;
 pub mod test_service;

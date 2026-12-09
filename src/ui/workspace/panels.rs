@@ -68,6 +68,8 @@ impl Workspace {
         let handle = match tool {
             ToolWindow::Git if self.bottom_tab == BottomTab::Log => gpui_kit::Focusable::focus_handle(self.log.read(cx), cx),
             ToolWindow::Project => gpui_kit::Focusable::focus_handle(self.project.read(cx), cx),
+            ToolWindow::Structure => gpui_kit::Focusable::focus_handle(self.structure_view.read(cx), cx),
+            ToolWindow::Bookmarks => gpui_kit::Focusable::focus_handle(self.bookmarks_view.read(cx), cx),
             ToolWindow::Terminal => match self.terminal.update(cx, |t, cx| t.focus_handle(cx)) {
                 Some(handle) => handle,
                 None => return,
@@ -123,6 +125,8 @@ impl Workspace {
             ToolWindow::BuildVariants => (Icon::from(icons::MODULE_ANDROID), "Build Variants".into(), ""),
             ToolWindow::Hierarchy => (Icon::from(icons::TW_HIERARCHY), "Hierarchy".into(), ""),
             ToolWindow::Coverage => (Icon::from(icons::TW_COVERAGE), "Coverage".into(), ""),
+            ToolWindow::Structure => (Icon::from(icons::TW_STRUCTURE), "Structure".into(), "Alt+7"),
+            ToolWindow::Bookmarks => (Icon::from(icons::TW_BOOKMARKS), "Bookmarks".into(), "Alt+2"),
         }
     }
 
@@ -310,6 +314,8 @@ impl Workspace {
             ToolWindow::Logcat => self.logcat_view.clone().into_any_element(),
             ToolWindow::Problems => self.problems_view.clone().into_any_element(),
             ToolWindow::Todo => self.todo_view.clone().into_any_element(),
+            ToolWindow::Structure => self.structure_view.clone().into_any_element(),
+            ToolWindow::Bookmarks => self.bookmarks_view.clone().into_any_element(),
             ToolWindow::BuildVariants => crate::ui::common::cached(&self.variants_view),
             ToolWindow::Hierarchy => crate::ui::common::cached(&self.hierarchy),
             ToolWindow::Coverage => crate::ui::common::cached(&self.coverage),

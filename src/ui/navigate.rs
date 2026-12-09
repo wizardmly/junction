@@ -44,6 +44,42 @@ pub fn symbol_icon(kind: crate::index::symbols::SymbolKind) -> Icon {
     .into()
 }
 
+/// A Go to Symbol / Structure entry's icon, as the element's own icon in
+/// IntelliJ: a type's as the Project view draws it (Kotlin's with its
+/// mark, `object`, abstract, annotation); a Kotlin member's as
+/// `KotlinIconProvider` draws its declaration (FIELD_VAL / FIELD_VAR for
+/// `val` / `var`; extension, abstract, `suspend` functions); else the
+/// kind's.
+pub fn match_icon(m: &crate::index::nav::SymbolMatch) -> Icon {
+    let kotlin = m.target.path.ends_with(".kt") || m.target.path.ends_with(".kts");
+    if m.kind.is_type() && m.kind != crate::index::symbols::SymbolKind::TypeAlias {
+        let flavor = crate::ui::project_view::class_kind_of(m.kind, m.detail.as_deref());
+        return crate::ui::project_view::class_icon(flavor, kotlin).into();
+    }
+    if kotlin {
+        if let Some(icon) = kotlin_member_icon(m.kind, m.detail.as_deref().unwrap_or_default()) {
+            return icon.into();
+        }
+    }
+    symbol_icon(m.kind)
+}
+
+/// `KotlinIconProvider`'s icon for a declaration (its PSI order: an
+/// extension first, then a member's abstract before `suspend`).
+fn kotlin_member_icon(kind: crate::index::symbols::SymbolKind, detail: &str) -> Option<crate::ui::as_icons::AsIcon> {
+    use crate::index::symbols::SymbolKind as K;
+    let has = |word: &str| detail.split(' ').any(|w| w == word);
+    Some(match kind {
+        K::Property if has("val") => icons::FIELD_VALUE,
+        K::Property if has("var") => icons::FIELD_VARIABLE,
+        K::Function | K::Method if has("extension") => if has("abstract") { icons::ABSTRACT_EXTENSION_FUNCTION } else { icons::FUNCTION },
+        K::Method if has("abstract") => icons::METHOD_ABSTRACT,
+        K::Method if has("suspend") => icons::SUSPEND_METHOD,
+        K::Function if has("suspend") => icons::SUSPEND_FUNCTION,
+        _ => return None,
+    })
+}
+
 /// "Choose Declaration": several targets for one name. `locations` is what
 /// each row shows on the right (file and line, or library and path).
 pub fn choose_target(
@@ -86,7 +122,7 @@ pub fn choose_target(
         }
         None => 640.,
     };
-    let picker = Picker { title, items, indents: vec![0; n], locations, rich: Vec::new(), on_find: None, filterable: false, width, at, selected: 0 };
+    let picker = Picker { title, items, indents: vec![0; n], locations, rich: Vec::new(), on_find: None, filterable: false, width, at, selected: 0, empty: Vec::new() };
     open_picker(picker, on_pick, window, cx);
 }
 
@@ -130,7 +166,7 @@ pub fn choose_symbol(
         .map(|r| (r.name.chars().count() + r.package.as_ref().map_or(0, |p| p.chars().count() + 3)) as f32 * 8.2 + r.location.chars().count().min(80) as f32 * 7. + 110.)
         .fold(title.chars().count() as f32 * 7.8 + 90., f32::max)
         .clamp(360., 980.);
-    let picker = Picker { title: title.into(), items, indents: vec![0; n], locations: Vec::new(), rich: rows, on_find: Some(on_find), filterable: false, width, at, selected: 0 };
+    let picker = Picker { title: title.into(), items, indents: vec![0; n], locations: Vec::new(), rich: rows, on_find: Some(on_find), filterable: false, width, at, selected: 0, empty: Vec::new() };
     open_picker(picker, on_pick, window, cx);
 }
 
@@ -150,6 +186,8 @@ pub struct ListPicker {
     locations: Vec<String>,
     /// IntelliJ's symbol rows, when set (implementation choosers).
     rich: Vec<SymbolRow>,
+    /// Lines shown when there are no items at all ("No bookmarks added.").
+    empty: Vec<gpui_kit::SharedString>,
     scroll: ScrollHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -266,28 +304,22 @@ impl Render for ListPicker {
             .child(
                 div()
                     .relative()
-                    .when(self.shown.is_empty(), |el| el.child(div().p_2().text_sm().text_color(palette.text_secondary).child("Nothing found")))
+                    .when(self.shown.is_empty() && (!self.items.is_empty() || self.empty.is_empty()), |el| {
+                        el.child(div().p_2().text_sm().text_color(palette.text_secondary).child("Nothing found"))
+                    })
+                    // IntelliJ's empty status text: centered lines.
+                    .when(self.items.is_empty() && !self.empty.is_empty(), |el| {
+                        el.child(v_flex().py_6().items_center().text_sm().text_color(palette.text_secondary).children(self.empty.iter().cloned()))
+                    })
                     .child(v_flex().id("pick-list").max_h(px(420.)).overflow_y_scroll().track_scroll(&self.scroll).children(rows))
                     .vertical_scrollbar(&self.scroll),
             )
     }
 }
 
-/// Opens a filterable ListPicker dialog.
-pub fn pick_from_list(
-    title: &'static str,
-    items: Vec<FoundItem>,
-    indents: Vec<usize>,
-    on_pick: Rc<dyn Fn(Target, &mut Window, &mut App)>,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    pick_from_list_at(title, items, indents, 0, on_pick, window, cx);
-}
-
-/// As [`pick_from_list`], with `selected` as the row selected on open.
+/// A filterable list dialog, with `selected` as the row selected on open.
 pub fn pick_from_list_at(
-    title: &'static str,
+    title: impl Into<gpui_kit::SharedString>,
     items: Vec<FoundItem>,
     indents: Vec<usize>,
     selected: usize,
@@ -296,7 +328,22 @@ pub fn pick_from_list_at(
     cx: &mut App,
 ) {
     let selected = selected.min(items.len().saturating_sub(1));
-    let picker = Picker { title: title.into(), items, indents, locations: Vec::new(), rich: Vec::new(), on_find: None, filterable: true, width: 560., at: None, selected };
+    let picker = Picker { title: title.into(), items, indents, locations: Vec::new(), rich: Vec::new(), on_find: None, filterable: true, width: 560., at: None, selected, empty: Vec::new() };
+    open_picker(picker, on_pick, window, cx);
+}
+
+/// As [`pick_from_list_at`], showing `empty` (one entry per line) when there
+/// are no items, as IntelliJ's Bookmarks popup does.
+pub fn pick_from_list_or_empty(
+    title: &'static str,
+    items: Vec<FoundItem>,
+    empty: Vec<gpui_kit::SharedString>,
+    on_pick: Rc<dyn Fn(Target, &mut Window, &mut App)>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let n = items.len();
+    let picker = Picker { title: title.into(), items, indents: vec![0; n], locations: Vec::new(), rich: Vec::new(), on_find: None, filterable: true, width: 560., at: None, selected: 0, empty };
     open_picker(picker, on_pick, window, cx);
 }
 
@@ -314,10 +361,11 @@ struct Picker {
     at: Option<gpui_kit::Point<gpui_kit::Pixels>>,
     /// The row selected when the popup opens.
     selected: usize,
+    empty: Vec<gpui_kit::SharedString>,
 }
 
 fn open_picker(picker: Picker, on_pick: Rc<dyn Fn(Target, &mut Window, &mut App)>, window: &mut Window, cx: &mut App) {
-    let Picker { title, items, indents, locations, rich, on_find, filterable, width, at, selected } = picker;
+    let Picker { title, items, indents, locations, rich, on_find, filterable, width, at, selected, empty } = picker;
     let view = cx.new(|cx| {
         let mut subscriptions = Vec::new();
         let input = filterable.then(|| {
@@ -330,7 +378,7 @@ fn open_picker(picker: Picker, on_pick: Rc<dyn Fn(Target, &mut Window, &mut App)
             input
         });
         let shown = (0..items.len()).collect();
-        ListPicker { items, shown, input, focus: cx.focus_handle(), selected, on_pick, indents, locations, rich, scroll: ScrollHandle::new(), _subscriptions: subscriptions }
+        ListPicker { items, shown, input, focus: cx.focus_handle(), selected, on_pick, indents, locations, rich, empty, scroll: ScrollHandle::new(), _subscriptions: subscriptions }
     });
     // Enter reaches the dialog as its Confirm: open the selected row (the
     // pick closes the dialog itself, before the target opens and takes focus).

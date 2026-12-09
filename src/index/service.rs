@@ -477,6 +477,14 @@ impl CodeIndex {
         let (Some(root), Some(lang)) = (self.root.clone(), Self::lang_of(&path, &text)) else { return Task::ready(Nav::Targets(Vec::new())) };
         let (index, lsp) = (self.index.clone(), self.lsp.clone());
         cx.background_spawn(async move {
+            // `name = …` in a call: the callee's parameter, even when a
+            // local of the same name is in scope (`key = key`).
+            if let Some(special @ super::special::Special::NamedArg { .. }) = super::special::classify(lang, &text, offset) {
+                let targets = super::special::targets(&index.read().unwrap(), &root, &path, lang, &text, offset, special);
+                if targets.iter().any(|t| t.label.starts_with("parameter")) {
+                    return Nav::Targets(targets);
+                }
+            }
             // A parameter or local variable: its declaration in this file.
             if let Some(local) = super::locals::resolve(lang, &text, offset) {
                 if local.on_decl {
@@ -547,7 +555,8 @@ impl CodeIndex {
         .detach();
     }
 
-    /// Quick Documentation: the server's hover, else the declaration line.
+    /// Quick Documentation: the server's hover, else the declaration and its
+    /// doc comment.
     pub fn hover(&self, path: String, text: String, offset: usize, cx: &App) -> Task<Option<String>> {
         if let Some((catalog, entry, _)) = catalog_entry_at(&self.catalogs.read().unwrap(), &path, &text, offset) {
             let value = catalog.describe(&entry);
@@ -577,6 +586,20 @@ impl CodeIndex {
                     return Some(markdown);
                 }
             }
+            // A parameter or local variable, a named argument: the binding,
+            // as Go to Declaration finds it.
+            if let Some(special @ super::special::Special::NamedArg { .. }) = super::special::classify(lang, &text, offset) {
+                let targets = super::special::targets(&index.read().unwrap(), &root, &path, lang, &text, offset, special);
+                if let Some(t) = targets.first().filter(|t| t.label.starts_with("parameter")) {
+                    let file = if ProjectIndex::is_external(&t.path) { PathBuf::from(&t.path) } else { root.join(&t.path) };
+                    let source = if t.path == path { text.clone() } else { std::fs::read_to_string(file).ok()? };
+                    let at = super::special::byte_offset(&source, t.line, t.col)?;
+                    return binding_doc(lang, &source, at, &t.path);
+                }
+            }
+            if let Some(local) = super::locals::resolve(lang, &text, offset) {
+                return binding_doc(lang, &text, local.decl, &path);
+            }
             let targets = {
                 let index = index.read().unwrap();
                 // On a declaration's name: that declaration, not others of its name.
@@ -591,8 +614,12 @@ impl CodeIndex {
             };
             let target = targets.first()?;
             let source = std::fs::read_to_string(root.join(&target.path)).ok()?;
-            let line = source.lines().nth(target.line as usize)?.trim();
-            let mut out = format!("```{}\n{line}\n```\n", lang.language_id());
+            let declaration = super::quick_doc::declaration(&source, target.line)?;
+            let mut out = format!("```{}\n{declaration}\n```\n", lang.language_id());
+            if let Some(doc) = super::quick_doc::doc_comment(&source, target.line) {
+                out.push_str(&doc);
+                out.push_str("\n\n");
+            }
             let location = match &target.container {
                 Some(c) => format!("{} · {c} · {}", target.label, target.path),
                 None => format!("{} · {}", target.label, target.path),
@@ -629,20 +656,27 @@ impl CodeIndex {
         let (index, lsp) = (self.index.clone(), self.lsp.clone());
         cx.background_spawn(async move {
             let Some((word, _)) = nav::word_at(&text, offset) else { return (String::new(), Vec::new()) };
-            // A parameter or local variable: its uses in its scope.
-            if let Some(local) = lang.and_then(|lang| super::locals::resolve(lang, &text, offset)).filter(|l| !l.member) {
-                let line_text = |at: usize| {
-                    let start = text[..at].rfind('\n').map_or(0, |i| i + 1);
-                    let end = text[at..].find('\n').map_or(text.len(), |i| at + i);
-                    text[start..end].trim().to_owned()
-                };
-                let group = lang.map(|l| l.name()).unwrap_or_default().to_owned();
-                let mut found = Vec::new();
-                for (at, group) in std::iter::once((local.decl, "Declarations".to_owned())).chain(local.uses.iter().map(|u| (*u, group.clone()))) {
-                    let (line, col) = nav::position(&text, at);
-                    found.push(Usage { path: path.clone(), line, col, text: line_text(at), group });
+            // A named argument: its parameter's usages.
+            if let Some(lang) = lang {
+                if let Some(special @ super::special::Special::NamedArg { .. }) = super::special::classify(lang, &text, offset) {
+                    let index = index.read().unwrap();
+                    let targets = super::special::targets(&index, &root, &path, lang, &text, offset, special);
+                    if let Some(t) = targets.iter().find(|t| t.label.starts_with("parameter")) {
+                        let file = if ProjectIndex::is_external(&t.path) { PathBuf::from(&t.path) } else { root.join(&t.path) };
+                        let source = if t.path == path { Some(text.clone()) } else { std::fs::read_to_string(file).ok() };
+                        if let Some(source) = source {
+                            let target_lang = index.file(&t.path).map_or(lang, |e| e.lang);
+                            if let Some(decl) = super::special::byte_offset(&source, t.line, t.col) {
+                                return (word, parameter_usages(&index, &root, &t.path, &source, decl, target_lang));
+                            }
+                        }
+                    }
                 }
-                return (word, found);
+            }
+            // A parameter or local variable: its uses in its scope.
+            if let Some((lang, local)) = lang.and_then(|lang| super::locals::resolve(lang, &text, offset).map(|l| (lang, l))).filter(|(_, l)| !l.member) {
+                let index = index.read().unwrap();
+                return (word, parameter_usages(&index, &root, &path, &text, local.decl, lang));
             }
             let mut found = {
                 let index = index.read().unwrap();
@@ -730,16 +764,39 @@ impl CodeIndex {
         }
         let Some((word, _)) = nav::word_at(&text, offset) else { return Task::ready(Err(NOT_A_NAME.into())) };
         let (Some(root), Some(lang)) = (self.root.clone(), Self::lang_of(&path, &text)) else { return Task::ready(Err(NOT_A_NAME.into())) };
+        // A named argument: its parameter, as Go to Declaration finds it.
+        if let Some(special @ super::special::Special::NamedArg { .. }) = super::special::classify(lang, &text, offset) {
+            let index = self.index.clone();
+            return cx.background_spawn(async move {
+                let index = index.read().unwrap();
+                let targets = super::special::targets(&index, &root, &path, lang, &text, offset, special);
+                let not_found = || format!("Cannot perform refactoring.\nCannot find declaration of '{word}'.");
+                let t = targets.iter().find(|t| t.label.starts_with("parameter")).ok_or_else(not_found)?;
+                if ProjectIndex::is_external(&t.path) {
+                    return Err(format!("Cannot perform refactoring.\n'{word}' is declared in a library."));
+                }
+                let source = if t.path == path { text.clone() } else { std::fs::read_to_string(root.join(&t.path)).map_err(|_| not_found())? };
+                let decl = super::special::byte_offset(&source, t.line, t.col).ok_or_else(not_found)?;
+                let target_lang = index.file(&t.path).map_or(lang, |e| e.lang);
+                let uses = super::locals::resolve(target_lang, &source, decl).map(|l| l.uses).unwrap_or_default();
+                let mut occurrences = local_occurrences(&t.path, &source, decl, &uses);
+                occurrences.extend(named_argument_occurrences(&index, &root, &t.path, &source, decl, target_lang));
+                Ok(RenameTarget { name: word, kind: "parameter".into(), declaration: t.path.clone(), occurrences })
+            });
+        }
         if let Some(local) = super::locals::resolve(lang, &text, offset).filter(|l| !l.member) {
-            let occurrences = std::iter::once(local.decl)
-                .chain(local.uses.iter().copied())
-                .map(|at| {
-                    let (line, col) = nav::position(&text, at);
-                    let line_text = text.split('\n').nth(line as usize).unwrap_or_default().trim().to_owned();
-                    Occurrence { path: path.clone(), line, col, text: line_text, code: true, other: None }
-                })
-                .collect();
-            return Task::ready(Ok(RenameTarget { name: word, kind: "variable".into(), declaration: path, occurrences }));
+            let occurrences = local_occurrences(&path, &text, local.decl, &local.uses);
+            // A parameter: the calls naming it (`f(key = …)`) too, as IntelliJ renames them.
+            if super::special::function_of_parameter(&text, local.decl).is_none() {
+                return Task::ready(Ok(RenameTarget { name: word, kind: "variable".into(), declaration: path, occurrences }));
+            }
+            let index = self.index.clone();
+            return cx.background_spawn(async move {
+                let index = index.read().unwrap();
+                let mut occurrences = occurrences;
+                occurrences.extend(named_argument_occurrences(&index, &root, &path, &text, local.decl, lang));
+                Ok(RenameTarget { name: word, kind: "parameter".into(), declaration: path, occurrences })
+            });
         }
         let go_to = self.go_to(path.clone(), text.clone(), offset, cx);
         let index = self.index.clone();
@@ -1034,6 +1091,17 @@ impl CodeIndex {
         self.index.read().map(|index| nav::file_symbols(&index, path)).unwrap_or_default()
     }
 
+    /// A file's members as the Structure view writes them, with their types
+    /// (see [`super::presentation`]), by name line and name.
+    pub fn member_texts(&self, path: &str) -> std::collections::HashMap<(u32, String), String> {
+        let Some(lang) = self.index.read().ok().and_then(|index| index.file(path).map(|entry| entry.lang)) else { return Default::default() };
+        let full = match &self.root {
+            Some(root) => root.join(path),
+            None => PathBuf::from(path),
+        };
+        std::fs::read_to_string(full).map(|text| super::presentation::member_texts(lang, &text)).unwrap_or_default()
+    }
+
     pub fn search_files(&self, query: String, libraries: bool, cx: &App) -> Task<Vec<(String, i32)>> {
         let index = self.index.clone();
         cx.background_spawn(async move { nav::search_files(&index.read().unwrap(), &query, libraries, 200) })
@@ -1175,6 +1243,62 @@ fn server_references(lsp: &LspManager, root: &Path, lang: Lang, path: &str, text
 /// The identifier at `offset` is the name of a symbol the index has for
 /// this file. A C / C++ / Objective-C prototype counts only when
 /// `prototypes` (otherwise it goes on to its definition).
+/// Rename's occurrences of a parameter or local declared at byte `decl` of
+/// `source` (the file `path`), used at the byte offsets `uses`.
+fn local_occurrences(path: &str, source: &str, decl: usize, uses: &[usize]) -> Vec<Occurrence> {
+    std::iter::once(decl)
+        .chain(uses.iter().copied())
+        .map(|at| {
+            let (line, col) = nav::position(source, at);
+            let text = source.split('\n').nth(line as usize).unwrap_or_default().trim().to_owned();
+            Occurrence { path: path.to_owned(), line, col, text, code: true, other: None }
+        })
+        .collect()
+}
+
+/// Rename's occurrences in the calls naming the parameter declared at byte
+/// `decl` of `source`: `f(key = …)` across the project.
+fn named_argument_occurrences(index: &ProjectIndex, root: &Path, path: &str, source: &str, decl: usize, lang: Lang) -> Vec<Occurrence> {
+    super::special::named_argument_uses(index, root, path, source, decl, lang)
+        .into_iter()
+        .map(|u| Occurrence { path: u.path, line: u.line, col: u.col, text: u.text, code: true, other: None })
+        .collect()
+}
+
+/// Find Usages of the parameter or local variable declared at byte `decl`
+/// of `source` (the file `path`): the declaration, its uses in its scope,
+/// and a parameter's named arguments in calls across the project.
+fn parameter_usages(index: &ProjectIndex, root: &Path, path: &str, source: &str, decl: usize, lang: Lang) -> Vec<Usage> {
+    let line_text = |at: usize| {
+        let start = source[..at].rfind('\n').map_or(0, |i| i + 1);
+        let end = source[at..].find('\n').map_or(source.len(), |i| at + i);
+        source[start..end].trim().to_owned()
+    };
+    let uses = super::locals::resolve(lang, source, decl).map(|l| l.uses).unwrap_or_default();
+    let mut found = Vec::new();
+    for (at, group) in std::iter::once((decl, "Declarations")).chain(uses.iter().map(|u| (*u, lang.name()))) {
+        let (line, col) = nav::position(source, at);
+        found.push(Usage { path: path.to_owned(), line, col, text: line_text(at), group: group.to_owned() });
+    }
+    found.extend(super::special::named_argument_uses(index, root, path, source, decl, lang));
+    found
+}
+
+/// Quick Documentation for a parameter or local variable named at byte `at`
+/// of `source`: its declaration, and a parameter's `@param` text.
+fn binding_doc(lang: Lang, source: &str, at: usize, path: &str) -> Option<String> {
+    let (shown, list) = super::quick_doc::binding(source, at)?;
+    let mut out = format!("```{}\n{shown}\n```\n", lang.language_id());
+    let name = nav::word_at(source, at).map(|(w, _)| w).unwrap_or_default();
+    if let Some(doc) = list.and_then(|line| super::quick_doc::parameter_doc(source, line, &name)) {
+        out.push_str(&doc);
+        out.push_str("\n\n");
+    }
+    let kind = if list.is_some() { "parameter" } else { "local variable" };
+    out.push_str(&format!("{kind} · {} · {path}", lang.name()));
+    Some(out)
+}
+
 fn symbol_declared_at(index: &ProjectIndex, path: &str, text: &str, offset: usize, prototypes: bool) -> bool {
     let Some((word, range)) = nav::word_at(text, offset) else { return false };
     let (line, col) = nav::position(text, range.start);

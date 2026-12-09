@@ -556,6 +556,17 @@ impl Walker<'_> {
             _ if node.kind() == "annotation_type_declaration" => Some("annotation".into()),
             _ if self.lang == Lang::Kotlin && kind == K::Class && self.declared_with(node, "annotation") => Some("annotation".into()),
             _ if self.declared_with(node, "abstract") && kind == K::Class => Some("abstract".into()),
+            // A Kotlin function's `suspend`, abstract, extension: its icon.
+            _ if self.lang == Lang::Kotlin && node.kind() == "function_declaration" => {
+                let abstract_ = self.declared_with(node, "abstract") || (kind == K::Method && decl);
+                let words: Vec<&str> = [(abstract_, "abstract"), (self.declared_with(node, "suspend"), "suspend"), (is_extension(node), "extension")]
+                    .into_iter()
+                    .filter_map(|(on, word)| on.then_some(word))
+                    .collect();
+                (!words.is_empty()).then(|| words.join(" "))
+            }
+            // A Kotlin property's `val` / `var`, for its icon.
+            _ if self.lang == Lang::Kotlin && kind == K::Property => binding_keyword(node, self.text).map(str::to_owned),
             _ => None,
         };
         // An impl block is a container, not a symbol of its own; a bodiless
@@ -771,6 +782,27 @@ impl Walker<'_> {
     }
 }
 
+/// A Kotlin `fun Receiver.name()`: a `.` before the name.
+fn is_extension(node: Node) -> bool {
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        match child.kind() {
+            "." => return true,
+            "simple_identifier" => return false,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// A Kotlin `val` / `var` declaration's keyword (a property, a local, a
+/// constructor's `val x`).
+pub fn binding_keyword<'a>(node: Node, text: &'a str) -> Option<&'a str> {
+    let mut cursor = node.walk();
+    let found = node.children(&mut cursor).find(|c| c.kind() == "binding_pattern_kind").and_then(|c| c.utf8_text(text.as_bytes()).ok());
+    found.filter(|k| matches!(*k, "val" | "var"))
+}
+
 fn contains_function_declarator(node: Node) -> bool {
     let mut n = Some(node);
     while let Some(cur) = n {
@@ -983,6 +1015,20 @@ mod kotlin_kinds {
         assert_eq!(same_member(Lang::Kotlin, stub, 2, Lang::Kotlin, source), Some((3, 6)));
         // Outside any declaration.
         assert_eq!(same_member(Lang::Kotlin, stub, 0, Lang::Kotlin, source), None);
+    }
+
+    #[test]
+    fn kotlin_functions_keep_their_flavor() {
+        let src = "suspend fun load() {}\nfun String.shout() = uppercase()\ninterface Repo {\n    fun all(): List<Int>\n    suspend fun sync(): Boolean\n    fun size() = 0\n}\nabstract class Base {\n    abstract fun Int.twice(): Int\n    fun plain() {}\n}\n";
+        let got: Vec<String> = extract(Lang::Kotlin, src).into_iter().filter(|s| s.kind.is_callable()).map(|s| format!("{}:{}", s.name, s.detail.unwrap_or_default())).collect();
+        assert_eq!(got, ["load:suspend", "shout:extension", "all:abstract", "sync:abstract suspend", "size:", "twice:abstract extension", "plain:"]);
+    }
+
+    #[test]
+    fn kotlin_properties_keep_val_or_var() {
+        let src = "val top = 1\nclass A(val id: Int, var name: String, plain: Int) {\n    var count = 0\n    private val items: List<Int> get() = emptyList()\n}\n";
+        let got: Vec<String> = extract(Lang::Kotlin, src).into_iter().filter(|s| s.kind == SymbolKind::Property).map(|s| format!("{}:{}", s.name, s.detail.unwrap_or_default())).collect();
+        assert_eq!(got, ["top:val", "id:val", "name:var", "count:var", "items:val"]);
     }
 
     #[test]

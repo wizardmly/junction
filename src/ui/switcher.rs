@@ -383,7 +383,8 @@ impl Render for Switcher {
                     ),
             )
             .child(
-                // IntelliJ trims the path's start ("…/main/java").
+                // IntelliJ trims the path's start ("…/main/java"), only when
+                // it does not fit (SwingTextTrimmer.THREE_DOTS_AT_LEFT).
                 div()
                     .h(px(26.))
                     .px(px(12.))
@@ -393,7 +394,7 @@ impl Render for Switcher {
                     .border_color(palette.border)
                     .text_xs()
                     .text_color(palette.text_secondary)
-                    .child(trim_start(&self.status_text(), 110)),
+                    .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis_start().child(self.status_text())),
             )
     }
 }
@@ -536,12 +537,6 @@ pub fn unique_dirs(paths: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// `text` cut to its last `max` characters behind "…".
-fn trim_start(text: &str, max: usize) -> String {
-    let n = text.chars().count();
-    if n <= max { text.to_owned() } else { format!("…{}", text.chars().skip(n - max + 1).collect::<String>()) }
-}
-
 /// A folder for the status line, the home folder as "~" (IntelliJ's
 /// `getLocationRelativeToUserHome`).
 pub fn home_relative(dir: &str) -> String {
@@ -581,11 +576,5 @@ mod tests {
     fn duplicate_names_get_the_folder_that_tells_them_apart() {
         let paths = ["app/src/main/AndroidManifest.xml", "app/src/debug/AndroidManifest.xml", "app/build.gradle.kts", "lib/build.gradle.kts", "app/src/main/Main.kt"].map(String::from);
         assert_eq!(unique_dirs(&paths), ["main", "debug", "app", "lib", ""]);
-    }
-
-    #[test]
-    fn long_status_keeps_its_end() {
-        assert_eq!(trim_start("abcdef", 4), "…def");
-        assert_eq!(trim_start("abc", 4), "abc");
     }
 }

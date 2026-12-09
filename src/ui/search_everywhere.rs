@@ -31,7 +31,7 @@ use crate::theme::ActivePalette as _;
 use crate::ui::common::{self, tool_button};
 use crate::ui::find_popup::{FindRequest, highlighted, target_of};
 use crate::ui::find_view::FoundItem;
-use crate::ui::navigate::symbol_icon;
+use crate::ui::navigate::match_icon;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum SeTab {
@@ -105,6 +105,62 @@ struct Row {
 
 /// Per group in the All tab.
 const ALL_LIMIT: usize = 6;
+
+/// For each class's file: its package (IntelliJ's container text for a
+/// class) and the module or library it belongs to (its right-hand text).
+fn class_places(root: Option<&std::path::Path>, libraries: &[(std::path::PathBuf, String)], paths: &[String]) -> Vec<(Option<String>, String)> {
+    let mut modules = std::collections::HashMap::new();
+    paths
+        .iter()
+        .map(|path| {
+            let full = match root {
+                Some(root) => root.join(path),
+                None => std::path::PathBuf::from(path),
+            };
+            let package = read_head(&full).as_deref().and_then(package_in);
+            let place = if crate::index::store::ProjectIndex::is_external(path) {
+                libraries.iter().find(|(lib, _)| full.starts_with(lib)).map(|(_, name)| name.clone()).unwrap_or_default()
+            } else {
+                match root {
+                    // Android Studio names a Gradle module after its path:
+                    // "nowinandroid.feature.settings.impl".
+                    Some(root) => {
+                        let project = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                        match common::module_of(root, path, &mut modules) {
+                            dir if dir.is_empty() => project,
+                            dir => format!("{project}.{}", dir.replace(['/', '\\'], ".")),
+                        }
+                    }
+                    None => String::new(),
+                }
+            };
+            (package, place)
+        })
+        .collect()
+}
+
+/// The start of a file, enough to hold its package line.
+fn read_head(path: &std::path::Path) -> Option<String> {
+    use std::io::Read;
+    let mut buf = Vec::with_capacity(16 * 1024);
+    std::fs::File::open(path).ok()?.take(16 * 1024).read_to_end(&mut buf).ok()?;
+    Some(String::from_utf8_lossy(&buf).into_owned())
+}
+
+/// The `package` of a Kotlin / Java / Groovy / Scala file.
+fn package_in(text: &str) -> Option<String> {
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix("package ") {
+            let name: String = rest.trim().trim_end_matches(';').chars().filter(|c| !c.is_whitespace() && *c != '`').collect();
+            return (!name.is_empty()).then_some(name);
+        }
+        if line.starts_with("import ") {
+            return None;
+        }
+    }
+    None
+}
 const TAB_LIMIT: usize = 300;
 
 pub struct SearchEverywhere {
@@ -274,6 +330,8 @@ impl SearchEverywhere {
         // Library items show their library, as IntelliJ's "< JDK 21 >".
         let libraries: Vec<(std::path::PathBuf, String)> =
             index.index.read().map(|i| i.external.libraries.iter().map(|l| (l.root.clone(), l.name.clone())).collect()).unwrap_or_default();
+        // Classes show their package and module or library, as IntelliJ's.
+        let places_in = (index.root().map(|r| r.to_path_buf()), libraries.clone());
         let shown = move |path: &str| -> String {
             if !crate::index::store::ProjectIndex::is_external(path) {
                 return path.to_owned();
@@ -327,16 +385,18 @@ impl SearchEverywhere {
             let lang_filter = this.update(cx, |this, _| this.hidden_langs.clone()).unwrap_or_default();
             let lang_ok = |path: &str| lang_filter.is_empty() || !Lang::from_path(path).is_some_and(|l| lang_filter.contains(l.name()));
             if let Some(task) = classes {
-                let found = task.await;
+                let found: Vec<_> = task.await.into_iter().filter(|m| lang_ok(&m.target.path)).take(limit).collect();
+                let paths: Vec<String> = found.iter().map(|m| m.target.path.clone()).collect();
+                let (root, library_roots) = places_in;
+                let places = cx.background_executor().spawn(async move { class_places(root.as_deref(), &library_roots, &paths) }).await;
                 let items = found
                     .into_iter()
-                    .filter(|m| lang_ok(&m.target.path))
-                    .take(limit)
-                    .map(|m| Kind::Target {
+                    .zip(places)
+                    .map(|(m, (package, place))| Kind::Target {
                         title: m.target.name.clone(),
-                        detail: m.target.container.clone().unwrap_or_default(),
-                        right: shown(&m.target.path),
-                        icon: symbol_icon(m.kind),
+                        detail: [package, m.target.container.clone()].into_iter().flatten().collect::<Vec<_>>().join("."),
+                        right: place,
+                        icon: match_icon(&m),
                         target: at(m.target),
                     })
                     .collect();
@@ -395,7 +455,7 @@ impl SearchEverywhere {
                                 None => m.target.label.clone(),
                             },
                             right: format!("{file}:{}", m.target.line + 1),
-                            icon: symbol_icon(m.kind),
+                            icon: match_icon(&m),
                             target: m.target,
                         }
                     })
@@ -772,5 +832,13 @@ mod tests {
         assert!(action_score("push", "Push…").is_some());
         assert!(action_score("new br", "New Branch…").is_some());
         assert!(action_score("xyz", "Push…").is_none());
+    }
+
+    #[test]
+    fn reads_the_package_line() {
+        assert_eq!(package_in("/* header */\n@file:JvmName(\"X\")\npackage a.b.c\n\nclass X").as_deref(), Some("a.b.c"));
+        assert_eq!(package_in("// c\npackage a.b;\nimport c.D;").as_deref(), Some("a.b"));
+        assert_eq!(package_in("import a.B\nclass X"), None);
+        assert_eq!(package_in("fn main() {}"), None);
     }
 }

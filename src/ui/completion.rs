@@ -17,6 +17,103 @@ use crate::index::service::CodeIndex;
 use crate::infra::index_code_model::IndexCodeModel;
 use crate::usecase::complete_code;
 
+/// Android Studio's kind icons left of each completion item.
+pub fn init(cx: &mut App) {
+    cx.set_global(gpui_kit::component::input::CompletionKindIcons(Rc::new(|item| item_icon(item).map(Into::into))));
+}
+
+/// Where an index item keeps its type's icon: (class flavor, Kotlin).
+const TYPE_ICON: &str = "junction_type_icon";
+
+/// A type's own icon (a Kotlin class, an `object`, an abstract class), as
+/// IntelliJ's `KotlinIconProvider` and the Project view draw it; else the
+/// item kind's.
+fn item_icon(item: &CompletionItem) -> Option<crate::ui::as_icons::AsIcon> {
+    use crate::ui::as_icons as icons;
+    let typed = item.data.as_ref().and_then(|d| d.get(TYPE_ICON)).and_then(|v| serde_json::from_value::<(crate::ui::project_view::ClassIcon, bool)>(v.clone()).ok());
+    if let Some((flavor, kotlin)) = typed {
+        return Some(crate::ui::project_view::class_icon(flavor, kotlin));
+    }
+    match item.data.as_ref().and_then(|d| d.get(FLAVOR_ICON)).and_then(|v| v.as_str()) {
+        Some("field-value") => Some(icons::FIELD_VALUE),
+        Some("field-variable") => Some(icons::FIELD_VARIABLE),
+        Some("value") => Some(icons::VALUE),
+        Some("function") => Some(icons::FUNCTION),
+        Some("suspend-function") => Some(icons::SUSPEND_FUNCTION),
+        Some("suspend-method") => Some(icons::SUSPEND_METHOD),
+        Some("method-abstract") => Some(icons::METHOD_ABSTRACT),
+        Some("abstract-extension-function") => Some(icons::ABSTRACT_EXTENSION_FUNCTION),
+        _ => item.kind.and_then(kind_icon),
+    }
+}
+
+/// Where an index item keeps the icon its flavor picks.
+const FLAVOR_ICON: &str = "junction_flavor_icon";
+
+/// The icon IntelliJ's `KotlinIconProvider` picks for a Kotlin `val` /
+/// `var` or a `suspend`, abstract or extension function, when it isn't the
+/// kind's: a property's `val` is FIELD_VAL, a local `val` VAL (a local
+/// `var` the platform's Variable); an extension function is a Function
+/// (an abstract one ABSTRACT_EXTENSION_FUNCTION); a `suspend` member is
+/// SUSPEND_METHOD, a top-level one SUSPEND_FUNCTION; an abstract member
+/// the platform's abstract method.
+fn flavor_icon(kind: CandidateKind, f: crate::domain::completion::Flavor) -> Option<&'static str> {
+    Some(match kind {
+        CandidateKind::Property => match f.read_only? {
+            true => "field-value",
+            false => "field-variable",
+        },
+        CandidateKind::Local if f.read_only == Some(true) => "value",
+        CandidateKind::Function | CandidateKind::Method if f.extension => if f.is_abstract { "abstract-extension-function" } else { "function" },
+        CandidateKind::Method if f.suspend => "suspend-method",
+        CandidateKind::Method if f.is_abstract => "method-abstract",
+        CandidateKind::Function if f.suspend => "suspend-function",
+        _ => return None,
+    })
+}
+
+/// What an index item's icon needs beyond its kind.
+fn icon_data(flavor: Option<(crate::ui::project_view::ClassIcon, bool)>, candidate: &crate::domain::completion::Candidate) -> Option<serde_json::Value> {
+    if let Some(f) = flavor.and_then(|f| serde_json::to_value(f).ok()) {
+        return Some(serde_json::json!({ TYPE_ICON: f }));
+    }
+    flavor_icon(candidate.kind, candidate.flavor).map(|icon| serde_json::json!({ FLAVOR_ICON: icon }))
+}
+
+/// The declaration of a type candidate, for its icon: (flavor, Kotlin).
+fn type_flavor(index: &crate::index::store::ProjectIndex, c: &crate::domain::completion::Candidate) -> Option<(crate::ui::project_view::ClassIcon, bool)> {
+    if !matches!(c.kind, CandidateKind::Class | CandidateKind::Interface | CandidateKind::Enum | CandidateKind::Constructor) {
+        return None;
+    }
+    let owned = |s: &crate::index::symbols::Symbol| match (&c.owner, s.container.as_deref()) {
+        (Some(owner), Some(container)) => container == owner || container.ends_with(&format!(".{owner}")),
+        (Some(_), None) => false,
+        (None, _) => true,
+    };
+    let types: Vec<_> = index.symbols_named(&c.name).filter(|(_, _, s)| s.kind.is_type()).collect();
+    let (_, entry, symbol) = types.iter().find(|(_, _, s)| owned(s)).or_else(|| types.first())?;
+    Some((crate::ui::project_view::class_kind(symbol), entry.lang == crate::index::lang::Lang::Kotlin))
+}
+
+fn kind_icon(kind: CompletionItemKind) -> Option<crate::ui::as_icons::AsIcon> {
+    use crate::ui::as_icons as icons;
+    Some(match kind {
+        CompletionItemKind::CLASS | CompletionItemKind::STRUCT | CompletionItemKind::CONSTRUCTOR => icons::CLASS,
+        CompletionItemKind::INTERFACE => icons::INTERFACE,
+        CompletionItemKind::ENUM => icons::ENUM,
+        CompletionItemKind::FUNCTION => icons::FUNCTION,
+        CompletionItemKind::METHOD => icons::METHOD,
+        CompletionItemKind::FIELD | CompletionItemKind::ENUM_MEMBER => icons::FIELD,
+        CompletionItemKind::PROPERTY => icons::PROPERTY,
+        CompletionItemKind::VARIABLE => icons::VARIABLE,
+        CompletionItemKind::VALUE => icons::PARAMETER,
+        CompletionItemKind::CONSTANT => icons::CONSTANT,
+        CompletionItemKind::MODULE => icons::PACKAGE,
+        CompletionItemKind::TYPE_PARAMETER => icons::TYPE_ALIAS,
+        _ => return None,
+    })
+}
+
 pub struct IndexCompletion {
     pub index: Entity<CodeIndex>,
     /// The edited file, as the index keys it.
@@ -89,17 +186,31 @@ impl CompletionProvider for IndexCompletion {
         // A language server for the file answers first; without one, or
         // when it doesn't answer in time, the index does.
         let server = if self.index_only { Task::ready(None) } else { self.index.read(cx).server_completions(self.path.clone(), text.clone(), offset, cx) };
+        // At a Kotlin call's argument: its parameters, as named arguments.
+        let named = (lang == crate::index::lang::Lang::Kotlin)
+            .then(|| crate::domain::named_arguments::site(&text, offset))
+            .flatten()
+            .map(|site| {
+                let code = self.index.read(cx);
+                (code.go_to(self.path.clone(), text.clone(), site.call.name_at, cx), code.root().map(|r| r.to_path_buf()), site)
+            });
         let index = self.index.read(cx).index.clone();
         let path = self.path.clone();
         let rope = rope.clone();
         cx.background_spawn(async move {
+            let named = match named {
+                Some((targets, root, site)) => named_argument_items(targets.await, root, &site, &text, offset, &rope),
+                None => Vec::new(),
+            };
             if let Some(items) = server.await {
-                return Ok(CompletionResponse::Array(server_items(lang, &text, offset, explicit, &rope, items)));
+                return Ok(CompletionResponse::Array(named.into_iter().chain(server_items(lang, &text, offset, explicit, &rope, items)).collect()));
             }
-            let found = {
+            let (found, flavors) = {
                 let Ok(index) = index.read() else { return Ok(CompletionResponse::Array(Vec::new())) };
                 let model = IndexCodeModel::new(&index, lang, &path);
-                complete_code::complete(&model, &text, offset, explicit, IndexCodeModel::import_style(lang))
+                let found = complete_code::complete(&model, &text, offset, explicit, IndexCodeModel::import_style(lang));
+                let flavors: Vec<_> = found.items.iter().map(|c| type_flavor(&index, &c.candidate)).collect();
+                (found, flavors)
             };
             let range = lsp_types::Range { start: rope.offset_to_position(found.replace.start), end: rope.offset_to_position(found.replace.end) };
             // A call is followed by `(` already: complete the name alone.
@@ -113,7 +224,8 @@ impl CompletionProvider for IndexCompletion {
             let mut items: Vec<CompletionItem> = found
                 .items
                 .into_iter()
-                .map(|c| {
+                .zip(flavors)
+                .map(|(c, flavor)| {
                     let callable = c.candidate.kind.is_callable() && !call_follows;
                     let name = c.candidate.name.clone();
                     let detail = match (&c.candidate.location, &c.candidate.owner) {
@@ -132,6 +244,7 @@ impl CompletionProvider for IndexCompletion {
                             let at = rope.offset_to_position(at);
                             vec![TextEdit { range: lsp_types::Range { start: at, end: at }, new_text: text }]
                         }),
+                        data: icon_data(flavor, &c.candidate),
                         ..Default::default()
                     }
                 })
@@ -139,7 +252,7 @@ impl CompletionProvider for IndexCompletion {
             for (exact, item) in templates.into_iter().rev() {
                 items.insert(if exact { 0 } else { starting.min(items.len()) }, item);
             }
-            Ok(CompletionResponse::Array(items))
+            Ok(CompletionResponse::Array(named.into_iter().chain(items).collect()))
         })
     }
 
@@ -151,6 +264,42 @@ impl CompletionProvider for IndexCompletion {
             _ => false,
         }
     }
+}
+
+/// The callee's parameters not passed yet, as `name =` items matching the
+/// typed word (IntelliJ lists these first), the type at the right. The
+/// parameters come from each declaration Go to Declaration finds.
+fn named_argument_items(targets: crate::index::service::Nav, root: Option<std::path::PathBuf>, site: &crate::domain::named_arguments::Site, text: &str, offset: usize, rope: &Rope) -> Vec<CompletionItem> {
+    use crate::domain::parameter_info as pi;
+    let (crate::index::service::Nav::Targets(targets), Some(root)) = (targets, root) else { return Vec::new() };
+    let mut overloads = Vec::new();
+    for t in targets {
+        let Ok(source) = std::fs::read_to_string(root.join(&t.path)) else { continue };
+        let at = crate::index::call_hierarchy::offset_of(&source, t.line, t.col);
+        overloads.extend(pi::declaration_parameters(&source, at));
+    }
+    let start = offset - text[..offset].chars().rev().take_while(|c| c.is_alphanumeric() || *c == '_').map(char::len_utf8).sum::<usize>();
+    let typed = &text[start..offset];
+    let range = lsp_types::Range { start: rope.offset_to_position(start), end: rope.offset_to_position(offset) };
+    crate::domain::named_arguments::candidates(&overloads, site)
+        .into_iter()
+        .filter(|(name, _)| crate::domain::completion::match_score(typed, name).is_some())
+        .map(|(name, ty)| {
+            // IntelliJ's insert handler: the caret may go before a `,` it adds.
+            let (new_text, caret) = crate::domain::named_arguments::insertion(text, start, offset, &name);
+            let snippet = caret < new_text.len();
+            let new_text = if snippet { format!("{}$0{}", &new_text[..caret], &new_text[caret..]) } else { new_text };
+            CompletionItem {
+                label: format!("{name} ="),
+                filter_text: Some(typed.to_owned()),
+                kind: Some(CompletionItemKind::VALUE),
+                detail: (!ty.is_empty()).then_some(ty),
+                insert_text_format: snippet.then_some(InsertTextFormat::SNIPPET),
+                text_edit: Some(CompletionTextEdit::Edit(TextEdit { range, new_text })),
+                ..Default::default()
+            }
+        })
+        .collect()
 }
 
 /// The command a server completion carries when it needs resolving once
@@ -262,7 +411,9 @@ fn template_items(lang: crate::index::lang::Lang, text: &str, start: usize, type
 fn kind_of(kind: CandidateKind) -> CompletionItemKind {
     match kind {
         CandidateKind::Keyword => CompletionItemKind::KEYWORD,
-        CandidateKind::Local | CandidateKind::Parameter => CompletionItemKind::VARIABLE,
+        CandidateKind::Local => CompletionItemKind::VARIABLE,
+        // LSP has no kind for a parameter; VALUE stands in, drawn as one.
+        CandidateKind::Parameter => CompletionItemKind::VALUE,
         CandidateKind::Class => CompletionItemKind::CLASS,
         CandidateKind::Interface => CompletionItemKind::INTERFACE,
         CandidateKind::Enum => CompletionItemKind::ENUM,

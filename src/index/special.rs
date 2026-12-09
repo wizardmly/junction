@@ -323,6 +323,76 @@ pub fn targets(index: &ProjectIndex, root: &std::path::Path, path: &str, lang: L
     }
 }
 
+/// The function, class or constructor whose parameter list holds byte
+/// `decl` of `text`, by the name calls use (`Foo` for `class Foo
+/// @Inject constructor(`). None outside a named declaration's list.
+pub fn function_of_parameter(text: &str, decl: usize) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut depth = 0i32;
+    let mut i = decl;
+    let open = loop {
+        if i == 0 {
+            return None;
+        }
+        i -= 1;
+        match bytes[i] {
+            b')' | b']' => depth += 1,
+            b'(' if depth == 0 => break i,
+            b'(' | b'[' => depth -= 1,
+            b'{' | b';' | b'}' if depth == 0 => return None,
+            _ => {}
+        }
+    };
+    let mut before = text[..open].trim_end();
+    // `class Box<T>(`: the name before the type parameters.
+    if before.ends_with('>') {
+        let mut depth = 0;
+        let start = before.char_indices().rev().find(|&(_, c)| {
+            depth += match c { '>' => 1, '<' => -1, _ => 0 };
+            depth == 0
+        })?;
+        before = before[..start.0].trim_end();
+    }
+    let word = |s: &str| s.chars().rev().take_while(|c| nav::is_word_char(*c)).collect::<Vec<_>>().into_iter().rev().collect::<String>();
+    let name = word(before);
+    if name == "constructor" {
+        let at = before.rfind("class ")?;
+        let rest = before[at + 6..].trim_start();
+        let class: String = rest.chars().take_while(|c| nav::is_word_char(*c)).collect();
+        return (!class.is_empty()).then_some(class);
+    }
+    let keyword = matches!(name.as_str(), "" | "for" | "while" | "if" | "catch" | "when" | "switch" | "synchronized" | "try");
+    (!keyword).then_some(name)
+}
+
+/// The named arguments across the project that name the parameter declared
+/// at byte `decl` of `source` (a file of `path`): `f(key = …)` in calls of
+/// its function, which IntelliJ counts among the parameter's usages.
+pub fn named_argument_uses(index: &ProjectIndex, root: &std::path::Path, path: &str, source: &str, decl: usize, lang: Lang) -> Vec<nav::Usage> {
+    let (Some((name, _)), Some(function)) = (nav::word_at(source, decl), function_of_parameter(source, decl)) else { return Vec::new() };
+    let (line, col) = nav::position(source, decl);
+    let mut texts: std::collections::HashMap<String, Option<String>> = std::collections::HashMap::new();
+    let mut out = Vec::new();
+    for u in nav::usages(index, root, &name, Some(lang)).into_iter().filter(|u| u.group != "Declarations").take(5000) {
+        let text = texts.entry(u.path.clone()).or_insert_with(|| {
+            let file = if ProjectIndex::is_external(&u.path) { std::path::PathBuf::from(&u.path) } else { root.join(&u.path) };
+            std::fs::read_to_string(file).ok().filter(|t| t.contains(function.as_str()))
+        });
+        let Some(text) = text.as_deref() else { continue };
+        let Some(at) = crate::domain::rename::offset_of(text, u.line, u.col) else { continue };
+        let after = text[at + name.len().min(text.len() - at)..].trim_start();
+        if !after.starts_with('=') || after.starts_with("==") {
+            continue;
+        }
+        let file_lang = index.file(&u.path).map_or(lang, |e| e.lang);
+        let Some(special @ Special::NamedArg { .. }) = classify(file_lang, text, at) else { continue };
+        if targets(index, root, &u.path, file_lang, text, at, special).iter().any(|t| t.path == path && t.line == line && t.col == col) {
+            out.push(nav::Usage { group: "Named argument".to_owned(), ..u });
+        }
+    }
+    out
+}
+
 /// Byte offset of the parameter `name` of the declaration named at
 /// (`line`, `col`): a function's, or a class's constructors'.
 pub fn parameter(lang: Lang, text: &str, line: u32, col: u32, name: &str) -> Option<usize> {
@@ -389,7 +459,7 @@ fn find_param(node: Node, text: &str, name: &str, constructors: bool) -> Option<
     None
 }
 
-fn byte_offset(text: &str, line: u32, col: u32) -> Option<usize> {
+pub(super) fn byte_offset(text: &str, line: u32, col: u32) -> Option<usize> {
     let start = if line == 0 { 0 } else { text.match_indices('\n').nth(line as usize - 1)?.0 + 1 };
     let rest = &text[start..];
     let mut units = 0;
@@ -404,6 +474,17 @@ fn byte_offset(text: &str, line: u32, col: u32) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn functions_of_parameters() {
+        let f = |text: &str, word: &str| function_of_parameter(text, text.find(word).unwrap());
+        assert_eq!(f("fun <T> remember(\n    key: T,\n    other: Int = 1,\n)", "other").as_deref(), Some("remember"));
+        assert_eq!(f("class Box<T>(val item: T)", "item").as_deref(), Some("Box"));
+        assert_eq!(f("class Repo @Inject constructor(\n    private val dao: Dao,\n)", "dao").as_deref(), Some("Repo"));
+        assert_eq!(f("fun f() {\n    val x = g(1)\n}", "x"), None);
+        assert_eq!(f("for (x in xs) {}", "x"), None);
+        assert_eq!(f("xs.map { (a, b) -> a }", "b"), None);
+    }
+
     use super::*;
     use crate::index::store::{FileEntry, ProjectIndex};
 
