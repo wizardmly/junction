@@ -88,6 +88,107 @@ pub fn member_texts(lang: Lang, text: &str) -> HashMap<(u32, String), String> {
     out
 }
 
+/// How IntelliJ's completion list writes a member: the tail after the name
+/// (a function's parameters with their names, `(topicId: String, isChecked:
+/// Boolean)`, Kotlin's `vararg ` and ` = ...` for a default, as
+/// `CompletionShortNamesRenderer` renders them; Java's `(int index)`) and
+/// the type text at the right (the return type, Kotlin's `Unit` for a block
+/// body; a property's or field's type). Types are as written: one left to
+/// inference isn't shown. By the 0-based line of the name and the name.
+pub fn completion_texts(lang: Lang, text: &str) -> HashMap<(u32, String), (Option<String>, Option<String>)> {
+    let mut out = HashMap::new();
+    if !matches!(lang, Lang::Kotlin | Lang::Java) {
+        return out;
+    }
+    let Some(tree) = symbols::parse(lang, text) else { return out };
+    let recovered = if tree.root_node().has_error() { symbols::recovered(lang, text, &tree) } else { None };
+    let (text, tree) = match &recovered {
+        Some((text, tree)) => (text.as_str(), tree.clone()),
+        None => (text, tree),
+    };
+    let src = |n: Node| squash(&text[n.byte_range()]);
+    let mut put = |name: Node, tail: Option<String>, ty: Option<String>| {
+        out.insert((name.start_position().row as u32, text[name.byte_range()].to_owned()), (tail, ty));
+    };
+    for node in descendants(tree.root_node()) {
+        match (lang, node.kind()) {
+            (Lang::Kotlin, "function_declaration") => {
+                let named = children(node);
+                let Some(at) = named.iter().position(|c| c.kind() == "simple_identifier") else { continue };
+                let Some(params_at) = named.iter().position(|c| c.kind() == "function_value_parameters") else { continue };
+                let returns = match named[params_at + 1..].first() {
+                    Some(ty) if !matches!(ty.kind(), "function_body" | "type_constraints") => Some(src(*ty)),
+                    Some(body) if body.kind() == "function_body" && !text[body.byte_range()].trim_start().starts_with('{') => None,
+                    _ => Some("Unit".to_owned()),
+                };
+                put(named[at], Some(format!("({})", kotlin_named_params(named[params_at], text).join(", "))), returns);
+            }
+            (Lang::Kotlin, "property_declaration") => {
+                let Some(var) = children(node).into_iter().find(|c| c.kind() == "variable_declaration") else { continue };
+                let named = children(var);
+                let Some(name) = named.iter().copied().find(|c| c.kind() == "simple_identifier") else { continue };
+                put(name, None, named.iter().find(|c| !matches!(c.kind(), "simple_identifier" | "type_modifiers")).map(|t| src(*t)));
+            }
+            (Lang::Kotlin, "class_parameter") => {
+                let named = children(node);
+                let Some(at) = named.iter().position(|c| c.kind() == "simple_identifier") else { continue };
+                put(named[at], None, named.get(at + 1).filter(|t| t.kind() != "expression" && !t.kind().ends_with("_literal")).map(|t| src(*t)));
+            }
+            (Lang::Java, "method_declaration") => {
+                let (Some(name), Some(params)) = (node.child_by_field_name("name"), node.child_by_field_name("parameters")) else { continue };
+                let list: Vec<String> = children(params)
+                    .into_iter()
+                    .filter_map(|p| match p.kind() {
+                        "formal_parameter" => Some(format!("{} {}", p.child_by_field_name("type").map(src)?, p.child_by_field_name("name").map(src)?)),
+                        "spread_parameter" => {
+                            let named = children(p);
+                            let ty = named.iter().find(|c| c.kind() != "modifiers" && c.kind() != "variable_declarator").map(|t| src(*t))?;
+                            let name = named.iter().find(|c| c.kind() == "variable_declarator").and_then(|d| d.child_by_field_name("name")).map(src)?;
+                            Some(format!("{ty}... {name}"))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                put(name, Some(format!("({})", list.join(", "))), node.child_by_field_name("type").map(src));
+            }
+            (Lang::Java, "field_declaration" | "constant_declaration") => {
+                let Some(ty) = node.child_by_field_name("type") else { continue };
+                for declarator in children(node).into_iter().filter(|c| c.kind() == "variable_declarator") {
+                    if let Some(name) = declarator.child_by_field_name("name") {
+                        put(name, None, Some(src(ty)));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// A Kotlin function's parameters as completion writes them: `name: Type`,
+/// `vararg ` before a vararg, ` = ...` after one with a default.
+fn kotlin_named_params(list: Node, text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut vararg = false;
+    for child in children(list) {
+        match child.kind() {
+            "parameter_modifiers" => vararg = text[child.byte_range()].split_whitespace().any(|w| w == "vararg"),
+            "parameter" => {
+                let named = children(child);
+                let Some(at) = named.iter().position(|c| c.kind() == "simple_identifier") else { continue };
+                let ty = named[at + 1..].iter().find(|c| c.kind() != "type_modifiers").map(|t| squash(&text[t.byte_range()])).unwrap_or_default();
+                let name = &text[named[at].byte_range()];
+                // The default value follows the parameter node: `= expr`.
+                let default = child.next_sibling().is_some_and(|n| n.kind() == "=");
+                out.push(format!("{}{name}: {ty}{}", if vararg { "vararg " } else { "" }, if default { " = ..." } else { "" }));
+                vararg = false;
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 /// A Kotlin function's parameter types, `vararg` before a vararg's.
 fn kotlin_params(list: Node, text: &str) -> Vec<String> {
     let mut out = Vec::new();
@@ -126,6 +227,22 @@ mod tests {
 
     fn at(texts: &HashMap<(u32, String), String>, line: u32, name: &str) -> Option<String> {
         texts.get(&(line, name.to_owned())).cloned()
+    }
+
+    #[test]
+    fn completion_writes_parameters_with_names_and_the_type_at_the_right() {
+        let kt = "class Vm {\n    val feed: StateFlow<Feed> = flow\n    val inferred = 1\n    fun update(topicId: String, isChecked: Boolean) {}\n    fun load(vararg ids: Int, force: Boolean = false): List<Int> = ids.toList()\n    fun short() = 1\n}\n";
+        let texts = completion_texts(Lang::Kotlin, kt);
+        let get = |line: u32, name: &str| texts.get(&(line, name.to_owned())).cloned().unwrap();
+        assert_eq!(get(1, "feed"), (None, Some("StateFlow<Feed>".to_owned())));
+        assert_eq!(get(2, "inferred"), (None, None));
+        assert_eq!(get(3, "update"), (Some("(topicId: String, isChecked: Boolean)".to_owned()), Some("Unit".to_owned())));
+        assert_eq!(get(4, "load"), (Some("(vararg ids: Int, force: Boolean = ...)".to_owned()), Some("List<Int>".to_owned())));
+        assert_eq!(get(5, "short"), (Some("()".to_owned()), None));
+        let java = "class A {\n    int count;\n    String get(int index, String... rest) { return null; }\n}\n";
+        let texts = completion_texts(Lang::Java, java);
+        assert_eq!(texts.get(&(1, "count".to_owned())), Some(&(None, Some("int".to_owned()))));
+        assert_eq!(texts.get(&(2, "get".to_owned())), Some(&(Some("(int index, String... rest)".to_owned()), Some("String".to_owned()))));
     }
 
     #[test]

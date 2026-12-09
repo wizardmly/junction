@@ -92,6 +92,7 @@ impl RenderOnce for CompletionMenuItem {
         let item = self.item;
 
         let deprecated = item.deprecated.unwrap_or(false);
+        let muted = if self.selected { cx.theme().accent_foreground.opacity(0.75) } else { cx.theme().muted_foreground };
         let matched_len = item
             .filter_text
             .as_ref()
@@ -130,7 +131,19 @@ impl RenderOnce for CompletionMenuItem {
                         .when_some(icon, |this, icon| this.child(icon.xsmall())),
                 )
             })
-            .child(div().child(StyledText::new(item.label.clone()).with_highlights(highlights)))
+            // Junction: IntelliJ's tail text right after the name (a
+            // member's parameters) and its type text at the right.
+            .child(
+                h_flex()
+                    .flex_none()
+                    .child(StyledText::new(item.label.clone()).with_highlights(highlights))
+                    .when_some(item.label_details.as_ref().and_then(|d| d.detail.clone()), |this, tail| {
+                        this.child(div().text_color(muted).child(tail))
+                    }),
+            )
+            .when_some(item.label_details.as_ref().and_then(|d| d.description.clone()), |this, ty| {
+                this.child(div().flex_1().min_w(px(8.))).child(div().flex_none().text_color(muted).child(ty))
+            })
             .when(item.detail.is_some(), |this| {
                 this.child(
                     Label::new(item.detail.as_deref().unwrap_or("").to_string())
