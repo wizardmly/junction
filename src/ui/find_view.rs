@@ -59,6 +59,8 @@ struct FindTab {
     title: String,
     header: String,
     content: Content,
+    /// Each usage's range in its row's text, when known.
+    marks: Rc<Vec<Option<Range<usize>>>>,
     searching: bool,
     collapsed: HashSet<String>,
     excluded: HashSet<(String, u32)>,
@@ -122,6 +124,7 @@ impl FindView {
             title,
             header: "Searching…".into(),
             content,
+            marks: Rc::default(),
             searching: true,
             collapsed: HashSet::new(),
             excluded: HashSet::new(),
@@ -132,15 +135,24 @@ impl FindView {
 
     pub fn find_usages(&mut self, path: String, text: String, offset: usize, cx: &mut Context<Self>) {
         let task = self.index.read(cx).usages(path, text, offset, cx);
+        let root = self.index.read(cx).root().map(|root| root.to_path_buf());
         let ix = self.place(Self::empty_tab("Usages".into(), Content::Usages(String::new(), Vec::new())), false);
         let task = cx.spawn(async move |this, cx| {
             let (word, usages) = task.await;
+            // Where each usage is on its line, off the main thread: it reads the files.
+            let (word, usages, marks) = cx
+                .background_spawn(async move {
+                    let marks = root.map(|root| crate::index::nav::usage_ranges(&root, &usages, &word)).unwrap_or_default();
+                    (word, usages, marks)
+                })
+                .await;
             this.update(cx, |this, cx| {
                 let Some(tab) = this.tabs.get_mut(ix) else { return };
                 tab.searching = false;
                 tab.title = if word.is_empty() { "Usages".into() } else { format!("Usages of {word}") };
                 tab.header = if word.is_empty() { "Nothing to search for at the caret".into() } else { format!("Usages of {word} — {}", plural(usages.len(), "result")) };
                 tab.content = Content::Usages(word, usages);
+                tab.marks = Rc::new(marks);
                 cx.notify();
             })
             .ok();
@@ -245,6 +257,7 @@ impl FindView {
             Content::Usages(_, usages) => {
                 let mut last_group = None;
                 let mut last_file = None;
+                let mut last_line = None;
                 let kept = |u: &Usage| !tab.excluded.contains(&(u.path.clone(), u.line));
                 for (i, u) in usages.iter().enumerate().filter(|(_, u)| kept(u)) {
                     if last_group.as_ref() != Some(&u.group) {
@@ -256,8 +269,10 @@ impl FindView {
                         let count = usages.iter().filter(|x| x.group == u.group && x.path == u.path && kept(x)).count();
                         rows.push(Row::File { path: u.path.clone(), count, indent: 1 });
                         last_file = Some(u.path.clone());
+                        last_line = None;
                     }
-                    if !tab.collapsed.contains(&u.path) {
+                    // Usages on one line share its row (IntelliJ's merged duplicate lines).
+                    if !tab.collapsed.contains(&u.path) && last_line.replace(u.line) != Some(u.line) {
                         rows.push(Row::Usage(i, 2));
                     }
                 }
@@ -634,6 +649,7 @@ impl Render for FindView {
         let tab = &self.tabs[self.active];
         let selected = tab.selected;
         let collapsed = tab.collapsed.clone();
+        let marks = tab.marks.clone();
         let (word, usages): (String, Rc<Vec<Usage>>) = match &tab.content {
             Content::Usages(w, u) => (w.clone(), Rc::new(u.clone())),
             _ => (String::new(), Rc::new(Vec::new())),
@@ -716,7 +732,7 @@ impl Render for FindView {
                                 base.pl(pad(*indent))
                                     .gap_2()
                                     .child(div().w(px(36.)).text_right().text_color(palette.text_secondary).child((u.line + 1).to_string()))
-                                    .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().child(highlighted(&u.text, &word_ranges(&u.text, &word), &palette)))
+                                    .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().child(highlighted(&u.text, &usage_ranges(&usages, &marks, *i, &word), &palette)))
                             }
                             Row::Text(i, indent) => {
                                 let m = &matches[*i];
@@ -780,6 +796,22 @@ impl Render for FindView {
 /// "1 usage", "3 usages".
 fn plural(n: usize, noun: &str) -> String {
     if n == 1 { format!("1 {noun}") } else { format!("{n} {noun}s") }
+}
+
+/// What a usage row highlights: the usages on its line, from the one at
+/// `i`; every whole-word `word` when where one of them is isn't known.
+fn usage_ranges(usages: &[Usage], marks: &[Option<Range<usize>>], i: usize, word: &str) -> Vec<Range<usize>> {
+    let u = &usages[i];
+    let same = (i..usages.len()).take_while(|&j| usages[j].path == u.path && usages[j].line == u.line && usages[j].group == u.group);
+    let mut ranges: Option<Vec<Range<usize>>> = same.map(|j| marks.get(j).cloned().flatten()).collect();
+    match ranges.as_mut() {
+        Some(ranges) if !ranges.is_empty() => {
+            ranges.sort_by_key(|r| r.start);
+            ranges.dedup();
+            std::mem::take(ranges)
+        }
+        _ => word_ranges(&u.text, word),
+    }
 }
 
 /// Whole-word occurrences of `word` in a result line.
