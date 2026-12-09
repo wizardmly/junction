@@ -40,10 +40,10 @@ pub struct FoundItem {
 }
 
 enum Content {
-    /// The searched word, and its usages.
-    Usages(String, Vec<Usage>),
-    Text { request: FindRequest, result: SearchResult },
-    Items(Vec<FoundItem>),
+    /// The searched word, and its usages. Shared, not copied, by each frame.
+    Usages(String, Rc<Vec<Usage>>),
+    Text { request: FindRequest, result: Rc<SearchResult> },
+    Items(Rc<Vec<FoundItem>>),
 }
 
 /// A refactoring's preview (IntelliJ's Refactoring Preview): the changes,
@@ -136,7 +136,7 @@ impl FindView {
     pub fn find_usages(&mut self, path: String, text: String, offset: usize, cx: &mut Context<Self>) {
         let task = self.index.read(cx).usages(path, text, offset, cx);
         let root = self.index.read(cx).root().map(|root| root.to_path_buf());
-        let ix = self.place(Self::empty_tab("Usages".into(), Content::Usages(String::new(), Vec::new())), false);
+        let ix = self.place(Self::empty_tab("Usages".into(), Content::Usages(String::new(), Rc::default())), false);
         let task = cx.spawn(async move |this, cx| {
             let (word, usages) = task.await;
             // Where each usage is on its line, off the main thread: it reads the files.
@@ -151,7 +151,7 @@ impl FindView {
                 tab.searching = false;
                 tab.title = if word.is_empty() { "Usages".into() } else { format!("Usages of {word}") };
                 tab.header = if word.is_empty() { "Nothing to search for at the caret".into() } else { format!("Usages of {word} — {}", plural(usages.len(), "result")) };
-                tab.content = Content::Usages(word, usages);
+                tab.content = Content::Usages(word, Rc::new(usages));
                 tab.marks = Rc::new(marks);
                 cx.notify();
             })
@@ -164,7 +164,7 @@ impl FindView {
     pub fn find_text(&mut self, request: FindRequest, cx: &mut Context<Self>) {
         let title = format!("{} '{}'", if request.replacement.is_some() { "Replace" } else { "Find" }, request.query.text);
         let new_tab = request.new_tab;
-        let ix = self.place(Self::empty_tab(title, Content::Text { request: request.clone(), result: SearchResult::default() }), new_tab);
+        let ix = self.place(Self::empty_tab(title, Content::Text { request: request.clone(), result: Rc::default() }), new_tab);
         self.run_text(ix, cx);
     }
 
@@ -188,11 +188,11 @@ impl FindView {
                             Some(r) => format!("Occurrences of '{}' to be replaced with '{}' in {} — {}{plus} {}", request.query.text, r, request.scope_label, found.matches.len(), if found.matches.len() == 1 { "result" } else { "results" }),
                             None => format!("Occurrences of '{}' in {} — {}{plus} {}", request.query.text, request.scope_label, found.matches.len(), if found.matches.len() == 1 { "result" } else { "results" }),
                         };
-                        *result = found;
+                        *result = Rc::new(found);
                     }
                     Err(error) => {
                         tab.header = if error.is_empty() { "Nothing to search for".into() } else { error };
-                        *result = SearchResult::default();
+                        *result = Rc::default();
                     }
                 }
                 tab.excluded.clear();
@@ -205,10 +205,10 @@ impl FindView {
     }
 
     pub fn show_items(&mut self, title: String, items: Vec<FoundItem>, cx: &mut Context<Self>) {
-        let mut tab = Self::empty_tab(title.clone(), Content::Items(Vec::new()));
+        let mut tab = Self::empty_tab(title.clone(), Content::Items(Rc::default()));
         tab.searching = false;
         tab.header = format!("{title} — {}", plural(items.len(), "result"));
-        tab.content = Content::Items(items);
+        tab.content = Content::Items(Rc::new(items));
         self.place(tab, true);
         cx.notify();
     }
@@ -221,7 +221,7 @@ impl FindView {
             .iter()
             .map(|o| Usage { path: o.path.clone(), line: o.line, col: o.col, text: o.text.clone(), group: if o.code { "Code usages".into() } else { "Usages in comments and strings".into() } })
             .collect();
-        let mut tab = Self::empty_tab("Refactoring Preview".into(), Content::Usages(word, usages));
+        let mut tab = Self::empty_tab("Refactoring Preview".into(), Content::Usages(word, Rc::new(usages)));
         tab.searching = false;
         tab.header = header;
         tab.refactoring = Some(Refactoring { occurrences, run });
@@ -253,22 +253,30 @@ impl FindView {
     fn rows(&self) -> Vec<Row> {
         let Some(tab) = self.tabs.get(self.active) else { return Vec::new() };
         let mut rows = Vec::new();
+        let excluded = excluded_lines(&tab.excluded);
         match &tab.content {
             Content::Usages(_, usages) => {
                 let mut last_group = None;
                 let mut last_file = None;
                 let mut last_line = None;
-                let kept = |u: &Usage| !tab.excluded.contains(&(u.path.clone(), u.line));
-                for (i, u) in usages.iter().enumerate().filter(|(_, u)| kept(u)) {
-                    if last_group.as_ref() != Some(&u.group) {
-                        rows.push(Row::Group(u.group.clone(), usages.iter().filter(|x| x.group == u.group && kept(x)).count()));
-                        last_group = Some(u.group.clone());
+                // Counted in one pass: this runs on every frame, over up to thousands of usages.
+                let kept: Vec<(usize, &Usage)> = usages.iter().enumerate().filter(|(_, u)| !excluded.contains(&(u.path.as_str(), u.line))).collect();
+                let mut per_group: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+                let mut per_file: std::collections::HashMap<(&str, &str), usize> = std::collections::HashMap::new();
+                for (_, u) in &kept {
+                    *per_group.entry(&u.group).or_default() += 1;
+                    *per_file.entry((&u.group, &u.path)).or_default() += 1;
+                }
+                for (i, u) in kept {
+                    if last_group != Some(u.group.as_str()) {
+                        rows.push(Row::Group(u.group.clone(), per_group[u.group.as_str()]));
+                        last_group = Some(u.group.as_str());
                         last_file = None;
                     }
-                    if last_file.as_ref() != Some(&u.path) {
-                        let count = usages.iter().filter(|x| x.group == u.group && x.path == u.path && kept(x)).count();
+                    if last_file != Some(u.path.as_str()) {
+                        let count = per_file[&(u.group.as_str(), u.path.as_str())];
                         rows.push(Row::File { path: u.path.clone(), count, indent: 1 });
-                        last_file = Some(u.path.clone());
+                        last_file = Some(u.path.as_str());
                         last_line = None;
                     }
                     // Usages on one line share its row (IntelliJ's merged duplicate lines).
@@ -278,19 +286,19 @@ impl FindView {
                 }
             }
             Content::Text { request, result } => {
-                let visible: Vec<(usize, &TextMatch)> = result.matches.iter().enumerate().filter(|(_, m)| !tab.excluded.contains(&(m.path.clone(), m.line))).collect();
+                let visible: Vec<(usize, &TextMatch)> = result.matches.iter().enumerate().filter(|(_, m)| !excluded.contains(&(m.path.as_str(), m.line))).collect();
                 if result.matches.is_empty() {
                     return rows;
                 }
                 rows.push(Row::Root(format!("Found Occurrences in {}", request.scope_label)));
-                let mut by_dir: BTreeMap<String, Vec<(usize, &TextMatch)>> = BTreeMap::new();
+                let mut by_dir: BTreeMap<&str, Vec<(usize, &TextMatch)>> = BTreeMap::new();
                 for (i, m) in &visible {
-                    let dir = if self.group_by_directory { m.path.rsplit_once(['/', '\\']).map(|(d, _)| d.to_owned()).unwrap_or_default() } else { String::new() };
+                    let dir = if self.group_by_directory { m.path.rsplit_once(['/', '\\']).map_or("", |(d, _)| d) } else { "" };
                     by_dir.entry(dir).or_default().push((*i, m));
                 }
                 for (dir, hits) in by_dir {
                     let file_indent = if self.group_by_directory {
-                        rows.push(Row::Dir(dir.clone(), hits.len()));
+                        rows.push(Row::Dir(dir.to_owned(), hits.len()));
                         if tab.collapsed.contains(&format!("d:{dir}")) {
                             continue;
                         }
@@ -651,8 +659,8 @@ impl Render for FindView {
         let collapsed = tab.collapsed.clone();
         let marks = tab.marks.clone();
         let (word, usages): (String, Rc<Vec<Usage>>) = match &tab.content {
-            Content::Usages(w, u) => (w.clone(), Rc::new(u.clone())),
-            _ => (String::new(), Rc::new(Vec::new())),
+            Content::Usages(w, u) => (w.clone(), u.clone()),
+            _ => (String::new(), Rc::default()),
         };
         // Same-named files show their folder.
         let mut names: std::collections::HashMap<&str, HashSet<&str>> = std::collections::HashMap::new();
@@ -662,15 +670,15 @@ impl Render for FindView {
             }
         }
         let ambiguous: Rc<HashSet<String>> = Rc::new(names.into_iter().filter(|(_, p)| p.len() > 1).map(|(n, _)| n.to_owned()).collect());
-        let matches: Rc<Vec<TextMatch>> = Rc::new(match &tab.content {
-            Content::Text { result, .. } => result.matches.clone(),
-            _ => Vec::new(),
-        });
-        let items: Rc<Vec<FoundItem>> = Rc::new(match &tab.content {
+        let found: Rc<SearchResult> = match &tab.content {
+            Content::Text { result, .. } => result.clone(),
+            _ => Rc::default(),
+        };
+        let items: Rc<Vec<FoundItem>> = match &tab.content {
             Content::Items(i) => i.clone(),
-            _ => Vec::new(),
-        });
-        let total = matches.len();
+            _ => Rc::default(),
+        };
+        let total = found.matches.len();
         let list_rows = rows.clone();
         let list = uniform_list(
             "find-view",
@@ -735,7 +743,7 @@ impl Render for FindView {
                                     .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().child(highlighted(&u.text, &usage_ranges(&usages, &marks, *i, &word), &palette)))
                             }
                             Row::Text(i, indent) => {
-                                let m = &matches[*i];
+                                let m = &found.matches[*i];
                                 base.pl(pad(*indent))
                                     .gap_2()
                                     .child(div().w(px(36.)).text_right().text_color(palette.text_secondary).child((m.line + 1).to_string()))
@@ -791,6 +799,11 @@ impl Render for FindView {
             )
             .into_any_element()
     }
+}
+
+/// The excluded lines, looked up without building an owned key per result.
+fn excluded_lines(excluded: &HashSet<(String, u32)>) -> HashSet<(&str, u32)> {
+    excluded.iter().map(|(path, line)| (path.as_str(), *line)).collect()
 }
 
 /// "1 usage", "3 usages".
