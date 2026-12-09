@@ -18,13 +18,64 @@ impl SyntaxChecker for TreeSitterSyntax {
     fn check(&self, text: &str) -> Vec<Problem> {
         let Some(tree) = symbols::parse(self.lang, text) else { return Vec::new() };
         let root = tree.root_node();
-        if !root.has_error() {
-            return Vec::new();
-        }
         let mut out = Vec::new();
-        collect(root, text, &mut out);
+        if root.has_error() {
+            collect(root, text, &mut out);
+        }
+        if self.lang == Lang::Kotlin && out.len() < LIMIT {
+            keywords_as_names(root, text, &mut out);
+            out.sort_by_key(|p| (p.start, p.end));
+        }
         out
     }
+}
+
+/// Kotlin's hard keywords, which the grammar also takes as names
+/// (`val x = val`, `f(class)`); Kotlin's parser stops at them.
+const HARD_KEYWORDS: &[&str] = &[
+    "as", "break", "class", "continue", "do", "else", "for", "fun", "if", "in", "interface", "is", "object", "package", "return", "throw", "try", "typealias",
+    "typeof", "val", "var", "when", "while",
+];
+
+/// Where a name is a whole value: an argument, an initializer, a returned
+/// or assigned value. (The grammar sometimes reads valid declarations as
+/// infix expressions of their keywords, `private fun` after annotations;
+/// those places aren't checked.)
+const VALUE_PLACES: &[&str] = &["value_argument", "property_declaration", "jump_expression", "assignment", "parenthesized_expression"];
+
+/// A hard keyword where the tree has a name in a value's place: Kotlin's
+/// "Expecting an element". Not inside an ERROR (reported already), nor
+/// after `::` (`Foo::class`).
+fn keywords_as_names(root: Node, text: &str, out: &mut Vec<Problem>) {
+    let mut cursor = root.walk();
+    'walk: loop {
+        let node = cursor.node();
+        let mut descend = !node.is_error();
+        if node.kind() == "simple_identifier" {
+            descend = false;
+            let word = &text[node.byte_range()];
+            let place = node.parent().map(|p| p.kind());
+            if HARD_KEYWORDS.contains(&word) && place.is_some_and(|k| VALUE_PLACES.contains(&k)) && !after_double_colon(node, text) {
+                let (start, end) = (Pos::of(text, node.start_byte()), Pos::of(text, node.end_byte()));
+                out.push(Problem { start, end, severity: Severity::Error, message: "Expecting an element".into(), origin: Origin::Syntax, fix: None });
+                if out.len() >= LIMIT {
+                    return;
+                }
+            }
+        }
+        if descend && cursor.goto_first_child() {
+            continue;
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                break 'walk;
+            }
+        }
+    }
+}
+
+fn after_double_colon(node: Node, text: &str) -> bool {
+    text[..node.start_byte()].trim_end().ends_with("::")
 }
 
 fn collect(node: Node, text: &str, out: &mut Vec<Problem>) {
@@ -84,4 +135,17 @@ mod tests {
         assert_eq!(p[0].start.line, 2);
         assert!(p[0].message.contains("';'"), "{p:?}");
     }
+
+    #[test]
+    fn kotlin_keywords_are_not_values() {
+        let kt = TreeSitterSyntax { lang: Lang::Kotlin };
+        for text in ["fun f() {\n    val x = val\n}\n", "fun f() {\n    g(class)\n}\n", "fun f(): Int {\n    return while\n}\n"] {
+            let p = kt.check(text);
+            assert_eq!(p.len(), 1, "{text}: {p:?}");
+            assert_eq!((p[0].start.line, p[0].message.as_str()), (1, "Expecting an element"), "{text}");
+        }
+        // Valid uses: `::class`, names that are soft keywords, keywords in strings.
+        assert!(kt.check("fun f() {\n    g(A::class, value, data)\n    val s = \"val\"\n}\n").is_empty());
+    }
 }
+
