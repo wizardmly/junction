@@ -17,6 +17,29 @@ use crate::index::service::CodeIndex;
 use crate::infra::index_code_model::IndexCodeModel;
 use crate::usecase::complete_code;
 
+/// Android Studio's kind icons left of each completion item.
+pub fn init(cx: &mut App) {
+    cx.set_global(gpui_kit::component::input::CompletionKindIcons(Rc::new(|kind| kind_icon(kind).map(Into::into))));
+}
+
+fn kind_icon(kind: CompletionItemKind) -> Option<crate::ui::as_icons::AsIcon> {
+    use crate::ui::as_icons as icons;
+    Some(match kind {
+        CompletionItemKind::CLASS | CompletionItemKind::STRUCT | CompletionItemKind::CONSTRUCTOR => icons::CLASS,
+        CompletionItemKind::INTERFACE => icons::INTERFACE,
+        CompletionItemKind::ENUM => icons::ENUM,
+        CompletionItemKind::FUNCTION => icons::FUNCTION,
+        CompletionItemKind::METHOD => icons::METHOD,
+        CompletionItemKind::FIELD | CompletionItemKind::ENUM_MEMBER => icons::FIELD,
+        CompletionItemKind::PROPERTY => icons::PROPERTY,
+        CompletionItemKind::VARIABLE => icons::VARIABLE,
+        CompletionItemKind::CONSTANT => icons::CONSTANT,
+        CompletionItemKind::MODULE => icons::PACKAGE,
+        CompletionItemKind::TYPE_PARAMETER => icons::TYPE_ALIAS,
+        _ => return None,
+    })
+}
+
 pub struct IndexCompletion {
     pub index: Entity<CodeIndex>,
     /// The edited file, as the index keys it.
