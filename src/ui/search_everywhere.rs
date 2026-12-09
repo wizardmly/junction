@@ -31,7 +31,7 @@ use crate::theme::ActivePalette as _;
 use crate::ui::common::{self, tool_button};
 use crate::ui::find_popup::{FindRequest, highlighted, target_of};
 use crate::ui::find_view::FoundItem;
-use crate::ui::navigate::symbol_icon;
+use crate::ui::navigate::match_icon;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum SeTab {
@@ -396,7 +396,7 @@ impl SearchEverywhere {
                         title: m.target.name.clone(),
                         detail: [package, m.target.container.clone()].into_iter().flatten().collect::<Vec<_>>().join("."),
                         right: place,
-                        icon: symbol_icon(m.kind),
+                        icon: match_icon(&m),
                         target: at(m.target),
                     })
                     .collect();
@@ -455,7 +455,7 @@ impl SearchEverywhere {
                                 None => m.target.label.clone(),
                             },
                             right: format!("{file}:{}", m.target.line + 1),
-                            icon: symbol_icon(m.kind),
+                            icon: match_icon(&m),
                             target: m.target,
                         }
                     })

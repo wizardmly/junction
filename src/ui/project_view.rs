@@ -1496,7 +1496,12 @@ fn file_type_icon(name: &str, palette: &crate::theme::Palette) -> gpui_kit::AnyE
 }
 
 pub(crate) fn class_kind(symbol: &Symbol) -> ClassIcon {
-    match (symbol.kind, symbol.detail.as_deref()) {
+    class_kind_of(symbol.kind, symbol.detail.as_deref())
+}
+
+/// A type's flavor from its kind and the index's tag for it.
+pub(crate) fn class_kind_of(kind: SymbolKind, detail: Option<&str>) -> ClassIcon {
+    match (kind, detail) {
         (_, Some("annotation")) => ClassIcon::Annotation,
         (_, Some("object")) => ClassIcon::Object,
         (_, Some("abstract")) => ClassIcon::Abstract,

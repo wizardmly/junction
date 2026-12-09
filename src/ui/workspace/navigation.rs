@@ -475,7 +475,7 @@ impl Workspace {
                 crate::ui::find_view::FoundItem {
                     detail: if typed { String::new() } else { m.target.label.split(" · ").next().unwrap_or_default().to_owned() },
                     title: text.unwrap_or_else(|| m.target.name.clone()),
-                    icon: crate::ui::navigate::symbol_icon(m.kind),
+                    icon: crate::ui::navigate::match_icon(&m),
                     target: m.target,
                 }
             })
