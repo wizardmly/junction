@@ -5,7 +5,7 @@ features: 编辑器 error stripe
 status: claimed
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-inspection-widget-menu
-pr:
+pr: 458
 claimed: 2026-12-09
 files: src/ui/file_editor/inspection_popup.rs, src/ui/file_editor/error_stripe.rs, src/domain/goto_error.rs, src/settings.rs
 ---
