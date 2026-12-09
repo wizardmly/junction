@@ -5,7 +5,7 @@ features: "Find Usages"
 status: claimed
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-usage-row-highlight
-pr:
+pr: 436
 claimed: 2026-12-09
 files:
   - src/ui/find_view.rs
