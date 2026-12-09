@@ -5,7 +5,7 @@ features: "Find Usages / Find in Files"
 status: claimed
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/perf-find-view-render
-pr:
+pr: 437
 claimed: 2026-12-09
 files:
   - src/ui/find_view.rs
