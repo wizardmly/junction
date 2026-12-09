@@ -2,14 +2,17 @@
 id: ux-completion-signatures-more
 title: 体验：补全列表里顶层函数、当前文件成员和扩展函数也照 AS 显示参数和类型
 features: "代码补全"
-status: open
-owner:
-branch:
+status: claimed
+owner: Claude（项目线程）/ 替 Megan 干活
+branch: task/ux-completion-signatures-more
 pr:
-claimed:
+claimed: 2026-12-09
 files:
   - src/infra/index_code_model.rs
   - src/ui/completion.rs
+  - src/index/presentation.rs
+  - src/domain/completion.rs
+  - src/usecase/complete_code.rs
 ---
 
 ## 要做什么
