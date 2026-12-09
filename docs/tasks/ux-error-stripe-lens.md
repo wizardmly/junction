@@ -5,7 +5,7 @@ features: "编辑器 error stripe"
 status: claimed
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-error-stripe-lens
-pr:
+pr: 448
 claimed: 2026-12-09
 files:
   - src/ui/file_editor/error_stripe.rs
