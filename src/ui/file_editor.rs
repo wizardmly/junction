@@ -29,7 +29,7 @@ mod overrides;
 mod problems;
 mod test_marks;
 mod caret_usages;
-mod goto_error;
+pub(crate) mod goto_error;
 mod error_stripe;
 mod stripe_lens;
 mod inspection_popup;
