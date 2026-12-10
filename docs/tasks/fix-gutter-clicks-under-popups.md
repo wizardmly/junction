@@ -2,7 +2,7 @@
 id: fix-gutter-clicks-under-popups
 title: 修复：弹出菜单盖在编辑器行号上时，点菜单会同时开关断点
 features: 断点（行号上点击）
-status: claimed
+status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/fix-gutter-clicks-under-popups
 pr: 465
@@ -17,3 +17,6 @@ files: src/ui/file_editor/breakpoints.rs, src/ui/spell_overlay.rs
 - 两处都在 prepaint 里插一个 hitbox，鼠标处理前先 `is_hovered`，被挡住就不处理。
 
 ## 进度
+
+- 2026-12-10：做完。`breakpoint_strip` 和 `SpellOverlay::underlines` 的 canvas 在 prepaint 里 `insert_hitbox(bounds, HitboxBehavior::Normal)`，Capture 阶段的鼠标按下先看 `hitbox.is_hovered(window)`：弹出菜单会挡住鼠标，被挡住时不是 hovered。Linux 实测（Xvfb，nowinandroid）：Structure 的 ⋮ 菜单盖在第 1 行行号上时点 Collapse All，树折叠、第 1 行不再出现断点；平常点第 17 行行号照样开关断点。
+- `FileEditor::gutter_probe` 也在 Capture 阶段收鼠标按下，但只记下右键是否落在行号上，没有副作用，没改。

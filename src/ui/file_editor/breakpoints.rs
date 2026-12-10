@@ -10,7 +10,7 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{Sizable as _, button::{Button, ButtonVariants as _}, h_flex, v_flex};
 use gpui_kit::{
-    AppContext as _, Bounds, Context, DispatchPhase, Entity, InteractiveElement as _, IntoElement, KeyBinding, MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, Styled as _,
+    AppContext as _, Bounds, Context, DispatchPhase, HitboxBehavior, Entity, InteractiveElement as _, IntoElement, KeyBinding, MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, Styled as _,
     Subscription, Window, actions, anchored, canvas, deferred, div, point, px, size,
 };
 
@@ -116,8 +116,10 @@ impl FileEditor {
         let point_tint: gpui_kit::Hsla = gpui_kit::rgba(if dark { 0x548af740 } else { 0x2154d92e }).into();
         Some(
             canvas(
-                |_, _, _| {},
-                move |bounds, _, window, cx| {
+                // Clicks under a popup over the gutter (a menu, a dropdown)
+                // are the popup's.
+                |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+                move |bounds, hitbox, window, cx| {
                     // Each visible line's top, and the line-number column.
                     let (rows, column, line_height, text_right) = {
                         let state = state.read(cx);
@@ -178,7 +180,7 @@ impl FileEditor {
                         if phase != DispatchPhase::Capture || e.click_count != 1 || !matches!(e.button, MouseButton::Left | MouseButton::Right) {
                             return;
                         }
-                        if e.position.x < column.0 || e.position.x >= column.1 || !bounds.contains(&e.position) {
+                        if e.position.x < column.0 || e.position.x >= column.1 || !bounds.contains(&e.position) || !hitbox.is_hovered(window) {
                             return;
                         }
                         let Some((line, _)) = rows.iter().take_while(|(_, top)| *top <= e.position.y).last() else { return };
