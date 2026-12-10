@@ -2354,6 +2354,34 @@ impl<M: InputModeKind> InputBaseState<M> {
         let start = self.columnar_row_column(start);
         let end = self.columnar_row_column(end);
         self.build_columnar_rows(start, end, false, cx);
+        if self.column_mode {
+            // Shift+click and Shift+arrows carry on from this block.
+            self.column_keys = Some((start, end, self.selection_spans()));
+        }
+    }
+
+    fn selection_spans(&self) -> Vec<Range<usize>> {
+        self.selections.iter().map(|s| s.start..s.end).collect()
+    }
+
+    /// Junction: Column Selection Mode's block anchor and head, kept while
+    /// the selections are the ones that block made; otherwise the caret.
+    fn column_block_ends(&self) -> ((usize, usize), (usize, usize)) {
+        match &self.column_keys {
+            Some((anchor, head, made)) if *made == self.selection_spans() => (*anchor, *head),
+            _ => {
+                let at = self.columnar_row_column(ColumnarPoint::new(self.cursor(), 0));
+                (at, at)
+            }
+        }
+    }
+
+    /// The columnar point at display `(row, column)`, the column possibly
+    /// past the row's end.
+    fn columnar_point_at(&self, (row, column): (usize, usize)) -> ColumnarPoint {
+        let offset = self.text.clip_offset(self.display_map.display_row_column_to_offset(row, column), Bias::Left);
+        let reached = self.columnar_row_column(ColumnarPoint::new(offset, 0)).1;
+        ColumnarPoint::new(offset, column.saturating_sub(reached))
     }
 
     /// Junction: a block from display (row, column) `start` to `end`, one
@@ -2402,22 +2430,14 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// Junction: Shift+arrows in Column Selection Mode grow a block from the
     /// caret, a row or a column at a time, past short lines' ends too.
     fn grow_column_block(&mut self, rows: isize, columns: isize, cx: &mut Context<Self>) {
-        let ranges = |s: &Self| s.selections.iter().map(|s| s.start..s.end).collect::<Vec<_>>();
-        let current = ranges(self);
-        let (anchor, head) = match &self.column_keys {
-            Some((anchor, head, made)) if *made == current => (*anchor, *head),
-            _ => {
-                let at = self.columnar_row_column(ColumnarPoint::new(self.cursor(), 0));
-                (at, at)
-            }
-        };
+        let (anchor, head) = self.column_block_ends();
         let last_row = self.display_map.display_row_count().saturating_sub(1);
         let head = (
             head.0.saturating_add_signed(rows).min(last_row),
             head.1.saturating_add_signed(columns),
         );
         self.build_columnar_rows(anchor, head, true, cx);
-        self.column_keys = Some((anchor, head, ranges(self)));
+        self.column_keys = Some((anchor, head, self.selection_spans()));
     }
 
     /// Resolve a columnar point to the display row it is on and the column it reaches,
@@ -2525,6 +2545,15 @@ impl<M: InputModeKind> InputBaseState<M> {
                 self.column_select_start = Some(ColumnarPoint::new(offset, columns_past_line_end));
                 self.selecting = true;
                 self.move_to_with_affinity(offset, None, line_end_affinity, cx);
+                return;
+            }
+            // Junction: Shift+click there grows the block from its anchor
+            // (the caret when there is none), as IntelliJ.
+            if self.column_mode && event.modifiers.shift && !event.modifiers.alt {
+                let anchor = self.columnar_point_at(self.column_block_ends().0);
+                self.column_select_start = Some(anchor);
+                self.selecting = true;
+                self.build_columnar_selection(anchor, ColumnarPoint::new(offset, columns_past_line_end), cx);
                 return;
             }
             if event.modifiers.alt
