@@ -5,7 +5,7 @@ features: Structure 工具窗口（Alt+7，macOS ⌘7，2026-12-08）
 status: claimed
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-structure-view-follow-caret
-pr:
+pr: 464
 claimed: 2026-12-10
 files: src/ui/structure_view.rs, src/index/service.rs, src/settings.rs, src/ui/workspace/mod.rs
 ---
