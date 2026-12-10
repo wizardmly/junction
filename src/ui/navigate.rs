@@ -142,6 +142,9 @@ pub struct SymbolRow {
     /// "My_TV.app.main", "Gradle: androidx.activity:activity:1.9.0@aar (classes.jar)".
     pub location: String,
     pub library: bool,
+    /// An action after the targets (Go to Test's "Create New Test…"): its
+    /// icon and name in the UI font, no location.
+    pub action: bool,
 }
 
 /// "Choose Implementation of …": the gutter markers' popup, as IntelliJ's,
@@ -316,6 +319,24 @@ impl Render for ListPicker {
             let item = &self.items[i];
             let indent = if filtered { 0 } else { self.indents.get(i).copied().unwrap_or(0) };
             let location = self.locations.get(i).cloned().unwrap_or_default();
+            if let Some(rich) = self.rich.get(i).filter(|r| r.action) {
+                rows.push(
+                    h_flex()
+                        .id(("pick", row))
+                        .flex_none()
+                        .h(px(24.))
+                        .px(px(6.))
+                        .gap(px(6.))
+                        .rounded(px(4.))
+                        .cursor_pointer()
+                        .when(row == self.selected, |el| el.bg(palette.selection))
+                        .when(row != self.selected, |el| el.hover(|el| el.bg(palette.hover)))
+                        .child(common::icon(rich.icon.clone()))
+                        .child(div().text_sm().whitespace_nowrap().child(rich.name.clone()))
+                        .on_click(cx.listener(move |this, _, window, cx| this.pick(row, window, cx))),
+                );
+                continue;
+            }
             if let Some(rich) = self.rich.get(i) {
                 let mono = gpui_kit::component::ActiveTheme::theme(&**cx).mono_font_family.clone();
                 rows.push(

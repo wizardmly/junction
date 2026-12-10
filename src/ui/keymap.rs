@@ -157,6 +157,7 @@ pub const ENTRIES: &[Entry] = &[
     entry(NAV, "Implementation(s)", "file_editor::GotoImplementation", "GotoImplementation"),
     entry(NAV, "Type Declaration", "file_editor::GotoTypeDeclaration", "GotoTypeDeclaration"),
     entry(NAV, "Super Method", "file_editor::GotoSuperMethod", "GotoSuperMethod"),
+    entry(NAV, "Test", "file_editor::GotoTest", "GotoTest"),
     entry(NAV, "File Structure", "workspace::FileStructure", "FileStructurePopup"),
     entry(NAV, "Type Hierarchy", "file_editor::TypeHierarchy", "TypeHierarchy"),
     entry(NAV, "Method Hierarchy", "file_editor::MethodHierarchy", "MethodHierarchy"),

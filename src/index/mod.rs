@@ -11,6 +11,7 @@ pub mod nav;
 pub mod groovy_scripts;
 pub mod hierarchy;
 pub mod type_declaration;
+pub mod goto_test;
 pub mod dependencies;
 pub mod locals;
 pub mod introduce;

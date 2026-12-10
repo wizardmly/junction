@@ -44,6 +44,63 @@ impl Workspace {
         self.open_tab(path, revision, window, cx);
     }
 
+    /// The implementation choosers' popup (with "Open in Find Tool
+    /// Window"), and an action after the targets.
+    #[allow(clippy::type_complexity)]
+    fn choose_targets(
+        &mut self,
+        title: &str,
+        targets: &[crate::index::nav::Target],
+        at: gpui_kit::Point<gpui_kit::Pixels>,
+        action: Option<(&str, std::rc::Rc<dyn Fn(&mut Window, &mut gpui_kit::App)>)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let rows = self.symbol_rows(targets, cx);
+        // "Open in Find Tool Window": the same list there.
+        let items: Vec<crate::ui::find_view::FoundItem> = targets
+            .iter()
+            .zip(&rows)
+            .map(|(t, r)| crate::ui::find_view::FoundItem {
+                title: r.name.clone(),
+                detail: [r.package.clone().map(|p| format!("({p})")), Some(r.location.clone())].into_iter().flatten().collect::<Vec<_>>().join("  "),
+                icon: r.icon.clone(),
+                target: t.clone(),
+            })
+            .collect();
+        let workspace = cx.entity().downgrade();
+        let find_title = title.split(" (").next().unwrap_or(title).trim_start_matches("Choose ").to_owned();
+        let on_find: std::rc::Rc<dyn Fn(&mut Window, &mut gpui_kit::App)> = std::rc::Rc::new(move |_, cx| {
+            let items = items.clone();
+            let find_title = find_title.clone();
+            workspace
+                .update(cx, |this, cx| {
+                    this.find.update(cx, |view, cx| view.show_items(find_title, items, cx));
+                    this.show_find_window(cx);
+                    cx.notify();
+                })
+                .ok();
+        });
+        let (mut targets, mut rows) = (targets.to_vec(), rows);
+        let mut on_pick = self.picker_callback(cx);
+        if let Some((name, run)) = action {
+            // A row of its own, picked by its empty path.
+            targets.push(crate::index::nav::Target { path: String::new(), line: 0, col: 0, name: name.to_owned(), label: String::new(), container: None });
+            rows.push(crate::ui::navigate::SymbolRow {
+                name: name.to_owned(),
+                package: None,
+                icon: crate::ui::as_icons::INTENTION_BULB.into(),
+                visibility: None,
+                location: String::new(),
+                library: false,
+                action: true,
+            });
+            let go = on_pick;
+            on_pick = std::rc::Rc::new(move |target, window, cx| if target.path.is_empty() { run(window, cx) } else { go(target, window, cx) });
+        }
+        crate::ui::navigate::choose_symbol(title.to_owned(), targets, rows, Some(at), on_pick, on_find, window, cx);
+    }
+
     pub(crate) fn on_file_editor_event(&mut self, view: &Entity<FileEditor>, event: &FileEditorEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             FileEditorEvent::TextChanged => self.mirror_to_twin(view, window, cx),
@@ -79,33 +136,17 @@ impl Workspace {
                 if let [target] = targets.as_slice() {
                     self.go_to_target(target.clone(), window, cx);
                 } else {
-                    let rows = self.symbol_rows(targets, cx);
-                    // "Open in Find Tool Window": the same list there.
-                    let items: Vec<crate::ui::find_view::FoundItem> = targets
-                        .iter()
-                        .zip(&rows)
-                        .map(|(t, r)| crate::ui::find_view::FoundItem {
-                            title: r.name.clone(),
-                            detail: [r.package.clone().map(|p| format!("({p})")), Some(r.location.clone())].into_iter().flatten().collect::<Vec<_>>().join("  "),
-                            icon: r.icon.clone(),
-                            target: t.clone(),
-                        })
-                        .collect();
-                    let workspace = cx.entity().downgrade();
-                    let find_title = title.split(" (").next().unwrap_or(title).trim_start_matches("Choose ").to_owned();
-                    let on_find: std::rc::Rc<dyn Fn(&mut Window, &mut gpui_kit::App)> = std::rc::Rc::new(move |_, cx| {
-                        let items = items.clone();
-                        let find_title = find_title.clone();
-                        workspace
-                            .update(cx, |this, cx| {
-                                this.find.update(cx, |view, cx| view.show_items(find_title, items, cx));
-                                this.show_find_window(cx);
-                                cx.notify();
-                            })
-                            .ok();
-                    });
-                    crate::ui::navigate::choose_symbol(title.clone(), targets.clone(), rows, Some(*at), self.picker_callback(cx), on_find, window, cx);
+                    self.choose_targets(title, targets, *at, None, window, cx);
                 }
+            }
+            // Go to Test: Create New Test… after the tests, IntelliJ's
+            // additional action, alone when there is none.
+            FileEditorEvent::ChooseTests { title, targets, at } => {
+                let editor = view.downgrade();
+                let create: std::rc::Rc<dyn Fn(&mut Window, &mut gpui_kit::App)> = std::rc::Rc::new(move |window, cx| {
+                    editor.update(cx, |e, cx| e.create_test(window, cx)).ok();
+                });
+                self.choose_targets(title, targets, *at, Some(("Create New Test…", create)), window, cx);
             }
             FileEditorEvent::NoDeclaration { text, offset, at, declaration } => {
                 let Some(path) = self.editor().map(|e| e.read(cx).path().to_owned()) else { return };

@@ -1122,6 +1122,19 @@ impl CodeIndex {
         })
     }
 
+    /// Go to Test (Ctrl+Shift+T) from the class around `offset`: its tests,
+    /// or a test's subjects.
+    pub fn tests_for(&self, path: String, text: String, offset: usize, cx: &App) -> Task<Option<super::goto_test::Found>> {
+        let Some(lang) = Self::lang_of(&path, &text) else { return Task::ready(None) };
+        let index = self.index.clone();
+        cx.background_spawn(async move {
+            let line = nav::position(&text, offset.min(text.len())).0;
+            let name = super::goto_test::source_class(&path, &super::symbols::extract(lang, &text), line);
+            let index = index.read().ok()?;
+            Some(super::goto_test::find(&index, &path, &name))
+        })
+    }
+
     /// Go to Super Method (Ctrl+U) at `offset`: what the declaration around
     /// it overrides or implements, or a type's supertypes.
     pub fn super_targets(&self, path: String, text: String, offset: usize, cx: &App) -> Task<Option<(super::hierarchy::SuperOf, Vec<Target>)>> {

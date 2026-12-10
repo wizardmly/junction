@@ -155,13 +155,20 @@ impl FileEditor {
     /// Generate › Test…: IntelliJ's Create Test for the class at the
     /// caret, the test class written to the module's `src/test` root and
     /// opened.
-    pub(super) fn create_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn create_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         use crate::domain::create_test::{libraries_in, test_candidate, test_class, test_root, TestLibrary};
         let Some((lang, style)) = self.jvm_style() else { return };
         let text = self.text(cx);
         let caret = self.state.read(cx).cursor();
         let unit = crate::domain::surround::indent_unit(&text);
-        let Ok(info) = class_at(lang, &text, caret, &unit) else { return };
+        // Outside any class (Go to Test's Create New Test… from the file's
+        // header): the file's first.
+        let first = || {
+            let s = crate::index::symbols::extract(lang, &text).into_iter().find(|s| s.container.is_none() && s.kind.is_type())?;
+            let start = text.split_inclusive('\n').take(s.line as usize).map(str::len).sum::<usize>();
+            Some(start + text[start..].find(&s.name)?)
+        };
+        let Some(info) = class_at(lang, &text, caret, &unit).ok().or_else(|| class_at(lang, &text, first()?, &unit).ok()) else { return };
         let root = self.code_index.as_ref().and_then(|i| i.read(cx).root().map(std::path::Path::to_path_buf)).unwrap_or_else(|| self.repository.root().to_path_buf());
         let kotlin = style == ImportStyle::Kotlin;
         let Some(tests) = test_root(&self.path, kotlin, |dir| root.join(dir).is_dir()) else {

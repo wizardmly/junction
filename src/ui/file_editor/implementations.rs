@@ -5,7 +5,8 @@
 //! (Ctrl+U, ⌘U on macOS) goes the other way: from the declaration around
 //! the caret to what it overrides or implements, or a type's supertypes.
 //! Go to Type Declaration (Ctrl+Shift+B, ⇧⌘B) goes to the class the
-//! type of the variable, property or function at the caret names.
+//! type of the variable, property or function at the caret names. Go to
+//! Test (Ctrl+Shift+T, ⇧⌘T) goes between a class and its tests.
 
 use gpui_kit::{point, px, Context, Window};
 
@@ -67,6 +68,32 @@ impl FileEditor {
             this.update_in(cx, |this, window, cx| {
                 let at = this.state.read(cx).range_to_bounds(&(offset..offset)).map_or_else(|| window.mouse_position(), |b| b.bottom_left() + point(px(0.), px(4.)));
                 cx.emit(FileEditorEvent::ChooseTargets { title: "Choose Type".to_owned(), targets, at });
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Navigate › Test, as IntelliJ's GotoTestOrCodeHandler: from a class,
+    /// "Choose Test for …" with Create New Test… last (alone when there is
+    /// no test); from a test, its subject, or a chooser of them.
+    pub(crate) fn goto_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.code_index.clone() else { return };
+        let text = self.text(cx);
+        let offset = self.state.read(cx).cursor();
+        let task = index.read(cx).tests_for(self.path.clone(), text, offset, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let Some(found) = task.await else { return };
+            this.update_in(cx, |this, window, cx| {
+                let at = this.state.read(cx).range_to_bounds(&(offset..offset)).map_or_else(|| window.mouse_position(), |b| b.bottom_left() + point(px(0.), px(4.)));
+                let title = crate::index::goto_test::title(&found);
+                match (found.is_test, found.targets.is_empty()) {
+                    (true, true) => Self::hint("Go to Test Subject", "No test subjects found", window, cx),
+                    (true, false) => cx.emit(FileEditorEvent::ChooseTargets { title, targets: found.targets, at }),
+                    (false, _) if this.jvm_style().is_none() && found.targets.is_empty() => Self::hint("Go to Test", "No tests found", window, cx),
+                    (false, _) if this.jvm_style().is_none() => cx.emit(FileEditorEvent::ChooseTargets { title, targets: found.targets, at }),
+                    (false, _) => cx.emit(FileEditorEvent::ChooseTests { title, targets: found.targets, at }),
+                }
             })
             .ok();
         })
