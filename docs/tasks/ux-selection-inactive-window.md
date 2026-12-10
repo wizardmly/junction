@@ -2,10 +2,10 @@
 id: ux-selection-inactive-window
 title: 窗口不激活时编辑器里的选区照样显示（同 IntelliJ）
 features: 编辑器（多光标与选区）
-status: claimed
+status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-selection-inactive-window
-pr:
+pr: 492
 claimed: 2026-12-10
 files: vendor/gpui-base/src/input/base/element.rs（几行）
 ---
