@@ -2,10 +2,10 @@
 id: ux-fill-paragraph-disabled
 title: 不是纯文本文件时 Edit › Fill Paragraph 置灰（同 IntelliJ）
 features: 自定义标题栏（Edit 菜单）
-status: claimed
+status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-fill-paragraph-disabled
-pr:
+pr: 488
 claimed: 2026-12-10
 files: src/ui/file_editor/editing.rs, src/ui/workspace/menu.rs（几行）
 ---
