@@ -5,7 +5,7 @@ features: 代码补全
 status: claimed
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-completion-foreign-members
-pr:
+pr: 460
 claimed: 2026-12-10
 files: src/infra/index_code_model.rs
 ---
