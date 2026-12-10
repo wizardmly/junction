@@ -252,6 +252,11 @@ impl Workspace {
                     editor.update(cx, |e, cx| e.goto_implementation(window, cx));
                 }
             })),
+            ("Go to Super Method", if cfg!(target_os = "macos") { "⌘U" } else { "Ctrl+U" }, op(|this, window, cx| {
+                if let Some(editor) = this.editor().cloned() {
+                    editor.update(cx, |e, cx| e.goto_super(window, cx));
+                }
+            })),
             ("Show Usages", crate::ui::file_editor::SHOW_USAGES_LABEL, op(|this, _, cx| {
                 if let Some(editor) = this.editor().cloned() {
                     editor.update(cx, |e, cx| e.show_usages(cx));

@@ -463,6 +463,92 @@ fn marks_with(index: &ProjectIndex, path: &str, symbols: &[Symbol], read: &dyn F
     out
 }
 
+/// What Go to Super Method (Ctrl+U) starts from, as IntelliJ names the
+/// action and its chooser by it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SuperOf {
+    Method,
+    Property,
+    Class,
+}
+
+impl SuperOf {
+    /// The editor menu's Go To item: IntelliJ's GotoSuperMethod, Kotlin's
+    /// Super Property / Super Class, Java's Super Class or Interface.
+    pub fn menu_text(self, kotlin: bool) -> &'static str {
+        match self {
+            SuperOf::Property if kotlin => "Super Property",
+            SuperOf::Class if kotlin => "Super Class",
+            SuperOf::Class => "Super Class or Interface",
+            _ => "Super Method",
+        }
+    }
+
+    /// The chooser's title when there are several.
+    pub fn title(self, kotlin: bool) -> &'static str {
+        match (self, kotlin) {
+            (SuperOf::Class, true) => "Choose Super Class or Interface",
+            (SuperOf::Property, true) => "Choose Super Property",
+            (_, true) => "Choose Super Function",
+            (SuperOf::Class, false) => "Choose super class or interface",
+            (_, false) => "Choose super method",
+        }
+    }
+}
+
+/// The innermost member or type around a line, what Go to Super Method
+/// starts from.
+pub fn enclosing(symbols: &[Symbol], line: u32) -> Option<(&Symbol, SuperOf)> {
+    let s = symbols
+        .iter()
+        .filter(|s| (is_member(s.kind) || is_class_like(s.kind)) && s.line <= line && line <= s.end_line.max(s.line))
+        .min_by_key(|s| (s.end_line.max(s.line) - s.line, std::cmp::Reverse(s.line)))?;
+    let of = match s.kind {
+        SymbolKind::Method | SymbolKind::Function => SuperOf::Method,
+        SymbolKind::Property | SymbolKind::Field => SuperOf::Property,
+        _ => SuperOf::Class,
+    };
+    Some((s, of))
+}
+
+/// Go to Super Method (Ctrl+U) at a line, as IntelliJ's GotoSuperAction:
+/// from a member, what it overrides or implements (the gutter's I↑ / O↑);
+/// from a type, the types it extends or implements, as listed. Empty when
+/// there is none.
+pub fn super_targets(index: &ProjectIndex, path: &str, text: &str, symbols: &[Symbol], line: u32) -> Option<(SuperOf, Vec<Target>)> {
+    let (s, of) = enclosing(symbols, line)?;
+    let read = |p: &str| if p == path { Some(text.to_owned()) } else { read_text(index, p) };
+    if of == SuperOf::Class {
+        let mut scopes = Scopes::new(index, &read);
+        let mut targets: Vec<Target> = Vec::new();
+        for name in &s.supers {
+            let decls: Vec<Decl> = match scopes.meant(path, Some(s.line), name) {
+                Some(decls) => decls,
+                None => declaration(index, name).into_iter().collect(),
+            };
+            for (p, e, t) in decls {
+                if !(p == path && t.line == s.line) && !targets.iter().any(|x| x.path == p && x.line == t.line) {
+                    targets.push(target(p, e, t));
+                }
+            }
+        }
+        return Some((of, targets));
+    }
+    // The member with its owner type, for the gutter's upward marks.
+    let owner = owner_of(s);
+    let ours: Vec<Symbol> = symbols
+        .iter()
+        .filter(|t| std::ptr::eq(*t, s) || is_class_like(t.kind) && Some(t.name.as_str()) == owner && t.line <= s.line && s.line <= t.end_line)
+        .cloned()
+        .collect();
+    let targets = marks_with(index, path, &ours, &read)
+        .into_iter()
+        .find(|m| m.line == s.line && m.name == s.name && !m.kind.goes_down())
+        .map(|m| m.targets)
+        .unwrap_or_default();
+    Some((of, targets))
+}
+
 /// Type Hierarchy's (Ctrl+H) three views, as IntelliJ's toolbar switches
 /// them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -688,6 +774,31 @@ mod tests {
             .into_iter()
             .map(|m| (m.line, m.kind, m.targets.iter().map(|t| format!("{}:{}", t.path, t.line)).collect()))
             .collect()
+    }
+
+    fn supers(index: &ProjectIndex, path: &str, line: u32) -> Option<(SuperOf, Vec<String>)> {
+        let symbols = index.files[path].symbols.clone();
+        super_targets(index, path, "", &symbols, line).map(|(of, targets)| (of, targets.iter().map(|t| format!("{}:{}", t.path, t.line)).collect()))
+    }
+
+    #[test]
+    fn go_to_super_from_members_and_types() {
+        let index = index_of(&[
+            ("Shape.kt", Lang::Kotlin, "interface Shape {\n    fun area(): Double\n    val name: String\n}\ninterface Named\nopen class Base : Shape, Named {\n    override fun area() = 1.0\n    override val name = \"b\"\n}\n"),
+            ("Square.kt", Lang::Kotlin, "class Square : Base() {\n    override fun area(): Double {\n        val x = 2.0\n        return x\n    }\n    fun own() = 1\n}\n"),
+        ]);
+        // In a function's body: the function it overrides, the nearest one.
+        assert_eq!(supers(&index, "Square.kt", 3), Some((SuperOf::Method, vec!["Shape.kt:6".to_owned()])));
+        assert_eq!(supers(&index, "Shape.kt", 6), Some((SuperOf::Method, vec!["Shape.kt:1".to_owned()])));
+        assert_eq!(supers(&index, "Shape.kt", 7), Some((SuperOf::Property, vec!["Shape.kt:2".to_owned()])));
+        // On a type: its supertypes, as listed.
+        assert_eq!(supers(&index, "Square.kt", 0), Some((SuperOf::Class, vec!["Shape.kt:5".to_owned()])));
+        assert_eq!(supers(&index, "Shape.kt", 5), Some((SuperOf::Class, vec!["Shape.kt:0".to_owned(), "Shape.kt:4".to_owned()])));
+        // Nothing above.
+        assert_eq!(supers(&index, "Square.kt", 5), Some((SuperOf::Method, vec![])));
+        assert_eq!(supers(&index, "Shape.kt", 0), Some((SuperOf::Class, vec![])));
+        assert_eq!(SuperOf::Class.title(true), "Choose Super Class or Interface");
+        assert_eq!(SuperOf::Class.menu_text(false), "Super Class or Interface");
     }
 
     #[test]

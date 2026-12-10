@@ -1,7 +1,9 @@
 //! Go to Implementation(s), as IntelliJ's Ctrl+Alt+B (⌥⌘B on macOS): from
 //! an interface, class or method (its declaration or a use), straight to
 //! its one implementation, or a "Choose Implementation of …" popup under
-//! the caret listing them, the gutter markers' popup.
+//! the caret listing them, the gutter markers' popup. Go to Super Method
+//! (Ctrl+U, ⌘U on macOS) goes the other way: from the declaration around
+//! the caret to what it overrides or implements, or a type's supertypes.
 
 use gpui_kit::{point, px, Context, Window};
 
@@ -22,6 +24,25 @@ impl FileEditor {
                 }
                 Some(_) => Self::hint("Go to Implementation", "No implementations found", window, cx),
                 None => Self::hint("Go to Implementation", "Cannot find declaration to go to", window, cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Navigate › Super Method, as IntelliJ's GotoSuperAction: one target
+    /// opens, several list in a chooser under the caret; none does nothing.
+    pub(crate) fn goto_super(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.code_index.clone() else { return };
+        let text = self.text(cx);
+        let offset = self.state.read(cx).cursor();
+        let kotlin = self.path.ends_with(".kt") || self.path.ends_with(".kts");
+        let task = index.read(cx).super_targets(self.path.clone(), text, offset, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let Some((of, targets)) = task.await.filter(|(_, targets)| !targets.is_empty()) else { return };
+            this.update_in(cx, |this, window, cx| {
+                let at = this.state.read(cx).range_to_bounds(&(offset..offset)).map_or_else(|| window.mouse_position(), |b| b.bottom_left() + point(px(0.), px(4.)));
+                cx.emit(FileEditorEvent::ChooseTargets { title: of.title(kotlin).to_owned(), targets, at });
             })
             .ok();
         })
