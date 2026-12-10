@@ -2,10 +2,10 @@
 id: ux-fold-two-line-regions
 title: Kotlin / Java 两行的区域也能折（两个 import、两行的块），同 IntelliJ
 features: 代码折叠
-status: claimed
+status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-fold-two-line-regions
-pr:
+pr: 484
 claimed: 2026-12-10
 files: vendor/gpui-component/src/highlighter/fold_rules.rs, vendor/gpui-base/src/input/editor/display_map/fold_placeholder.rs
 ---
