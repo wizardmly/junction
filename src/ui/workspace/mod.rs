@@ -80,6 +80,7 @@ actions!(
         RecentLocations,
         CloseProject,
         LastEditLocation,
+        NextEditLocation,
         FileStructure,
         GotoLine,
         CloseTab,
@@ -1096,6 +1097,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &RecentLocations, window, cx| this.recent_locations_popup(window, cx)))
             .on_action(cx.listener(|this, _: &CloseProject, _, cx| this.close_project(cx)))
             .on_action(cx.listener(|this, _: &LastEditLocation, window, cx| this.last_edit_location(window, cx)))
+            .on_action(cx.listener(|this, _: &NextEditLocation, window, cx| this.next_edit_location(window, cx)))
             .on_action(cx.listener(|this, _: &ShowBookmarks, window, cx| this.show_bookmarks(window, cx)))
             .on_action(cx.listener(|this, _: &GoToBookmark1, window, cx| this.go_to_bookmark('1', window, cx)))
             .on_action(cx.listener(|this, _: &GoToBookmark2, window, cx| this.go_to_bookmark('2', window, cx)))

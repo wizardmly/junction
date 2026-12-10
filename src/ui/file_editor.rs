@@ -30,6 +30,7 @@ mod problems;
 mod test_marks;
 mod caret_usages;
 pub(crate) mod goto_error;
+pub(crate) mod method_nav;
 mod error_stripe;
 mod stripe_lens;
 mod inspection_popup;
@@ -151,6 +152,7 @@ pub fn init(cx: &mut gpui_kit::App) {
     breakpoints::init(cx);
     editing::init(cx);
     cx.bind_keys(goto_error::bindings(CONTEXT));
+    cx.bind_keys(method_nav::bindings(CONTEXT));
     cx.bind_keys([
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-s" } else { "ctrl-s" }, SaveFile, Some(CONTEXT)),
         KeyBinding::new("secondary-alt-z", RollbackLines, Some(CONTEXT)),
@@ -3757,6 +3759,8 @@ impl Render for FileEditor {
             .on_action(cx.listener(|this, _: &goto_error::GotoNextError, window, cx| this.goto_error(true, window, cx)))
             .on_action(cx.listener(|this, _: &goto_error::GotoPreviousError, window, cx| this.goto_error(false, window, cx)))
             .on_action(cx.listener(|this, _: &goto_error::ShowErrorDescription, _, cx| this.show_error_description(cx)))
+            .on_action(cx.listener(|this, _: &method_nav::MethodDown, window, cx| this.method_up_down(true, window, cx)))
+            .on_action(cx.listener(|this, _: &method_nav::MethodUp, window, cx| this.method_up_down(false, window, cx)))
             .on_action(cx.listener(|this, _: &overrides::OverrideMethods, window, cx| this.override_methods(false, window, cx)))
             .on_action(cx.listener(|this, _: &overrides::ImplementMethods, window, cx| this.override_methods(true, window, cx)))
             .on_action(cx.listener(Self::save))

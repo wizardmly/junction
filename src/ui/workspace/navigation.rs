@@ -357,6 +357,23 @@ impl Workspace {
         self.edit_walk = Some((places, next, at));
     }
 
+    /// Next Edit Location, as IntelliJ's JumpToNextChange: back towards
+    /// the latest edit after Last Edit Location went to older ones.
+    pub(super) fn next_edit_location(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let here = self.current_position(cx);
+        let walk = self.edit_walk.take();
+        let Some((places, i, _)) = walk.clone().filter(|(_, i, at)| *i > 0 && Some(at) == here.as_ref()) else {
+            self.edit_walk = walk;
+            window.push_notification(Notification::info("No more edit locations").title("Next Edit Location"), cx);
+            return;
+        };
+        let place = places[i - 1].clone();
+        self.nav.jumped_from(here);
+        self.open_at(place.path.clone(), place.line, place.col, window, cx);
+        let at = self.current_position(cx).unwrap_or((place.path.clone(), place.line, place.col));
+        self.edit_walk = Some((places, i - 1, at));
+    }
+
     /// Recent Files (Ctrl+E), as IntelliJ's Switcher: the tool windows on
     /// the left, the recent files on the right with the current one first.
     pub(super) fn recent_files_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
