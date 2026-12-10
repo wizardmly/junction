@@ -5,7 +5,7 @@ features: File Structure（Ctrl+F12）
 status: claimed
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-file-structure-inherited
-pr:
+pr: 462
 claimed: 2026-12-10
 files: src/ui/navigate.rs, src/ui/workspace/navigation.rs, src/index/nav.rs, src/index/service.rs, src/settings.rs
 ---
