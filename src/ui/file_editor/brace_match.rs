@@ -3,14 +3,47 @@
 //! background, worked out off the main thread whenever the caret or the
 //! text changes. Also Move Caret to Matching Brace (Ctrl+Shift+M, ⌃M on
 //! macOS), IntelliJ's MatchBraceAction. The matching is
-//! `index::brace_match`.
+//! `index::brace_match`, and `index::xml_brace` in XML files.
 
 use gpui_kit::component::input::{RangeDecoration, RangeDecorationCollection, RangeDecorationStyle};
 use gpui_kit::{AppContext as _, Context, Hsla, KeyBinding, Task, Window, actions};
 
+use std::ops::Range;
+
 use super::FileEditor;
 use crate::index::brace_match::Code;
 use crate::index::lang::Lang;
+use crate::index::xml_brace::XmlBraces;
+
+/// Whose braces a file has: a code language's, or XML's tags.
+#[derive(Clone, Copy)]
+enum Braces {
+    Code(Lang),
+    Xml,
+}
+
+impl Braces {
+    fn of(path: &str) -> Option<Self> {
+        if path.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("xml")) {
+            return Some(Self::Xml);
+        }
+        Lang::from_path(path).map(Self::Code)
+    }
+
+    fn highlight(self, text: &str, offset: usize) -> Option<(Range<usize>, Range<usize>)> {
+        match self {
+            Self::Code(lang) => Code::new(text, lang).highlight(offset).map(|(a, b)| (a..a + 1, b..b + 1)),
+            Self::Xml => XmlBraces::new(text).highlight(text, offset),
+        }
+    }
+
+    fn navigation_target(self, text: &str, offset: usize) -> Option<usize> {
+        match self {
+            Self::Code(lang) => Code::new(text, lang).navigation_target(offset),
+            Self::Xml => XmlBraces::new(text).navigation_target(offset),
+        }
+    }
+}
 
 actions!(file_editor, [MatchBrace]);
 
@@ -32,7 +65,7 @@ pub(super) struct BraceHighlight {
 impl FileEditor {
     /// The caret moved or the text changed: the braces at the caret again.
     pub(super) fn follow_braces(&mut self, cx: &mut Context<Self>) {
-        let Some(lang) = Lang::from_path(&self.path) else { return };
+        let Some(braces) = Braces::of(&self.path) else { return };
         let state = self.state.read(cx);
         let key = (state.text().len(), state.cursor());
         if self.braces.key == key {
@@ -44,14 +77,14 @@ impl FileEditor {
             return;
         }
         let text = state.text().to_string();
-        let found = cx.background_spawn(async move { Code::new(&text, lang).highlight(key.1) });
+        let found = cx.background_spawn(async move { braces.highlight(&text, key.1) });
         self.braces.task = Some(cx.spawn(async move |this, cx| {
             let found = found.await;
             this.update(cx, |this, cx| this.show_braces(key, found, cx)).ok();
         }));
     }
 
-    fn show_braces(&mut self, key: (usize, usize), found: Option<(usize, usize)>, cx: &mut Context<Self>) {
+    fn show_braces(&mut self, key: (usize, usize), found: Option<(Range<usize>, Range<usize>)>, cx: &mut Context<Self>) {
         if self.braces.key != key {
             return;
         }
@@ -59,7 +92,7 @@ impl FileEditor {
         let decorations: Vec<RangeDecoration> = found
             .into_iter()
             .flat_map(|(a, b)| [a, b])
-            .map(|at| RangeDecoration::new(at..at + 1).with_style(RangeDecorationStyle::Fill).with_color(color))
+            .map(|range| RangeDecoration::new(range).with_style(RangeDecorationStyle::Fill).with_color(color))
             .collect();
         match &self.braces.shown {
             Some(shown) => shown.set(decorations, cx),
@@ -70,10 +103,10 @@ impl FileEditor {
 
     /// Navigate › Navigate in File › Move Caret to Matching Brace.
     pub(crate) fn match_brace(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(lang) = Lang::from_path(&self.path) else { return };
+        let Some(braces) = Braces::of(&self.path) else { return };
         let state = self.state.read(cx);
         let text = state.text().to_string();
-        let Some(to) = Code::new(&text, lang).navigation_target(state.cursor()) else { return };
+        let Some(to) = braces.navigation_target(&text, state.cursor()) else { return };
         self.state.update(cx, |state, cx| state.set_selected_range(to..to, cx));
     }
 }
