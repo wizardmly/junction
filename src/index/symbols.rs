@@ -877,7 +877,12 @@ impl Walker<'_> {
             // A Kotlin function's `suspend`, abstract, extension: its icon.
             _ if self.lang == Lang::Kotlin && node.kind() == "function_declaration" => {
                 let abstract_ = self.declared_with(node, "abstract") || (kind == K::Method && decl);
-                let words: Vec<&str> = [(abstract_, "abstract"), (self.declared_with(node, "suspend"), "suspend"), (is_extension(node), "extension")]
+                let words: Vec<&str> = [
+                    (abstract_, "abstract"),
+                    (self.declared_with(node, "suspend"), "suspend"),
+                    (is_extension(node), "extension"),
+                    (in_kotlin_object(node), "in-object"),
+                ]
                     .into_iter()
                     .filter_map(|(on, word)| on.then_some(word))
                     .collect();
@@ -1101,6 +1106,21 @@ impl Walker<'_> {
 }
 
 /// A Kotlin `fun Receiver.name()`: a `.` before the name.
+/// Whether a Kotlin function's nearest enclosing named declaration is an
+/// `object` or a companion object, where IntelliJ draws it as a function,
+/// not a method (`KotlinIconProvider`: only a `KtClass` parent makes one).
+fn in_kotlin_object(node: Node) -> bool {
+    let mut up = node.parent();
+    while let Some(n) = up {
+        match n.kind() {
+            "object_declaration" | "companion_object" => return true,
+            "class_declaration" | "enum_entry" | "function_declaration" | "property_declaration" | "object_literal" | "source_file" => return false,
+            _ => up = n.parent(),
+        }
+    }
+    false
+}
+
 fn is_extension(node: Node) -> bool {
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
@@ -1415,6 +1435,23 @@ mod kotlin_kinds {
         let src = "suspend fun load() {}\nfun String.shout() = uppercase()\ninterface Repo {\n    fun all(): List<Int>\n    suspend fun sync(): Boolean\n    fun size() = 0\n}\nabstract class Base {\n    abstract fun Int.twice(): Int\n    fun plain() {}\n}\n";
         let got: Vec<String> = extract(Lang::Kotlin, src).into_iter().filter(|s| s.kind.is_callable()).map(|s| format!("{}:{}", s.name, s.detail.unwrap_or_default())).collect();
         assert_eq!(got, ["load:suspend", "shout:extension", "all:abstract", "sync:abstract suspend", "size:", "twice:abstract extension", "plain:"]);
+    }
+
+    #[test]
+    fn kotlin_functions_in_objects_are_marked() {
+        let src = "object Util {
+    fun a() {}
+    suspend fun b() {}
+}
+class C {
+    fun c() {}
+    companion object {
+        fun d() {}
+    }
+}
+";
+        let got: Vec<String> = extract(Lang::Kotlin, src).into_iter().filter(|s| s.kind.is_callable()).map(|s| format!("{}:{}", s.name, s.detail.unwrap_or_default())).collect();
+        assert_eq!(got, ["a:in-object", "b:suspend in-object", "c:", "d:in-object"]);
     }
 
     #[test]
