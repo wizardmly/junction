@@ -5,7 +5,7 @@ features: 快捷键
 status: claimed
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/fix-linux-shift-symbol-shortcuts
-pr:
+pr: 482
 claimed: 2026-12-10
 files: src/domain/keymap.rs（shifted_symbol_alias）, src/ui/keymap.rs（apply 里加绑别名）
 ---
