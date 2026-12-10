@@ -2,10 +2,10 @@
 id: ux-edit-sort-reverse-lines
 title: Edit 菜单加 Sort Lines / Reverse Lines（照 IntelliJ）
 features: 自定义标题栏（Edit 菜单）
-status: claimed
+status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-edit-sort-reverse-lines
-pr:
+pr: 485
 claimed: 2026-12-10
 files: src/domain/line_edit.rs, src/ui/file_editor/editing.rs, src/ui/file_editor.rs（两行）, src/ui/workspace/menu.rs（两行）, src/ui/keymap.rs（两行）
 ---
