@@ -2,10 +2,10 @@
 id: ux-edit-fill-paragraph
 title: Edit 菜单加 Fill Paragraph（照 IntelliJ，纯文本文件）
 features: 自定义标题栏（Edit 菜单）
-status: claimed
+status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-edit-fill-paragraph
-pr:
+pr: 487
 claimed: 2026-12-10
 files: src/domain/fill_paragraph.rs（新）, src/domain/mod.rs（一行）, src/ui/file_editor/editing.rs, src/ui/file_editor.rs（一行）, src/ui/workspace/menu.rs（一行）, src/ui/keymap.rs（一行）
 ---
