@@ -3786,6 +3786,18 @@ impl Render for FileEditor {
             .on_action(cx.listener(Self::collapse_region))
             .on_action(cx.listener(Self::expand_region))
             .on_action(cx.listener(Self::collapse_all_regions))
+            .on_action(cx.listener(|this, _: &editing::ExpandRegionRecursively, _, cx| this.fold_recursively(false, cx)))
+            .on_action(cx.listener(|this, _: &editing::CollapseRegionRecursively, _, cx| this.fold_recursively(true, cx)))
+            .on_action(cx.listener(|this, _: &editing::ExpandToLevel1, _, cx| this.expand_to_level(1, false, cx)))
+            .on_action(cx.listener(|this, _: &editing::ExpandToLevel2, _, cx| this.expand_to_level(2, false, cx)))
+            .on_action(cx.listener(|this, _: &editing::ExpandToLevel3, _, cx| this.expand_to_level(3, false, cx)))
+            .on_action(cx.listener(|this, _: &editing::ExpandToLevel4, _, cx| this.expand_to_level(4, false, cx)))
+            .on_action(cx.listener(|this, _: &editing::ExpandToLevel5, _, cx| this.expand_to_level(5, false, cx)))
+            .on_action(cx.listener(|this, _: &editing::ExpandAllToLevel1, _, cx| this.expand_to_level(1, true, cx)))
+            .on_action(cx.listener(|this, _: &editing::ExpandAllToLevel2, _, cx| this.expand_to_level(2, true, cx)))
+            .on_action(cx.listener(|this, _: &editing::ExpandAllToLevel3, _, cx| this.expand_to_level(3, true, cx)))
+            .on_action(cx.listener(|this, _: &editing::ExpandAllToLevel4, _, cx| this.expand_to_level(4, true, cx)))
+            .on_action(cx.listener(|this, _: &editing::ExpandAllToLevel5, _, cx| this.expand_to_level(5, true, cx)))
             .on_action(cx.listener(Self::select_next_occurrence))
             .on_action(cx.listener(Self::unselect_occurrence))
             .on_action(cx.listener(Self::select_all_occurrences))
@@ -4013,10 +4025,31 @@ impl Render for FileEditor {
                                     "Folding",
                                     NativeMenu::new()
                                         .menu("Expand", Box::new(editing::ExpandRegion))
+                                        .menu("Expand Recursively", Box::new(editing::ExpandRegionRecursively))
                                         .menu("Expand All", Box::new(editing::ExpandAllRegions))
                                         .separator()
                                         .menu("Collapse", Box::new(editing::CollapseRegion))
-                                        .menu("Collapse All", Box::new(editing::CollapseAllRegions)),
+                                        .menu("Collapse Recursively", Box::new(editing::CollapseRegionRecursively))
+                                        .menu("Collapse All", Box::new(editing::CollapseAllRegions))
+                                        .separator()
+                                        .submenu(
+                                            "Expand to Level",
+                                            NativeMenu::new()
+                                                .menu("1", Box::new(editing::ExpandToLevel1))
+                                                .menu("2", Box::new(editing::ExpandToLevel2))
+                                                .menu("3", Box::new(editing::ExpandToLevel3))
+                                                .menu("4", Box::new(editing::ExpandToLevel4))
+                                                .menu("5", Box::new(editing::ExpandToLevel5)),
+                                        )
+                                        .submenu(
+                                            "Expand All to Level",
+                                            NativeMenu::new()
+                                                .menu("1", Box::new(editing::ExpandAllToLevel1))
+                                                .menu("2", Box::new(editing::ExpandAllToLevel2))
+                                                .menu("3", Box::new(editing::ExpandAllToLevel3))
+                                                .menu("4", Box::new(editing::ExpandAllToLevel4))
+                                                .menu("5", Box::new(editing::ExpandAllToLevel5)),
+                                        ),
                                 )
                                 .separator()
                                 .menu_with_disabled("Rename…", read_only, Box::new(RenameElement))

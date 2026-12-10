@@ -117,6 +117,10 @@ pub fn presentable_name(id: &str, os: Os) -> String {
     }
 }
 
+/// Whether GPUI reports the numpad's `* + - / .` by name (`multiply`, …):
+/// it does on Linux and FreeBSD, and gives the character elsewhere.
+const NUMPAD_NAMES: bool = cfg!(any(target_os = "linux", target_os = "freebsd"));
+
 /// An IntelliJ keystroke (`control shift N`, `meta OPEN_BRACKET`) in GPUI's
 /// syntax (`ctrl-shift-n`, `cmd-[`); `None` for keys GPUI has no name for.
 pub fn keystroke_from_intellij(stroke: &str) -> Option<String> {
@@ -155,6 +159,12 @@ pub fn keystroke_from_intellij(stroke: &str) -> Option<String> {
         "ESCAPE" => "escape".into(),
         "SPACE" => "space".into(),
         "COMMA" => ",".into(),
+        // GPUI on Linux names the numpad operators after their keysyms
+        // (`kp_multiply` → `multiply`) and keeps Shift on them, so
+        // `control shift MULTIPLY` only matches as `ctrl-shift-multiply`:
+        // as `ctrl-shift-*` it never matched, and Ctrl+Shift+NumPad *
+        // fell through to the `ctrl-*` of Expand to Level.
+        "MULTIPLY" | "ADD" | "SUBTRACT" | "DIVIDE" | "DECIMAL" if NUMPAD_NAMES => key.to_ascii_lowercase(),
         "PERIOD" | "DECIMAL" => ".".into(),
         "SLASH" | "DIVIDE" => "/".into(),
         "BACK_SLASH" => "\\".into(),
@@ -475,6 +485,9 @@ mod tests {
         assert_eq!(keystroke_from_intellij("control k").as_deref(), Some("ctrl-k"));
         assert_eq!(keystroke_from_intellij("BACK_SPACE").as_deref(), Some("backspace"));
         assert_eq!(keystroke_from_intellij("control CONTEXT_MENU"), None);
+        let star = if NUMPAD_NAMES { "ctrl-shift-multiply" } else { "ctrl-shift-*" };
+        assert_eq!(keystroke_from_intellij("control shift MULTIPLY").as_deref(), Some(star));
+        assert_eq!(keystroke_from_intellij("control MINUS").as_deref(), Some("ctrl--"));
         assert_eq!(swap_ctrl_cmd("ctrl-shift-n"), "cmd-shift-n");
         assert_eq!(swap_ctrl_cmd("ctrl-alt-cmd-x"), "ctrl-alt-cmd-x");
         assert_eq!(swap_ctrl_cmd("ctrl-- cmd-k"), "cmd-- ctrl-k");
