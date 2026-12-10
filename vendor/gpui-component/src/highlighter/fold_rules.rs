@@ -16,11 +16,13 @@ pub(crate) fn has_rules(language: &str) -> bool {
     matches!(language, "kotlin" | "java" | "xml")
 }
 
-/// The fewest rows past its first a fold of `language` spans. IntelliJ folds
-/// an XML element of two lines (`<activity` and its last attribute with
-/// `/>`); other languages keep folds of three lines or more.
+/// The fewest rows past its first a fold of `language` spans. IntelliJ's
+/// builders fold anything that takes a line break (`fun f() {` and `}`,
+/// two imports, `<activity` and its last attribute with `/>`); a two-line
+/// fold that collapses into no placeholder is dropped later, as it would
+/// hide nothing. Other languages keep folds of three lines or more.
 pub(crate) fn min_extra_rows(language: &str) -> usize {
-    if language == "xml" { 1 } else { 2 }
+    if has_rules(language) { 1 } else { 2 }
 }
 
 /// The rows `node` folds over (first and last), or `None` when it doesn't
