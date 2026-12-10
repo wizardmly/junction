@@ -5,7 +5,9 @@
 //! the editor too. Follows the open editor and re-reads the file's
 //! declarations when the index changes, while it shows. The title's View
 //! Options (IntelliJ's new UI, `StructureViewComponent.getViewActions`)
-//! sorts and filters the tree; the choices are remembered.
+//! sorts and filters the tree; its ⋮ (`getDotsActions`) holds Expand All,
+//! Collapse All, Navigate with Single Click and Always Select Opened
+//! Element, which follows the editor's caret. The choices are remembered.
 
 use std::collections::HashSet;
 use std::ops::Range;
@@ -19,6 +21,7 @@ use gpui_kit::{
 
 use crate::domain::structure_order;
 use crate::index::nav::Target;
+use crate::ui::file_editor::FileEditor;
 use crate::index::service::{CodeIndex, IndexEvent};
 use crate::theme::ActivePalette as _;
 use crate::ui::as_icons as icons;
@@ -48,6 +51,10 @@ struct Node {
     property: bool,
     /// The supertype an inherited member comes from (Show › Inherited).
     from: Option<SharedString>,
+    /// The lines it spans in the file, from its name's; none for an
+    /// inherited member.
+    span: Option<(u32, u32)>,
+    parent: Option<usize>,
 }
 
 /// The View Options' choices, from the settings.
@@ -58,12 +65,14 @@ struct Options {
     inherited: bool,
     non_public: bool,
     properties: bool,
+    single_click: bool,
+    follow_caret: bool,
 }
 
 impl Options {
     fn get(cx: &App) -> Self {
         let d = &crate::settings::Settings::get(cx).diff;
-        Self { alphabetically: d.view_alphabetically, by_visibility: d.view_by_visibility, inherited: d.view_inherited, non_public: d.view_non_public, properties: d.view_properties }
+        Self { alphabetically: d.view_alphabetically, by_visibility: d.view_by_visibility, inherited: d.view_inherited, non_public: d.view_non_public, properties: d.view_properties, single_click: d.view_single_click, follow_caret: d.view_autoscroll_from_source }
     }
 }
 
@@ -91,6 +100,11 @@ pub struct StructureView {
     kotlin: bool,
     shown: bool,
     stale: bool,
+    /// The open editor, whose caret Always Select Opened Element follows,
+    /// and the caret's line last followed.
+    editor: Option<Entity<FileEditor>>,
+    caret_line: Option<u32>,
+    _editor_subscription: Option<Subscription>,
     scroll: UniformListScrollHandle,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
@@ -154,6 +168,9 @@ impl StructureView {
             kotlin: false,
             shown: false,
             stale: true,
+            editor: None,
+            caret_line: None,
+            _editor_subscription: None,
             scroll: UniformListScrollHandle::new(),
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
@@ -162,9 +179,73 @@ impl StructureView {
 
     /// Reads the file's declarations while shown.
     pub fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
+        let opened = shown && !self.shown;
         self.shown = shown;
         if shown && self.stale {
             self.read(cx);
+        } else if opened {
+            self.follow_caret(true, cx);
+        }
+    }
+
+    /// Follows the open editor's caret for Always Select Opened Element.
+    pub fn set_editor(&mut self, editor: Option<Entity<FileEditor>>, cx: &mut Context<Self>) {
+        if self.editor.as_ref().map(|e| e.entity_id()) == editor.as_ref().map(|e| e.entity_id()) {
+            return;
+        }
+        self._editor_subscription = editor.as_ref().map(|editor| {
+            let input = editor.read(cx).input().clone();
+            cx.observe(&input, |this, _, cx| this.follow_caret(false, cx))
+        });
+        self.editor = editor;
+        self.caret_line = None;
+    }
+
+    /// Always Select Opened Element: selects the declaration around the
+    /// editor's caret when its line changes (or `force`d, on opening a file),
+    /// without going to it.
+    fn follow_caret(&mut self, force: bool, cx: &mut Context<Self>) {
+        if !self.shown || !self.options.follow_caret || self.stale {
+            return;
+        }
+        let Some(editor) = &self.editor else { return };
+        let editor = editor.read(cx);
+        if self.path.as_deref() != Some(editor.path()) {
+            return;
+        }
+        let line = editor.cursor(cx).0;
+        if !force && self.caret_line == Some(line) {
+            return;
+        }
+        self.caret_line = Some(line);
+        self.reveal(line, cx);
+    }
+
+    /// Selects the innermost shown declaration spanning `line`, opening its
+    /// containers, or the file's row when none does.
+    fn reveal(&mut self, line: u32, cx: &mut Context<Self>) {
+        let mut found = innermost(self.nodes.iter().map(|n| n.span), line);
+        while let Some(i) = found.filter(|&i| !self.shows(i)) {
+            found = self.nodes[i].parent;
+        }
+        let mut opened = self.collapsed.remove("");
+        let mut up = found.and_then(|i| self.nodes[i].parent);
+        while let Some(p) = up {
+            opened |= self.collapsed.remove(&self.nodes[p].key);
+            up = self.nodes[p].parent;
+        }
+        if opened {
+            self.rebuild();
+        }
+        let row = self.rows.iter().copied().find(|r| r.node == found);
+        if row.is_some() && row != self.selected {
+            self.selected = row;
+            if let Some(ix) = self.rows.iter().position(|r| Some(*r) == row) {
+                self.scroll.scroll_to_item(ix, gpui_kit::ScrollStrategy::Center);
+            }
+            cx.notify();
+        } else if opened {
+            cx.notify();
         }
     }
 
@@ -189,11 +270,11 @@ impl StructureView {
         let path = self.path.clone().unwrap_or_default();
         self.kotlin = path.ends_with(".kt") || path.ends_with(".kts");
         self.jvm = self.kotlin || path.ends_with(".java");
-        let (symbols, mut texts, source, inherited) = match &self.path {
+        let (symbols, mut texts, source, inherited, ends) = match &self.path {
             Some(path) => {
                 let index = self.index.read(cx);
                 let inherited = if self.jvm { index.inherited_members(path) } else { Vec::new() };
-                (index.file_symbols(path), index.member_texts(path), index.file_text(path).unwrap_or_default(), inherited)
+                (index.file_symbols(path), index.member_texts(path), index.file_text(path).unwrap_or_default(), inherited, index.declaration_ends(path))
             }
             None => Default::default(),
         };
@@ -208,7 +289,9 @@ impl StructureView {
             let line = lines.get(m.target.line as usize).copied().unwrap_or_default();
             let access = structure_order::access_level(self.kotlin, line, &m.target.name);
             let property = is_property(self.kotlin, m.kind) && m.target.container.is_some();
-            nodes.push(Node { icon: crate::ui::navigate::match_icon(&m), text: text.into(), key: key(&m.target), access, property, from: None, target: m.target, children });
+            let end = ends.get(&(m.target.line, m.target.name.clone())).copied().unwrap_or(m.target.line);
+            let span = Some((m.target.line, end.max(m.target.line)));
+            nodes.push(Node { icon: crate::ui::navigate::match_icon(&m), text: text.into(), key: key(&m.target), access, property, from: None, span, parent: None, target: m.target, children });
         }
         // Show › Inherited: under their type, after its own members.
         for member in inherited {
@@ -224,15 +307,23 @@ impl StructureView {
                 access: member.access,
                 property,
                 from: Some(format!("→{}", member.from).into()),
+                span: None,
+                parent: None,
                 target: member.m.target,
                 children: Vec::new(),
             });
+        }
+        for i in 0..nodes.len() {
+            for c in nodes[i].children.clone() {
+                nodes[c].parent = Some(i);
+            }
         }
         self.nodes = nodes;
         self.roots = roots;
         self.rebuild();
         self.selected = keep.and_then(|k| self.rows.iter().copied().find(|r| r.node.is_some_and(|n| self.nodes[n].key == k)));
         cx.notify();
+        self.follow_caret(true, cx);
     }
 
     /// Whether the View Options' Show section keeps a declaration (and the
@@ -265,6 +356,24 @@ impl StructureView {
             self.selected = None;
         }
         cx.notify();
+        self.follow_caret(true, cx);
+    }
+
+    /// The title's ⋮: IntelliJ's `getDotsActions`.
+    fn dots_menu(&self, menu: PopupMenu, cx: &mut Context<Self>) -> PopupMenu {
+        type Set = fn(&mut crate::settings::Settings, bool);
+        let this = cx.entity();
+        let o = self.options;
+        let item = |label: &'static str, on: bool, set: Set| {
+            let this = this.clone();
+            PopupMenuItem::new(label).checked(on).on_click(move |_, _, cx| this.update(cx, |this, cx| this.set_option(set, !on, cx)))
+        };
+        let (expand, collapse) = (this.clone(), this.clone());
+        menu.item(PopupMenuItem::new("Expand All").icon(icons::EXPAND_ALL).on_click(move |_, _, cx| expand.update(cx, |this, cx| this.set_all_collapsed(false, cx))))
+            .item(PopupMenuItem::new("Collapse All").icon(icons::COLLAPSE_ALL).on_click(move |_, _, cx| collapse.update(cx, |this, cx| this.set_all_collapsed(true, cx))))
+            .separator()
+            .item(item("Navigate with Single Click", o.single_click, |s, v| s.diff.view_single_click = v))
+            .item(item("Always Select Opened Element", o.follow_caret, |s, v| s.diff.view_autoscroll_from_source = v))
     }
 
     /// The title's View Options: IntelliJ's Sort and Show sections (the
@@ -357,7 +466,7 @@ impl StructureView {
         if let Some(ix) = self.rows.iter().position(|r| *r == row) {
             self.scroll.scroll_to_item(ix, gpui_kit::ScrollStrategy::Nearest);
         }
-        if changed {
+        if changed && self.options.single_click {
             self.navigate(row, false, cx);
         }
         cx.notify();
@@ -456,7 +565,10 @@ impl StructureView {
                     .on_click(cx.listener(move |this, event: &gpui_kit::ClickEvent, window, cx| {
                         window.focus(&this.focus, cx);
                         this.selected = Some(row);
-                        this.navigate(row, event.click_count() >= 2, cx);
+                        let double = event.click_count() >= 2;
+                        if double || this.options.single_click {
+                            this.navigate(row, double, cx);
+                        }
                         cx.notify();
                     }))
                     .into_any_element()
@@ -482,8 +594,13 @@ impl Render for StructureView {
                     None => menu,
                 })
             })
-            .child(tool_button("structure-expand", icons::EXPAND_ALL, "Expand All").on_click(cx.listener(|this, _, _, cx| this.set_all_collapsed(false, cx))))
-            .child(tool_button("structure-collapse", icons::COLLAPSE_ALL, "Collapse All").on_click(cx.listener(|this, _, _, cx| this.set_all_collapsed(true, cx))))
+            .child({
+                let this = cx.entity().downgrade();
+                tool_button("structure-options", icons::MORE_VERTICAL, "Options").dropdown_menu(move |menu, _, cx| match this.upgrade() {
+                    Some(this) => this.update(cx, |this, cx| this.dots_menu(menu, cx)),
+                    None => menu,
+                })
+            })
             .child(tool_button("structure-hide", icons::HIDE, "Hide").on_click(cx.listener(|_, _, _, cx| cx.emit(StructureEvent::Hide))));
         let body = if self.rows.is_empty() {
             div().size_full().flex().items_center().justify_center().text_sm().text_color(palette.text_secondary).child("No structure").into_any_element()
@@ -498,6 +615,20 @@ impl Render for StructureView {
     }
 }
 
+/// The innermost of the spans that holds `line`: the latest-starting one, as
+/// declarations nest.
+fn innermost(spans: impl Iterator<Item = Option<(u32, u32)>>, line: u32) -> Option<usize> {
+    let mut best: Option<(usize, u32)> = None;
+    for (i, span) in spans.enumerate() {
+        if let Some((start, _)) = span.filter(|&(start, end)| start <= line && line <= end) {
+            if best.is_none_or(|(_, s)| start >= s) {
+                best = Some((i, start));
+            }
+        }
+    }
+    best.map(|(i, _)| i)
+}
+
 /// What Kotlin's Properties and Java's Fields filters hide (inside a type).
 fn is_property(kotlin: bool, kind: crate::index::symbols::SymbolKind) -> bool {
     use crate::index::symbols::SymbolKind;
@@ -506,7 +637,19 @@ fn is_property(kotlin: bool, kind: crate::index::symbols::SymbolKind) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::nest;
+    use super::{innermost, nest};
+
+    #[test]
+    fn the_caret_selects_the_innermost_declaration_around_it() {
+        // class A (0-9) { fun b (2-4); fun c (6-8) }, inherited d, fun e (11-12)
+        let spans = [Some((0, 9)), Some((2, 4)), Some((6, 8)), None, Some((11, 12))];
+        let at = |line| innermost(spans.iter().copied(), line);
+        assert_eq!(at(3), Some(1));
+        assert_eq!(at(5), Some(0));
+        assert_eq!(at(8), Some(2));
+        assert_eq!(at(10), None);
+        assert_eq!(at(11), Some(4));
+    }
 
     #[test]
     fn nests_declarations_under_the_one_a_level_up() {
