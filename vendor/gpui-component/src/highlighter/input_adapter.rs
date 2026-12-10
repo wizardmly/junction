@@ -245,14 +245,15 @@ fn extract_fold_ranges_in_range(
         }
         let start = node.start_position().row;
         let end = last_row(node);
-        if end.saturating_sub(start) < 2 {
+        let min = super::fold_rules::min_extra_rows(language);
+        if end.saturating_sub(start) < min {
             return;
         }
-        // Junction: Kotlin and Java fold what IntelliJ folds (fold_rules).
+        // Junction: Kotlin, Java and XML fold what IntelliJ folds (fold_rules).
         if !super::fold_rules::has_rules(language) {
             ranges.push(FoldRange::new(start, end));
         } else if let Some((start, end)) = super::fold_rules::fold_rows(language, node)
-            && end.saturating_sub(start) >= 2
+            && end.saturating_sub(start) >= min
         {
             ranges.push(FoldRange::new(start, end));
         }
