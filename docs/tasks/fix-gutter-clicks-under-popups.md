@@ -5,7 +5,7 @@ features: 断点（行号上点击）
 status: claimed
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/fix-gutter-clicks-under-popups
-pr:
+pr: 465
 claimed: 2026-12-10
 files: src/ui/file_editor/breakpoints.rs, src/ui/spell_overlay.rs
 ---
