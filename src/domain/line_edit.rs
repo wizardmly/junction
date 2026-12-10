@@ -2,7 +2,8 @@
 //! its selection (byte offsets): Duplicate Line or Selection (Ctrl+D),
 //! Comment with Line Comment (Ctrl+/) and Block Comment (Ctrl+Shift+/),
 //! Move Line Up / Down (Alt+Shift+↑/↓), Join Lines (Ctrl+Shift+J), Start
-//! New Line (Shift+Enter) and Toggle Case (Ctrl+Shift+U).
+//! New Line (Shift+Enter), Toggle Case (Ctrl+Shift+U) and Sort / Reverse
+//! Lines (no default shortcut).
 
 use std::ops::Range;
 
@@ -335,8 +336,76 @@ pub fn toggle_case(text: &str, sel: Range<usize>) -> Edited {
     Edited { text: out, selection }
 }
 
+/// Edit › Sort Lines and Reverse Lines, as IntelliJ's
+/// `AbstractPermuteLinesHandler`: the selected lines (the whole text without
+/// a selection; a selection ending at a line's start leaves that line out),
+/// at least two of them, sorted (`Arrays.parallelSort`, by code point here)
+/// or reversed. A selection then covers the lines and their last line break;
+/// a caret moves with its line.
+pub fn permute_lines(text: &str, sel: Range<usize>, reverse: bool) -> Option<Edited> {
+    let (from, to) = if sel.is_empty() { (0, text.len()) } else { (sel.start, sel.end) };
+    let start = line_start(text, from);
+    let mut end = line_end(text, to);
+    if to > start && line_start(text, to) == to {
+        // Ends at a line's start: up to the line before.
+        end = to - 1;
+    }
+    let lines: Vec<&str> = text[start..end].split('\n').collect();
+    if lines.len() < 2 {
+        return None;
+    }
+    let mut order: Vec<usize> = (0..lines.len()).collect();
+    if reverse {
+        order.reverse();
+    } else {
+        order.sort_by(|&a, &b| lines[a].cmp(lines[b]));
+    }
+    let content = order.iter().map(|&i| lines[i]).collect::<Vec<_>>().join("\n");
+    let mut out = String::with_capacity(text.len());
+    out.push_str(&text[..start]);
+    out.push_str(&content);
+    out.push_str(&text[end..]);
+    let selection = if !sel.is_empty() {
+        let after = if end < text.len() { end + 1 } else { end };
+        start..after
+    } else if sel.start <= end {
+        // The caret's line and column in its new place.
+        let line = text[start..sel.start].matches('\n').count();
+        let column = sel.start - line_start(text, sel.start);
+        let moved = order.iter().position(|&i| i == line).unwrap_or(line);
+        let at = start + order[..moved].iter().map(|&i| lines[i].len() + 1).sum::<usize>() + column;
+        at..at
+    } else {
+        sel
+    };
+    Some(Edited { text: out, selection })
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn sorts_and_reverses_lines_like_intellij() {
+        use super::{Edited, permute_lines};
+        // No selection: the whole text but the empty last line; the caret
+        // goes with its line.
+        let text = "c\nb2\na\n";
+        assert_eq!(permute_lines(text, 3..3, false), Some(Edited { text: "a\nb2\nc\n".into(), selection: 3..3 }));
+        assert_eq!(permute_lines(text, 0..0, false), Some(Edited { text: "a\nb2\nc\n".into(), selection: 5..5 }));
+        assert_eq!(permute_lines(text, 0..0, true), Some(Edited { text: "a\nb2\nc\n".into(), selection: 5..5 }));
+        // A caret on the trailing empty line stays.
+        assert_eq!(permute_lines(text, 7..7, false).unwrap().selection, 7..7);
+        // A selection: from its first line to its last, the line it ends at
+        // the start of left out; the selection covers the lines after.
+        let text = "z\nc\nb\na\ny\n";
+        assert_eq!(permute_lines(text, 3..8, false), Some(Edited { text: "z\na\nb\nc\ny\n".into(), selection: 2..8 }));
+        assert_eq!(permute_lines(text, 2..5, true), Some(Edited { text: "z\nb\nc\na\ny\n".into(), selection: 2..6 }));
+        // Fewer than two lines: nothing to do.
+        assert_eq!(permute_lines("b a\n", 0..0, false), None);
+        assert_eq!(permute_lines(text, 2..3, false), None);
+        // No line break at the end.
+        assert_eq!(permute_lines("b\na", 0..3, false), Some(Edited { text: "a\nb".into(), selection: 0..3 }));
+    }
+
     #[test]
     fn duplicates_at_every_caret() {
         let text = "a\nb\nc\n";

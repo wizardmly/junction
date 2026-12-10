@@ -4,7 +4,7 @@
 //! Selection (Ctrl+W, Ctrl+Shift+W), Move Statement Up / Down
 //! (Ctrl+Shift+↑/↓), Move Element Left / Right (Ctrl+Alt+Shift+←/→), Join Lines (Ctrl+Shift+J), Start New
 //! Line (Shift+Enter), Complete Current Statement (Ctrl+Shift+Enter) and
-//! Toggle Case (Ctrl+Shift+U). The edits are
+//! Toggle Case (Ctrl+Shift+U), Sort / Reverse Lines. The edits are
 //! `domain::line_edit`'s; each is one undoable change. Also the carets of
 //! Add Selection for Next Occurrence (Alt+J), Unselect Occurrence
 //! (Shift+Alt+J) and Select All Occurrences (Ctrl+Alt+Shift+J).
@@ -21,7 +21,7 @@ actions!(
     editing,
     [ExpandToLevel1, ExpandToLevel2, ExpandToLevel3, ExpandToLevel4, ExpandToLevel5, ExpandAllToLevel1, ExpandAllToLevel2, ExpandAllToLevel3, ExpandAllToLevel4, ExpandAllToLevel5]
 );
-actions!(editing, [DuplicateLine, CommentLine, CommentBlock, MoveLineUp, MoveLineDown, MoveStatementUp, MoveStatementDown, MoveElementLeft, MoveElementRight, Inline, UnwrapRemove, SafeDelete, CollapseRegion, ExpandRegion, CollapseAllRegions, ExpandAllRegions, CollapseRegionRecursively, ExpandRegionRecursively, ExtendSelection, ShrinkSelection, JoinLines, StartNewLine, CompleteStatement, ToggleCase, SelectNextOccurrence, UnselectOccurrence, SelectAllOccurrences]);
+actions!(editing, [DuplicateLine, CommentLine, CommentBlock, MoveLineUp, MoveLineDown, MoveStatementUp, MoveStatementDown, MoveElementLeft, MoveElementRight, Inline, UnwrapRemove, SafeDelete, CollapseRegion, ExpandRegion, CollapseAllRegions, ExpandAllRegions, CollapseRegionRecursively, ExpandRegionRecursively, ExtendSelection, ShrinkSelection, JoinLines, StartNewLine, CompleteStatement, ToggleCase, SortLines, ReverseLines, SelectNextOccurrence, UnselectOccurrence, SelectAllOccurrences]);
 
 /// In the editor's input, over the input's own bindings for these keys.
 const INPUT: &str = "FileEditor > Input";
@@ -331,6 +331,16 @@ impl FileEditor {
 
     pub(super) fn toggle_case(&mut self, _: &ToggleCase, window: &mut Window, cx: &mut Context<Self>) {
         self.edit_each(false, |t, s| Some(line_edit::toggle_case(t, s)), window, cx);
+    }
+
+    /// Edit › Sort Lines: the selected lines, or the whole file.
+    pub(super) fn sort_lines(&mut self, _: &SortLines, window: &mut Window, cx: &mut Context<Self>) {
+        self.edit_with(|t, s| line_edit::permute_lines(t, s, false), window, cx);
+    }
+
+    /// Edit › Reverse Lines.
+    pub(super) fn reverse_lines(&mut self, _: &ReverseLines, window: &mut Window, cx: &mut Context<Self>) {
+        self.edit_with(|t, s| line_edit::permute_lines(t, s, true), window, cx);
     }
 
     /// Every caret's selection, sorted: what Extend Selection's steps
