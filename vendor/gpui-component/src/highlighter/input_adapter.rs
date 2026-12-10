@@ -105,7 +105,7 @@ impl TreeSitterInputHighlighter {
                         SyntaxHighlighter::compute_injection_layers(data, &tree, &text)
                     });
                     let folds = if folding {
-                        extract_fold_ranges(&tree)
+                        extract_fold_ranges(&tree, &language)
                     } else {
                         Vec::new()
                     };
@@ -199,18 +199,20 @@ impl InputHighlighter for TreeSitterInputHighlighter {
         self.inner.borrow().styles(range, resolver)
     }
     fn fold_ranges(&self, _: &Rope) -> Vec<FoldRange> {
-        self.inner
-            .borrow()
+        let inner = self.inner.borrow();
+        let language = inner.language().clone();
+        inner
             .tree()
-            .map(extract_fold_ranges)
+            .map(|tree| extract_fold_ranges(tree, &language))
             .unwrap_or_default()
     }
 
     fn fold_ranges_for_edit(&self, range: Range<usize>, _: &Rope) -> Vec<FoldRange> {
-        self.inner
-            .borrow()
+        let inner = self.inner.borrow();
+        let language = inner.language().clone();
+        inner
             .tree()
-            .map(|tree| extract_fold_ranges_in_range(tree, range))
+            .map(|tree| extract_fold_ranges_in_range(tree, range, &language))
             .unwrap_or_default()
     }
 }
@@ -226,28 +228,18 @@ fn to_tree_sitter_edit(edit: BaseInputEdit) -> InputEdit {
     }
 }
 
-/// Junction: the row of a node's last character. A node that takes its line
-/// break with it (Kotlin's declarations do) ends at column 0 of the next row,
-/// which is not part of it: folding to there hid the closing brace and kept
-/// the blank line after it in view.
-fn last_row(node: tree_sitter::Node) -> usize {
-    let end = node.end_position();
-    if end.column == 0 && end.row > node.start_position().row {
-        end.row - 1
-    } else {
-        end.row
-    }
-}
+use super::fold_rules::last_row;
 
-fn extract_fold_ranges(tree: &tree_sitter::Tree) -> Vec<FoldRange> {
-    extract_fold_ranges_in_range(tree, 0..usize::MAX)
+fn extract_fold_ranges(tree: &tree_sitter::Tree, language: &str) -> Vec<FoldRange> {
+    extract_fold_ranges_in_range(tree, 0..usize::MAX, language)
 }
 
 fn extract_fold_ranges_in_range(
     tree: &tree_sitter::Tree,
     byte_range: Range<usize>,
+    language: &str,
 ) -> Vec<FoldRange> {
-    fn collect(node: tree_sitter::Node, bytes: &Range<usize>, ranges: &mut Vec<FoldRange>) {
+    fn collect(node: tree_sitter::Node, bytes: &Range<usize>, language: &str, ranges: &mut Vec<FoldRange>) {
         if node.end_byte() <= bytes.start || node.start_byte() >= bytes.end {
             return;
         }
@@ -256,10 +248,17 @@ fn extract_fold_ranges_in_range(
         if end.saturating_sub(start) < 2 {
             return;
         }
-        ranges.push(FoldRange::new(start, end));
+        // Junction: Kotlin and Java fold what IntelliJ folds (fold_rules).
+        if !super::fold_rules::has_rules(language) {
+            ranges.push(FoldRange::new(start, end));
+        } else if let Some((start, end)) = super::fold_rules::fold_rows(language, node)
+            && end.saturating_sub(start) >= 2
+        {
+            ranges.push(FoldRange::new(start, end));
+        }
         let mut cursor = node.walk();
         for child in node.named_children(&mut cursor) {
-            collect(child, bytes, ranges);
+            collect(child, bytes, language, ranges);
         }
     }
 
@@ -267,7 +266,7 @@ fn extract_fold_ranges_in_range(
     let mut ranges = Vec::new();
     let mut cursor = root.walk();
     for child in root.named_children(&mut cursor) {
-        collect(child, &byte_range, &mut ranges);
+        collect(child, &byte_range, language, &mut ranges);
     }
     // Junction: a run of top-level imports folds as one, like IntelliJ's
     // import list. Java has a node per import, nothing around them
