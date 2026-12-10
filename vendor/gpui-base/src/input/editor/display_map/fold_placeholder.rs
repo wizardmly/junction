@@ -24,6 +24,8 @@ pub(crate) enum PlaceholderKind {
     /// A Kotlin function's expression body, `{...}` with a space before it
     /// when it would touch the text before.
     ExpressionBody { space: bool },
+    /// A Kotlin raw string or a Java text block, `"""`.
+    RawString,
 }
 
 /// A collapsed fold: the start line up to `start`, the placeholder, then the
@@ -48,6 +50,7 @@ impl FoldPlaceholder {
             PlaceholderKind::Doc => format!("/**{}...*/", first_comment_line(text, fold)),
             PlaceholderKind::Brackets(open) => format!("{open}...{}", closer(open).unwrap_or(open)),
             PlaceholderKind::ExpressionBody { space } => if space { " {...}" } else { "{...}" }.into(),
+            PlaceholderKind::RawString => raw_string_label(text, fold, kotlin),
         }
     }
 }
@@ -58,6 +61,28 @@ fn closer(open: char) -> Option<char> {
         '(' => Some(')'),
         '[' => Some(']'),
         _ => None,
+    }
+}
+
+/// Kotlin's `"""first line ..."""` (`getTrimmedFirstLineOfString`, with a
+/// space after the words), Java's `"""first line...`
+/// (`JavaFrontendFoldings.visitLiteralExpression`).
+fn raw_string_label(text: &Rope, fold: &FoldRange, kotlin: bool) -> String {
+    let lines: Vec<String> = (fold.start_line..=fold.end_line.min(text.lines_len().saturating_sub(1)))
+        .map(|l| text.slice_line(l).to_string())
+        .collect();
+    // From the opening quotes on.
+    let opening = lines.first().and_then(|l| l.find("\"\"\"").map(|i| l[i..].to_owned())).unwrap_or_default();
+    let words = std::iter::once(opening)
+        .chain(lines.into_iter().skip(1))
+        .map(|l| l.replace("\"\"\"", "").trim().to_owned())
+        .find(|l| !l.is_empty())
+        .unwrap_or_default();
+    if kotlin {
+        let space = if words.is_empty() || words.ends_with(' ') { "" } else { " " };
+        format!("\"\"\"{words}{space}...\"\"\"")
+    } else {
+        format!("\"\"\"{words}...")
     }
 }
 
@@ -109,17 +134,51 @@ pub(crate) fn fold_placeholder(text: &Rope, fold: &FoldRange) -> Option<FoldPlac
             kind: if doc { PlaceholderKind::Doc } else { PlaceholderKind::Comment },
         });
     }
-    if let Some(open) = first.trim_end().chars().last()
+    if let Some(at) = first.find("\"\"\"")
+        && first[at + 3..].matches("\"\"\"").count() % 2 == 0
+        && let Some(close) = last.find("\"\"\"")
+    {
+        return Some(FoldPlaceholder { start: at, end: close + 3, kind: PlaceholderKind::RawString });
+    }
+    if let Some((at, open)) = last_open(&first)
         && let Some(close) = closer(open)
         && last.trim_start().starts_with(close)
     {
         return Some(FoldPlaceholder {
-            start: first.trim_end().len() - open.len_utf8(),
+            start: at,
             end: last_indent + close.len_utf8(),
             kind: PlaceholderKind::Brackets(open),
         });
     }
     expression_body(text, fold)
+}
+
+/// The last bracket the line opens and leaves open (outside strings and a
+/// `//` comment): the `{` of `items.forEach { (a, b) ->` as well as of
+/// `fun f() {`.
+fn last_open(line: &str) -> Option<(usize, char)> {
+    let mut open = Vec::new();
+    let mut chars = line.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        match c {
+            '"' | '\'' => {
+                while let Some((_, d)) = chars.next() {
+                    if d == '\\' {
+                        chars.next();
+                    } else if d == c {
+                        break;
+                    }
+                }
+            }
+            '/' if chars.peek().is_some_and(|(_, d)| *d == '/') => break,
+            '(' | '[' | '{' => open.push((i, c)),
+            ')' | ']' | '}' => {
+                open.pop();
+            }
+            _ => {}
+        }
+    }
+    open.pop()
 }
 
 /// A Kotlin `fun` with an expression body (`= …` rather than `{ }`) folds the
@@ -131,6 +190,16 @@ pub(crate) fn fold_placeholder(text: &Rope, fold: &FoldRange) -> Option<FoldPlac
 fn expression_body(text: &Rope, fold: &FoldRange) -> Option<FoldPlaceholder> {
     let lines: Vec<String> = (fold.start_line..=fold.end_line).map(|l| text.slice_line(l).to_string()).collect();
     let first = &lines[0];
+    // The parameters ended on an earlier line and the body starts on the
+    // next one: the fold starts at the line break after `=`.
+    if first.trim_end().ends_with('=') && first.trim_start().starts_with(')') {
+        let start = first.trim_end().len();
+        return Some(FoldPlaceholder {
+            start,
+            end: lines.last()?.trim_end().len(),
+            kind: PlaceholderKind::ExpressionBody { space: true },
+        });
+    }
     let fun = first
         .match_indices("fun")
         .map(|(i, _)| i)
@@ -281,6 +350,11 @@ mod tests {
         let text = "    setContent(\n        a,\n        b,\n    ).also {\n";
         let (p, label, _) = placeholder(text, 0, 3).unwrap();
         assert_eq!((p.start, p.end, label.as_str()), (14, 5, "(...)"));
+
+        // A lambda's parameters stay in view, as IntelliJ folds from `{`.
+        let text = "    items.forEach { (a, b) -> // pairs\n        a()\n        b()\n    }\n";
+        let (p, label, _) = placeholder(text, 0, 3).unwrap();
+        assert_eq!((p.start, p.end, label.as_str()), (18, 5, "{...}"));
     }
 
     #[test]
@@ -309,8 +383,20 @@ mod tests {
         let text = "fun f() = listOf(1)\n    .map { it }\n    .sum()\n";
         let (p, label, _) = placeholder(text, 0, 2).unwrap();
         assert_eq!((p.start, p.end, label.as_str()), (10, 10, "{...}"));
+        // The fold starts after the parameters, at `=` (the body on the next line).
+        let text = "    ): Flow<R> =\n        a()\n            .b()\n";
+        let (p, label, _) = placeholder(text, 0, 2).unwrap();
+        assert_eq!((p.start, p.end, label.as_str()), (16, 16, " {...}"));
         // A block body is not one.
         assert!(placeholder("fun f(a: Int = 1)\n{\n    a()\n    b() }\n", 0, 3).is_none());
+    }
+
+    #[test]
+    fn raw_strings_show_their_first_line() {
+        let text = "    val s = \"\"\"\n        |Hello\n        |world\n    \"\"\".trimMargin()\n";
+        let (p, kotlin, java) = placeholder(text, 0, 3).unwrap();
+        assert_eq!((p.start, p.end, p.kind), (12, 7, PlaceholderKind::RawString));
+        assert_eq!((kotlin.as_str(), java.as_str()), ("\"\"\"|Hello ...\"\"\"", "\"\"\"|Hello..."));
     }
 
     #[test]
