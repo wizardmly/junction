@@ -5,7 +5,7 @@ features: Quick Definition（Ctrl+Shift+I，macOS ⌘Y）
 status: claimed
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-quick-definition-paging
-pr:
+pr: 468
 claimed: 2026-12-10
 files: src/ui/file_editor/quick_definition.rs
 ---
