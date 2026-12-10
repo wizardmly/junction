@@ -1102,6 +1102,38 @@ impl CodeIndex {
         std::fs::read_to_string(full).map(|text| super::presentation::member_texts(lang, &text)).unwrap_or_default()
     }
 
+    /// File Structure's Inherited members of `path`'s types (see
+    /// [`nav::inherited_members`]), as the Structure view writes them, with
+    /// their visibility; private ones aren't inherited and are left out.
+    pub fn inherited_members(&self, path: &str) -> Vec<InheritedMember> {
+        let found = self.index.read().map(|index| nav::inherited_members(&index, path)).unwrap_or_default();
+        let mut files: std::collections::HashMap<String, Option<(String, std::collections::HashMap<(u32, String), String>)>> = Default::default();
+        let mut out = Vec::new();
+        for (class_line, m, from) in found {
+            let file = files.entry(m.target.path.clone()).or_insert_with(|| {
+                let full = match &self.root {
+                    Some(root) => root.join(&m.target.path),
+                    None => PathBuf::from(&m.target.path),
+                };
+                let lang = super::lang::Lang::from_path(&m.target.path)?;
+                let text = std::fs::read_to_string(full).ok()?;
+                let texts = super::presentation::member_texts(lang, &text);
+                Some((text, texts))
+            });
+            let (line, text) = match file {
+                Some((source, texts)) => (source.lines().nth(m.target.line as usize).unwrap_or_default(), texts.get(&(m.target.line, m.target.name.clone())).cloned()),
+                None => ("", None),
+            };
+            let kotlin = m.target.path.ends_with(".kt");
+            let access = crate::domain::structure_order::access_level(kotlin, line, &m.target.name);
+            if access == 4 {
+                continue;
+            }
+            out.push(InheritedMember { class_line, text: text.unwrap_or_else(|| m.target.name.clone()), m, from, access });
+        }
+        out
+    }
+
     pub fn search_files(&self, query: String, libraries: bool, cx: &App) -> Task<Vec<(String, i32)>> {
         let index = self.index.clone();
         cx.background_spawn(async move { nav::search_files(&index.read().unwrap(), &query, libraries, 200) })
@@ -1535,4 +1567,17 @@ fn release_freed_memory() {
         // SAFETY: malloc_trim only releases free heap memory.
         unsafe { malloc_trim(0) };
     }
+}
+
+/// A member a type in File Structure's file inherits.
+pub struct InheritedMember {
+    /// The line of the inheriting type in the file.
+    pub class_line: u32,
+    pub m: nav::SymbolMatch,
+    /// As the Structure view writes it: `onCleared(): Unit`.
+    pub text: String,
+    /// The supertype that declares it.
+    pub from: String,
+    /// Its visibility rank (see [`crate::domain::structure_order::access_level`]).
+    pub access: u8,
 }

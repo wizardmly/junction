@@ -237,12 +237,46 @@ impl ListPicker {
         cx.notify();
     }
 
+    /// File Structure's Inherited members checkbox, or Ctrl+F12 again.
+    fn toggle_inherited(&mut self, cx: &mut Context<Self>) {
+        let on = crate::settings::Settings::get(cx).diff.structure_inherited;
+        crate::settings::Settings::update(cx, |s| s.diff.structure_inherited = !on);
+        self.reorder(cx);
+    }
+
+    /// IntelliJ's toolbar under File Structure's title: the Inherited
+    /// members checkbox on the left, the gear on the right.
+    fn render_structure_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let on = crate::settings::Settings::get(cx).diff.structure_inherited;
+        let view = cx.entity();
+        let shortcut = if cfg!(target_os = "macos") { "⌘F12" } else { "Ctrl+F12" };
+        h_flex()
+            .items_center()
+            .child(
+                gpui_kit::component::checkbox::Checkbox::new("structure-inherited")
+                    .label(format!("Inherited members ({shortcut})"))
+                    .checked(on)
+                    .text_sm()
+                    .on_change(cx.listener(|this, _: &bool, window, cx| {
+                        this.toggle_inherited(cx);
+                        if let Some(input) = this.input.clone() {
+                            crate::ui::dialogs::focus_input(&input, window, cx);
+                        }
+                    })),
+            )
+            .child(div().flex_1())
+            .child(structure_gear(view))
+    }
+
     /// File Structure's sorters changed: the rows' new order, keeping the
     /// selected row.
     fn reorder(&mut self, cx: &mut Context<Self>) {
         let Some(nodes) = &self.structure else { return };
         let d = &crate::settings::Settings::get(cx).diff;
         self.order = structure_order::order(nodes, d.structure_by_visibility, d.structure_alphabetically);
+        if !d.structure_inherited {
+            self.order.retain(|&i| !nodes[i].inherited);
+        }
         let selected = self.shown.get(self.selected).copied();
         self.filter(cx);
         if let Some(at) = selected.and_then(|i| self.shown.iter().position(|&s| s == i)) {
@@ -270,6 +304,8 @@ impl Render for ListPicker {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = cx.palette().clone();
         let filtered = !self.query(cx).is_empty() && self.narrows(cx);
+        let nodes = self.structure.clone().unwrap_or_default();
+        let inherited = |i: usize| nodes.get(i).is_some_and(|n| n.inherited);
         let mut rows = Vec::new();
         for (row, &i) in self.shown.iter().enumerate() {
             let item = &self.items[i];
@@ -320,7 +356,8 @@ impl Render for ListPicker {
                     .when(row == self.selected, |el| el.bg(palette.selection))
                     .when(row != self.selected, |el| el.hover(|el| el.bg(palette.hover)))
                     .child(common::icon(item.icon.clone()).text_color(palette.text_secondary))
-                    .child(div().text_sm().whitespace_nowrap().child(item.title.clone()))
+                    // IntelliJ greys inherited members (NOT_USED_ELEMENT_ATTRIBUTES).
+                    .child(div().text_sm().whitespace_nowrap().when(inherited(i), |el| el.text_color(palette.text_secondary)).child(item.title.clone()))
                     .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_xs().text_color(palette.text_secondary).child(item.detail.clone()))
                     .when(!location.is_empty(), |el| {
                         el.child(div().flex_shrink(1.).min_w_0().max_w(px(360.)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_xs().text_color(palette.text_secondary).child(location))
@@ -336,8 +373,14 @@ impl Render for ListPicker {
                 "up" => this.select(-1, cx),
                 "pagedown" => this.select(10.min(this.shown.len().saturating_sub(1 + this.selected)) as isize, cx),
                 "pageup" => this.select(-(10.min(this.selected) as isize), cx),
+                // File Structure: the shortcut again toggles Inherited members.
+                "f12" if this.structure.is_some() && (if cfg!(target_os = "macos") { event.keystroke.modifiers.platform } else { event.keystroke.modifiers.control }) => {
+                    cx.stop_propagation();
+                    this.toggle_inherited(cx);
+                }
                 _ => {}
             }))
+            .when(self.structure.is_some(), |el| el.child(self.render_structure_toolbar(cx)))
             .when_some(self.input.as_ref(), |el, input| el.child(Input::new(input)))
             .child(
                 div()
@@ -426,7 +469,6 @@ struct Picker {
 
 fn open_picker(picker: Picker, on_pick: Rc<dyn Fn(Target, &mut Window, &mut App)>, window: &mut Window, cx: &mut App) {
     let Picker { title, items, indents, locations, rich, on_find, filterable, width, at, selected, empty, structure } = picker;
-    let gear = structure.is_some();
     let view = cx.new(|cx| {
         let mut subscriptions = Vec::new();
         let input = filterable.then(|| {
@@ -480,7 +522,6 @@ fn open_picker(picker: Picker, on_pick: Rc<dyn Fn(Target, &mut Window, &mut App)
                         })),
                     ),
             ),
-            None if gear => dialog.title(h_flex().w_full().pr(px(24.)).items_center().child(title.clone()).child(div().flex_1()).child(structure_gear(shown.clone()))),
             None => dialog.title(title.clone()),
         };
         let dialog = dialog.w(px(width)).child(shown.clone()).on_ok(move |_, window, cx| {

@@ -1490,6 +1490,40 @@ pub fn file_symbols(index: &ProjectIndex, path: &str) -> Vec<SymbolMatch> {
     out
 }
 
+/// File Structure's Inherited members (IntelliJ's
+/// `InheritedMembersNodeProvider`): for each type in `path`, the members
+/// its supertypes declare and it doesn't (by name), nearest supertype
+/// first; not their nested types or constructors. Each with the line of
+/// the type in `path` and the supertype's name.
+pub fn inherited_members(index: &ProjectIndex, path: &str) -> Vec<(u32, SymbolMatch, String)> {
+    let Some(entry) = index.file(path) else { return Vec::new() };
+    let family = entry.lang.family();
+    let full = |s: &super::symbols::Symbol| s.container.as_ref().map_or_else(|| s.name.clone(), |c| format!("{c}.{}", s.name));
+    let mut out = Vec::new();
+    for class in entry.symbols.iter().filter(|s| s.kind.is_type()) {
+        let own = full(class);
+        let mut seen: std::collections::HashSet<&str> = entry.symbols.iter().filter(|s| s.container.as_deref() == Some(own.as_str())).map(|s| s.name.as_str()).collect();
+        let mut queue: std::collections::VecDeque<String> = class.supers.iter().cloned().collect();
+        let mut visited = std::collections::HashSet::from([class.name.clone()]);
+        while let Some(name) = queue.pop_front() {
+            if visited.len() > 32 || !visited.insert(name.clone()) {
+                continue;
+            }
+            let Some((super_path, super_entry, super_type)) = index.symbols_named(&name).find(|(_, e, s)| s.kind.is_type() && family.contains(&e.lang)) else { continue };
+            let declared = full(super_type);
+            for m in &super_entry.symbols {
+                if m.container.as_deref() != Some(declared.as_str()) || m.kind.is_type() || m.kind == super::symbols::SymbolKind::Constructor || !seen.insert(m.name.as_str()) {
+                    continue;
+                }
+                let target = symbol_target(super_path, super_entry.lang, m);
+                out.push((class.line, SymbolMatch { target, kind: m.kind, detail: m.detail.clone(), score: 0 }, name.clone()));
+            }
+            queue.extend(super_type.supers.iter().cloned());
+        }
+    }
+    out
+}
+
 /// Go to File, best first; library files with `libraries`, or when no
 /// project file matches.
 pub fn search_files(index: &ProjectIndex, query: &str, libraries: bool, limit: usize) -> Vec<(String, i32)> {
@@ -1593,6 +1627,18 @@ mod tests {
         let text = "class Calc {\n  // Calc adds\n  fun make() = Calc() + \"Calc $Calc\" + Calcs\n}\n";
         let found: Vec<(u32, u32, bool)> = occurrences_in("Calc.kt", text, Lang::Kotlin, "Calc").iter().map(|o| (o.line, o.col, o.code)).collect();
         assert_eq!(found, [(0, 6, true), (1, 5, false), (2, 15, true), (2, 25, false), (2, 31, true)]);
+    }
+
+    #[test]
+    fn inherited_members_are_the_supertypes_undeclared_ones() {
+        let base = "package a\nopen class Base : Named {\n    open fun load(id: Int): String = \"\"\n    val count = 1\n    class Inner\n}\n";
+        let named = "package a\ninterface Named {\n    fun name(): String\n    fun load(id: Int): String\n}\n";
+        let child = "package a\nclass Child : Base() {\n    override fun name() = \"c\"\n}\n";
+        let (_dir, index) = project(&[("Base.kt", base), ("Named.kt", named), ("Child.kt", child)]);
+        let found: Vec<(u32, String, String)> = inherited_members(&index, "Child.kt").into_iter().map(|(line, m, from)| (line, m.target.name, from)).collect();
+        // Base's own first, then Named's that Base doesn't declare; not
+        // what Child overrides, nor nested types.
+        assert_eq!(found, [(1, "load".to_owned(), "Base".to_owned()), (1, "count".to_owned(), "Base".to_owned())]);
     }
 
     fn project(files: &[(&str, &str)]) -> (std::path::PathBuf, ProjectIndex) {
