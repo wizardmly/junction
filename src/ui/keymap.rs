@@ -302,6 +302,9 @@ pub struct Keymap {
     contexts: HashMap<&'static str, Vec<Option<Rc<KeyBindingContextPredicate>>>>,
     /// The keys bound now.
     current: HashMap<&'static str, Vec<String>>,
+    /// The Linux aliases bound now for Shift + symbol keys
+    /// (`km::shifted_symbol_alias`).
+    aliases: HashMap<&'static str, Vec<String>>,
     settings: KeymapSettings,
     default_keymap: &'static str,
 }
@@ -439,7 +442,7 @@ pub fn init(cx: &mut App) {
         }
     }
     let current = code.clone();
-    cx.set_global(Keymap { bundled: BundledKeymaps::load(), code, contexts, current, settings: KeymapSettings::default(), default_keymap });
+    cx.set_global(Keymap { bundled: BundledKeymaps::load(), code, contexts, current, aliases: HashMap::new(), settings: KeymapSettings::default(), default_keymap });
     apply(settings, false, cx);
 }
 
@@ -451,6 +454,10 @@ pub fn apply(settings: KeymapSettings, save: bool, cx: &mut App) {
     }
     let mut bindings = Vec::new();
     let mut changed: Vec<(&'static str, Vec<String>)> = Vec::new();
+    let mut aliased: Vec<(&'static str, Vec<String>)> = Vec::new();
+    // After the others: an old key unbound below (`ctrl-_`, bound in the
+    // code too) would otherwise cancel its alias.
+    let mut alias_bindings = Vec::new();
     {
         let keymap = cx.global::<Keymap>();
         let active = if settings.active.is_empty() { keymap.default_keymap.to_owned() } else { settings.active.clone() };
@@ -458,10 +465,29 @@ pub fn apply(settings: KeymapSettings, save: bool, cx: &mut App) {
             let Ok(built) = cx.build_action(entry.action, None) else { continue };
             let new = keymap.resolve(&settings, &active, entry);
             let old = keymap.current.get(entry.action).cloned().unwrap_or_default();
+            let contexts = keymap.contexts.get(entry.action).cloned().unwrap_or_else(|| vec![None]);
+            if km::SHIFTED_SYMBOL_ALIASES {
+                let want: Vec<String> = new.iter().filter_map(|k| km::shifted_symbol_alias(k)).collect();
+                let have = keymap.aliases.get(entry.action).cloned().unwrap_or_default();
+                if want != have {
+                    for context in &contexts {
+                        for keys in have.iter().filter(|k| !want.contains(k)) {
+                            if let Ok(b) = KeyBinding::load(keys, Box::new(Unbind(entry.action.into())), context.clone(), false, None, &DummyKeyboardMapper) {
+                                alias_bindings.push(b);
+                            }
+                        }
+                        for keys in want.iter().filter(|k| !have.contains(k)) {
+                            if let Ok(b) = KeyBinding::load(keys, built.boxed_clone(), context.clone(), false, None, &DummyKeyboardMapper) {
+                                alias_bindings.push(b);
+                            }
+                        }
+                    }
+                    aliased.push((entry.action, want));
+                }
+            }
             if new == old {
                 continue;
             }
-            let contexts = keymap.contexts.get(entry.action).cloned().unwrap_or_else(|| vec![None]);
             for context in &contexts {
                 for keys in old.iter().filter(|k| !new.contains(k)) {
                     if let Ok(b) = KeyBinding::load(keys, Box::new(Unbind(entry.action.into())), context.clone(), false, None, &DummyKeyboardMapper) {
@@ -477,10 +503,14 @@ pub fn apply(settings: KeymapSettings, save: bool, cx: &mut App) {
             changed.push((entry.action, new));
         }
     }
+    bindings.extend(alias_bindings);
     cx.bind_keys(bindings);
     let keymap = cx.global_mut::<Keymap>();
     for (action, keys) in changed {
         keymap.current.insert(action, keys);
+    }
+    for (action, keys) in aliased {
+        keymap.aliases.insert(action, keys);
     }
     keymap.settings = settings;
     if save {

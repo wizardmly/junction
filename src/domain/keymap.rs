@@ -121,6 +121,69 @@ pub fn presentable_name(id: &str, os: Os) -> String {
 /// it does on Linux and FreeBSD, and gives the character elsewhere.
 const NUMPAD_NAMES: bool = cfg!(any(target_os = "linux", target_os = "freebsd"));
 
+/// Whether a Shift + symbol or digit binding needs [`shifted_symbol_alias`]:
+/// on the platforms whose keys GPUI reads through xkb.
+pub const SHIFTED_SYMBOL_ALIASES: bool = NUMPAD_NAMES;
+
+/// GPUI on Linux reports Shift with a symbol or digit key as the character
+/// it types, without Shift (Ctrl+Shift+- arrives as `ctrl-_`, Ctrl+Shift+1
+/// as `ctrl-!`), and the keymap binds keys without a keyboard mapper, so a
+/// `ctrl-shift--` binding never matched there. The same shortcut as it
+/// arrives on a US layout, or `None` when no stroke has Shift on such a key.
+pub fn shifted_symbol_alias(keys: &str) -> Option<String> {
+    let mut changed = false;
+    let strokes: Vec<String> = keys
+        .split(' ')
+        .map(|stroke| {
+            let (mods, key) = match stroke.strip_suffix("--") {
+                Some(mods) => (mods, "-"),
+                None => match stroke.rsplit_once('-') {
+                    Some((mods, key)) if !key.is_empty() => (mods, key),
+                    _ => ("", stroke),
+                },
+            };
+            let mods: Vec<&str> = mods.split('-').filter(|m| !m.is_empty()).collect();
+            let shifted = mods.contains(&"shift").then(|| us_shifted(key)).flatten();
+            match shifted {
+                Some(shifted) => {
+                    changed = true;
+                    mods.iter().filter(|m| **m != "shift").map(|m| format!("{m}-")).collect::<String>() + shifted
+                }
+                None => stroke.to_owned(),
+            }
+        })
+        .collect();
+    changed.then(|| strokes.join(" "))
+}
+
+/// What Shift makes of a key on a US layout.
+fn us_shifted(key: &str) -> Option<&'static str> {
+    Some(match key {
+        "`" => "~",
+        "1" => "!",
+        "2" => "@",
+        "3" => "#",
+        "4" => "$",
+        "5" => "%",
+        "6" => "^",
+        "7" => "&",
+        "8" => "*",
+        "9" => "(",
+        "0" => ")",
+        "-" => "_",
+        "=" => "+",
+        "[" => "{",
+        "]" => "}",
+        "\\" => "|",
+        ";" => ":",
+        "'" => "\"",
+        "," => "<",
+        "." => ">",
+        "/" => "?",
+        _ => return None,
+    })
+}
+
 /// An IntelliJ keystroke (`control shift N`, `meta OPEN_BRACKET`) in GPUI's
 /// syntax (`ctrl-shift-n`, `cmd-[`); `None` for keys GPUI has no name for.
 pub fn keystroke_from_intellij(stroke: &str) -> Option<String> {
@@ -485,6 +548,13 @@ mod tests {
         assert_eq!(keystroke_from_intellij("control k").as_deref(), Some("ctrl-k"));
         assert_eq!(keystroke_from_intellij("BACK_SPACE").as_deref(), Some("backspace"));
         assert_eq!(keystroke_from_intellij("control CONTEXT_MENU"), None);
+        assert_eq!(shifted_symbol_alias("ctrl-shift--").as_deref(), Some("ctrl-_"));
+        assert_eq!(shifted_symbol_alias("ctrl-alt-shift-/").as_deref(), Some("ctrl-alt-?"));
+        assert_eq!(shifted_symbol_alias("ctrl-shift-1").as_deref(), Some("ctrl-!"));
+        assert_eq!(shifted_symbol_alias("ctrl-k shift-=").as_deref(), Some("ctrl-k +"));
+        assert_eq!(shifted_symbol_alias("ctrl-shift-n"), None);
+        assert_eq!(shifted_symbol_alias("ctrl--"), None);
+        assert_eq!(shifted_symbol_alias("ctrl-shift-multiply 1"), None);
         let star = if NUMPAD_NAMES { "ctrl-shift-multiply" } else { "ctrl-shift-*" };
         assert_eq!(keystroke_from_intellij("control shift MULTIPLY").as_deref(), Some(star));
         assert_eq!(keystroke_from_intellij("control MINUS").as_deref(), Some("ctrl--"));
