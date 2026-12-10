@@ -1096,6 +1096,13 @@ impl CodeIndex {
         self.index.read().map(|index| nav::file_symbols(&index, path)).unwrap_or_default()
     }
 
+    /// The last line of each of a file's declarations, by its name line and
+    /// name (the Structure view's Always Select Opened Element).
+    pub fn declaration_ends(&self, path: &str) -> std::collections::HashMap<(u32, String), u32> {
+        let Ok(index) = self.index.read() else { return Default::default() };
+        index.file(path).map(|entry| entry.symbols.iter().map(|s| ((s.line, s.name.clone()), s.end_line)).collect()).unwrap_or_default()
+    }
+
     /// A file's members as the Structure view writes them, with their types
     /// (see [`super::presentation`]), by name line and name.
     pub fn member_texts(&self, path: &str) -> std::collections::HashMap<(u32, String), String> {

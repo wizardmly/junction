@@ -318,6 +318,11 @@ pub struct DiffSettings {
     pub view_inherited: bool,
     pub view_non_public: bool,
     pub view_properties: bool,
+    /// The Structure tool window's ⋮: Navigate with Single Click (on by
+    /// default, `AUTOSCROLL_MODE`) and Always Select Opened Element (off,
+    /// `AUTOSCROLL_FROM_SOURCE`).
+    pub view_single_click: bool,
+    pub view_autoscroll_from_source: bool,
 }
 
 impl Default for DiffSettings {
@@ -355,6 +360,8 @@ impl Default for DiffSettings {
             view_inherited: false,
             view_non_public: true,
             view_properties: true,
+            view_single_click: true,
+            view_autoscroll_from_source: false,
         }
     }
 }
@@ -419,8 +426,10 @@ impl Breadcrumbs {
 }
 
 impl DiffSettings {
-    fn fields(&mut self) -> [(&'static str, &mut bool); 28] {
+    fn fields(&mut self) -> [(&'static str, &mut bool); 30] {
         [
+            ("diff_structure_view_single_click", &mut self.view_single_click),
+            ("diff_structure_view_autoscroll_from_source", &mut self.view_autoscroll_from_source),
             ("diff_structure_view_alphabetically", &mut self.view_alphabetically),
             ("diff_structure_view_by_visibility", &mut self.view_by_visibility),
             ("diff_structure_view_inherited", &mut self.view_inherited),

@@ -961,6 +961,7 @@ impl Render for Workspace {
         let current = active.as_ref().map(|e| e.read(cx).path().to_owned());
         let structure_shown = self.tools.is_open(ToolWindow::Structure);
         self.structure_view.update(cx, |s, cx| {
+            s.set_editor(active.clone(), cx);
             s.set_file(current.clone(), cx);
             s.set_shown(structure_shown, cx);
         });
