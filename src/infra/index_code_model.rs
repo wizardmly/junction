@@ -117,12 +117,15 @@ impl CodeModel for IndexCodeModel<'_> {
         let symbols = symbols::extract(self.lang, text);
         // The types around the caret: their members are `this`'s.
         let enclosing: Vec<&str> = symbols.iter().filter(|s| s.kind.is_type() && s.line <= line && line <= s.end_line).map(|s| s.name.as_str()).collect();
+        let visible = self.jvm().then(|| visible_containers(&symbols, text, line));
         let texts = presentation::completion_texts(self.lang, text);
         let package = if self.jvm() { package_line(text) } else { None };
         symbols
             .iter()
             // Not the declaration being typed.
             .filter(|s| !(s.line == line && text[..offset].ends_with(&s.name)))
+            // Another class's members need qualifying, as in IntelliJ.
+            .filter(|s| visible.as_ref().is_none_or(|v| s.container.as_ref().is_none_or(|c| v.contains(c))))
             .map(|s| {
                 let own = s.container.as_deref().and_then(|c| c.rsplit(['.', ':']).next()).is_some_and(|c| enclosing.contains(&c));
                 let mut c = Candidate::new(s.name.clone(), kind_of(s.kind), if own { Scope::Member } else { Scope::File });
@@ -217,6 +220,23 @@ impl CodeModel for IndexCodeModel<'_> {
             }
         }
     }
+}
+
+/// The containers (as symbols write them, `Outer.Inner`) whose members a
+/// Kotlin / Java file sees unqualified at `line`: the types around it and
+/// their companion objects (an unnamed one's members already name the
+/// class).
+fn visible_containers(symbols: &[symbols::Symbol], text: &str, line: u32) -> Vec<String> {
+    let path = |s: &symbols::Symbol| s.container.as_ref().map_or_else(|| s.name.clone(), |c| format!("{c}.{}", s.name));
+    let enclosing: Vec<String> = symbols.iter().filter(|s| s.kind.is_type() && s.line <= line && line <= s.end_line).map(path).collect();
+    let lines: Vec<&str> = text.lines().collect();
+    let companions = symbols.iter().filter(|s| {
+        s.kind.is_type()
+            && s.container.as_ref().is_some_and(|c| enclosing.contains(c))
+            && lines.get(s.line as usize).is_some_and(|l| l.split_whitespace().collect::<Vec<_>>().windows(2).any(|w| w == ["companion", "object"]))
+    });
+    let companions: Vec<String> = companions.map(path).collect();
+    enclosing.into_iter().chain(companions).collect()
 }
 
 /// A callable's or property's tail and type text, as IntelliJ's Kotlin
@@ -486,6 +506,26 @@ mod tests {
         assert_eq!(shown("Re", "Repo"), (" (com.a)".to_owned(), String::new()));
         // The edited file's own declarations, from its live text.
         assert_eq!(shown("loc", "local"), ("(flag: Boolean) (com.b)".to_owned(), "Unit".to_owned()));
+    }
+
+    #[test]
+    fn other_classes_members_need_qualifying() {
+        let (_dir, index) = project(&[]);
+        let text = "package a\nclass A {\n    val x = 1\n    companion object {\n        const val K = 1\n    }\n    class Nested { fun g() {} }\n    object Obj { val o = 1 }\n    fun f() {\n        X\n    }\n}\nclass B {\n    companion object Named { val n = 1 }\n    fun h() { Y }\n}\nenum class E { ONE }\nfun top() { Z }\n";
+        let model = IndexCodeModel::new(&index, Lang::Kotlin, "Main.kt");
+        let seen = |mark: char| {
+            let at = text.find(mark).unwrap();
+            let text = text.replace(['X', 'Y', 'Z'], " ");
+            let mut names: Vec<String> = model.file_symbols(&text, at).into_iter().map(|c| c.name).collect();
+            names.sort();
+            names
+        };
+        // In A: its members, its companion's, its nested types; not theirs.
+        assert_eq!(seen('X'), ["A", "B", "E", "K", "Nested", "Obj", "f", "top", "x"]);
+        // A named companion's members count too.
+        assert_eq!(seen('Y'), ["A", "B", "E", "Named", "h", "n", "top"]);
+        // At the top level, only top-level declarations.
+        assert_eq!(seen('Z'), ["A", "B", "E", "top"]);
     }
 
     #[test]
