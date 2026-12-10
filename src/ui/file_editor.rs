@@ -6,7 +6,7 @@
 
 mod breakpoints;
 mod coverage;
-mod editing;
+pub(crate) mod editing;
 mod fixes;
 pub(crate) use fixes::apply_text_edits;
 mod generate;

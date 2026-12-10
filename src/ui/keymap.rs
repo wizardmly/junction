@@ -371,6 +371,10 @@ impl Keymap {
     }
 }
 
+/// Widgets whose own bindings reuse the editor's actions; the keymap
+/// leaves them alone.
+const WIDGET_CONTEXTS: [&str; 2] = ["DatePicker", "TimeField"];
+
 /// Records the built-in keys, loads the keymaps and binds the active one;
 /// after every module has bound its keys.
 pub fn init(cx: &mut App) {
@@ -383,6 +387,11 @@ pub fn init(cx: &mut App) {
             let Ok(action) = cx.build_action(entry.action, None) else { continue };
             let mut keys: Vec<String> = Vec::new();
             for binding in bindings.bindings_for_action(&*action) {
+                // The date and time fields reuse input::Delete for their own
+                // Backspace; those keys are theirs, not the editor's Delete.
+                if binding.predicate().is_some_and(|p| WIDGET_CONTEXTS.iter().any(|c| p.to_string().contains(c))) {
+                    continue;
+                }
                 let k = binding.keystrokes().iter().map(|k| k.inner().unparse()).collect::<Vec<_>>().join(" ");
                 if !keys.contains(&k) {
                     keys.push(k);
