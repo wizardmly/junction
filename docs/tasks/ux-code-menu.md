@@ -5,7 +5,7 @@ features: 主菜单
 status: claimed
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-code-menu
-pr:
+pr: 474
 claimed: 2026-12-10
 files: src/ui/workspace/menu.rs（Code、Refactor 子菜单）, src/ui/file_editor.rs（overrides 模块改 pub(crate) 一行）
 ---
