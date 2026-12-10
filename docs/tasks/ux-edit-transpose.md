@@ -2,10 +2,10 @@
 id: ux-edit-transpose
 title: Edit 菜单加 Transpose（照 IntelliJ）
 features: 自定义标题栏（Edit 菜单）
-status: claimed
+status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-edit-transpose
-pr:
+pr: 486
 claimed: 2026-12-10
 files: src/domain/line_edit.rs, src/ui/file_editor/editing.rs, src/ui/file_editor.rs（一行）, src/ui/workspace/menu.rs（一行）, src/ui/keymap.rs（一行）
 ---
