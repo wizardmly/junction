@@ -416,6 +416,13 @@ pub struct InputBaseState<M: InputModeKind> {
     pub(super) selecting: bool,
     /// Anchor point of an in-progress columnar (block) selection.
     pub(super) column_select_start: Option<ColumnarPoint>,
+    /// Junction: IntelliJ's Column Selection Mode (Alt+Shift+Insert): a drag
+    /// and Shift+arrows select a block.
+    pub(super) column_mode: bool,
+    /// Junction: the block Shift+arrows grow in Column Selection Mode, as
+    /// display (row, column) of its anchor and head, and the selections it
+    /// made; another selection starts a new block.
+    pub(super) column_keys: Option<((usize, usize), (usize, usize), Vec<Range<usize>>)>,
     /// The selection a long press made, with its handles and edit menu.
     pub(super) touch_selection: super::touch::TouchSelection,
     pub(crate) disabled: bool,
@@ -790,6 +797,8 @@ impl<M: InputModeKind> InputBaseState<M> {
             last_bounds: None,
             last_selected_range: None,
             column_select_start: None,
+            column_mode: false,
+            column_keys: None,
             last_cursor: None,
             scroll_handle: ScrollHandle::new(),
             scroll_size: gpui::size(px(0.), px(0.)),
@@ -1410,15 +1419,24 @@ impl<M: InputModeKind> InputBaseState<M> {
     }
 
     pub(super) fn select_left(&mut self, _: &SelectLeft, _: &mut Window, cx: &mut Context<Self>) {
+        if self.column_mode && self.is_multi_line() {
+            return self.grow_column_block(0, -1, cx);
+        }
         self.undo_manager.break_transaction_coalescing();
         self.select_all_cursors_to(|s, sel| s.previous_boundary(sel.cursor_offset()), cx);
     }
 
     pub(super) fn select_right(&mut self, _: &SelectRight, _: &mut Window, cx: &mut Context<Self>) {
+        if self.column_mode && self.is_multi_line() {
+            return self.grow_column_block(0, 1, cx);
+        }
         self.select_all_cursors_to(|s, sel| s.next_boundary(sel.cursor_offset()), cx);
     }
 
     pub(super) fn select_up(&mut self, _: &SelectUp, _: &mut Window, cx: &mut Context<Self>) {
+        if self.column_mode && self.is_multi_line() {
+            return self.grow_column_block(-1, 0, cx);
+        }
         if self.is_single_line() {
             return;
         }
@@ -1437,6 +1455,9 @@ impl<M: InputModeKind> InputBaseState<M> {
     }
 
     pub(super) fn select_down(&mut self, _: &SelectDown, _: &mut Window, cx: &mut Context<Self>) {
+        if self.column_mode && self.is_multi_line() {
+            return self.grow_column_block(1, 0, cx);
+        }
         if self.is_single_line() {
             return;
         }
@@ -2330,8 +2351,17 @@ impl<M: InputModeKind> InputBaseState<M> {
 
         self.undo_manager.break_transaction_coalescing();
 
-        let (start_row, start_col) = self.columnar_row_column(start);
-        let (end_row, end_col) = self.columnar_row_column(end);
+        let start = self.columnar_row_column(start);
+        let end = self.columnar_row_column(end);
+        self.build_columnar_rows(start, end, false, cx);
+    }
+
+    /// Junction: a block from display (row, column) `start` to `end`, one
+    /// selection a row; the carets on `end`'s side, and with `head_first`
+    /// the one on `end`'s row the active one.
+    fn build_columnar_rows(&mut self, start: (usize, usize), end: (usize, usize), head_first: bool, cx: &mut Context<Self>) {
+        let reversed = end.1 < start.1;
+        let ((start_row, start_col), (end_row, end_col)) = (start, end);
         let (start_row, end_row) = (start_row.min(end_row), start_row.max(end_row));
         let (start_col, end_col) = (start_col.min(end_col), start_col.max(end_col));
 
@@ -2344,11 +2374,50 @@ impl<M: InputModeKind> InputBaseState<M> {
             let id = self.selections.generate_id();
             let sel_start = self.text.clip_offset(sel_start, Bias::Left);
             let sel_end = self.text.clip_offset(sel_end, Bias::Left);
-            new_selections.push(CursorSelection::new(id, sel_start, sel_end));
+            let mut selection = CursorSelection::new(id, sel_start, sel_end);
+            selection.reversed = reversed && sel_start < sel_end;
+            new_selections.push(selection);
+        }
+        if head_first {
+            let head = new_selections.remove(end.0 - start_row);
+            new_selections.insert(0, head);
         }
 
         self.selections.replace_all(new_selections);
         cx.notify();
+    }
+
+    /// Junction: Column Selection Mode on or off (Edit › Column Selection
+    /// Mode, IntelliJ's `EditorToggleColumnMode`).
+    pub fn set_column_mode(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.column_mode = on;
+        self.column_keys = None;
+        cx.notify();
+    }
+
+    pub fn column_mode(&self) -> bool {
+        self.column_mode
+    }
+
+    /// Junction: Shift+arrows in Column Selection Mode grow a block from the
+    /// caret, a row or a column at a time, past short lines' ends too.
+    fn grow_column_block(&mut self, rows: isize, columns: isize, cx: &mut Context<Self>) {
+        let ranges = |s: &Self| s.selections.iter().map(|s| s.start..s.end).collect::<Vec<_>>();
+        let current = ranges(self);
+        let (anchor, head) = match &self.column_keys {
+            Some((anchor, head, made)) if *made == current => (*anchor, *head),
+            _ => {
+                let at = self.columnar_row_column(ColumnarPoint::new(self.cursor(), 0));
+                (at, at)
+            }
+        };
+        let last_row = self.display_map.display_row_count().saturating_sub(1);
+        let head = (
+            head.0.saturating_add_signed(rows).min(last_row),
+            head.1.saturating_add_signed(columns),
+        );
+        self.build_columnar_rows(anchor, head, true, cx);
+        self.column_keys = Some((anchor, head, ranges(self)));
     }
 
     /// Resolve a columnar point to the display row it is on and the column it reaches,
@@ -2451,6 +2520,13 @@ impl<M: InputModeKind> InputBaseState<M> {
 
         // Multi-cursor placement, multi-line only.
         if self.is_multi_line() && event.button == MouseButton::Left {
+            // Junction: in Column Selection Mode a plain drag selects a block.
+            if self.column_mode && !event.modifiers.alt && !event.modifiers.shift {
+                self.column_select_start = Some(ColumnarPoint::new(offset, columns_past_line_end));
+                self.selecting = true;
+                self.move_to_with_affinity(offset, None, line_end_affinity, cx);
+                return;
+            }
             if event.modifiers.alt
                 && (event.modifiers.shift || (cfg!(target_os = "linux") && event.modifiers.control))
             {

@@ -22,7 +22,7 @@ actions!(
     editing,
     [ExpandToLevel1, ExpandToLevel2, ExpandToLevel3, ExpandToLevel4, ExpandToLevel5, ExpandAllToLevel1, ExpandAllToLevel2, ExpandAllToLevel3, ExpandAllToLevel4, ExpandAllToLevel5]
 );
-actions!(editing, [DuplicateLine, CommentLine, CommentBlock, MoveLineUp, MoveLineDown, MoveStatementUp, MoveStatementDown, MoveElementLeft, MoveElementRight, Inline, UnwrapRemove, SafeDelete, CollapseRegion, ExpandRegion, CollapseAllRegions, ExpandAllRegions, CollapseRegionRecursively, ExpandRegionRecursively, ExtendSelection, ShrinkSelection, JoinLines, StartNewLine, CompleteStatement, ToggleCase, FillParagraph, SortLines, ReverseLines, Transpose, SelectNextOccurrence, UnselectOccurrence, SelectAllOccurrences]);
+actions!(editing, [DuplicateLine, CommentLine, CommentBlock, MoveLineUp, MoveLineDown, MoveStatementUp, MoveStatementDown, MoveElementLeft, MoveElementRight, Inline, UnwrapRemove, SafeDelete, CollapseRegion, ExpandRegion, CollapseAllRegions, ExpandAllRegions, CollapseRegionRecursively, ExpandRegionRecursively, ExtendSelection, ShrinkSelection, JoinLines, StartNewLine, CompleteStatement, ToggleCase, ToggleColumnMode, FillParagraph, SortLines, ReverseLines, Transpose, SelectNextOccurrence, UnselectOccurrence, SelectAllOccurrences]);
 
 /// In the editor's input, over the input's own bindings for these keys.
 const INPUT: &str = "FileEditor > Input";
@@ -59,6 +59,7 @@ pub fn init(cx: &mut gpui_kit::App) {
         KeyBinding::new("shift-enter", StartNewLine, Some(INPUT)),
         KeyBinding::new(if mac { "cmd-shift-enter" } else { "ctrl-shift-enter" }, CompleteStatement, Some(INPUT)),
         KeyBinding::new(if mac { "cmd-shift-u" } else { "ctrl-shift-u" }, ToggleCase, Some(INPUT)),
+        KeyBinding::new(if mac { "cmd-shift-8" } else { "alt-shift-insert" }, ToggleColumnMode, Some(INPUT)),
         KeyBinding::new(if mac { "ctrl-g" } else { "alt-j" }, SelectNextOccurrence, Some(INPUT)),
         KeyBinding::new(if mac { "ctrl-shift-g" } else { "alt-shift-j" }, UnselectOccurrence, Some(INPUT)),
         KeyBinding::new(if mac { "ctrl-cmd-g" } else { "ctrl-alt-shift-j" }, SelectAllOccurrences, Some(INPUT)),
@@ -336,6 +337,21 @@ impl FileEditor {
 
     pub(super) fn toggle_case(&mut self, _: &ToggleCase, window: &mut Window, cx: &mut Context<Self>) {
         self.edit_each(false, |t, s| Some(line_edit::toggle_case(t, s)), window, cx);
+    }
+
+    /// Edit › Column Selection Mode (Alt+Shift+Insert, ⌘⇧8 on macOS),
+    /// IntelliJ's `EditorToggleColumnMode`: a drag and Shift+arrows select a
+    /// block while it is on.
+    pub(super) fn toggle_column_mode(&mut self, _: &ToggleColumnMode, _: &mut Window, cx: &mut Context<Self>) {
+        self.state.update(cx, |state, cx| {
+            let on = !state.column_mode();
+            state.set_column_mode(on, cx);
+        });
+    }
+
+    /// Whether Column Selection Mode is on, for the Edit menu's check mark.
+    pub(crate) fn column_mode(&self, cx: &gpui_kit::App) -> bool {
+        self.state.read(cx).column_mode()
     }
 
     /// Whether Fill Paragraph works here (`FillParagraphAction.isValidForFile`):
