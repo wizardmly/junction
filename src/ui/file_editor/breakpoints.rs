@@ -128,6 +128,7 @@ impl FileEditor {
                         let rope = state.text();
                         let lines = rope.lines_len().max(1);
                         let rows: Vec<(u32, Pixels)> = (visible.start..(visible.end + 1).min(lines))
+                            .filter(|&l| !state.is_line_folded_away(l))
                             .filter_map(|l| {
                                 let at = rope.line_start_offset(l);
                                 state.range_to_bounds(&(at..at)).map(|b| (l as u32, b.top()))

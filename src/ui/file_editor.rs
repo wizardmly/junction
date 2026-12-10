@@ -1183,6 +1183,9 @@ impl FileEditor {
                     if line > visible.end || line >= lines {
                         break;
                     }
+                    if state.is_line_folded_away(line) {
+                        continue;
+                    }
                     let at = rope.line_start_offset(line);
                     let Some(top) = state.range_to_bounds(&(at..at)).map(|b| b.top()) else { continue };
                     let icon = px(GUTTER_ICON);
@@ -3365,6 +3368,7 @@ impl FileEditor {
                         marks
                             .iter()
                             .filter(|(line, _)| (*line as usize) >= visible.start && (*line as usize) <= visible.end && (*line as usize) < lines)
+                            .filter(|(line, _)| !state.is_line_folded_away(*line as usize))
                             .filter_map(|(line, mnemonic)| {
                                 let at = rope.line_start_offset(*line as usize);
                                 let top = state.range_to_bounds(&(at..at))?.top();

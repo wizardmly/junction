@@ -60,7 +60,7 @@ impl FileEditor {
                 let count = rope.lines_len().max(1);
                 for (line, coverage) in &lines {
                     let line = *line as usize;
-                    if line < visible.start || line > visible.end || line >= count {
+                    if line < visible.start || line > visible.end || line >= count || state.is_line_folded_away(line) {
                         continue;
                     }
                     let at = rope.line_start_offset(line);
