@@ -5,7 +5,7 @@ features: 括号配对高亮
 status: claimed
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-brace-matching
-pr:
+pr: 476
 claimed: 2026-12-10
 files: src/index/brace_match.rs（新）, src/ui/file_editor/brace_match.rs（新）, src/ui/file_editor.rs（注册几行）, src/ui/workspace/menu.rs、search.rs、keymap.rs、dialogs/about.rs（注册几行）
 ---
