@@ -306,6 +306,9 @@ impl Render for ListPicker {
         let filtered = !self.query(cx).is_empty() && self.narrows(cx);
         let nodes = self.structure.clone().unwrap_or_default();
         let inherited = |i: usize| nodes.get(i).is_some_and(|n| n.inherited);
+        // Kotlin and Java declarations have a visibility icon after theirs.
+        let visibility = |i: usize| nodes.get(i).and_then(|n| n.visibility).map(visibility_icon);
+        let visibility_column = nodes.iter().any(|n| n.visibility.is_some());
         let mut rows = Vec::new();
         for (row, &i) in self.shown.iter().enumerate() {
             let item = &self.items[i];
@@ -356,6 +359,7 @@ impl Render for ListPicker {
                     .when(row == self.selected, |el| el.bg(palette.selection))
                     .when(row != self.selected, |el| el.hover(|el| el.bg(palette.hover)))
                     .child(common::icon(item.icon.clone()).text_color(palette.text_secondary))
+                    .when(visibility_column, |el| el.child(div().w(px(16.)).flex_none().ml(px(-6.)).when_some(visibility(i), |el, v| el.child(common::icon(v)))))
                     // IntelliJ greys inherited members (NOT_USED_ELEMENT_ATTRIBUTES).
                     .child(div().text_sm().whitespace_nowrap().when(inherited(i), |el| el.text_color(palette.text_secondary)).child(item.title.clone()))
                     .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_xs().text_color(palette.text_secondary).child(item.detail.clone()))
@@ -411,6 +415,19 @@ pub fn pick_structure(
 ) {
     let picker = Picker { title: title.into(), items, indents, locations: Vec::new(), rich: Vec::new(), on_find: None, filterable: true, width: 560., at: None, selected: 0, empty: Vec::new(), structure: Some(nodes) };
     open_picker(picker, on_pick, window, cx);
+}
+
+/// A structure view's visibility icon (IntelliJ's `PlatformIcons.Public`,
+/// `Protected`, `Local`, `Private`).
+pub fn visibility_icon(v: structure_order::Visibility) -> Icon {
+    use structure_order::Visibility;
+    match v {
+        Visibility::Public => icons::VISIBILITY_PUBLIC,
+        Visibility::Protected => icons::VISIBILITY_PROTECTED,
+        Visibility::Package => icons::VISIBILITY_PACKAGE,
+        Visibility::Private => icons::VISIBILITY_PRIVATE,
+    }
+    .into()
 }
 
 /// File Structure's gear (`FileStructurePopup.createSettingsButton`): the

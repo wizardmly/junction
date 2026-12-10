@@ -1118,7 +1118,22 @@ impl CodeIndex {
     /// [`nav::inherited_members`]), as the Structure view writes them, with
     /// their visibility; private ones aren't inherited and are left out.
     pub fn inherited_members(&self, path: &str) -> Vec<InheritedMember> {
-        let found = self.index.read().map(|index| nav::inherited_members(&index, path)).unwrap_or_default();
+        let (found, interfaces) = self
+            .index
+            .read()
+            .map(|index| {
+                let found = nav::inherited_members(&index, path);
+                // The supertypes that are interfaces, whose members are public.
+                let interfaces: std::collections::HashSet<(String, String)> = found
+                    .iter()
+                    .filter_map(|(_, m, from)| {
+                        let entry = index.file(&m.target.path)?;
+                        entry.symbols.iter().any(|s| s.kind == super::symbols::SymbolKind::Interface && &s.name == from).then(|| (m.target.path.clone(), from.clone()))
+                    })
+                    .collect();
+                (found, interfaces)
+            })
+            .unwrap_or_default();
         let mut files: std::collections::HashMap<String, Option<(String, std::collections::HashMap<(u32, String), String>)>> = Default::default();
         let mut out = Vec::new();
         for (class_line, m, from) in found {
@@ -1137,7 +1152,8 @@ impl CodeIndex {
                 None => ("", None),
             };
             let kotlin = m.target.path.ends_with(".kt");
-            let access = crate::domain::structure_order::access_level(kotlin, line, &m.target.name);
+            let implicit = m.kind == super::symbols::SymbolKind::EnumMember || interfaces.contains(&(m.target.path.clone(), from.clone()));
+            let access = crate::domain::structure_order::member_access(kotlin, line, &m.target.name, implicit);
             if access == 4 {
                 continue;
             }
