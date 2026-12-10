@@ -5,7 +5,7 @@ features: Structure 工具窗口（Alt+7，macOS ⌘7，2026-12-08）
 status: claimed
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-structure-object-function-icons
-pr:
+pr: 467
 claimed: 2026-12-10
 files: src/index/symbols.rs, src/ui/navigate.rs
 ---
