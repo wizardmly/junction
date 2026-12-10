@@ -2,8 +2,8 @@
 
 use super::*;
 
-/// The new UI's main menu (☰), grouped as IntelliJ's menu bar: File, View,
-/// Navigate, Git, Window, Help. Items backed by actions show their shortcut.
+/// The new UI's main menu (☰), grouped as IntelliJ's menu bar: File, Edit,
+/// View, Navigate, Build, Run, Tools, Git, Window, Help. Items backed by actions show their shortcut.
 pub(super) fn main_menu(
     menu: gpui_kit::component::menu::PopupMenu,
     entity: Entity<Workspace>,
@@ -64,6 +64,56 @@ pub(super) fn main_menu(
             .menu("Project Structure…", Box::new(ProjectStructure))
             .separator()
             .item(PopupMenuItem::new("Exit").on_click(|_, window, cx| crate::ui::dialogs::exit(window, cx)))
+    });
+    // IntelliJ's EditMenu: Undo / Redo, the clipboard, Find and Find
+    // Usages, selection, then the editing commands, each run in the open
+    // editor.
+    let (e, f) = (entity.clone(), focus.clone());
+    let menu = menu.submenu("Edit", window, cx, move |menu, window, cx| {
+        use crate::ui::file_editor::{self as fe, editing};
+        use gpui_kit::component::input;
+        let code = |label: &'static str, name: &'static str, action: Box<dyn gpui_kit::Action>, cx: &App| editor_command(&e, label.into(), name, action, cx);
+        let (e2, f2, e3) = (e.clone(), f.clone(), e.clone());
+        menu.action_context(f.clone())
+            .item(code("Undo", "input::Undo", Box::new(input::Undo), cx))
+            .item(code("Redo", "input::Redo", Box::new(input::Redo), cx))
+            .separator()
+            .item(code("Cut", "input::Cut", Box::new(input::Cut), cx))
+            .item(code("Copy", "input::Copy", Box::new(input::Copy), cx))
+            .item(code("Copy Path/Reference…", "file_editor::CopyPathReference", Box::new(fe::CopyPathReference), cx))
+            .item(code("Paste", "input::Paste", Box::new(input::Paste), cx))
+            .item(code("Delete", "input::Delete", Box::new(input::Delete), cx))
+            .separator()
+            .submenu("Find", window, cx, move |menu, _, cx| {
+                let code = |label: &'static str, name: &'static str, action: Box<dyn gpui_kit::Action>, cx: &App| editor_command(&e2, label.into(), name, action, cx);
+                menu.action_context(f2.clone())
+                    .item(code("Find…", "file_editor::OpenFind", Box::new(fe::OpenFind), cx))
+                    .item(code("Replace…", "file_editor::OpenReplace", Box::new(fe::OpenReplace), cx))
+                    .item(code("Find Next Occurrence", "file_editor::FindNext", Box::new(fe::FindNext), cx))
+                    .item(code("Find Previous Occurrence", "file_editor::FindPrevious", Box::new(fe::FindPrevious), cx))
+                    .item(code("Select All Occurrences", "editing::SelectAllOccurrences", Box::new(editing::SelectAllOccurrences), cx))
+                    .item(code("Add Selection for Next Occurrence", "editing::SelectNextOccurrence", Box::new(editing::SelectNextOccurrence), cx))
+                    .item(code("Unselect Occurrence", "editing::UnselectOccurrence", Box::new(editing::UnselectOccurrence), cx))
+                    .separator()
+                    .menu("Find in Files…", Box::new(FindInPath))
+                    .menu("Replace in Files…", Box::new(ReplaceInPath))
+            })
+            .submenu("Find Usages", window, cx, move |menu, _, cx| {
+                let code = |label: &'static str, name: &'static str, action: Box<dyn gpui_kit::Action>, cx: &App| editor_command(&e3, label.into(), name, action, cx);
+                menu.item(code("Find Usages", "file_editor::FindUsages", Box::new(fe::FindUsages), cx))
+                    .item(code("Show Usages", "file_editor::ShowUsages", Box::new(fe::ShowUsages), cx))
+                    .item(code("Highlight Usages in File", "file_editor::HighlightUsagesInFile", Box::new(fe::HighlightUsagesInFile), cx))
+            })
+            .separator()
+            .item(code("Select All", "input::SelectAll", Box::new(input::SelectAll), cx))
+            .item(code("Extend Selection", "editing::ExtendSelection", Box::new(editing::ExtendSelection), cx))
+            .item(code("Shrink Selection", "editing::ShrinkSelection", Box::new(editing::ShrinkSelection), cx))
+            .separator()
+            .item(code("Toggle Case", "editing::ToggleCase", Box::new(editing::ToggleCase), cx))
+            .item(code("Join Lines", "editing::JoinLines", Box::new(editing::JoinLines), cx))
+            .item(code("Duplicate Line or Selection", "editing::DuplicateLine", Box::new(editing::DuplicateLine), cx))
+            .separator()
+            .item(code("Unindent Line or Selection", "input::OutdentInline", Box::new(input::OutdentInline), cx))
     });
     let (e, f) = (entity.clone(), focus.clone());
     let menu = menu.submenu("View", window, cx, move |menu, window, cx| {
@@ -148,7 +198,6 @@ pub(super) fn main_menu(
             .menu("Forward", Box::new(NavigateForward))
             .separator()
             .item(crate::ui::file_menus::entry("Search Everywhere", "Double Shift").on_click(on(&e, |this, window, cx| this.open_search_everywhere(SeTab::All, window, cx))))
-            .menu("Find Action…", Box::new(FindAction))
             .separator()
             .menu("Class…", Box::new(GotoClass))
             .menu("File…", Box::new(GotoFile))
@@ -174,9 +223,6 @@ pub(super) fn main_menu(
             .item(code("Type Hierarchy".into(), "file_editor::TypeHierarchy", Box::new(crate::ui::file_editor::TypeHierarchy), cx))
             .item(code("Method Hierarchy".into(), "file_editor::MethodHierarchy", Box::new(crate::ui::file_editor::MethodHierarchy), cx))
             .item(code("Call Hierarchy".into(), "file_editor::CallHierarchy", Box::new(crate::ui::file_editor::CallHierarchy), cx))
-            .separator()
-            .menu("Find in Files…", Box::new(FindInPath))
-            .menu("Replace in Files…", Box::new(ReplaceInPath))
     });
     // Android Studio's Build and Run menus.
     let f = focus.clone();
@@ -337,8 +383,13 @@ pub(super) fn main_menu(
             .menu("Close Tab", Box::new(CloseTab))
             .menu("Reopen Closed Tab", Box::new(ReopenClosedTab))
     });
+    let f = focus.clone();
     menu.submenu("Help", window, cx, move |menu, _, _| {
-        menu.item(PopupMenuItem::new("Keyboard Shortcuts").on_click(|_, window, cx| dialogs::keymap_reference(window, cx)))
+        // IntelliJ's Help › Find Action….
+        menu.action_context(f.clone())
+            .menu("Find Action…", Box::new(FindAction))
+            .separator()
+            .item(PopupMenuItem::new("Keyboard Shortcuts").on_click(|_, window, cx| dialogs::keymap_reference(window, cx)))
             .item(PopupMenuItem::new(format!("About {APP_NAME}")).on_click(|_, window, cx| dialogs::about(window, cx)))
     })
 }
