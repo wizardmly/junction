@@ -5,7 +5,7 @@ features: 代码折叠
 status: claimed
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-folding-recursive-levels
-pr:
+pr: 478
 claimed: 2026-12-10
 files: src/domain/fold_levels.rs（新）, vendor/gpui-base/src/input/base/state.rs（加 fold_regions / set_folds 两个方法）, src/ui/file_editor/editing.rs（动作和快捷键）, src/ui/file_editor.rs（右键 Folding 子菜单几行）, src/ui/workspace/menu.rs（Code › Folding）, src/ui/keymap.rs
 ---
