@@ -2,7 +2,8 @@
 //! folding builders pick them (`KotlinFoldingBuilder.needFolding` /
 //! `getRangeToFold`; `JavaFrontendFoldings` / `JavaBackendFoldings`):
 //! bodies, lambdas, comments, multi-line strings, argument lists, not every
-//! node that spans lines. Without this a function's statements, one argument
+//! node that spans lines; XML folds its elements and comments
+//! (`XmlCodeFoldingBuilder`). Without this a function's statements, one argument
 //! or a property declaration folded too (most of them keeping their first and
 //! last line, with no placeholder), Collapse picked those over the enclosing
 //! body, and Expand to Level counted them as levels. Other languages keep
@@ -12,7 +13,14 @@ use tree_sitter::Node;
 
 /// Whether `language` folds by these rules rather than by every node.
 pub(crate) fn has_rules(language: &str) -> bool {
-    matches!(language, "kotlin" | "java")
+    matches!(language, "kotlin" | "java" | "xml")
+}
+
+/// The fewest rows past its first a fold of `language` spans. IntelliJ folds
+/// an XML element of two lines (`<activity` and its last attribute with
+/// `/>`); other languages keep folds of three lines or more.
+pub(crate) fn min_extra_rows(language: &str) -> usize {
+    if language == "xml" { 1 } else { 2 }
 }
 
 /// The rows `node` folds over (first and last), or `None` when it doesn't
@@ -21,6 +29,7 @@ pub(crate) fn fold_rows(language: &str, node: Node) -> Option<(usize, usize)> {
     match language {
         "kotlin" => kotlin(node),
         "java" => java(node),
+        "xml" => xml(node),
         _ => None,
     }
 }
@@ -151,6 +160,16 @@ fn java(node: Node) -> Option<(usize, usize)> {
         }
         // A record's header (`PsiRecordHeader`).
         "formal_parameters" if node.parent().is_some_and(|p| p.kind() == "record_declaration") => whole(node),
+        _ => None,
+    }
+}
+
+/// Elements and comments (`XmlCodeFoldingBuilder.doAddForChildren`), the
+/// prolog's comments too. Not the `content` between the tags or its runs of
+/// text, nor the prolog itself.
+fn xml(node: Node) -> Option<(usize, usize)> {
+    match node.kind() {
+        "element" | "Comment" => whole(node),
         _ => None,
     }
 }
