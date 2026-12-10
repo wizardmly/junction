@@ -5,7 +5,7 @@ features: 代码折叠
 status: claimed
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/fix-collapse-region-at-line
-pr:
+pr: 481
 claimed: 2026-12-10
 files: src/domain/fold_levels.rs（at_caret）, src/ui/file_editor/editing.rs（collapse_region / expand_region）
 ---
