@@ -117,6 +117,7 @@ impl FileEditor {
                         marks
                             .iter()
                             .filter(|(line, _)| (*line as usize) >= visible.start && (*line as usize) <= visible.end && (*line as usize) < lines)
+                            .filter(|(line, _)| !state.is_line_folded_away(*line as usize))
                             .filter_map(|(line, preview)| {
                                 let at = rope.line_start_offset(*line as usize);
                                 let top = state.range_to_bounds(&(at..at))?.top();

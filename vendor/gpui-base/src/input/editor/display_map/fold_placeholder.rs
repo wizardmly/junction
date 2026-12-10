@@ -21,6 +21,9 @@ pub(crate) enum PlaceholderKind {
     Doc,
     /// A bracketed body: `{...}`, `(...)` or `[...]`.
     Brackets(char),
+    /// A Kotlin function's expression body, `{...}` with a space before it
+    /// when it would touch the text before.
+    ExpressionBody { space: bool },
 }
 
 /// A collapsed fold: the start line up to `start`, the placeholder, then the
@@ -44,6 +47,7 @@ impl FoldPlaceholder {
             PlaceholderKind::Comment => "/*...*/".into(),
             PlaceholderKind::Doc => format!("/**{}...*/", first_comment_line(text, fold)),
             PlaceholderKind::Brackets(open) => format!("{open}...{}", closer(open).unwrap_or(open)),
+            PlaceholderKind::ExpressionBody { space } => if space { " {...}" } else { "{...}" }.into(),
         }
     }
 }
@@ -105,16 +109,112 @@ pub(crate) fn fold_placeholder(text: &Rope, fold: &FoldRange) -> Option<FoldPlac
             kind: if doc { PlaceholderKind::Doc } else { PlaceholderKind::Comment },
         });
     }
-    let open = first.trim_end().chars().last()?;
-    let close = closer(open)?;
-    if last.trim_start().starts_with(close) {
+    if let Some(open) = first.trim_end().chars().last()
+        && let Some(close) = closer(open)
+        && last.trim_start().starts_with(close)
+    {
         return Some(FoldPlaceholder {
             start: first.trim_end().len() - open.len_utf8(),
             end: last_indent + close.len_utf8(),
             kind: PlaceholderKind::Brackets(open),
         });
     }
-    None
+    expression_body(text, fold)
+}
+
+/// A Kotlin `fun` with an expression body (`= …` rather than `{ }`) folds the
+/// way `KotlinFoldingBuilder.getRangeToFold` does: when the body starts on a
+/// later line than `fun`, from the last line break before the body (the
+/// parameter list's `(` when the parameters span lines), else from the body;
+/// to the end of the body, `{...}` in its place. `None` when the fold does
+/// not start such a function or the fold would start on another line.
+fn expression_body(text: &Rope, fold: &FoldRange) -> Option<FoldPlaceholder> {
+    let lines: Vec<String> = (fold.start_line..=fold.end_line).map(|l| text.slice_line(l).to_string()).collect();
+    let first = &lines[0];
+    let fun = first
+        .match_indices("fun")
+        .map(|(i, _)| i)
+        .find(|&i| {
+            let before = first[..i].chars().next_back();
+            let after = first[i + 3..].chars().next();
+            before.is_none_or(char::is_whitespace) && after.is_some_and(|c| c.is_whitespace() || c == '<')
+        })?;
+    // The signature up to the first `=` or `{` outside brackets and strings;
+    // the parameter list is the first `(` there.
+    let mut depth = 0usize;
+    let mut params: Option<((usize, usize), Option<usize>)> = None;
+    let mut equals = None;
+    'scan: for (row, line) in lines.iter().enumerate() {
+        let from = if row == 0 { fun + 3 } else { 0 };
+        let mut chars = line.char_indices().skip_while(|(i, _)| *i < from).peekable();
+        while let Some((i, c)) = chars.next() {
+            match c {
+                '"' | '\'' => {
+                    while let Some((_, d)) = chars.next() {
+                        if d == '\\' {
+                            chars.next();
+                        } else if d == c {
+                            break;
+                        }
+                    }
+                }
+                '/' if chars.peek().is_some_and(|(_, d)| *d == '/') => break,
+                '(' | '[' => {
+                    if c == '(' && depth == 0 && params.is_none() {
+                        params = Some(((row, i), None));
+                    }
+                    depth += 1;
+                }
+                ')' | ']' => {
+                    depth = depth.saturating_sub(1);
+                    if let Some((_, close @ None)) = params.as_mut()
+                        && depth == 0
+                    {
+                        *close = Some(row);
+                    }
+                }
+                '{' if depth == 0 => return None,
+                '=' if depth == 0 => {
+                    equals = Some((row, i));
+                    break 'scan;
+                }
+                _ => {}
+            }
+        }
+    }
+    let (eq_row, eq_col) = equals?;
+    // Where the body starts: the first non-blank after `=`.
+    let (body_row, body_col) = std::iter::once((eq_row, eq_col + 1))
+        .chain((eq_row + 1..lines.len()).map(|row| (row, 0)))
+        .find_map(|(row, from)| lines[row][from..].find(|c: char| !c.is_whitespace()).map(|i| (row, from + i)))?;
+    let space_before = |col: usize| first[..col].chars().next_back().is_some_and(|c| !c.is_whitespace());
+    let start = if body_row == 0 {
+        body_col
+    } else if body_row > eq_row {
+        // The line break after `=`.
+        if eq_row != 0 {
+            return None;
+        }
+        eq_col + 1
+    } else if lines[eq_row][..eq_col].trim().is_empty() {
+        // `=` starts its line: the line break before it.
+        if eq_row != 1 {
+            return None;
+        }
+        first.trim_end().len()
+    } else {
+        // The parameter list, when it spans lines.
+        match params {
+            Some(((0, open), Some(close))) if close > 0 => open,
+            _ => return None,
+        }
+    };
+    let last = lines.last()?;
+    Some(FoldPlaceholder {
+        start,
+        end: last.trim_end().len(),
+        kind: PlaceholderKind::ExpressionBody { space: space_before(start) },
+    })
 }
 
 /// IntelliJ folds a declaration's `{ }` body rather than the declaration:
@@ -192,6 +292,25 @@ mod tests {
         // A body that is the declaration's own line keeps it (same start line).
         let rope = Rope::from("fun f() {\n    a()\n    b()\n}\n");
         assert_eq!(prefer_brace_bodies(&rope, vec![FoldRange::new(0, 3)]), vec![FoldRange::new(0, 3)]);
+    }
+
+    #[test]
+    fn expression_bodies_fold_from_the_line_break_before_them() {
+        // The parameters span lines: from their `(` (nowinandroid's
+        // OfflineFirstNewsRepository.getNewsResources).
+        let text = "    override fun getNewsResources(\n        query: Query = Query(a = 1),\n    ): Flow<List<R>> = dao.get(\n        a,\n    )\n        .map { it }\n";
+        let (p, label, _) = placeholder(text, 0, 5).unwrap();
+        assert_eq!((p.start, p.end, label.as_str()), (33, 19, " {...}"));
+        // The body on the next line: from the line break after `=`.
+        let text = "fun f(): Int =\n    listOf(1)\n        .sum()\n";
+        let (p, label, _) = placeholder(text, 0, 2).unwrap();
+        assert_eq!((p.start, p.end, label.as_str()), (14, 14, " {...}"));
+        // The body on `fun`'s line: from the body.
+        let text = "fun f() = listOf(1)\n    .map { it }\n    .sum()\n";
+        let (p, label, _) = placeholder(text, 0, 2).unwrap();
+        assert_eq!((p.start, p.end, label.as_str()), (10, 10, "{...}"));
+        // A block body is not one.
+        assert!(placeholder("fun f(a: Int = 1)\n{\n    a()\n    b() }\n", 0, 3).is_none());
     }
 
     #[test]

@@ -3082,6 +3082,13 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.display_map.buffer_line_to_display_row(line)
     }
 
+    /// Junction: whether a buffer line is folded away, with no display row
+    /// of its own. Gutter icons skip such lines rather than land on the row
+    /// after the fold, as IntelliJ hides a collapsed region's markers.
+    pub fn is_line_folded_away(&self, line: usize) -> bool {
+        self.display_map.is_buffer_line_hidden(line)
+    }
+
     /// Current scroll offset of the editor viewport.
     pub fn scroll_offset(&self) -> gpui::Point<gpui::Pixels> {
         self.scroll_handle.offset()
