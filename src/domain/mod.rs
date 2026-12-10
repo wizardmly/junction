@@ -43,6 +43,7 @@ pub mod generate;
 pub mod hotswap;
 pub mod imports;
 pub mod import_function;
+pub mod fill_paragraph;
 pub mod line_edit;
 pub mod complete_statement;
 pub mod goto_error;

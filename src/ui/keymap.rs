@@ -79,6 +79,7 @@ pub const ENTRIES: &[Entry] = &[
     entry(E, "Join Lines", "editing::JoinLines", "EditorJoinLines"),
     entry(E, "Start New Line", "editing::StartNewLine", "EditorStartNewLine"),
     entry(E, "Toggle Case", "editing::ToggleCase", "EditorToggleCase"),
+    entry(E, "Fill Paragraph", "editing::FillParagraph", "FillParagraph"),
     entry(E, "Sort Lines", "editing::SortLines", "EditorSortLines"),
     entry(E, "Reverse Lines", "editing::ReverseLines", "EditorReverseLines"),
     entry(E, "Transpose", "editing::Transpose", "EditorTranspose"),

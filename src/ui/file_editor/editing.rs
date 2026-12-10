@@ -4,8 +4,8 @@
 //! Selection (Ctrl+W, Ctrl+Shift+W), Move Statement Up / Down
 //! (Ctrl+Shift+↑/↓), Move Element Left / Right (Ctrl+Alt+Shift+←/→), Join Lines (Ctrl+Shift+J), Start New
 //! Line (Shift+Enter), Complete Current Statement (Ctrl+Shift+Enter) and
-//! Toggle Case (Ctrl+Shift+U), Sort / Reverse Lines, Transpose (⌃T on
-//! macOS). The edits are
+//! Toggle Case (Ctrl+Shift+U), Fill Paragraph, Sort / Reverse Lines,
+//! Transpose (⌃T on macOS). The edits are
 //! `domain::line_edit`'s; each is one undoable change. Also the carets of
 //! Add Selection for Next Occurrence (Alt+J), Unselect Occurrence
 //! (Shift+Alt+J) and Select All Occurrences (Ctrl+Alt+Shift+J).
@@ -22,7 +22,7 @@ actions!(
     editing,
     [ExpandToLevel1, ExpandToLevel2, ExpandToLevel3, ExpandToLevel4, ExpandToLevel5, ExpandAllToLevel1, ExpandAllToLevel2, ExpandAllToLevel3, ExpandAllToLevel4, ExpandAllToLevel5]
 );
-actions!(editing, [DuplicateLine, CommentLine, CommentBlock, MoveLineUp, MoveLineDown, MoveStatementUp, MoveStatementDown, MoveElementLeft, MoveElementRight, Inline, UnwrapRemove, SafeDelete, CollapseRegion, ExpandRegion, CollapseAllRegions, ExpandAllRegions, CollapseRegionRecursively, ExpandRegionRecursively, ExtendSelection, ShrinkSelection, JoinLines, StartNewLine, CompleteStatement, ToggleCase, SortLines, ReverseLines, Transpose, SelectNextOccurrence, UnselectOccurrence, SelectAllOccurrences]);
+actions!(editing, [DuplicateLine, CommentLine, CommentBlock, MoveLineUp, MoveLineDown, MoveStatementUp, MoveStatementDown, MoveElementLeft, MoveElementRight, Inline, UnwrapRemove, SafeDelete, CollapseRegion, ExpandRegion, CollapseAllRegions, ExpandAllRegions, CollapseRegionRecursively, ExpandRegionRecursively, ExtendSelection, ShrinkSelection, JoinLines, StartNewLine, CompleteStatement, ToggleCase, FillParagraph, SortLines, ReverseLines, Transpose, SelectNextOccurrence, UnselectOccurrence, SelectAllOccurrences]);
 
 /// In the editor's input, over the input's own bindings for these keys.
 const INPUT: &str = "FileEditor > Input";
@@ -336,6 +336,18 @@ impl FileEditor {
 
     pub(super) fn toggle_case(&mut self, _: &ToggleCase, window: &mut Window, cx: &mut Context<Self>) {
         self.edit_each(false, |t, s| Some(line_edit::toggle_case(t, s)), window, cx);
+    }
+
+    /// Edit › Fill Paragraph: in a plain text file (IntelliJ's only
+    /// `ParagraphFillHandler` file type), the paragraph at the caret
+    /// refilled to Code Style › Hard wrap at.
+    pub(super) fn fill_paragraph(&mut self, _: &FillParagraph, window: &mut Window, cx: &mut Context<Self>) {
+        let extension = std::path::Path::new(&self.path).extension().map(|e| e.to_ascii_lowercase());
+        if extension.is_some_and(|e| e != "txt") {
+            return;
+        }
+        let margin = crate::settings::Settings::get(cx).code_style.hard_wrap;
+        self.edit_with(|t, s| crate::domain::fill_paragraph::fill_paragraph(t, s.start, margin), window, cx);
     }
 
     /// Edit › Sort Lines: the selected lines, or the whole file.
