@@ -2,10 +2,10 @@
 id: ux-xml-brace-match
 title: XML 文件里的括号配对高亮和 Move Caret to Matching Brace（同 IntelliJ 的 XmlBraceMatcher）
 features: 括号配对高亮和 Move Caret to Matching Brace
-status: claimed
+status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-xml-brace-match
-pr:
+pr: 493
 claimed: 2026-12-10
 files: src/index/xml_brace.rs（新）, src/index/mod.rs（一行）, src/ui/file_editor/brace_match.rs
 ---
