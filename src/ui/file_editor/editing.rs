@@ -4,7 +4,8 @@
 //! Selection (Ctrl+W, Ctrl+Shift+W), Move Statement Up / Down
 //! (Ctrl+Shift+↑/↓), Move Element Left / Right (Ctrl+Alt+Shift+←/→), Join Lines (Ctrl+Shift+J), Start New
 //! Line (Shift+Enter), Complete Current Statement (Ctrl+Shift+Enter) and
-//! Toggle Case (Ctrl+Shift+U), Sort / Reverse Lines. The edits are
+//! Toggle Case (Ctrl+Shift+U), Sort / Reverse Lines, Transpose (⌃T on
+//! macOS). The edits are
 //! `domain::line_edit`'s; each is one undoable change. Also the carets of
 //! Add Selection for Next Occurrence (Alt+J), Unselect Occurrence
 //! (Shift+Alt+J) and Select All Occurrences (Ctrl+Alt+Shift+J).
@@ -21,7 +22,7 @@ actions!(
     editing,
     [ExpandToLevel1, ExpandToLevel2, ExpandToLevel3, ExpandToLevel4, ExpandToLevel5, ExpandAllToLevel1, ExpandAllToLevel2, ExpandAllToLevel3, ExpandAllToLevel4, ExpandAllToLevel5]
 );
-actions!(editing, [DuplicateLine, CommentLine, CommentBlock, MoveLineUp, MoveLineDown, MoveStatementUp, MoveStatementDown, MoveElementLeft, MoveElementRight, Inline, UnwrapRemove, SafeDelete, CollapseRegion, ExpandRegion, CollapseAllRegions, ExpandAllRegions, CollapseRegionRecursively, ExpandRegionRecursively, ExtendSelection, ShrinkSelection, JoinLines, StartNewLine, CompleteStatement, ToggleCase, SortLines, ReverseLines, SelectNextOccurrence, UnselectOccurrence, SelectAllOccurrences]);
+actions!(editing, [DuplicateLine, CommentLine, CommentBlock, MoveLineUp, MoveLineDown, MoveStatementUp, MoveStatementDown, MoveElementLeft, MoveElementRight, Inline, UnwrapRemove, SafeDelete, CollapseRegion, ExpandRegion, CollapseAllRegions, ExpandAllRegions, CollapseRegionRecursively, ExpandRegionRecursively, ExtendSelection, ShrinkSelection, JoinLines, StartNewLine, CompleteStatement, ToggleCase, SortLines, ReverseLines, Transpose, SelectNextOccurrence, UnselectOccurrence, SelectAllOccurrences]);
 
 /// In the editor's input, over the input's own bindings for these keys.
 const INPUT: &str = "FileEditor > Input";
@@ -62,6 +63,10 @@ pub fn init(cx: &mut gpui_kit::App) {
         KeyBinding::new(if mac { "ctrl-shift-g" } else { "alt-shift-j" }, UnselectOccurrence, Some(INPUT)),
         KeyBinding::new(if mac { "ctrl-cmd-g" } else { "ctrl-alt-shift-j" }, SelectAllOccurrences, Some(INPUT)),
     ]);
+    // IntelliJ binds Transpose on macOS only.
+    if mac {
+        cx.bind_keys([KeyBinding::new("ctrl-t", Transpose, Some(INPUT))]);
+    }
 }
 
 impl FileEditor {
@@ -341,6 +346,17 @@ impl FileEditor {
     /// Edit › Reverse Lines.
     pub(super) fn reverse_lines(&mut self, _: &ReverseLines, window: &mut Window, cx: &mut Context<Self>) {
         self.edit_with(|t, s| line_edit::permute_lines(t, s, true), window, cx);
+    }
+
+    /// Edit › Transpose (⌃T on macOS): swaps the characters around every
+    /// caret, or rotates the texts of several selections.
+    pub(super) fn transpose(&mut self, _: &Transpose, window: &mut Window, cx: &mut Context<Self>) {
+        self.edit_carets(
+            line_edit::transpose,
+            |t, s| line_edit::transpose(t, std::slice::from_ref(&s)).map(|(text, r)| Edited { text, selection: r[0].clone() }),
+            window,
+            cx,
+        );
     }
 
     /// Every caret's selection, sorted: what Extend Selection's steps
