@@ -1071,6 +1071,57 @@ impl CodeIndex {
         })
     }
 
+    /// Go to Type Declaration (Ctrl+Shift+B) at `offset`: the declaration
+    /// there or the one it refers to, then the class its type names (a
+    /// class itself; an enum constant's enum). Empty when none is written.
+    pub fn type_declaration(&self, path: String, text: String, offset: usize, cx: &App) -> Task<Vec<Target>> {
+        let go = self.go_to(path.clone(), text.clone(), offset, cx);
+        let (index, root) = (self.index.clone(), self.root.clone());
+        cx.background_spawn(async move {
+            let nav = go.await;
+            let found = || -> Option<Vec<Target>> {
+                let (_, range) = nav::word_at(&text, offset)?;
+                let (decl_path, decl_text, line, col) = match nav {
+                    Nav::Declaration => {
+                        let (line, col) = nav::position(&text, range.start);
+                        (path.clone(), text.clone(), line, col)
+                    }
+                    Nav::Targets(targets) => {
+                        let t = targets.into_iter().next()?;
+                        let source = if t.path == path {
+                            text.clone()
+                        } else if ProjectIndex::is_external(&t.path) {
+                            std::fs::read_to_string(&t.path).ok()?
+                        } else {
+                            std::fs::read_to_string(root.as_ref()?.join(&t.path)).ok()?
+                        };
+                        (t.path, source, t.line, t.col)
+                    }
+                };
+                let index = index.read().ok()?;
+                // A class is its own type; an enum constant's is its enum.
+                let symbol = index.file(&decl_path).and_then(|e| e.symbols.iter().find(|s| s.line == line && s.col == col).cloned());
+                let lang = Self::lang_of(&decl_path, &decl_text)?;
+                if let Some(s) = &symbol {
+                    let label = |s: &super::symbols::Symbol| format!("{} · {}", s.kind.label(), lang.name());
+                    if s.kind.is_type() {
+                        return Some(vec![Target { path: decl_path, line, col, name: s.name.clone(), label: label(s), container: s.container.clone() }]);
+                    }
+                    if s.kind == super::symbols::SymbolKind::EnumMember {
+                        let owner = s.container.as_deref()?.rsplit('.').next()?;
+                        let e = index.file(&decl_path)?.symbols.iter().find(|e| e.kind.is_type() && e.name == owner && e.line <= line && line <= e.end_line)?;
+                        return Some(vec![Target { path: decl_path, line: e.line, col: e.col, name: e.name.clone(), label: label(e), container: e.container.clone() }]);
+                    }
+                }
+                let at = super::special::byte_offset(&decl_text, line, col)?;
+                let (_, name) = nav::word_at(&decl_text, at)?;
+                let ty = super::type_declaration::declared_type_at(lang, &decl_text, name)?;
+                Some(nav::definitions(&index, &decl_path, lang, &decl_text, ty))
+            };
+            found().unwrap_or_default()
+        })
+    }
+
     /// Go to Super Method (Ctrl+U) at `offset`: what the declaration around
     /// it overrides or implements, or a type's supertypes.
     pub fn super_targets(&self, path: String, text: String, offset: usize, cx: &App) -> Task<Option<(super::hierarchy::SuperOf, Vec<Target>)>> {

@@ -252,6 +252,11 @@ impl Workspace {
                     editor.update(cx, |e, cx| e.goto_implementation(window, cx));
                 }
             })),
+            ("Go to Type Declaration", if cfg!(target_os = "macos") { "⇧⌘B" } else { "Ctrl+Shift+B" }, op(|this, window, cx| {
+                if let Some(editor) = this.editor().cloned() {
+                    editor.update(cx, |e, cx| e.goto_type_declaration(window, cx));
+                }
+            })),
             ("Go to Super Method", if cfg!(target_os = "macos") { "⌘U" } else { "Ctrl+U" }, op(|this, window, cx| {
                 if let Some(editor) = this.editor().cloned() {
                     editor.update(cx, |e, cx| e.goto_super(window, cx));
