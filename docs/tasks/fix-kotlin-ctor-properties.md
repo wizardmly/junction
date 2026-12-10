@@ -5,7 +5,7 @@ features: Structure、File Structure、Go to Symbol
 status: claimed
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/fix-kotlin-ctor-properties
-pr:
+pr: 477
 claimed: 2026-12-10
 files: src/index/symbols.rs（push 里 class_parameter 的判断一行和测试）, src/index/store.rs（CACHE_VERSION）
 ---
