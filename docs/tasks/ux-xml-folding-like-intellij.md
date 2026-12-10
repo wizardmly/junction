@@ -5,7 +5,7 @@ features: 代码折叠
 status: claimed
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-xml-folding-like-intellij
-pr:
+pr: 483
 claimed: 2026-12-10
 files: vendor/gpui-component/src/highlighter/fold_rules.rs, vendor/gpui-component/src/highlighter/input_adapter.rs, vendor/gpui-base/src/input/editor/display_map/fold_placeholder.rs
 ---
