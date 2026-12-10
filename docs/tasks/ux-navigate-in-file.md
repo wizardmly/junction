@@ -5,7 +5,7 @@ features: Next / Previous Method
 status: claimed
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-navigate-in-file
-pr:
+pr: 475
 claimed: 2026-12-10
 files: src/index/method_nav.rs（新）, src/ui/file_editor/method_nav.rs（新）, src/ui/file_editor.rs（注册几行）, src/ui/workspace/navigation.rs（next_edit_location）, src/ui/workspace/mod.rs、menu.rs、search.rs、keymap.rs、dialogs/about.rs（注册几行）
 ---
