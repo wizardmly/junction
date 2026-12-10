@@ -5,7 +5,7 @@ features: 主菜单
 status: claimed
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-edit-menu
-pr:
+pr: 473
 claimed: 2026-12-10
 files: src/ui/workspace/menu.rs（Edit、Navigate、Help 子菜单）, src/ui/file_editor.rs（editing 模块改 pub(crate) 一行）
 ---
