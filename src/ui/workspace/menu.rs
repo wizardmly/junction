@@ -251,13 +251,37 @@ pub(super) fn main_menu(
             .item(code("Surround With…", "file_editor::SurroundWith", Box::new(fe::SurroundWith), cx))
             .item(code("Unwrap/Remove…", "editing::UnwrapRemove", Box::new(editing::UnwrapRemove), cx))
             .separator()
-            .submenu("Folding", window, cx, move |menu, _, cx| {
+            .submenu("Folding", window, cx, move |menu, window, cx| {
                 let code = |label: &'static str, name: &'static str, action: Box<dyn gpui_kit::Action>, cx: &App| editor_command(&e3, label.into(), name, action, cx);
+                let (e4, e5) = (e3.clone(), e3.clone());
                 menu.item(code("Expand", "editing::ExpandRegion", Box::new(editing::ExpandRegion), cx))
+                    .item(code("Expand Recursively", "editing::ExpandRegionRecursively", Box::new(editing::ExpandRegionRecursively), cx))
                     .item(code("Expand All", "editing::ExpandAllRegions", Box::new(editing::ExpandAllRegions), cx))
                     .separator()
                     .item(code("Collapse", "editing::CollapseRegion", Box::new(editing::CollapseRegion), cx))
+                    .item(code("Collapse Recursively", "editing::CollapseRegionRecursively", Box::new(editing::CollapseRegionRecursively), cx))
                     .item(code("Collapse All", "editing::CollapseAllRegions", Box::new(editing::CollapseAllRegions), cx))
+                    .separator()
+                    .submenu("Expand to Level", window, cx, move |menu, _, cx| {
+                        let levels: [(&'static str, &'static str, Box<dyn gpui_kit::Action>); 5] = [
+                            ("1", "editing::ExpandToLevel1", Box::new(editing::ExpandToLevel1)),
+                            ("2", "editing::ExpandToLevel2", Box::new(editing::ExpandToLevel2)),
+                            ("3", "editing::ExpandToLevel3", Box::new(editing::ExpandToLevel3)),
+                            ("4", "editing::ExpandToLevel4", Box::new(editing::ExpandToLevel4)),
+                            ("5", "editing::ExpandToLevel5", Box::new(editing::ExpandToLevel5)),
+                        ];
+                        levels.into_iter().fold(menu, |menu, (label, name, action)| menu.item(editor_command(&e4, label.into(), name, action, cx)))
+                    })
+                    .submenu("Expand All to Level", window, cx, move |menu, _, cx| {
+                        let levels: [(&'static str, &'static str, Box<dyn gpui_kit::Action>); 5] = [
+                            ("1", "editing::ExpandAllToLevel1", Box::new(editing::ExpandAllToLevel1)),
+                            ("2", "editing::ExpandAllToLevel2", Box::new(editing::ExpandAllToLevel2)),
+                            ("3", "editing::ExpandAllToLevel3", Box::new(editing::ExpandAllToLevel3)),
+                            ("4", "editing::ExpandAllToLevel4", Box::new(editing::ExpandAllToLevel4)),
+                            ("5", "editing::ExpandAllToLevel5", Box::new(editing::ExpandAllToLevel5)),
+                        ];
+                        levels.into_iter().fold(menu, |menu, (label, name, action)| menu.item(editor_command(&e5, label.into(), name, action, cx)))
+                    })
             })
             .separator()
             .item(code("Comment with Line Comment", "editing::CommentLine", Box::new(editing::CommentLine), cx))

@@ -17,7 +17,11 @@ use gpui_kit::{Context, KeyBinding, Window, actions};
 use super::FileEditor;
 use crate::domain::line_edit::{self, Edited};
 
-actions!(editing, [DuplicateLine, CommentLine, CommentBlock, MoveLineUp, MoveLineDown, MoveStatementUp, MoveStatementDown, MoveElementLeft, MoveElementRight, Inline, UnwrapRemove, SafeDelete, CollapseRegion, ExpandRegion, CollapseAllRegions, ExpandAllRegions, ExtendSelection, ShrinkSelection, JoinLines, StartNewLine, CompleteStatement, ToggleCase, SelectNextOccurrence, UnselectOccurrence, SelectAllOccurrences]);
+actions!(
+    editing,
+    [ExpandToLevel1, ExpandToLevel2, ExpandToLevel3, ExpandToLevel4, ExpandToLevel5, ExpandAllToLevel1, ExpandAllToLevel2, ExpandAllToLevel3, ExpandAllToLevel4, ExpandAllToLevel5]
+);
+actions!(editing, [DuplicateLine, CommentLine, CommentBlock, MoveLineUp, MoveLineDown, MoveStatementUp, MoveStatementDown, MoveElementLeft, MoveElementRight, Inline, UnwrapRemove, SafeDelete, CollapseRegion, ExpandRegion, CollapseAllRegions, ExpandAllRegions, CollapseRegionRecursively, ExpandRegionRecursively, ExtendSelection, ShrinkSelection, JoinLines, StartNewLine, CompleteStatement, ToggleCase, SelectNextOccurrence, UnselectOccurrence, SelectAllOccurrences]);
 
 /// In the editor's input, over the input's own bindings for these keys.
 const INPUT: &str = "FileEditor > Input";
@@ -42,6 +46,8 @@ pub fn init(cx: &mut gpui_kit::App) {
         KeyBinding::new(if mac { "cmd-_" } else { "ctrl-_" }, CollapseAllRegions, Some(INPUT)),
         KeyBinding::new(if mac { "cmd-shift-=" } else { "ctrl-shift-=" }, ExpandAllRegions, Some(INPUT)),
         KeyBinding::new(if mac { "cmd-shift-+" } else { "ctrl-shift-+" }, ExpandAllRegions, Some(INPUT)),
+        KeyBinding::new(if mac { "cmd-alt-=" } else { "ctrl-alt-=" }, ExpandRegionRecursively, Some(INPUT)),
+        KeyBinding::new(if mac { "cmd-alt--" } else { "ctrl-alt--" }, CollapseRegionRecursively, Some(INPUT)),
         KeyBinding::new("alt-shift-up", MoveLineUp, Some(INPUT)),
         KeyBinding::new("alt-shift-down", MoveLineDown, Some(INPUT)),
         KeyBinding::new(if mac { "cmd-shift-up" } else { "ctrl-shift-up" }, MoveStatementUp, Some(INPUT)),
@@ -235,6 +241,25 @@ impl FileEditor {
         let (line, _) = self.cursor(cx);
         self.state.update(cx, |state, cx| {
             state.fold_at_line(line as usize, false, cx);
+        });
+    }
+
+    /// Expand / Collapse Recursively (Ctrl+Alt+= / Ctrl+Alt+-): the region
+    /// at the caret with all those inside it.
+    pub(super) fn fold_recursively(&mut self, collapse: bool, cx: &mut Context<Self>) {
+        let (line, _) = self.cursor(cx);
+        self.state.update(cx, |state, cx| {
+            let folds = crate::domain::fold_levels::recursively(&state.fold_regions(), line as usize, collapse);
+            state.set_folds(&folds, cx);
+        });
+    }
+
+    /// Expand to Level N (at the caret) / Expand All to Level N (`all`).
+    pub(crate) fn expand_to_level(&mut self, level: usize, all: bool, cx: &mut Context<Self>) {
+        let (line, _) = self.cursor(cx);
+        self.state.update(cx, |state, cx| {
+            let folds = crate::domain::fold_levels::to_level(&state.fold_regions(), (!all).then_some(line as usize), level);
+            state.set_folds(&folds, cx);
         });
     }
 

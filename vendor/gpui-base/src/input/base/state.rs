@@ -11119,6 +11119,24 @@ impl InputBaseState<crate::input::EditorMode> {
         cx.notify();
     }
 
+    /// Junction: every foldable range as its first and last line and
+    /// whether it's folded, for Code › Folding's recursive and level actions.
+    pub fn fold_regions(&self) -> Vec<(usize, usize, bool)> {
+        self.display_map
+            .fold_candidates()
+            .iter()
+            .map(|f| (f.start_line, f.end_line, self.display_map.is_folded_at(f.start_line)))
+            .collect()
+    }
+
+    /// Junction: folds (true) or opens the ranges starting on these lines.
+    pub fn set_folds(&mut self, folds: &[(usize, bool)], cx: &mut Context<Self>) {
+        for &(start_line, folded) in folds {
+            self.display_map.set_folded(start_line, folded);
+        }
+        cx.notify();
+    }
+
     /// Junction: Collapse All (Ctrl+Shift+-) / Expand All (Ctrl+Shift+=).
     pub fn fold_all(&mut self, folded: bool, cx: &mut Context<Self>) {
         let starts: Vec<usize> = self.display_map.fold_candidates().iter().map(|f| f.start_line).collect();
