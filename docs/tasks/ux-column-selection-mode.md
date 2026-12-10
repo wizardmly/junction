@@ -2,10 +2,10 @@
 id: ux-column-selection-mode
 title: Edit › Column Selection Mode（列选择模式，同 IntelliJ）
 features: 自定义标题栏（Edit 菜单）
-status: claimed
+status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-column-selection-mode
-pr:
+pr: 489
 claimed: 2026-12-10
 files: vendor/gpui-base/src/input/base/state.rs, src/ui/file_editor/editing.rs, src/ui/workspace/menu.rs, src/ui/keymap.rs（几行）
 ---
