@@ -373,6 +373,17 @@ impl FileEditor {
         self.edit_with(|t, s| crate::domain::fill_paragraph::fill_paragraph(t, s.start, margin), window, cx);
     }
 
+    /// Whether Sort / Reverse Lines has at least two lines to work on; the
+    /// Edit menu greys them out otherwise, as IntelliJ.
+    pub(crate) fn can_permute_lines(&self, cx: &gpui_kit::App) -> bool {
+        let state = self.state.read(cx);
+        let text = state.text();
+        line_edit::permutes_lines(state.selected_range(), text.len(), |offset| {
+            let point = text.offset_to_point(offset);
+            (point.row, point.column)
+        })
+    }
+
     /// Edit › Sort Lines: the selected lines, or the whole file.
     pub(super) fn sort_lines(&mut self, _: &SortLines, window: &mut Window, cx: &mut Context<Self>) {
         self.edit_with(|t, s| line_edit::permute_lines(t, s, false), window, cx);

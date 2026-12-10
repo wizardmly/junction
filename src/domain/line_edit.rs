@@ -336,6 +336,22 @@ pub fn toggle_case(text: &str, sel: Range<usize>) -> Edited {
     Edited { text: out, selection }
 }
 
+/// Whether Sort Lines / Reverse Lines would change anything: their lines
+/// (see [`permute_lines`]) are at least two, IntelliJ's
+/// `AbstractPermuteLinesHandler.isEnabledForCaret`. Takes the text's length
+/// and its `(row, column)` at an offset, so the menu can ask without copying
+/// the text.
+pub fn permutes_lines(sel: Range<usize>, len: usize, point: impl Fn(usize) -> (usize, usize)) -> bool {
+    let (from, to) = if sel.is_empty() { (0, len) } else { (sel.start, sel.end) };
+    let first = point(from).0;
+    let (mut last, column) = point(to);
+    if to > from && column == 0 && last > first {
+        // Ends at a line's start: up to the line before.
+        last -= 1;
+    }
+    last > first
+}
+
 /// Edit › Sort Lines and Reverse Lines, as IntelliJ's
 /// `AbstractPermuteLinesHandler`: the selected lines (the whole text without
 /// a selection; a selection ending at a line's start leaves that line out),
@@ -460,6 +476,24 @@ mod tests {
         assert_eq!(transpose("ab cd", &[0..1, 4..4]), None);
     }
 
+
+    #[test]
+    fn permutes_lines_agrees_with_permute_lines() {
+        use super::{permute_lines, permutes_lines};
+        let texts = ["", "a", "a\n", "a\nb", "a\nb\n", "b\na\n\n", "x\n\n", "ab\ncd\nef"];
+        for text in texts {
+            let point = |offset: usize| {
+                let row = text[..offset].matches('\n').count();
+                (row, offset - text[..offset].rfind('\n').map_or(0, |i| i + 1))
+            };
+            for start in 0..=text.len() {
+                for end in start..=text.len() {
+                    let expected = permute_lines(text, start..end, true).is_some();
+                    assert_eq!(permutes_lines(start..end, text.len(), point), expected, "{text:?} {start}..{end}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn sorts_and_reverses_lines_like_intellij() {

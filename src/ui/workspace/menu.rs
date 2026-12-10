@@ -74,6 +74,8 @@ pub(super) fn main_menu(
         use gpui_kit::component::input;
         let code = |label: &'static str, name: &'static str, action: Box<dyn gpui_kit::Action>, cx: &App| editor_command(&e, label.into(), name, action, cx);
         let (e2, f2, e3) = (e.clone(), f.clone(), e.clone());
+        // Sort / Reverse Lines need at least two lines, as IntelliJ.
+        let lines = e.read(cx).editor().is_some_and(|editor| editor.read(cx).can_permute_lines(cx));
         menu.action_context(f.clone())
             .item(code("Undo", "input::Undo", Box::new(input::Undo), cx))
             .item(code("Redo", "input::Redo", Box::new(input::Redo), cx))
@@ -121,8 +123,8 @@ pub(super) fn main_menu(
                 let plain = e.read(cx).editor().is_some_and(|editor| editor.read(cx).can_fill_paragraph());
                 code("Fill Paragraph", "editing::FillParagraph", Box::new(editing::FillParagraph), cx).disabled(!plain)
             })
-            .item(code("Sort Lines", "editing::SortLines", Box::new(editing::SortLines), cx))
-            .item(code("Reverse Lines", "editing::ReverseLines", Box::new(editing::ReverseLines), cx))
+            .item(code("Sort Lines", "editing::SortLines", Box::new(editing::SortLines), cx).disabled(!lines))
+            .item(code("Reverse Lines", "editing::ReverseLines", Box::new(editing::ReverseLines), cx).disabled(!lines))
             .item(code("Transpose", "editing::Transpose", Box::new(editing::Transpose), cx))
             .separator()
             .item(code("Unindent Line or Selection", "input::OutdentInline", Box::new(input::OutdentInline), cx))
