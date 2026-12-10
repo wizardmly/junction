@@ -181,7 +181,8 @@ pub(super) fn main_menu(
     // IntelliJ's GoToMenu with LangActions' GoToCodeGroup: history, the
     // Go to popups, errors and edits, Select In, the editor's Go To
     // commands, then structure and hierarchies.
-    let menu = menu.submenu("Navigate", window, cx, move |menu, _, cx| {
+    let menu = menu.submenu("Navigate", window, cx, move |menu, window, cx| {
+        let e2 = e.clone();
         let code = |label: SharedString, name: &'static str, action: Box<dyn gpui_kit::Action>, cx: &App| editor_command(&e, label, name, action, cx);
         let super_text: SharedString = e
             .read(cx)
@@ -207,7 +208,12 @@ pub(super) fn main_menu(
             .item(code("Next Highlighted Error".into(), "file_editor::GotoNextError", Box::new(crate::ui::file_editor::goto_error::GotoNextError), cx))
             .item(code("Previous Highlighted Error".into(), "file_editor::GotoPreviousError", Box::new(crate::ui::file_editor::goto_error::GotoPreviousError), cx))
             .menu("Last Edit Location", Box::new(LastEditLocation))
+            .menu("Next Edit Location", Box::new(NextEditLocation))
             .separator()
+            .submenu("Navigate in File", window, cx, move |menu, _, cx| {
+                menu.item(editor_command(&e2, "Next Method".into(), "file_editor::MethodDown", Box::new(crate::ui::file_editor::method_nav::MethodDown), cx))
+                    .item(editor_command(&e2, "Previous Method".into(), "file_editor::MethodUp", Box::new(crate::ui::file_editor::method_nav::MethodUp), cx))
+            })
             .menu("Previous Occurrence", Box::new(PreviousOccurrence))
             .menu("Next Occurrence", Box::new(NextOccurrence))
             .separator()
@@ -521,6 +527,7 @@ pub(super) fn find_action_entries(
         ("Hide All Tool Windows", "View", Box::new(HideAllToolWindows)),
         ("Recent Locations", "View", Box::new(RecentLocations)),
         ("Last Edit Location", "Navigate", Box::new(LastEditLocation)),
+        ("Next Edit Location", "Navigate", Box::new(NextEditLocation)),
         ("Download Sources", "Build", Box::new(DownloadAllSources)),
         ("Generate Signed Bundle / APK…", "Build", Box::new(GenerateSignedApk)),
         ("Analyze APK…", "Build", Box::new(AnalyzeApk)),

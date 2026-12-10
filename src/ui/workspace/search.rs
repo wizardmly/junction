@@ -262,6 +262,16 @@ impl Workspace {
                     editor.update(cx, |e, cx| e.goto_test(window, cx));
                 }
             })),
+            ("Next Method", if cfg!(target_os = "macos") { "⌃↓" } else { "Alt+Down" }, op(|this, window, cx| {
+                if let Some(editor) = this.editor().cloned() {
+                    editor.update(cx, |e, cx| e.method_up_down(true, window, cx));
+                }
+            })),
+            ("Previous Method", if cfg!(target_os = "macos") { "⌃↑" } else { "Alt+Up" }, op(|this, window, cx| {
+                if let Some(editor) = this.editor().cloned() {
+                    editor.update(cx, |e, cx| e.method_up_down(false, window, cx));
+                }
+            })),
             ("Go to Super Method", if cfg!(target_os = "macos") { "⌘U" } else { "Ctrl+U" }, op(|this, window, cx| {
                 if let Some(editor) = this.editor().cloned() {
                     editor.update(cx, |e, cx| e.goto_super(window, cx));
