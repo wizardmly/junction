@@ -526,7 +526,7 @@ Android 单元测试（`testDebugUnitTest`）和仪器测试未实测（容器�
 
 | 功能 | 状态 |
 |---|---|
-| 行断点：点行号或 Ctrl+F8（macOS ⌘F8）切换；红点画在行号位置（新 UI 样式），所在行淡红底；生效后变为带勾的 `breakpointValid`；跨会话保存在设置目录 `breakpoints.json`；编辑时随行移动 | ✅ |
+| 行断点：点行号或 Ctrl+F8（macOS ⌘F8）切换；红点画在行号位置（新 UI 样式），所在行淡红底；生效后变为带勾的 `breakpointValid`；跨会话保存在设置目录 `breakpoints.json`；编辑时随行移动；行号被弹出菜单、下拉挡住时点菜单不再穿过去开关断点（2026-12-10，Linux 实测） | ✅ |
 | 断点属性弹窗：右键断点弹出 “CalcTest.java:34”，Enabled 勾选、Condition 输入框（回车或 Done 应用，点外面也应用）、Remove；禁用的断点为空心 `breakpointDisabled` 且行不着色，有条件的断点点上显示 “?” | ✅（More / Breakpoints 对话框、Suspend 的 All / Thread 选择未做） |
 | 日志断点：属性弹窗照 IntelliJ 加 “Suspend execution” 和 Log 区（“"Breakpoint hit" message”、“Stack trace”、“Evaluate and log:” 加表达式框）；Shift+点行号直接加一个不挂起、记录命中消息的断点；不挂起的断点画成黄点（expui 的 `breakpointUnsuspendent` 系列）。命中时（条件成立后）往 Debug 的 Console 打印 IntelliJ 的原文：“Breakpoint reached at com.example.calc.CalcTest.totals(CalcTest.java:34)”、“Breakpoint reached” 加每帧 `\tat …`、表达式的值（字符串原文、对象 `toString()`；出错为 “Unable to evaluate the expression "…" : …”），不挂起就接着跑；跨会话保存 | ✅ |
 | 条件断点：命中时在该帧求值条件，为 false 就继续运行；条件出错时照 IntelliJ 停下，并提示 “Failed to evaluate breakpoint condition '…'. Reason: …” | ✅ |

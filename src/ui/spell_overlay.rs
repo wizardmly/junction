@@ -7,7 +7,7 @@ use std::ops::Range;
 
 use gpui_kit::component::{input::{InputEvent, TextareaState}, v_flex};
 use gpui_kit::{
-    Bounds, Context, DispatchPhase, Entity, FocusHandle, InteractiveElement as _, IntoElement, MouseButton,
+    Bounds, Context, DispatchPhase, Entity, FocusHandle, HitboxBehavior, InteractiveElement as _, IntoElement, MouseButton,
     MouseDownEvent, ParentElement as _, PathBuilder, Pixels, Point, Render, StatefulInteractiveElement as _, Styled as _,
     Subscription, Window, anchored, canvas, deferred, div, point, prelude::FluentBuilder as _, px,
 };
@@ -128,8 +128,9 @@ impl SpellOverlay {
         let this = cx.entity().downgrade();
         let color = cx.palette().status_added;
         canvas(
-            |_, _, _| {},
-            move |bounds, _, window, cx| {
+            // A right-click under a popup over the text is the popup's.
+            |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+            move |bounds, hitbox, window, cx| {
                 let state = input.read(cx);
                 let mut rects: Vec<(Bounds<Pixels>, Range<usize>)> = Vec::new();
                 for range in &typos {
@@ -148,7 +149,7 @@ impl SpellOverlay {
                 let this = this.clone();
                 window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
                     // Captured, so a typo's fixes replace the editor's Cut/Copy/Paste menu.
-                    if phase != DispatchPhase::Capture || e.button != MouseButton::Right {
+                    if phase != DispatchPhase::Capture || e.button != MouseButton::Right || !hitbox.is_hovered(window) {
                         return;
                     }
                     if let Some((_, range)) = rects.iter().find(|(r, _)| r.contains(&e.position)) {
