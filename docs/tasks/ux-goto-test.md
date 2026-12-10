@@ -5,7 +5,7 @@ features: 编辑器右键菜单 / 导航
 status: claimed
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-goto-test
-pr:
+pr: 471
 claimed: 2026-12-10
 files: src/index/goto_test.rs（新）, src/index/service.rs, src/index/mod.rs（一行）, src/ui/file_editor/implementations.rs, src/ui/file_editor.rs（注册、事件、右键菜单 Go To 一行）, src/ui/file_editor/generate.rs（create_test 可见性）, src/ui/workspace/files.rs, src/ui/navigate.rs（SymbolRow.action）, src/ui/workspace/navigation.rs（一行）, src/ui/keymap.rs, src/ui/workspace/search.rs, src/ui/dialogs/about.rs
 ---
