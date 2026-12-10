@@ -838,7 +838,8 @@ impl Walker<'_> {
     }
 
     fn push(&mut self, node: Node, name_node: Node, name: String, kind: SymbolKind, rule: Rule) {
-        if node.kind() == "class_parameter" && node.child(0).is_none_or(|c| c.kind() != "binding_pattern_kind") {
+        // `class A(private val x: Int)`: the keyword may follow modifiers.
+        if node.kind() == "class_parameter" && binding_keyword(node, self.text).is_none() {
             return;
         }
         if name.is_empty() || !name.chars().next().is_some_and(|c| c.is_alphabetic() || c == '_' || c == '~' || c == '$') {
@@ -1456,9 +1457,9 @@ class C {
 
     #[test]
     fn kotlin_properties_keep_val_or_var() {
-        let src = "val top = 1\nclass A(val id: Int, var name: String, plain: Int) {\n    var count = 0\n    private val items: List<Int> get() = emptyList()\n}\n";
+        let src = "val top = 1\nclass A(val id: Int, var name: String, plain: Int, private val dao: Dao, @Ann override var x: Int) {\n    var count = 0\n    private val items: List<Int> get() = emptyList()\n}\n";
         let got: Vec<String> = extract(Lang::Kotlin, src).into_iter().filter(|s| s.kind == SymbolKind::Property).map(|s| format!("{}:{}", s.name, s.detail.unwrap_or_default())).collect();
-        assert_eq!(got, ["top:val", "id:val", "name:var", "count:var", "items:val"]);
+        assert_eq!(got, ["top:val", "id:val", "name:var", "dao:val", "x:var", "count:var", "items:val"]);
     }
 
     #[test]
