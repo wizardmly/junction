@@ -4,6 +4,8 @@
 //! the caret listing them, the gutter markers' popup. Go to Super Method
 //! (Ctrl+U, ⌘U on macOS) goes the other way: from the declaration around
 //! the caret to what it overrides or implements, or a type's supertypes.
+//! Go to Type Declaration (Ctrl+Shift+B, ⇧⌘B) goes to the class the
+//! type of the variable, property or function at the caret names.
 
 use gpui_kit::{point, px, Context, Window};
 
@@ -43,6 +45,28 @@ impl FileEditor {
             this.update_in(cx, |this, window, cx| {
                 let at = this.state.read(cx).range_to_bounds(&(offset..offset)).map_or_else(|| window.mouse_position(), |b| b.bottom_left() + point(px(0.), px(4.)));
                 cx.emit(FileEditorEvent::ChooseTargets { title: of.title(kotlin).to_owned(), targets, at });
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Navigate › Type Declaration, as IntelliJ's GotoTypeDeclarationAction:
+    /// one class opens, several list in a "Choose Type" popup; none does
+    /// nothing.
+    pub(crate) fn goto_type_declaration(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.code_index.clone() else { return };
+        let text = self.text(cx);
+        let offset = self.state.read(cx).cursor();
+        let task = index.read(cx).type_declaration(self.path.clone(), text, offset, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let targets = task.await;
+            if targets.is_empty() {
+                return;
+            }
+            this.update_in(cx, |this, window, cx| {
+                let at = this.state.read(cx).range_to_bounds(&(offset..offset)).map_or_else(|| window.mouse_position(), |b| b.bottom_left() + point(px(0.), px(4.)));
+                cx.emit(FileEditorEvent::ChooseTargets { title: "Choose Type".to_owned(), targets, at });
             })
             .ok();
         })

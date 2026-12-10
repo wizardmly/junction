@@ -89,6 +89,7 @@ actions!(
         ShowUsages,
         GotoImplementation,
         GotoSuperMethod,
+        GotoTypeDeclaration,
         QuickDefinition,
         HighlightUsagesInFile,
         IntroduceVariable,
@@ -166,6 +167,7 @@ pub fn init(cx: &mut gpui_kit::App) {
         KeyBinding::new(show_usages::KEYSTROKE, ShowUsages, Some(CONTEXT)),
         KeyBinding::new("secondary-alt-b", GotoImplementation, Some(CONTEXT)),
         KeyBinding::new("secondary-u", GotoSuperMethod, Some(CONTEXT)),
+        KeyBinding::new("secondary-shift-b", GotoTypeDeclaration, Some(CONTEXT)),
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-y" } else { "ctrl-shift-i" }, QuickDefinition, Some(CONTEXT)),
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-shift-f7" } else { "ctrl-shift-f7" }, HighlightUsagesInFile, Some(CONTEXT)),
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-alt-v" } else { "ctrl-alt-v" }, IntroduceVariable, Some(CONTEXT)),
@@ -3743,6 +3745,7 @@ impl Render for FileEditor {
             .on_action(cx.listener(|this, _: &ShowUsages, _, cx| this.show_usages(cx)))
             .on_action(cx.listener(|this, _: &GotoImplementation, window, cx| this.goto_implementation(window, cx)))
             .on_action(cx.listener(|this, _: &GotoSuperMethod, window, cx| this.goto_super(window, cx)))
+            .on_action(cx.listener(|this, _: &GotoTypeDeclaration, window, cx| this.goto_type_declaration(window, cx)))
             .on_action(cx.listener(|this, _: &QuickDefinition, window, cx| this.quick_definition(window, cx)))
             .on_action(cx.listener(|this, _: &HighlightUsagesInFile, window, cx| this.highlight_usages_in_file(window, cx)))
             .on_action(cx.listener(|this, _: &goto_error::GotoNextError, window, cx| this.goto_error(true, window, cx)))
@@ -3985,6 +3988,7 @@ impl Render for FileEditor {
                                     NativeMenu::new()
                                         .menu("Declaration or Usages", Box::new(GotoDeclaration))
                                         .menu("Implementation(s)", Box::new(GotoImplementation))
+                                        .menu("Type Declaration", Box::new(GotoTypeDeclaration))
                                         .menu(super_text, Box::new(GotoSuperMethod)),
                                 )
                                 .separator()
