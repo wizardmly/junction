@@ -88,6 +88,7 @@ actions!(
         QuickDocumentation,
         ShowUsages,
         GotoImplementation,
+        GotoSuperMethod,
         QuickDefinition,
         HighlightUsagesInFile,
         IntroduceVariable,
@@ -164,6 +165,7 @@ pub fn init(cx: &mut gpui_kit::App) {
         KeyBinding::new(if cfg!(target_os = "macos") { "f1" } else { "ctrl-q" }, QuickDocumentation, Some(CONTEXT)),
         KeyBinding::new(show_usages::KEYSTROKE, ShowUsages, Some(CONTEXT)),
         KeyBinding::new("secondary-alt-b", GotoImplementation, Some(CONTEXT)),
+        KeyBinding::new("secondary-u", GotoSuperMethod, Some(CONTEXT)),
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-y" } else { "ctrl-shift-i" }, QuickDefinition, Some(CONTEXT)),
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-shift-f7" } else { "ctrl-shift-f7" }, HighlightUsagesInFile, Some(CONTEXT)),
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-alt-v" } else { "ctrl-alt-v" }, IntroduceVariable, Some(CONTEXT)),
@@ -3740,6 +3742,7 @@ impl Render for FileEditor {
             .on_action(cx.listener(|this, _: &QuickDocumentation, window, cx| this.show_quick_doc(window, cx)))
             .on_action(cx.listener(|this, _: &ShowUsages, _, cx| this.show_usages(cx)))
             .on_action(cx.listener(|this, _: &GotoImplementation, window, cx| this.goto_implementation(window, cx)))
+            .on_action(cx.listener(|this, _: &GotoSuperMethod, window, cx| this.goto_super(window, cx)))
             .on_action(cx.listener(|this, _: &QuickDefinition, window, cx| this.quick_definition(window, cx)))
             .on_action(cx.listener(|this, _: &HighlightUsagesInFile, window, cx| this.highlight_usages_in_file(window, cx)))
             .on_action(cx.listener(|this, _: &goto_error::GotoNextError, window, cx| this.goto_error(true, window, cx)))
@@ -3964,6 +3967,15 @@ impl Render for FileEditor {
                             if !read_only {
                                 menu = menu.menu("Paste", Box::new(Paste));
                             }
+                            // IntelliJ words Go To's super item by what the caret is in.
+                            let super_text = menu_editor
+                                .upgrade()
+                                .and_then(|editor| {
+                                    let editor = editor.read(cx);
+                                    let kotlin = editor.path.ends_with(".kt") || editor.path.ends_with(".kts");
+                                    editor.code_index.as_ref()?.read(cx).super_of(&editor.path, capabilities.caret_line() as _).map(|of| of.menu_text(kotlin))
+                                })
+                                .unwrap_or("Super Method");
                             let menu = menu
                                 .submenu("Copy / Paste Special", NativeMenu::new().menu("Copy Path/Reference…", Box::new(CopyPathReference)))
                                 .separator()
@@ -3972,7 +3984,8 @@ impl Render for FileEditor {
                                     "Go To",
                                     NativeMenu::new()
                                         .menu("Declaration or Usages", Box::new(GotoDeclaration))
-                                        .menu("Implementation(s)", Box::new(GotoImplementation)),
+                                        .menu("Implementation(s)", Box::new(GotoImplementation))
+                                        .menu(super_text, Box::new(GotoSuperMethod)),
                                 )
                                 .separator()
                                 .submenu(

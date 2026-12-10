@@ -1071,6 +1071,25 @@ impl CodeIndex {
         })
     }
 
+    /// Go to Super Method (Ctrl+U) at `offset`: what the declaration around
+    /// it overrides or implements, or a type's supertypes.
+    pub fn super_targets(&self, path: String, text: String, offset: usize, cx: &App) -> Task<Option<(super::hierarchy::SuperOf, Vec<Target>)>> {
+        let Some(lang) = Self::lang_of(&path, &text) else { return Task::ready(None) };
+        let index = self.index.clone();
+        cx.background_spawn(async move {
+            let line = nav::position(&text, offset.min(text.len())).0;
+            let symbols = super::symbols::extract(lang, &text);
+            super::hierarchy::super_targets(&index.read().unwrap(), &path, &text, &symbols, line)
+        })
+    }
+
+    /// What Go to Super Method starts from on a line, by the file's indexed
+    /// symbols, for the editor menu's wording.
+    pub fn super_of(&self, path: &str, line: u32) -> Option<super::hierarchy::SuperOf> {
+        let index = self.index.read().ok()?;
+        super::hierarchy::enclosing(&index.file(path)?.symbols, line).map(|(_, of)| of)
+    }
+
     /// The editor gutter's implementation markers for a file's current text.
     pub fn gutter_marks(&self, path: String, text: String, cx: &App) -> Task<Vec<super::hierarchy::GutterMark>> {
         let Some(lang) = Self::lang_of(&path, &text) else { return Task::ready(Vec::new()) };
