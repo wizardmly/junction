@@ -5,7 +5,7 @@ features: 编辑器右键菜单 / 导航
 status: claimed
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-goto-type-declaration
-pr:
+pr: 470
 claimed: 2026-12-10
 files: src/index/type_declaration.rs（新）, src/index/service.rs, src/index/mod.rs（一行）, src/ui/file_editor/implementations.rs, src/ui/file_editor.rs（注册、右键菜单 Go To 一行）, src/ui/keymap.rs, src/ui/workspace/search.rs, src/ui/dialogs/about.rs
 ---
