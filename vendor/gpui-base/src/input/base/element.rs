@@ -3199,7 +3199,7 @@ impl<M: InputModeKind> Element for TextElement<M> {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let (focus_handle, show_cursor, disabled, selected_range, editor_style, editor_paddings) = {
+        let (focus_handle, show_cursor, disabled, selected_range, editor_style, editor_paddings, multi_line) = {
             let state = self.state.read(cx);
             (
                 state.focus_handle.clone(),
@@ -3208,6 +3208,7 @@ impl<M: InputModeKind> Element for TextElement<M> {
                 *state.active_selection(),
                 state.editor_style.clone(),
                 state.editor_paddings,
+                state.is_multi_line(),
             )
         };
         let focused = focus_handle.is_focused(window);
@@ -3321,12 +3322,13 @@ impl<M: InputModeKind> Element for TextElement<M> {
             window.paint_path(path.clone(), *color);
         }
 
-        // Paint selections
-        if window.is_window_active() {
-            let secondary_selection = Hsla {
-                s: 0.1,
-                ..editor_style.selection
-            };
+        // Paint selections. Junction: a multi-line editor keeps them while
+        // the window is inactive, as IntelliJ's editor does.
+        let secondary_selection = Hsla {
+            s: 0.1,
+            ..editor_style.selection
+        };
+        if window.is_window_active() || multi_line {
             for (path, is_active) in prepaint.search_match_paths.iter() {
                 window.paint_path(path.clone(), secondary_selection);
 
@@ -3338,8 +3340,9 @@ impl<M: InputModeKind> Element for TextElement<M> {
             for path in prepaint.selection_paths.drain(..) {
                 window.paint_path(path, editor_style.selection);
             }
-
-            // Paint hover highlight
+        }
+        // Paint hover highlight
+        if window.is_window_active() {
             if let Some(path) = prepaint.hover_highlight_path.take() {
                 window.paint_path(path, secondary_selection);
             }
