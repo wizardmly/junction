@@ -13,6 +13,37 @@ pub struct Node {
     pub access: u8,
     /// A member the container inherits (File Structure's Inherited members).
     pub inherited: bool,
+    /// The visibility icon after its own (Kotlin and Java only).
+    pub visibility: Option<Visibility>,
+}
+
+/// The visibility icons IntelliJ's structure views put after an element's
+/// icon (`VisibilityIcons`; Kotlin's internal is the package-local one).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Visibility {
+    Public,
+    Protected,
+    Package,
+    Private,
+}
+
+/// The icon for a declaration of `access` rank (see [`access_level`]).
+pub fn visibility(kotlin: bool, access: u8) -> Visibility {
+    match (access, kotlin) {
+        (1, _) => Visibility::Public,
+        (4, _) => Visibility::Private,
+        (2, true) | (3, false) => Visibility::Package,
+        _ => Visibility::Protected,
+    }
+}
+
+/// [`access_level`] of a member: a Java interface's members and enum
+/// constants are public without a modifier.
+pub fn member_access(kotlin: bool, line: &str, name: &str, implicitly_public: bool) -> u8 {
+    match access_level(kotlin, line, name) {
+        3 if !kotlin && implicitly_public => 1,
+        access => access,
+    }
 }
 
 /// The rows' order: each declaration followed by its members.
@@ -70,7 +101,7 @@ mod tests {
     use super::*;
 
     fn node(parent: Option<usize>, name: &str, access: u8) -> Node {
-        Node { parent, name: name.to_owned(), access, inherited: false }
+        Node { parent, name: name.to_owned(), access, inherited: false, visibility: None }
     }
 
     #[test]
@@ -95,5 +126,17 @@ mod tests {
         assert_eq!(access_level(false, "    void run() {", "run"), 3);
         assert_eq!(access_level(false, "    protected void run() {", "run"), 2);
         assert_eq!(access_level(false, "public class A {", "A"), 1);
+    }
+
+    #[test]
+    fn interface_members_are_public_and_icons_follow_the_language() {
+        assert_eq!(member_access(false, "    void run();", "run", true), 1);
+        assert_eq!(member_access(false, "    private void run() {", "run", true), 4);
+        assert_eq!(member_access(false, "    void run() {", "run", false), 3);
+        assert_eq!(visibility(true, 2), Visibility::Package);
+        assert_eq!(visibility(true, 3), Visibility::Protected);
+        assert_eq!(visibility(false, 2), Visibility::Protected);
+        assert_eq!(visibility(false, 3), Visibility::Package);
+        assert_eq!(visibility(false, 4), Visibility::Private);
     }
 }

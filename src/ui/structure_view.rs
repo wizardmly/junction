@@ -47,6 +47,8 @@ struct Node {
     key: String,
     /// Its visibility rank (see [`structure_order::access_level`]).
     access: u8,
+    /// The visibility icon after its own (Kotlin and Java).
+    visibility: Option<Icon>,
     /// A member property or field, which Show › Properties / Fields hides.
     property: bool,
     /// The supertype an inherited member comes from (Show › Inherited).
@@ -283,15 +285,24 @@ impl StructureView {
         let (roots, children) = nest(&depths);
         let keep = self.selected.and_then(|row| row.node).map(|n| self.nodes[n].key.clone());
         let types: Vec<bool> = symbols.iter().map(|m| m.kind.is_type()).collect();
+        let interfaces: Vec<bool> = symbols.iter().map(|m| m.kind == crate::index::symbols::SymbolKind::Interface).collect();
+        let mut parents: Vec<Option<usize>> = vec![None; symbols.len()];
+        for (i, kids) in children.iter().enumerate() {
+            for &c in kids {
+                parents[c] = Some(i);
+            }
+        }
         let mut nodes: Vec<Node> = Vec::with_capacity(symbols.len());
-        for (m, children) in symbols.into_iter().zip(children) {
+        let visibility = |access: u8, kotlin: bool, jvm: bool| jvm.then(|| crate::ui::navigate::visibility_icon(structure_order::visibility(kotlin, access)));
+        for (i, (m, children)) in symbols.into_iter().zip(children).enumerate() {
             let text = texts.remove(&(m.target.line, m.target.name.clone())).unwrap_or_else(|| m.target.name.clone());
             let line = lines.get(m.target.line as usize).copied().unwrap_or_default();
-            let access = structure_order::access_level(self.kotlin, line, &m.target.name);
+            let implicit = m.kind == crate::index::symbols::SymbolKind::EnumMember || parents[i].is_some_and(|p| interfaces[p]);
+            let access = structure_order::member_access(self.kotlin, line, &m.target.name, implicit);
             let property = is_property(self.kotlin, m.kind) && m.target.container.is_some();
             let end = ends.get(&(m.target.line, m.target.name.clone())).copied().unwrap_or(m.target.line);
             let span = Some((m.target.line, end.max(m.target.line)));
-            nodes.push(Node { icon: crate::ui::navigate::match_icon(&m), text: text.into(), key: key(&m.target), access, property, from: None, span, parent: None, target: m.target, children });
+            nodes.push(Node { icon: crate::ui::navigate::match_icon(&m), text: text.into(), key: key(&m.target), access, visibility: visibility(access, self.kotlin, self.jvm), property, from: None, span, parent: None, target: m.target, children });
         }
         // Show › Inherited: under their type, after its own members.
         for member in inherited {
@@ -305,6 +316,7 @@ impl StructureView {
                 text: member.text.into(),
                 key,
                 access: member.access,
+                visibility: visibility(member.access, member.m.target.path.ends_with(".kt"), true),
                 property,
                 from: Some(format!("→{}", member.from).into()),
                 span: None,
@@ -526,12 +538,12 @@ impl StructureView {
                 let selected = self.selected == Some(row);
                 let expandable = self.has_children(row);
                 let collapsed = self.collapsed.contains(&self.row_key(row));
-                let (icon, name, from): (Icon, SharedString, Option<SharedString>) = match row.node {
-                    Some(n) => (self.nodes[n].icon.clone(), self.nodes[n].text.clone(), self.nodes[n].from.clone()),
+                let (icon, visibility, name, from): (Icon, Option<Icon>, SharedString, Option<SharedString>) = match row.node {
+                    Some(n) => (self.nodes[n].icon.clone(), self.nodes[n].visibility.clone(), self.nodes[n].text.clone(), self.nodes[n].from.clone()),
                     None => {
                         let path = self.path.clone().unwrap_or_default();
                         let name = path.rsplit('/').next().unwrap_or_default().to_owned();
-                        (crate::ui::common::file_icon(&name), name.into(), None)
+                        (crate::ui::common::file_icon(&name), None, name.into(), None)
                     }
                 };
                 // An inherited member is greyed, with its supertype after it.
@@ -560,6 +572,8 @@ impl StructureView {
                             }),
                     )
                     .child(icon.xsmall())
+                    // IntelliJ's RowIcon: the visibility right after the element's icon.
+                    .when_some(visibility, |el, v| el.child(div().ml(px(-4.)).child(v.xsmall())))
                     .child(div().when(inherited, |el| el.text_color(palette.text_secondary)).child(name))
                     .children(from.map(|from| div().text_color(palette.text_secondary).child(from)))
                     .on_click(cx.listener(move |this, event: &gpui_kit::ClickEvent, window, cx| {

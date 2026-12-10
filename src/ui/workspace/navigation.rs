@@ -471,13 +471,17 @@ impl Workspace {
         let text = editor.read(cx).text(cx);
         let lines: Vec<&str> = text.lines().collect();
         let kotlin = path.ends_with(".kt") || path.ends_with(".kts");
+        let jvm = kotlin || path.ends_with(".java");
         let mut paths: Vec<String> = Vec::new();
         let mut nodes = Vec::new();
         for m in &symbols {
             let t = &m.target;
             let parent = t.container.as_ref().and_then(|c| paths.iter().rposition(|p| p == c));
             let line = lines.get(t.line as usize).copied().unwrap_or_default();
-            nodes.push(crate::domain::structure_order::Node { parent, name: t.name.clone(), access: crate::domain::structure_order::access_level(kotlin, line, &t.name), inherited: false });
+            let implicit = m.kind == crate::index::symbols::SymbolKind::EnumMember || parent.is_some_and(|p| symbols[p].kind == crate::index::symbols::SymbolKind::Interface);
+            let access = crate::domain::structure_order::member_access(kotlin, line, &t.name, implicit);
+            let visibility = jvm.then(|| crate::domain::structure_order::visibility(kotlin, access));
+            nodes.push(crate::domain::structure_order::Node { parent, name: t.name.clone(), access, inherited: false, visibility });
             paths.push(t.container.as_ref().map_or_else(|| t.name.clone(), |c| format!("{c}.{}", t.name)));
         }
         let class_lines: Vec<(u32, bool)> = symbols.iter().map(|m| (m.target.line, m.kind.is_type())).collect();
@@ -498,7 +502,8 @@ impl Workspace {
         // type, greyed, with "→Supertype" after them.
         for member in self.code_index.read(cx).inherited_members(&path) {
             let Some(parent) = class_lines.iter().position(|&(line, ty)| ty && line == member.class_line) else { continue };
-            nodes.push(crate::domain::structure_order::Node { parent: Some(parent), name: member.m.target.name.clone(), access: member.access, inherited: true });
+            let visibility = Some(crate::domain::structure_order::visibility(member.m.target.path.ends_with(".kt"), member.access));
+            nodes.push(crate::domain::structure_order::Node { parent: Some(parent), name: member.m.target.name.clone(), access: member.access, inherited: true, visibility });
             indents.push(indents[parent] + 1);
             items.push(crate::ui::find_view::FoundItem {
                 detail: format!("→{}", member.from),
