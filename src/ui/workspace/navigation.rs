@@ -467,6 +467,19 @@ impl Workspace {
         // follows the name.
         let typed = !texts.is_empty();
         let mut indents = Vec::new();
+        // For the gear's sorters: each declaration's container and visibility.
+        let text = editor.read(cx).text(cx);
+        let lines: Vec<&str> = text.lines().collect();
+        let kotlin = path.ends_with(".kt") || path.ends_with(".kts");
+        let mut paths: Vec<String> = Vec::new();
+        let mut nodes = Vec::new();
+        for m in &symbols {
+            let t = &m.target;
+            let parent = t.container.as_ref().and_then(|c| paths.iter().rposition(|p| p == c));
+            let line = lines.get(t.line as usize).copied().unwrap_or_default();
+            nodes.push(crate::domain::structure_order::Node { parent, name: t.name.clone(), access: crate::domain::structure_order::access_level(kotlin, line, &t.name) });
+            paths.push(t.container.as_ref().map_or_else(|| t.name.clone(), |c| format!("{c}.{}", t.name)));
+        }
         let items = symbols
             .into_iter()
             .map(|m| {
@@ -483,7 +496,7 @@ impl Workspace {
         let on_pick = self.picker_callback(cx);
         // IntelliJ titles the popup with the file's name (ViewStructureAction).
         let title = std::path::Path::new(&path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "File Structure".into());
-        crate::ui::navigate::pick_from_list_at(title, items, indents, 0, on_pick, window, cx);
+        crate::ui::navigate::pick_structure(title, items, indents, nodes, on_pick, window, cx);
     }
 
     /// Go to Line:Column (Ctrl+G).

@@ -301,6 +301,11 @@ pub struct DiffSettings {
     /// The editor's inspection widget shows its counts; off is the ⋮ menu's
     /// Compact View (IntelliJ's `showInspectionWidget`).
     pub show_inspection_widget: bool,
+    /// File Structure's gear: By Visibility, Alphabetically and Narrow
+    /// down on typing (on by default, like IntelliJ's).
+    pub structure_by_visibility: bool,
+    pub structure_alphabetically: bool,
+    pub structure_narrow_down: bool,
 }
 
 impl Default for DiffSettings {
@@ -329,6 +334,9 @@ impl Default for DiffSettings {
             show_code_lens: true,
             next_error_errors_first: true,
             show_inspection_widget: true,
+            structure_by_visibility: false,
+            structure_alphabetically: false,
+            structure_narrow_down: true,
         }
     }
 }
@@ -393,8 +401,11 @@ impl Breadcrumbs {
 }
 
 impl DiffSettings {
-    fn fields(&mut self) -> [(&'static str, &mut bool); 19] {
+    fn fields(&mut self) -> [(&'static str, &mut bool); 22] {
         [
+            ("diff_structure_by_visibility", &mut self.structure_by_visibility),
+            ("diff_structure_alphabetically", &mut self.structure_alphabetically),
+            ("diff_structure_narrow_down", &mut self.structure_narrow_down),
             ("diff_next_error_errors_first", &mut self.next_error_errors_first),
             ("diff_show_inspection_widget", &mut self.show_inspection_widget),
             ("diff_show_code_lens", &mut self.show_code_lens),

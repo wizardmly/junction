@@ -15,7 +15,9 @@ use gpui_kit::{
     ScrollHandle, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
 
+use crate::domain::structure_order;
 use crate::index::nav::Target;
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use crate::theme::ActivePalette as _;
 use gpui_kit::component::Icon;
 use crate::ui::common::{self};
@@ -122,7 +124,7 @@ pub fn choose_target(
         }
         None => 640.,
     };
-    let picker = Picker { title, items, indents: vec![0; n], locations, rich: Vec::new(), on_find: None, filterable: false, width, at, selected: 0, empty: Vec::new() };
+    let picker = Picker { title, items, indents: vec![0; n], locations, rich: Vec::new(), on_find: None, filterable: false, width, at, selected: 0, empty: Vec::new(), structure: None };
     open_picker(picker, on_pick, window, cx);
 }
 
@@ -166,7 +168,7 @@ pub fn choose_symbol(
         .map(|r| (r.name.chars().count() + r.package.as_ref().map_or(0, |p| p.chars().count() + 3)) as f32 * 8.2 + r.location.chars().count().min(80) as f32 * 7. + 110.)
         .fold(title.chars().count() as f32 * 7.8 + 90., f32::max)
         .clamp(360., 980.);
-    let picker = Picker { title: title.into(), items, indents: vec![0; n], locations: Vec::new(), rich: rows, on_find: Some(on_find), filterable: false, width, at, selected: 0, empty: Vec::new() };
+    let picker = Picker { title: title.into(), items, indents: vec![0; n], locations: Vec::new(), rich: rows, on_find: Some(on_find), filterable: false, width, at, selected: 0, empty: Vec::new(), structure: None };
     open_picker(picker, on_pick, window, cx);
 }
 
@@ -188,6 +190,10 @@ pub struct ListPicker {
     rich: Vec<SymbolRow>,
     /// Lines shown when there are no items at all ("No bookmarks added.").
     empty: Vec<gpui_kit::SharedString>,
+    /// The items' order unfiltered: as given, or File Structure's sorted.
+    order: Vec<usize>,
+    /// File Structure's declarations, which its gear sorts.
+    structure: Option<Vec<structure_order::Node>>,
     scroll: ScrollHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -197,20 +203,52 @@ impl ListPicker {
         self.input.as_ref().map(|i| i.read(cx).value().trim().to_owned()).unwrap_or_default()
     }
 
+    /// Typing leaves only the matching rows; File Structure's gear can turn
+    /// that off ("Narrow down on typing"), and then it only selects the
+    /// best match.
+    fn narrows(&self, cx: &App) -> bool {
+        self.structure.is_none() || crate::settings::Settings::get(cx).diff.structure_narrow_down
+    }
+
     fn filter(&mut self, cx: &mut Context<Self>) {
         let query = self.query(cx);
-        let mut scored: Vec<(usize, i32)> = self
-            .items
-            .iter()
-            .enumerate()
-            .filter_map(|(i, it)| crate::index::nav::fuzzy_score(&query, &it.title).map(|s| (i, s)))
-            .collect();
-        if !query.is_empty() {
-            scored.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        let mut position = vec![0; self.items.len()];
+        for (at, &i) in self.order.iter().enumerate() {
+            position[i] = at;
         }
-        self.shown = scored.into_iter().map(|(i, _)| i).collect();
-        self.selected = 0;
+        let mut scored: Vec<(usize, i32)> = self
+            .order
+            .iter()
+            .filter_map(|&i| crate::index::nav::fuzzy_score(&query, &self.items[i].title).map(|s| (i, s)))
+            .collect();
+        if query.is_empty() {
+            self.shown = self.order.clone();
+            self.selected = 0;
+        } else if self.narrows(cx) {
+            scored.sort_by(|a, b| b.1.cmp(&a.1).then(position[a.0].cmp(&position[b.0])));
+            self.shown = scored.into_iter().map(|(i, _)| i).collect();
+            self.selected = 0;
+        } else {
+            self.shown = self.order.clone();
+            let best = scored.iter().max_by(|a, b| a.1.cmp(&b.1).then(position[b.0].cmp(&position[a.0])));
+            self.selected = best.map_or(0, |(i, _)| position[*i]);
+        }
+        self.scroll.scroll_to_item(self.selected);
         cx.notify();
+    }
+
+    /// File Structure's sorters changed: the rows' new order, keeping the
+    /// selected row.
+    fn reorder(&mut self, cx: &mut Context<Self>) {
+        let Some(nodes) = &self.structure else { return };
+        let d = &crate::settings::Settings::get(cx).diff;
+        self.order = structure_order::order(nodes, d.structure_by_visibility, d.structure_alphabetically);
+        let selected = self.shown.get(self.selected).copied();
+        self.filter(cx);
+        if let Some(at) = selected.and_then(|i| self.shown.iter().position(|&s| s == i)) {
+            self.selected = at;
+            self.scroll.scroll_to_item(at);
+        }
     }
 
     fn select(&mut self, delta: isize, cx: &mut Context<Self>) {
@@ -231,7 +269,7 @@ impl ListPicker {
 impl Render for ListPicker {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = cx.palette().clone();
-        let filtered = !self.query(cx).is_empty();
+        let filtered = !self.query(cx).is_empty() && self.narrows(cx);
         let mut rows = Vec::new();
         for (row, &i) in self.shown.iter().enumerate() {
             let item = &self.items[i];
@@ -317,22 +355,43 @@ impl Render for ListPicker {
     }
 }
 
-/// A filterable list dialog, with `selected` as the row selected on open.
-pub fn pick_from_list_at(
+/// File Structure (Ctrl+F12): the declarations, indented, with IntelliJ's
+/// gear (By Visibility, Alphabetically, Narrow down on typing).
+pub fn pick_structure(
     title: impl Into<gpui_kit::SharedString>,
     items: Vec<FoundItem>,
     indents: Vec<usize>,
-    selected: usize,
+    nodes: Vec<structure_order::Node>,
     on_pick: Rc<dyn Fn(Target, &mut Window, &mut App)>,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let selected = selected.min(items.len().saturating_sub(1));
-    let picker = Picker { title: title.into(), items, indents, locations: Vec::new(), rich: Vec::new(), on_find: None, filterable: true, width: 560., at: None, selected, empty: Vec::new() };
+    let picker = Picker { title: title.into(), items, indents, locations: Vec::new(), rich: Vec::new(), on_find: None, filterable: true, width: 560., at: None, selected: 0, empty: Vec::new(), structure: Some(nodes) };
     open_picker(picker, on_pick, window, cx);
 }
 
-/// As [`pick_from_list_at`], showing `empty` (one entry per line) when there
+/// File Structure's gear (`FileStructurePopup.createSettingsButton`): the
+/// sorters, then Narrow down on typing; the choices stick.
+fn structure_gear(view: Entity<ListPicker>) -> impl IntoElement {
+    common::tool_button("structure-settings", icons::SETTINGS, "Settings").dropdown_menu(move |menu, _, cx| {
+        let d = crate::settings::Settings::get(cx).diff.clone();
+        let toggle = |label: &'static str, on: bool, set: fn(&mut crate::settings::Settings, bool), view: Entity<ListPicker>| {
+            PopupMenuItem::new(label).checked(on).on_click(move |_, window, cx| {
+                crate::settings::Settings::update(cx, |s| set(s, !on));
+                view.update(cx, |this, cx| this.reorder(cx));
+                if let Some(input) = view.read(cx).input.clone() {
+                    crate::ui::dialogs::focus_input(&input, window, cx);
+                }
+            })
+        };
+        menu.item(toggle("By Visibility", d.structure_by_visibility, |s, v| s.diff.structure_by_visibility = v, view.clone()))
+            .item(toggle("Alphabetically", d.structure_alphabetically, |s, v| s.diff.structure_alphabetically = v, view.clone()))
+            .separator()
+            .item(toggle("Narrow down on typing", d.structure_narrow_down, |s, v| s.diff.structure_narrow_down = v, view.clone()))
+    })
+}
+
+/// A filterable list dialog, showing `empty` (one entry per line) when there
 /// are no items, as IntelliJ's Bookmarks popup does.
 pub fn pick_from_list_or_empty(
     title: &'static str,
@@ -343,7 +402,7 @@ pub fn pick_from_list_or_empty(
     cx: &mut App,
 ) {
     let n = items.len();
-    let picker = Picker { title: title.into(), items, indents: vec![0; n], locations: Vec::new(), rich: Vec::new(), on_find: None, filterable: true, width: 560., at: None, selected: 0, empty };
+    let picker = Picker { title: title.into(), items, indents: vec![0; n], locations: Vec::new(), rich: Vec::new(), on_find: None, filterable: true, width: 560., at: None, selected: 0, empty, structure: None };
     open_picker(picker, on_pick, window, cx);
 }
 
@@ -362,10 +421,12 @@ struct Picker {
     /// The row selected when the popup opens.
     selected: usize,
     empty: Vec<gpui_kit::SharedString>,
+    structure: Option<Vec<structure_order::Node>>,
 }
 
 fn open_picker(picker: Picker, on_pick: Rc<dyn Fn(Target, &mut Window, &mut App)>, window: &mut Window, cx: &mut App) {
-    let Picker { title, items, indents, locations, rich, on_find, filterable, width, at, selected, empty } = picker;
+    let Picker { title, items, indents, locations, rich, on_find, filterable, width, at, selected, empty, structure } = picker;
+    let gear = structure.is_some();
     let view = cx.new(|cx| {
         let mut subscriptions = Vec::new();
         let input = filterable.then(|| {
@@ -377,8 +438,26 @@ fn open_picker(picker: Picker, on_pick: Rc<dyn Fn(Target, &mut Window, &mut App)
             }));
             input
         });
-        let shown = (0..items.len()).collect();
-        ListPicker { items, shown, input, focus: cx.focus_handle(), selected, on_pick, indents, locations, rich, empty, scroll: ScrollHandle::new(), _subscriptions: subscriptions }
+        let order: Vec<usize> = (0..items.len()).collect();
+        let mut picker = ListPicker {
+            items,
+            shown: order.clone(),
+            input,
+            focus: cx.focus_handle(),
+            selected,
+            on_pick,
+            indents,
+            locations,
+            rich,
+            empty,
+            order,
+            structure,
+            scroll: ScrollHandle::new(),
+            _subscriptions: subscriptions,
+        };
+        picker.reorder(cx);
+        picker.selected = selected.min(picker.shown.len().saturating_sub(1));
+        picker
     });
     // Enter reaches the dialog as its Confirm: open the selected row (the
     // pick closes the dialog itself, before the target opens and takes focus).
@@ -401,6 +480,7 @@ fn open_picker(picker: Picker, on_pick: Rc<dyn Fn(Target, &mut Window, &mut App)
                         })),
                     ),
             ),
+            None if gear => dialog.title(h_flex().w_full().pr(px(24.)).items_center().child(title.clone()).child(div().flex_1()).child(structure_gear(shown.clone()))),
             None => dialog.title(title.clone()),
         };
         let dialog = dialog.w(px(width)).child(shown.clone()).on_ok(move |_, window, cx| {

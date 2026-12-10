@@ -45,6 +45,7 @@ pub mod import_function;
 pub mod line_edit;
 pub mod complete_statement;
 pub mod goto_error;
+pub mod structure_order;
 pub mod navigation_history;
 pub mod occurrences;
 pub mod project_files;
