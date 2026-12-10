@@ -5,7 +5,7 @@ features: 代码折叠
 status: claimed
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-fold-regions-like-intellij
-pr:
+pr: 480
 claimed: 2026-12-10
 files: vendor/gpui-component/src/highlighter/fold_rules.rs（新）, vendor/gpui-component/src/highlighter/input_adapter.rs, vendor/gpui-component/src/highlighter/mod.rs（一行）, vendor/gpui-base/src/input/editor/display_map/fold_placeholder.rs
 ---
