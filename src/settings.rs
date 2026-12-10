@@ -308,6 +308,16 @@ pub struct DiffSettings {
     pub structure_narrow_down: bool,
     /// File Structure's Inherited members checkbox (Ctrl+F12 again).
     pub structure_inherited: bool,
+    /// The Structure tool window's View Options (IntelliJ's
+    /// `StructureViewFactoryImpl` ACTIVE_ACTIONS): the Sort section's
+    /// sorters and the Show section's Inherited, Non-public and Properties /
+    /// Fields (the last two shown by default, like IntelliJ's reverted
+    /// filters).
+    pub view_alphabetically: bool,
+    pub view_by_visibility: bool,
+    pub view_inherited: bool,
+    pub view_non_public: bool,
+    pub view_properties: bool,
 }
 
 impl Default for DiffSettings {
@@ -340,6 +350,11 @@ impl Default for DiffSettings {
             structure_alphabetically: false,
             structure_narrow_down: true,
             structure_inherited: false,
+            view_alphabetically: false,
+            view_by_visibility: false,
+            view_inherited: false,
+            view_non_public: true,
+            view_properties: true,
         }
     }
 }
@@ -404,8 +419,13 @@ impl Breadcrumbs {
 }
 
 impl DiffSettings {
-    fn fields(&mut self) -> [(&'static str, &mut bool); 23] {
+    fn fields(&mut self) -> [(&'static str, &mut bool); 28] {
         [
+            ("diff_structure_view_alphabetically", &mut self.view_alphabetically),
+            ("diff_structure_view_by_visibility", &mut self.view_by_visibility),
+            ("diff_structure_view_inherited", &mut self.view_inherited),
+            ("diff_structure_view_non_public", &mut self.view_non_public),
+            ("diff_structure_view_properties", &mut self.view_properties),
             ("diff_structure_inherited", &mut self.structure_inherited),
             ("diff_structure_by_visibility", &mut self.structure_by_visibility),
             ("diff_structure_alphabetically", &mut self.structure_alphabetically),

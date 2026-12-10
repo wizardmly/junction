@@ -940,6 +940,11 @@ impl CodeIndex {
         })
     }
 
+    /// The text of `path` (relative to the project) on disk.
+    pub fn file_text(&self, path: &str) -> Option<String> {
+        Self::read_file(self.root.as_deref(), path)
+    }
+
     /// A file's text, its own path or one relative to the project.
     fn read_file(root: Option<&Path>, path: &str) -> Option<String> {
         let file = Path::new(path);
