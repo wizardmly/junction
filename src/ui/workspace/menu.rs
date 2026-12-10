@@ -112,7 +112,11 @@ pub(super) fn main_menu(
             .item(code("Toggle Case", "editing::ToggleCase", Box::new(editing::ToggleCase), cx))
             .item(code("Join Lines", "editing::JoinLines", Box::new(editing::JoinLines), cx))
             .item(code("Duplicate Line or Selection", "editing::DuplicateLine", Box::new(editing::DuplicateLine), cx))
-            .item(code("Fill Paragraph", "editing::FillParagraph", Box::new(editing::FillParagraph), cx))
+            .item({
+                // Only in plain text files, as IntelliJ.
+                let plain = e.read(cx).editor().is_some_and(|editor| editor.read(cx).can_fill_paragraph());
+                code("Fill Paragraph", "editing::FillParagraph", Box::new(editing::FillParagraph), cx).disabled(!plain)
+            })
             .item(code("Sort Lines", "editing::SortLines", Box::new(editing::SortLines), cx))
             .item(code("Reverse Lines", "editing::ReverseLines", Box::new(editing::ReverseLines), cx))
             .item(code("Transpose", "editing::Transpose", Box::new(editing::Transpose), cx))

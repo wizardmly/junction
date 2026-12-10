@@ -338,12 +338,19 @@ impl FileEditor {
         self.edit_each(false, |t, s| Some(line_edit::toggle_case(t, s)), window, cx);
     }
 
+    /// Whether Fill Paragraph works here (`FillParagraphAction.isValidForFile`):
+    /// a plain text file, `.txt` or without an extension. The Edit menu
+    /// greys it out elsewhere.
+    pub(crate) fn can_fill_paragraph(&self) -> bool {
+        let extension = std::path::Path::new(&self.path).extension().map(|e| e.to_ascii_lowercase());
+        extension.is_none_or(|e| e == "txt")
+    }
+
     /// Edit › Fill Paragraph: in a plain text file (IntelliJ's only
     /// `ParagraphFillHandler` file type), the paragraph at the caret
     /// refilled to Code Style › Hard wrap at.
     pub(super) fn fill_paragraph(&mut self, _: &FillParagraph, window: &mut Window, cx: &mut Context<Self>) {
-        let extension = std::path::Path::new(&self.path).extension().map(|e| e.to_ascii_lowercase());
-        if extension.is_some_and(|e| e != "txt") {
+        if !self.can_fill_paragraph() {
             return;
         }
         let margin = crate::settings::Settings::get(cx).code_style.hard_wrap;
