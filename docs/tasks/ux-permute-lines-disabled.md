@@ -2,10 +2,10 @@
 id: ux-permute-lines-disabled
 title: 没有两行可排时 Edit › Sort Lines / Reverse Lines 置灰（同 IntelliJ）
 features: 自定义标题栏（Edit 菜单）
-status: claimed
+status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-permute-lines-disabled
-pr:
+pr: 490
 claimed: 2026-12-10
 files: src/domain/line_edit.rs, src/ui/file_editor/editing.rs, src/ui/workspace/menu.rs（几行）
 ---
