@@ -3,17 +3,21 @@
 //! the focus here ("Navigate with Single Click", on by default in
 //! `StructureViewFactoryImpl`), Enter or a double-click moves the focus to
 //! the editor too. Follows the open editor and re-reads the file's
-//! declarations when the index changes, while it shows.
+//! declarations when the index changes, while it shows. The title's View
+//! Options (IntelliJ's new UI, `StructureViewComponent.getViewActions`)
+//! sorts and filters the tree; the choices are remembered.
 
 use std::collections::HashSet;
 use std::ops::Range;
 
-use gpui_kit::component::{Icon, Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, UniformListScrollHandle, Window, div, prelude::FluentBuilder as _, px, uniform_list,
 };
 
+use crate::domain::structure_order;
 use crate::index::nav::Target;
 use crate::index::service::{CodeIndex, IndexEvent};
 use crate::theme::ActivePalette as _;
@@ -36,6 +40,31 @@ struct Node {
     text: SharedString,
     icon: Icon,
     children: Vec<usize>,
+    /// Its container-qualified name, which collapsing and the selection go by.
+    key: String,
+    /// Its visibility rank (see [`structure_order::access_level`]).
+    access: u8,
+    /// A member property or field, which Show › Properties / Fields hides.
+    property: bool,
+    /// The supertype an inherited member comes from (Show › Inherited).
+    from: Option<SharedString>,
+}
+
+/// The View Options' choices, from the settings.
+#[derive(Clone, Copy)]
+struct Options {
+    alphabetically: bool,
+    by_visibility: bool,
+    inherited: bool,
+    non_public: bool,
+    properties: bool,
+}
+
+impl Options {
+    fn get(cx: &App) -> Self {
+        let d = &crate::settings::Settings::get(cx).diff;
+        Self { alphabetically: d.view_alphabetically, by_visibility: d.view_by_visibility, inherited: d.view_inherited, non_public: d.view_non_public, properties: d.view_properties }
+    }
 }
 
 /// A visible row: the file (`None`) or a declaration, and its depth.
@@ -56,7 +85,10 @@ pub struct StructureView {
     collapsed: HashSet<String>,
     rows: Vec<Row>,
     selected: Option<Row>,
-    sort_alphabetically: bool,
+    options: Options,
+    /// A Kotlin or Java file, which has IntelliJ's visibility sorter and filters.
+    jvm: bool,
+    kotlin: bool,
     shown: bool,
     stale: bool,
     scroll: UniformListScrollHandle,
@@ -117,7 +149,9 @@ impl StructureView {
             collapsed: HashSet::new(),
             rows: Vec::new(),
             selected: None,
-            sort_alphabetically: false,
+            options: Options::get(cx),
+            jvm: false,
+            kotlin: false,
             shown: false,
             stale: true,
             scroll: UniformListScrollHandle::new(),
@@ -152,32 +186,110 @@ impl StructureView {
 
     fn read(&mut self, cx: &mut Context<Self>) {
         self.stale = false;
-        let (symbols, mut texts) = match &self.path {
+        let path = self.path.clone().unwrap_or_default();
+        self.kotlin = path.ends_with(".kt") || path.ends_with(".kts");
+        self.jvm = self.kotlin || path.ends_with(".java");
+        let (symbols, mut texts, source, inherited) = match &self.path {
             Some(path) => {
                 let index = self.index.read(cx);
-                (index.file_symbols(path), index.member_texts(path))
+                let inherited = if self.jvm { index.inherited_members(path) } else { Vec::new() };
+                (index.file_symbols(path), index.member_texts(path), index.file_text(path).unwrap_or_default(), inherited)
             }
             None => Default::default(),
         };
+        let lines: Vec<&str> = source.lines().collect();
         let depths: Vec<usize> = symbols.iter().map(|m| m.target.container.as_deref().map_or(0, |c| c.split('.').count())).collect();
         let (roots, children) = nest(&depths);
-        let keep = self.selected.and_then(|row| row.node).map(|n| key(&self.nodes[n].target));
-        self.nodes = symbols.into_iter().zip(children).map(|(m, children)| {
-                let text = texts.remove(&(m.target.line, m.target.name.clone())).unwrap_or_else(|| m.target.name.clone());
-                Node { icon: crate::ui::navigate::match_icon(&m), text: text.into(), target: m.target, children }
-            }).collect();
+        let keep = self.selected.and_then(|row| row.node).map(|n| self.nodes[n].key.clone());
+        let types: Vec<bool> = symbols.iter().map(|m| m.kind.is_type()).collect();
+        let mut nodes: Vec<Node> = Vec::with_capacity(symbols.len());
+        for (m, children) in symbols.into_iter().zip(children) {
+            let text = texts.remove(&(m.target.line, m.target.name.clone())).unwrap_or_else(|| m.target.name.clone());
+            let line = lines.get(m.target.line as usize).copied().unwrap_or_default();
+            let access = structure_order::access_level(self.kotlin, line, &m.target.name);
+            let property = is_property(self.kotlin, m.kind) && m.target.container.is_some();
+            nodes.push(Node { icon: crate::ui::navigate::match_icon(&m), text: text.into(), key: key(&m.target), access, property, from: None, target: m.target, children });
+        }
+        // Show › Inherited: under their type, after its own members.
+        for member in inherited {
+            let Some(parent) = nodes.iter().enumerate().position(|(i, n)| types[i] && n.target.line == member.class_line) else { continue };
+            let property = is_property(self.kotlin, member.m.kind);
+            let key = format!("{}.{}", nodes[parent].key, member.m.target.name);
+            let id = nodes.len();
+            nodes[parent].children.push(id);
+            nodes.push(Node {
+                icon: crate::ui::navigate::match_icon(&member.m),
+                text: member.text.into(),
+                key,
+                access: member.access,
+                property,
+                from: Some(format!("→{}", member.from).into()),
+                target: member.m.target,
+                children: Vec::new(),
+            });
+        }
+        self.nodes = nodes;
         self.roots = roots;
         self.rebuild();
-        self.selected = keep.and_then(|k| self.rows.iter().copied().find(|r| r.node.is_some_and(|n| key(&self.nodes[n].target) == k)));
+        self.selected = keep.and_then(|k| self.rows.iter().copied().find(|r| r.node.is_some_and(|n| self.nodes[n].key == k)));
         cx.notify();
     }
 
+    /// Whether the View Options' Show section keeps a declaration (and the
+    /// ones inside it).
+    fn shows(&self, i: usize) -> bool {
+        let node = &self.nodes[i];
+        let o = self.options;
+        (o.inherited || node.from.is_none()) && (!self.jvm || o.non_public || node.access == 1) && (!self.jvm || o.properties || !node.property)
+    }
+
+    /// The shown ones of `ids`, in the View Options' Sort order: by
+    /// visibility, then by name, among siblings only.
     fn sorted(&self, ids: &[usize]) -> Vec<usize> {
-        let mut ids = ids.to_vec();
-        if self.sort_alphabetically {
-            ids.sort_by_cached_key(|&i| self.nodes[i].target.name.to_lowercase());
+        let mut ids: Vec<usize> = ids.iter().copied().filter(|&i| self.shows(i)).collect();
+        let (by_visibility, alphabetically) = (self.options.by_visibility && self.jvm, self.options.alphabetically);
+        if by_visibility || alphabetically {
+            ids.sort_by_cached_key(|&i| {
+                let node = &self.nodes[i];
+                (if by_visibility { node.access } else { 0 }, if alphabetically { node.target.name.to_lowercase() } else { String::new() })
+            });
         }
         ids
+    }
+
+    fn set_option(&mut self, set: fn(&mut crate::settings::Settings, bool), on: bool, cx: &mut Context<Self>) {
+        crate::settings::Settings::update(cx, |s| set(s, on));
+        self.options = Options::get(cx);
+        self.rebuild();
+        if self.selected.is_some_and(|s| !self.rows.contains(&s)) {
+            self.selected = None;
+        }
+        cx.notify();
+    }
+
+    /// The title's View Options: IntelliJ's Sort and Show sections (the
+    /// latter is the code's "Filter"), each sorted by name. Kotlin's filters
+    /// are Inherited, Non-public and Properties, Java's Fields, Inherited
+    /// and Non-public; other languages only sort by name.
+    fn view_options(&self, menu: PopupMenu, cx: &mut Context<Self>) -> PopupMenu {
+        type Set = fn(&mut crate::settings::Settings, bool);
+        let this = cx.entity();
+        let o = self.options;
+        let item = |label: &'static str, on: bool, set: Set| {
+            let this = this.clone();
+            PopupMenuItem::new(label).checked(on).on_click(move |_, _, cx| this.update(cx, |this, cx| this.set_option(set, !on, cx)))
+        };
+        let mut menu = menu.label("Sort").item(item("Alphabetically", o.alphabetically, |s, v| s.diff.view_alphabetically = v));
+        if !self.jvm {
+            return menu;
+        }
+        menu = menu.item(item("By Visibility", o.by_visibility, |s, v| s.diff.view_by_visibility = v)).label("Show");
+        let properties = || item(if self.kotlin { "Properties" } else { "Fields" }, o.properties, |s, v| s.diff.view_properties = v);
+        if !self.kotlin {
+            menu = menu.item(properties());
+        }
+        menu = menu.item(item("Inherited", o.inherited, |s, v| s.diff.view_inherited = v)).item(item("Non-public", o.non_public, |s, v| s.diff.view_non_public = v));
+        if self.kotlin { menu.item(properties()) } else { menu }
     }
 
     fn rebuild(&mut self) {
@@ -192,7 +304,7 @@ impl StructureView {
         let mut stack: Vec<(usize, usize)> = self.sorted(&self.roots).into_iter().rev().map(|i| (i, 1)).collect();
         while let Some((i, depth)) = stack.pop() {
             self.rows.push(Row { node: Some(i), depth });
-            if !self.collapsed.contains(&key(&self.nodes[i].target)) {
+            if !self.collapsed.contains(&self.nodes[i].key) {
                 stack.extend(self.sorted(&self.nodes[i].children).into_iter().rev().map(|c| (c, depth + 1)));
             }
         }
@@ -206,7 +318,7 @@ impl StructureView {
     }
 
     fn row_key(&self, row: Row) -> String {
-        row.node.map(|n| key(&self.nodes[n].target)).unwrap_or_default()
+        row.node.map(|n| self.nodes[n].key.clone()).unwrap_or_default()
     }
 
     fn set_collapsed(&mut self, row: Row, collapsed: bool, cx: &mut Context<Self>) {
@@ -222,7 +334,7 @@ impl StructureView {
         self.collapsed.clear();
         if collapsed {
             // The file's row stays open, as Collapse All leaves IntelliJ's root.
-            self.collapsed.extend(self.nodes.iter().filter(|n| !n.children.is_empty()).map(|n| key(&n.target)));
+            self.collapsed.extend(self.nodes.iter().filter(|n| !n.children.is_empty()).map(|n| n.key.clone()));
         }
         self.rebuild();
         if self.selected.is_some_and(|s| !self.rows.contains(&s)) {
@@ -305,14 +417,16 @@ impl StructureView {
                 let selected = self.selected == Some(row);
                 let expandable = self.has_children(row);
                 let collapsed = self.collapsed.contains(&self.row_key(row));
-                let (icon, name): (Icon, SharedString) = match row.node {
-                    Some(n) => (self.nodes[n].icon.clone(), self.nodes[n].text.clone()),
+                let (icon, name, from): (Icon, SharedString, Option<SharedString>) = match row.node {
+                    Some(n) => (self.nodes[n].icon.clone(), self.nodes[n].text.clone(), self.nodes[n].from.clone()),
                     None => {
                         let path = self.path.clone().unwrap_or_default();
                         let name = path.rsplit('/').next().unwrap_or_default().to_owned();
-                        (crate::ui::common::file_icon(&name), name.into())
+                        (crate::ui::common::file_icon(&name), name.into(), None)
                     }
                 };
+                // An inherited member is greyed, with its supertype after it.
+                let inherited = from.is_some();
                 h_flex()
                     .id(("structure-row", ix))
                     .h(px(ROW))
@@ -337,7 +451,8 @@ impl StructureView {
                             }),
                     )
                     .child(icon.xsmall())
-                    .child(name)
+                    .child(div().when(inherited, |el| el.text_color(palette.text_secondary)).child(name))
+                    .children(from.map(|from| div().text_color(palette.text_secondary).child(from)))
                     .on_click(cx.listener(move |this, event: &gpui_kit::ClickEvent, window, cx| {
                         window.focus(&this.focus, cx);
                         this.selected = Some(row);
@@ -353,7 +468,6 @@ impl StructureView {
 impl Render for StructureView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = cx.palette().clone();
-        let sort = self.sort_alphabetically;
         let header = h_flex()
             .h(px(crate::ui::common::header_height()))
             .px_2()
@@ -361,11 +475,13 @@ impl Render for StructureView {
             .flex_shrink_0()
             .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("Structure"))
             .child(div().flex_1())
-            .child(tool_button("structure-sort", icons::SORT_ALPHABETICALLY, "Sort Alphabetically").selected(sort).on_click(cx.listener(|this, _, _, cx| {
-                this.sort_alphabetically = !this.sort_alphabetically;
-                this.rebuild();
-                cx.notify();
-            })))
+            .child({
+                let this = cx.entity().downgrade();
+                tool_button("structure-view-options", icons::SHOW, "View Options").dropdown_menu(move |menu, _, cx| match this.upgrade() {
+                    Some(this) => this.update(cx, |this, cx| this.view_options(menu, cx)),
+                    None => menu,
+                })
+            })
             .child(tool_button("structure-expand", icons::EXPAND_ALL, "Expand All").on_click(cx.listener(|this, _, _, cx| this.set_all_collapsed(false, cx))))
             .child(tool_button("structure-collapse", icons::COLLAPSE_ALL, "Collapse All").on_click(cx.listener(|this, _, _, cx| this.set_all_collapsed(true, cx))))
             .child(tool_button("structure-hide", icons::HIDE, "Hide").on_click(cx.listener(|_, _, _, cx| cx.emit(StructureEvent::Hide))));
@@ -380,6 +496,12 @@ impl Render for StructureView {
             .child(header)
             .child(div().flex_1().min_h_0().text_sm().track_focus(&self.focus).on_key_down(cx.listener(Self::on_key)).child(body))
     }
+}
+
+/// What Kotlin's Properties and Java's Fields filters hide (inside a type).
+fn is_property(kotlin: bool, kind: crate::index::symbols::SymbolKind) -> bool {
+    use crate::index::symbols::SymbolKind;
+    matches!(kind, SymbolKind::Field | SymbolKind::Property | SymbolKind::Constant) || (!kotlin && kind == SymbolKind::EnumMember)
 }
 
 #[cfg(test)]
