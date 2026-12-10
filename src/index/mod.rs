@@ -14,6 +14,7 @@ pub mod type_declaration;
 pub mod goto_test;
 pub mod method_nav;
 pub mod brace_match;
+pub mod xml_brace;
 pub mod dependencies;
 pub mod locals;
 pub mod introduce;
