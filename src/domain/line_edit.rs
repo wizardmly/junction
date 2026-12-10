@@ -2,8 +2,8 @@
 //! its selection (byte offsets): Duplicate Line or Selection (Ctrl+D),
 //! Comment with Line Comment (Ctrl+/) and Block Comment (Ctrl+Shift+/),
 //! Move Line Up / Down (Alt+Shift+↑/↓), Join Lines (Ctrl+Shift+J), Start
-//! New Line (Shift+Enter), Toggle Case (Ctrl+Shift+U) and Sort / Reverse
-//! Lines (no default shortcut).
+//! New Line (Shift+Enter), Toggle Case (Ctrl+Shift+U), Sort / Reverse
+//! Lines (no default shortcut) and Transpose (⌃T on macOS).
 
 use std::ops::Range;
 
@@ -381,8 +381,86 @@ pub fn permute_lines(text: &str, sel: Range<usize>, reverse: bool) -> Option<Edi
     Some(Edited { text: out, selection })
 }
 
+/// The character before `at`, as its offset.
+fn previous_char(text: &str, at: usize) -> Option<usize> {
+    text[..at].chars().next_back().map(|c| at - c.len_utf8())
+}
+
+/// Edit › Transpose, as IntelliJ's `TransposeAction`. With no selection
+/// anywhere, each caret swaps the characters around it and moves past both;
+/// at a line's end it swaps the two before it and stays (line breaks are
+/// characters too). With a selection at every one of several carets, the
+/// selected texts rotate: each takes the one before it, the first the last.
+/// Anything else does nothing. The selections come back in their order.
+pub fn transpose(text: &str, selections: &[Range<usize>]) -> Option<(String, Vec<Range<usize>>)> {
+    let mut order: Vec<usize> = (0..selections.len()).collect();
+    order.sort_by_key(|&i| selections[i].start);
+    if selections.iter().all(|s| s.is_empty()) {
+        let mut out = text.to_owned();
+        let mut carets: Vec<usize> = selections.iter().map(|s| s.start).collect();
+        let mut changed = false;
+        // Every swap keeps the text's length, so the other carets stay put.
+        for i in order {
+            let at = carets[i];
+            let Some(before) = previous_char(&out, at) else { continue };
+            if at < line_end(&out, at) {
+                let after = at + out[at..].chars().next().map_or(0, char::len_utf8);
+                let swapped = format!("{}{}", &out[at..after], &out[before..at]);
+                out.replace_range(before..after, &swapped);
+                carets[i] = after;
+                changed = true;
+            } else if let Some(first) = previous_char(&out, before) {
+                let swapped = format!("{}{}", &out[before..at], &out[first..before]);
+                out.replace_range(first..at, &swapped);
+                changed = true;
+            }
+        }
+        return changed.then(|| (out, carets.into_iter().map(|c| c..c).collect()));
+    }
+    if selections.len() < 2 || selections.iter().any(|s| s.is_empty()) {
+        return None;
+    }
+    let texts: Vec<&str> = order.iter().map(|&i| &text[selections[i].clone()]).collect();
+    let mut out = String::with_capacity(text.len());
+    let mut ranges = vec![0..0; selections.len()];
+    let mut copied = 0;
+    for (k, &i) in order.iter().enumerate() {
+        let sel = &selections[i];
+        out.push_str(&text[copied..sel.start]);
+        let moved = texts[(k + texts.len() - 1) % texts.len()];
+        ranges[i] = out.len()..out.len() + moved.len();
+        out.push_str(moved);
+        copied = sel.end;
+    }
+    out.push_str(&text[copied..]);
+    Some((out, ranges))
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn transposes_like_intellij() {
+        use super::transpose;
+        // Around the caret, which moves past both.
+        assert_eq!(transpose("abcd", &[1..1]), Some(("bacd".into(), vec![2..2])));
+        assert_eq!(transpose("aé b", &[1..1]), Some(("éa b".into(), vec![3..3])));
+        // At a line's end: the two before it, the caret stays.
+        assert_eq!(transpose("abc\nd", &[3..3]), Some(("acb\nd".into(), vec![3..3])));
+        // A line's start swaps with the line break before it.
+        assert_eq!(transpose("ab\ncd", &[3..3]), Some(("abc\nd".into(), vec![4..4])));
+        // Nothing before the caret.
+        assert_eq!(transpose("ab", &[0..0]), None);
+        assert_eq!(transpose("a", &[1..1]), None);
+        // Several carets.
+        assert_eq!(transpose("ab cd", &[1..1, 4..4]), Some(("ba dc".into(), vec![2..2, 5..5])));
+        // Selections rotate: each takes the one before it's text.
+        assert_eq!(transpose("one, two, three", &[10..15, 0..3, 5..8]), Some(("three, one, two".into(), vec![12..15, 0..5, 7..10])));
+        // One selection, or carets with and without one: nothing.
+        assert_eq!(transpose("ab", &[0..1]), None);
+        assert_eq!(transpose("ab cd", &[0..1, 4..4]), None);
+    }
+
+
     #[test]
     fn sorts_and_reverses_lines_like_intellij() {
         use super::{Edited, permute_lines};

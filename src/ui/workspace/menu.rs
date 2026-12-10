@@ -114,6 +114,7 @@ pub(super) fn main_menu(
             .item(code("Duplicate Line or Selection", "editing::DuplicateLine", Box::new(editing::DuplicateLine), cx))
             .item(code("Sort Lines", "editing::SortLines", Box::new(editing::SortLines), cx))
             .item(code("Reverse Lines", "editing::ReverseLines", Box::new(editing::ReverseLines), cx))
+            .item(code("Transpose", "editing::Transpose", Box::new(editing::Transpose), cx))
             .separator()
             .item(code("Unindent Line or Selection", "input::OutdentInline", Box::new(input::OutdentInline), cx))
     });
