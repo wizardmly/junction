@@ -75,6 +75,8 @@ fn kotlin_member_icon(kind: crate::index::symbols::SymbolKind, detail: &str) -> 
         K::Property if has("val") => icons::FIELD_VALUE,
         K::Property if has("var") => icons::FIELD_VARIABLE,
         K::Function | K::Method if has("extension") => if has("abstract") { icons::ABSTRACT_EXTENSION_FUNCTION } else { icons::FUNCTION },
+        // In an `object` or a companion: drawn as a top-level function.
+        K::Method if has("in-object") => if has("suspend") { icons::SUSPEND_FUNCTION } else { icons::FUNCTION },
         K::Method if has("abstract") => icons::METHOD_ABSTRACT,
         K::Method if has("suspend") => icons::SUSPEND_METHOD,
         K::Function if has("suspend") => icons::SUSPEND_FUNCTION,
