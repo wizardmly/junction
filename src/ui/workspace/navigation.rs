@@ -111,7 +111,7 @@ impl Workspace {
                 } else {
                     module_label(&root, &project, &t.path)
                 };
-                crate::ui::navigate::SymbolRow { name, package, icon, visibility, location, library }
+                crate::ui::navigate::SymbolRow { name, package, icon, visibility, location, library, action: false }
             })
             .collect()
     }
