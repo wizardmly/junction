@@ -5,7 +5,7 @@ features: Structure 工具窗口（Alt+7，macOS ⌘7，2026-12-08）；File Str
 status: claimed
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-structure-visibility-icons
-pr:
+pr: 466
 claimed: 2026-12-10
 files: src/domain/structure_order.rs, src/ui/structure_view.rs, src/ui/navigate.rs, src/ui/workspace/navigation.rs, src/index/service.rs
 ---
