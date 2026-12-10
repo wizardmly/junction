@@ -25,7 +25,7 @@ mod implementations;
 mod quick_definition;
 pub(crate) use show_usages::LABEL as SHOW_USAGES_LABEL;
 mod in_place;
-mod overrides;
+pub(crate) mod overrides;
 mod problems;
 mod test_marks;
 mod caret_usages;

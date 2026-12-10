@@ -3,7 +3,7 @@
 use super::*;
 
 /// The new UI's main menu (☰), grouped as IntelliJ's menu bar: File, Edit,
-/// View, Navigate, Build, Run, Tools, Git, Window, Help. Items backed by actions show their shortcut.
+/// View, Navigate, Code, Refactor, Build, Run, Tools, Git, Window, Help. Items backed by actions show their shortcut.
 pub(super) fn main_menu(
     menu: gpui_kit::component::menu::PopupMenu,
     entity: Entity<Workspace>,
@@ -223,6 +223,71 @@ pub(super) fn main_menu(
             .item(code("Type Hierarchy".into(), "file_editor::TypeHierarchy", Box::new(crate::ui::file_editor::TypeHierarchy), cx))
             .item(code("Method Hierarchy".into(), "file_editor::MethodHierarchy", Box::new(crate::ui::file_editor::MethodHierarchy), cx))
             .item(code("Call Hierarchy".into(), "file_editor::CallHierarchy", Box::new(crate::ui::file_editor::CallHierarchy), cx))
+    });
+    // IntelliJ's CodeMenu: generating, completion, surround, folding,
+    // comments and formatting, then moving code; each run in the open
+    // editor.
+    let (e, f) = (entity.clone(), focus.clone());
+    let menu = menu.submenu("Code", window, cx, move |menu, window, cx| {
+        use crate::ui::file_editor::{self as fe, editing, overrides};
+        let code = |label: &'static str, name: &'static str, action: Box<dyn gpui_kit::Action>, cx: &App| editor_command(&e, label.into(), name, action, cx);
+        let (e2, e3) = (e.clone(), e.clone());
+        menu.action_context(f.clone())
+            .item(code("Override Methods…", "overrides::OverrideMethods", Box::new(overrides::OverrideMethods), cx))
+            .item(code("Implement Methods…", "overrides::ImplementMethods", Box::new(overrides::ImplementMethods), cx))
+            .item(code("Generate…", "file_editor::Generate", Box::new(fe::Generate), cx))
+            .separator()
+            .submenu("Code Completion", window, cx, move |menu, _, cx| {
+                menu.item(editor_command(&e2, "Basic".into(), "file_editor::TriggerCompletion", Box::new(fe::TriggerCompletion), cx))
+            })
+            .separator()
+            .item(code("Surround With…", "file_editor::SurroundWith", Box::new(fe::SurroundWith), cx))
+            .item(code("Unwrap/Remove…", "editing::UnwrapRemove", Box::new(editing::UnwrapRemove), cx))
+            .separator()
+            .submenu("Folding", window, cx, move |menu, _, cx| {
+                let code = |label: &'static str, name: &'static str, action: Box<dyn gpui_kit::Action>, cx: &App| editor_command(&e3, label.into(), name, action, cx);
+                menu.item(code("Expand", "editing::ExpandRegion", Box::new(editing::ExpandRegion), cx))
+                    .item(code("Expand All", "editing::ExpandAllRegions", Box::new(editing::ExpandAllRegions), cx))
+                    .separator()
+                    .item(code("Collapse", "editing::CollapseRegion", Box::new(editing::CollapseRegion), cx))
+                    .item(code("Collapse All", "editing::CollapseAllRegions", Box::new(editing::CollapseAllRegions), cx))
+            })
+            .separator()
+            .item(code("Comment with Line Comment", "editing::CommentLine", Box::new(editing::CommentLine), cx))
+            .item(code("Comment with Block Comment", "editing::CommentBlock", Box::new(editing::CommentBlock), cx))
+            .item(code("Reformat Code", "file_editor::ReformatCode", Box::new(fe::ReformatCode), cx))
+            .item(code("Reformat File…", "file_editor::ReformatFile", Box::new(fe::ReformatFile), cx))
+            .item(code("Optimize Imports", "file_editor::OptimizeImports", Box::new(fe::OptimizeImports), cx))
+            .item(code("Rearrange Code", "file_editor::RearrangeCode", Box::new(fe::RearrangeCode), cx))
+            .separator()
+            .item(code("Move Statement Down", "editing::MoveStatementDown", Box::new(editing::MoveStatementDown), cx))
+            .item(code("Move Statement Up", "editing::MoveStatementUp", Box::new(editing::MoveStatementUp), cx))
+            .item(code("Move Element Left", "editing::MoveElementLeft", Box::new(editing::MoveElementLeft), cx))
+            .item(code("Move Element Right", "editing::MoveElementRight", Box::new(editing::MoveElementRight), cx))
+            .item(code("Move Line Down", "editing::MoveLineDown", Box::new(editing::MoveLineDown), cx))
+            .item(code("Move Line Up", "editing::MoveLineUp", Box::new(editing::MoveLineUp), cx))
+    });
+    // IntelliJ's RefactoringMenu, with the refactorings Junction has.
+    let (e, f) = (entity.clone(), focus.clone());
+    let menu = menu.submenu("Refactor", window, cx, move |menu, window, cx| {
+        use crate::ui::file_editor::{self as fe, editing};
+        let code = |label: &'static str, name: &'static str, action: Box<dyn gpui_kit::Action>, cx: &App| editor_command(&e, label.into(), name, action, cx);
+        let e2 = e.clone();
+        menu.action_context(f.clone())
+            .item(code("Rename…", "file_editor::RenameElement", Box::new(fe::RenameElement), cx))
+            .item(code("Change Signature…", "file_editor::ChangeSignature", Box::new(fe::ChangeSignature), cx))
+            .separator()
+            .submenu("Extract/Introduce", window, cx, move |menu, _, cx| {
+                let code = |label: &'static str, name: &'static str, action: Box<dyn gpui_kit::Action>, cx: &App| editor_command(&e2, label.into(), name, action, cx);
+                menu.item(code("Variable…", "file_editor::IntroduceVariable", Box::new(fe::IntroduceVariable), cx))
+                    .item(code("Constant…", "file_editor::IntroduceConstant", Box::new(fe::IntroduceConstant), cx))
+                    .item(code("Parameter…", "file_editor::IntroduceParameter", Box::new(fe::IntroduceParameter), cx))
+                    .separator()
+                    .item(code("Method…", "file_editor::ExtractMethod", Box::new(fe::ExtractMethod), cx))
+            })
+            .item(code("Inline…", "editing::Inline", Box::new(editing::Inline), cx))
+            .separator()
+            .item(code("Safe Delete…", "editing::SafeDelete", Box::new(editing::SafeDelete), cx))
     });
     // Android Studio's Build and Run menus.
     let f = focus.clone();
