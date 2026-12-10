@@ -2,10 +2,10 @@
 id: ux-column-mode-shift-click
 title: 列选择模式里 Shift+点击扩展块（同 IntelliJ）
 features: 自定义标题栏（Edit 菜单）
-status: claimed
+status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-column-mode-shift-click
-pr:
+pr: 491
 claimed: 2026-12-10
 files: vendor/gpui-base/src/input/base/state.rs
 ---
