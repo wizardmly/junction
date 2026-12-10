@@ -105,6 +105,10 @@ pub(super) fn main_menu(
                     .item(code("Highlight Usages in File", "file_editor::HighlightUsagesInFile", Box::new(fe::HighlightUsagesInFile), cx))
             })
             .separator()
+            .item({
+                let on = e.read(cx).editor().is_some_and(|editor| editor.read(cx).column_mode(cx));
+                code("Column Selection Mode", "editing::ToggleColumnMode", Box::new(editing::ToggleColumnMode), cx).checked(on)
+            })
             .item(code("Select All", "input::SelectAll", Box::new(input::SelectAll), cx))
             .item(code("Extend Selection", "editing::ExtendSelection", Box::new(editing::ExtendSelection), cx))
             .item(code("Shrink Selection", "editing::ShrinkSelection", Box::new(editing::ShrinkSelection), cx))
