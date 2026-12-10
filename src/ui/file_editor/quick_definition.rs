@@ -1,12 +1,21 @@
 //! Quick Definition, as IntelliJ's Ctrl+Shift+I (⌘Y on macOS): the
 //! source of the declaration under the caret in a popup below it, without
 //! leaving the file. Enter opens it (IntelliJ's Edit Source), Esc closes.
+//! Several declarations (overloads, same-named ones) are paged through as
+//! IntelliJ's `DefinitionSwitcher` does: a dropdown of their locations,
+//! then Back, "1/3", Forward (← and →, round and round).
+
+use std::cell::Cell;
+use std::rc::Rc;
 
 use gpui_kit::component::{
-    WindowExt as _, h_flex,
-    input::{Editor, EditorState, Enter},
+    Sizable as _, WindowExt as _,
+    button::Button,
+    h_flex,
+    input::{Editor, EditorState, Enter, MoveLeft, MoveRight},
+    menu::{DropdownMenu as _, PopupMenuItem},
 };
-use gpui_kit::{point, px, AppContext as _, Context, FontWeight, InteractiveElement as _, ParentElement as _, Styled as _, Window, div};
+use gpui_kit::{point, px, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement as _, ParentElement as _, Styled as _, Window, div};
 
 use super::{FileEditor, FileEditorEvent};
 use crate::index::nav::Target;
@@ -15,6 +24,10 @@ use crate::theme::ActivePalette as _;
 
 /// At most this many lines of a long declaration.
 const MAX_LINES: u32 = 60;
+/// The popup's width.
+const WIDTH: f32 = 680.;
+/// At most this many declarations to page through.
+const MAX_DEFINITIONS: usize = 20;
 
 /// The lines shown for a declaration from `line` to `end`: its doc comment
 /// and annotations above it too, as IntelliJ shows the whole element.
@@ -47,37 +60,43 @@ impl FileEditor {
         cx.spawn_in(window, async move |this, cx| {
             let nav = task.await;
             this.update_in(cx, |this, window, cx| {
-                let target = match nav {
-                    Nav::Targets(targets) => targets.into_iter().next(),
-                    Nav::Declaration => crate::index::nav::word_at(&text, offset).map(|(name, range)| {
-                        let (line, col) = crate::index::nav::position(&text, range.start);
-                        Target { path: this.path.clone(), line, col, name, label: String::new(), container: None }
-                    }),
-                };
-                let Some(target) = target else {
-                    Self::hint("Quick Definition", "No definition found", window, cx);
-                    return;
+                let targets = match nav {
+                    Nav::Targets(targets) => targets,
+                    Nav::Declaration => crate::index::nav::word_at(&text, offset)
+                        .map(|(name, range)| {
+                            let (line, col) = crate::index::nav::position(&text, range.start);
+                            Target { path: this.path.clone(), line, col, name, label: String::new(), container: None }
+                        })
+                        .into_iter()
+                        .collect(),
                 };
                 let index = index.read(cx);
-                let source = if target.path == this.path {
-                    Some(text.clone())
-                } else {
-                    index.root().map(|root| root.join(&target.path)).and_then(|p| crate::index::text_search::read_text(&p))
-                };
-                let Some(source) = source else {
+                let definitions: Vec<(Target, String)> = targets
+                    .into_iter()
+                    .take(MAX_DEFINITIONS)
+                    .filter_map(|target| {
+                        let source = if target.path == this.path {
+                            text.clone()
+                        } else {
+                            index.root().map(|root| root.join(&target.path)).and_then(|p| crate::index::text_search::read_text(&p))?
+                        };
+                        let end = index
+                            .index
+                            .read()
+                            .ok()
+                            .and_then(|i| i.file(&target.path).and_then(|e| e.symbols.iter().find(|s| s.line == target.line && (target.name.is_empty() || s.name == target.name)).map(|s| s.end_line)))
+                            .unwrap_or(target.line + 20);
+                        let (_, body) = snippet(&source, target.line, end);
+                        Some((target, body))
+                    })
+                    .collect();
+                if definitions.is_empty() {
                     Self::hint("Quick Definition", "No definition found", window, cx);
                     return;
-                };
-                let end = index
-                    .index
-                    .read()
-                    .ok()
-                    .and_then(|i| i.file(&target.path).and_then(|e| e.symbols.iter().find(|s| s.line == target.line && (target.name.is_empty() || s.name == target.name)).map(|s| s.end_line)))
-                    .unwrap_or(target.line + 20);
-                let (_, body) = snippet(&source, target.line, end);
+                }
                 let at = this.state.read(cx).range_to_bounds(&(offset..offset)).map(|b| b.bottom_left() + point(px(0.), px(4.)));
                 let editor = cx.entity().downgrade();
-                open(target, body, at, move |target, window, cx| {
+                open(definitions, at, move |target, window, cx| {
                     window.close_dialog(cx);
                     editor.update(cx, |_, cx| cx.emit(FileEditorEvent::Navigate { targets: vec![target], at: None })).ok();
                 }, window, cx);
@@ -88,26 +107,59 @@ impl FileEditor {
     }
 }
 
-fn open(target: Target, body: String, at: Option<gpui_kit::Point<gpui_kit::Pixels>>, on_edit: impl Fn(Target, &mut Window, &mut gpui_kit::App) + 'static, window: &mut Window, cx: &mut gpui_kit::App) {
-    let language = super::language_for(&target.path);
-    let lines = body.lines().count().clamp(1, MAX_LINES as usize);
-    let state = cx.new(|cx| {
-        let mut state = EditorState::new(window, cx).language(language).line_number(false).folding(false).soft_wrap(false).default_value(body);
-        state.set_readonly(true, cx);
-        state
-    });
-    let file = target.path.rsplit(['/', '\\']).next().unwrap_or(&target.path).to_owned();
-    let dir = target.path.strip_suffix(&file).unwrap_or("").trim_end_matches(['/', '\\']).to_owned();
+/// One declaration in the popup: where it is and its read-only source.
+struct Page {
+    target: Target,
+    file: String,
+    dir: String,
+    state: Entity<EditorState>,
+    lines: usize,
+}
+
+fn open(definitions: Vec<(Target, String)>, at: Option<gpui_kit::Point<gpui_kit::Pixels>>, on_edit: impl Fn(Target, &mut Window, &mut gpui_kit::App) + 'static, window: &mut Window, cx: &mut gpui_kit::App) {
+    let pages: Rc<Vec<Page>> = Rc::new(
+        definitions
+            .into_iter()
+            .map(|(target, body)| {
+                let language = super::language_for(&target.path);
+                let lines = body.lines().count().clamp(1, MAX_LINES as usize);
+                let state = cx.new(|cx| {
+                    let mut state = EditorState::new(window, cx).language(language).line_number(false).folding(false).soft_wrap(false).default_value(body);
+                    state.set_readonly(true, cx);
+                    state
+                });
+                let file = target.path.rsplit(['/', '\\']).next().unwrap_or(&target.path).to_owned();
+                let dir = target.path.strip_suffix(&file).unwrap_or("").trim_end_matches(['/', '\\']).to_owned();
+                Page { target, file, dir, state, lines }
+            })
+            .collect(),
+    );
     let muted = cx.palette().text_secondary;
-    let height = (lines as f32 * 20. + 16.).min(420.);
-    let on_edit = std::rc::Rc::new(on_edit);
-    let focus = state.clone();
+    // The tallest page sets the height, so paging doesn't resize the popup.
+    let height = (pages.iter().map(|p| p.lines).max().unwrap_or(1) as f32 * 20. + 16.).min(420.);
+    let current = Rc::new(Cell::new(0usize));
+    let on_edit = Rc::new(on_edit);
+    let first = pages[0].state.clone();
+    // Kept inside the window when the caret is near its right edge.
+    let at = at.map(|at| {
+        let right = window.viewport_size().width - px(WIDTH + 16.);
+        point(at.x.min(right).max(px(8.)), at.y)
+    });
     window.open_dialog(cx, move |dialog, _, _| {
-        let (on_edit, target) = (on_edit.clone(), target.clone());
-        let (enter_edit, enter_target) = (on_edit.clone(), target.clone());
+        let page = &pages[current.get()];
+        let several = pages.len() > 1;
+        let title = if several {
+            switcher(pages.clone(), current.clone(), muted)
+        } else {
+            h_flex().gap_2().child(div().text_sm().font_weight(FontWeight::BOLD).child(page.file.clone())).child(div().text_xs().text_color(muted).child(page.dir.clone())).into_any_element()
+        };
+        let (enter_edit, enter_target) = (on_edit.clone(), page.target.clone());
+        let (ok_edit, ok_target) = (on_edit.clone(), page.target.clone());
+        let (keys_pages, keys_current) = (pages.clone(), current.clone());
+        let (back_pages, back_current) = (pages.clone(), current.clone());
         let dialog = dialog
-            .w(px(680.))
-            .title(h_flex().gap_2().child(div().text_sm().font_weight(FontWeight::BOLD).child(file.clone())).child(div().text_xs().text_color(muted).child(dir.clone())))
+            .w(px(WIDTH))
+            .title(title)
             .child(
                 div()
                     .h(px(height))
@@ -116,10 +168,24 @@ fn open(target: Target, body: String, at: Option<gpui_kit::Point<gpui_kit::Pixel
                         cx.stop_propagation();
                         enter_edit(enter_target.clone(), window, cx);
                     })
-                    .child(Editor::new(&state).bordered(false).h_full()),
+                    // IntelliJ's Back and Forward (← and →) when there are several,
+                    // taken before the editor moves its caret.
+                    .capture_action(move |_: &MoveLeft, window, cx| {
+                        if back_pages.len() > 1 {
+                            cx.stop_propagation();
+                            show(&back_pages, &back_current, (back_current.get() + back_pages.len() - 1) % back_pages.len(), window, cx);
+                        }
+                    })
+                    .capture_action(move |_: &MoveRight, window, cx| {
+                        if keys_pages.len() > 1 {
+                            cx.stop_propagation();
+                            show(&keys_pages, &keys_current, (keys_current.get() + 1) % keys_pages.len(), window, cx);
+                        }
+                    })
+                    .child(Editor::new(&page.state).bordered(false).h_full()),
             )
             .on_ok(move |_, window, cx| {
-                on_edit(target.clone(), window, cx);
+                ok_edit(ok_target.clone(), window, cx);
                 false
             });
         match at {
@@ -127,7 +193,47 @@ fn open(target: Target, body: String, at: Option<gpui_kit::Point<gpui_kit::Pixel
             None => dialog,
         }
     });
-    window.defer(cx, move |window, cx| focus.update(cx, |s, cx| s.focus(window, cx)));
+    window.defer(cx, move |window, cx| first.update(cx, |s, cx| s.focus(window, cx)));
+}
+
+/// Shows page `ix` and gives its editor the focus.
+fn show(pages: &[Page], current: &Cell<usize>, ix: usize, window: &mut Window, cx: &mut gpui_kit::App) {
+    current.set(ix);
+    pages[ix].state.update(cx, |s, cx| s.focus(window, cx));
+    window.refresh();
+}
+
+/// The title with several declarations: a dropdown of their locations, then
+/// Back, "2/3", Forward.
+fn switcher(pages: Rc<Vec<Page>>, current: Rc<Cell<usize>>, muted: gpui_kit::Hsla) -> gpui_kit::AnyElement {
+    let ix = current.get();
+    let page = &pages[ix];
+    let label = format!("{}:{}", page.file, page.target.line + 1);
+    let step = |id: &'static str, icon: crate::ui::as_icons::AsIcon, tooltip: &'static str, by: usize| {
+        let (pages, current) = (pages.clone(), current.clone());
+        crate::ui::common::tool_button(id, icon, tooltip).on_click(move |_, window, cx| show(&pages, &current, (current.get() + by) % pages.len(), window, cx))
+    };
+    let (menu_pages, menu_current) = (pages.clone(), current.clone());
+    h_flex()
+        .gap_1()
+        .child(
+            Button::new("quick-definition-chooser")
+                .small()
+                .outline()
+                .label(label)
+                .icon(crate::ui::as_icons::CHEVRON_DOWN)
+                .dropdown_menu(move |mut menu, _, _| {
+                    for (i, page) in menu_pages.iter().enumerate() {
+                        let (pages, current) = (menu_pages.clone(), menu_current.clone());
+                        menu = menu.item(PopupMenuItem::new(format!("{}:{}  {}", page.file, page.target.line + 1, page.dir)).checked(i == menu_current.get()).on_click(move |_, window, cx| show(&pages, &current, i, window, cx)));
+                    }
+                    menu
+                }),
+        )
+        .child(step("quick-definition-back", crate::ui::as_icons::PLAY_BACK, "Back (←)", pages.len() - 1))
+        .child(div().text_xs().text_color(muted).child(format!("{}/{}", ix + 1, pages.len())))
+        .child(step("quick-definition-forward", crate::ui::as_icons::PLAY_FORWARD, "Forward (→)", 1))
+        .into_any_element()
 }
 
 #[cfg(test)]
