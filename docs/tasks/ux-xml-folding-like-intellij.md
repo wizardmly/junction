@@ -2,7 +2,7 @@
 id: ux-xml-folding-like-intellij
 title: XML 的折叠区和占位照 IntelliJ：元素折成 `<tag...>`，注释折成 `<!--...-->`
 features: 代码折叠
-status: claimed
+status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-xml-folding-like-intellij
 pr: 483
