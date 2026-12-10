@@ -79,6 +79,8 @@ pub const ENTRIES: &[Entry] = &[
     entry(E, "Join Lines", "editing::JoinLines", "EditorJoinLines"),
     entry(E, "Start New Line", "editing::StartNewLine", "EditorStartNewLine"),
     entry(E, "Toggle Case", "editing::ToggleCase", "EditorToggleCase"),
+    entry(E, "Sort Lines", "editing::SortLines", "EditorSortLines"),
+    entry(E, "Reverse Lines", "editing::ReverseLines", "EditorReverseLines"),
     entry(E, "Extend Selection", "editing::ExtendSelection", "EditorSelectWord"),
     entry(E, "Shrink Selection", "editing::ShrinkSelection", "EditorUnSelectWord"),
     entry(E, "Add Selection for Next Occurrence", "editing::SelectNextOccurrence", "SelectNextOccurrence"),

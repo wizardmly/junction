@@ -112,6 +112,8 @@ pub(super) fn main_menu(
             .item(code("Toggle Case", "editing::ToggleCase", Box::new(editing::ToggleCase), cx))
             .item(code("Join Lines", "editing::JoinLines", Box::new(editing::JoinLines), cx))
             .item(code("Duplicate Line or Selection", "editing::DuplicateLine", Box::new(editing::DuplicateLine), cx))
+            .item(code("Sort Lines", "editing::SortLines", Box::new(editing::SortLines), cx))
+            .item(code("Reverse Lines", "editing::ReverseLines", Box::new(editing::ReverseLines), cx))
             .separator()
             .item(code("Unindent Line or Selection", "input::OutdentInline", Box::new(input::OutdentInline), cx))
     });
