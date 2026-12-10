@@ -477,10 +477,11 @@ impl Workspace {
             let t = &m.target;
             let parent = t.container.as_ref().and_then(|c| paths.iter().rposition(|p| p == c));
             let line = lines.get(t.line as usize).copied().unwrap_or_default();
-            nodes.push(crate::domain::structure_order::Node { parent, name: t.name.clone(), access: crate::domain::structure_order::access_level(kotlin, line, &t.name) });
+            nodes.push(crate::domain::structure_order::Node { parent, name: t.name.clone(), access: crate::domain::structure_order::access_level(kotlin, line, &t.name), inherited: false });
             paths.push(t.container.as_ref().map_or_else(|| t.name.clone(), |c| format!("{c}.{}", t.name)));
         }
-        let items = symbols
+        let class_lines: Vec<(u32, bool)> = symbols.iter().map(|m| (m.target.line, m.kind.is_type())).collect();
+        let mut items: Vec<crate::ui::find_view::FoundItem> = symbols
             .into_iter()
             .map(|m| {
                 indents.push(m.target.container.as_deref().map(|c| c.split('.').count()).unwrap_or(0));
@@ -493,6 +494,19 @@ impl Workspace {
                 }
             })
             .collect();
+        // Inherited members, which the popup's checkbox shows: under their
+        // type, greyed, with "→Supertype" after them.
+        for member in self.code_index.read(cx).inherited_members(&path) {
+            let Some(parent) = class_lines.iter().position(|&(line, ty)| ty && line == member.class_line) else { continue };
+            nodes.push(crate::domain::structure_order::Node { parent: Some(parent), name: member.m.target.name.clone(), access: member.access, inherited: true });
+            indents.push(indents[parent] + 1);
+            items.push(crate::ui::find_view::FoundItem {
+                detail: format!("→{}", member.from),
+                title: member.text,
+                icon: crate::ui::navigate::match_icon(&member.m),
+                target: member.m.target,
+            });
+        }
         let on_pick = self.picker_callback(cx);
         // IntelliJ titles the popup with the file's name (ViewStructureAction).
         let title = std::path::Path::new(&path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "File Structure".into());

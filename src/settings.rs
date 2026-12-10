@@ -306,6 +306,8 @@ pub struct DiffSettings {
     pub structure_by_visibility: bool,
     pub structure_alphabetically: bool,
     pub structure_narrow_down: bool,
+    /// File Structure's Inherited members checkbox (Ctrl+F12 again).
+    pub structure_inherited: bool,
 }
 
 impl Default for DiffSettings {
@@ -337,6 +339,7 @@ impl Default for DiffSettings {
             structure_by_visibility: false,
             structure_alphabetically: false,
             structure_narrow_down: true,
+            structure_inherited: false,
         }
     }
 }
@@ -401,8 +404,9 @@ impl Breadcrumbs {
 }
 
 impl DiffSettings {
-    fn fields(&mut self) -> [(&'static str, &mut bool); 22] {
+    fn fields(&mut self) -> [(&'static str, &mut bool); 23] {
         [
+            ("diff_structure_inherited", &mut self.structure_inherited),
             ("diff_structure_by_visibility", &mut self.structure_by_visibility),
             ("diff_structure_alphabetically", &mut self.structure_alphabetically),
             ("diff_structure_narrow_down", &mut self.structure_narrow_down),

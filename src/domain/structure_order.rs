@@ -11,6 +11,8 @@ pub struct Node {
     pub parent: Option<usize>,
     pub name: String,
     pub access: u8,
+    /// A member the container inherits (File Structure's Inherited members).
+    pub inherited: bool,
 }
 
 /// The rows' order: each declaration followed by its members.
@@ -68,7 +70,7 @@ mod tests {
     use super::*;
 
     fn node(parent: Option<usize>, name: &str, access: u8) -> Node {
-        Node { parent, name: name.to_owned(), access }
+        Node { parent, name: name.to_owned(), access, inherited: false }
     }
 
     #[test]
