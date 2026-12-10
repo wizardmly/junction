@@ -5,7 +5,7 @@ features: 代码折叠
 status: claimed
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/fix-fold-expression-body-gutter
-pr:
+pr: 479
 claimed: 2026-12-10
 files: vendor/gpui-base/src/input/editor/display_map/fold_placeholder.rs, vendor/gpui-base/src/input/base/state.rs（加 is_line_folded_away）, src/ui/file_editor.rs（实现标记、书签两条 gutter 各一行）, src/ui/file_editor/{test_marks,previews,breakpoints,coverage}.rs（各一行）
 ---
