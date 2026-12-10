@@ -380,8 +380,11 @@ fn expression_body(text: &Rope, fold: &FoldRange) -> Option<FoldPlaceholder> {
 /// `@Annotated class X(...) {` folds to `{...}` on the brace's line, with the
 /// annotation and header in view. A syntax tree has a fold for both, ending on
 /// the same line; this drops the outer one when the inner one is a brace body
-/// and the outer one would not collapse into a placeholder itself.
+/// and the outer one would not collapse into a placeholder itself. Also drops
+/// a two-line fold with no placeholder: it would keep both its lines.
 pub(crate) fn prefer_brace_bodies(text: &Rope, mut candidates: Vec<FoldRange>) -> Vec<FoldRange> {
+    // A two-line fold that keeps both its lines hides nothing.
+    candidates.retain(|fold| fold.end_line > fold.start_line + 1 || fold_placeholder(text, fold).is_some());
     let mut bodies: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
     for fold in &candidates {
         if matches!(fold_placeholder(text, fold), Some(p) if p.kind == PlaceholderKind::Brackets('{')) {
@@ -506,6 +509,15 @@ mod tests {
         assert_eq!(shown("    <!--\n    License\n    -->\n", 2), "    <!--...-->");
         assert_eq!(shown("<?xml version=\"1.0\"?><!--\n    License\n-->\n", 2), "<?xml version=\"1.0\"?><!--...-->");
         assert!(placeholder("<?xml version=\"1.0\"?>\n<a>\n</a>\n", 0, 2).is_none());
+    }
+
+    #[test]
+    fn two_line_folds_stay_only_with_a_placeholder() {
+        let text = Rope::from("fun f() {\n}\nimport a\nimport b\nval x = listOf(1,\n    2)\n");
+        let folds = vec![FoldRange::new(0, 1), FoldRange::new(2, 3), FoldRange::new(4, 5)];
+        assert_eq!(prefer_brace_bodies(&text, folds), vec![FoldRange::new(0, 1), FoldRange::new(2, 3)]);
+        let (_, label, _) = placeholder("fun f() {\n}\n", 0, 1).unwrap();
+        assert_eq!(label, "{...}");
     }
 
     #[test]
