@@ -167,6 +167,7 @@ pub const ENTRIES: &[Entry] = &[
     entry(NAV, "Previous Highlighted Error", "file_editor::GotoPreviousError", "GotoPreviousError"),
     entry(NAV, "Next Method", "file_editor::MethodDown", "MethodDown"),
     entry(NAV, "Previous Method", "file_editor::MethodUp", "MethodUp"),
+    entry(NAV, "Move Caret to Matching Brace", "file_editor::MatchBrace", "EditorMatchBrace"),
     entry(NAV, "Select In…", "workspace::SelectInProject", "SelectIn"),
     entry(BOOKMARKS, "Toggle Bookmark", "file_editor::ToggleBookmark", "ToggleBookmark"),
     entry(BOOKMARKS, "Toggle Bookmark with Mnemonic", "file_editor::ToggleBookmarkWithMnemonic", "ToggleBookmarkWithMnemonic"),

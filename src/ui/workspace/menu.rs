@@ -213,6 +213,7 @@ pub(super) fn main_menu(
             .submenu("Navigate in File", window, cx, move |menu, _, cx| {
                 menu.item(editor_command(&e2, "Next Method".into(), "file_editor::MethodDown", Box::new(crate::ui::file_editor::method_nav::MethodDown), cx))
                     .item(editor_command(&e2, "Previous Method".into(), "file_editor::MethodUp", Box::new(crate::ui::file_editor::method_nav::MethodUp), cx))
+                    .item(editor_command(&e2, "Move Caret to Matching Brace".into(), "file_editor::MatchBrace", Box::new(crate::ui::file_editor::brace_match::MatchBrace), cx))
             })
             .menu("Previous Occurrence", Box::new(PreviousOccurrence))
             .menu("Next Occurrence", Box::new(NextOccurrence))
