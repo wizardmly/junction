@@ -1,6 +1,7 @@
-//! Code › Folding's recursive and level actions, as IntelliJ's
-//! ExpandRegionRecursivelyAction / CollapseRegionRecursivelyAction
-//! (BaseFoldingHandler.getFoldRegionsForCaret) and BaseExpandToLevelAction.
+//! Code › Folding's actions, as IntelliJ's CollapseRegionAction /
+//! ExpandRegionAction, ExpandRegionRecursivelyAction /
+//! CollapseRegionRecursivelyAction (BaseFoldingHandler.getFoldRegionsForCaret)
+//! and BaseExpandToLevelAction.
 //! A region is its first and last line and whether it's folded; the
 //! answer is which regions, by first line, to fold (true) or open.
 
@@ -16,6 +17,26 @@ fn contains(outer: &Region, inner: &Region) -> bool {
 fn root_at(regions: &[Region], line: usize, wanted: impl Fn(&Region) -> bool) -> Option<Region> {
     let starting = regions.iter().filter(|r| r.0 == line).max_by_key(|r| r.1).copied();
     starting.filter(|r| wanted(r)).or_else(|| regions.iter().filter(|r| r.0 <= line && line <= r.1 && wanted(r)).min_by_key(|r| r.1 - r.0).copied())
+}
+
+/// Collapse (Ctrl+-) / Expand (Ctrl+=): the region starting on the caret's
+/// line when it is open (closed, for Expand), as `FoldingUtil.
+/// findFoldRegionStartingAtLine`; else, around the line, the open region
+/// that starts last for Collapse and the folded one that starts first for
+/// Expand (`getFoldRegionsAtOffset`, sorted by start). On `) : Base {` that
+/// is the class body starting there, not the constructor's `( )` ending
+/// there; on `} else {`, the `else` block.
+pub fn at_caret(regions: &[Region], line: usize, collapse: bool) -> Option<usize> {
+    let wanted = |r: &&Region| r.2 != collapse;
+    if let Some(start) = regions.iter().filter(|r| r.0 == line).max_by_key(|r| r.1).filter(wanted) {
+        return Some(start.0);
+    }
+    let around = regions.iter().filter(|r| r.0 <= line && line <= r.1).filter(wanted);
+    if collapse {
+        around.max_by_key(|r| (r.0, std::cmp::Reverse(r.1))).map(|r| r.0)
+    } else {
+        around.min_by_key(|r| (r.0, std::cmp::Reverse(r.1))).map(|r| r.0)
+    }
 }
 
 /// Expand / Collapse Recursively: the region at the caret's line and every
@@ -91,6 +112,34 @@ mod tests {
         // …and the innermost folded one for Expand.
         assert_eq!(sorted(recursively(&REGIONS, 12, false)), [(10, false), (11, false)]);
         assert!(recursively(&REGIONS, 25, true).is_empty());
+    }
+
+    #[test]
+    fn collapse_and_expand_at_the_caret() {
+        // class X(        0..3 (constructor)
+        //   a: Int,
+        // ) : Y() {       3..12 (body)
+        //   fun f() {     4..10
+        //     if (a) {    5..7
+        //     } else {    7..9
+        //     }
+        //   }
+        // }
+        let regions: [Region; 5] = [(0, 3, false), (3, 12, false), (4, 10, false), (5, 7, false), (7, 9, false)];
+        // The region starting on the line, not the one ending there.
+        assert_eq!(at_caret(&regions, 3, true), Some(3));
+        assert_eq!(at_caret(&regions, 7, true), Some(7));
+        // No region starts on the line: the innermost open one around it.
+        assert_eq!(at_caret(&regions, 6, true), Some(5));
+        assert_eq!(at_caret(&regions, 1, true), Some(0));
+        // The one starting there is folded already: the next one out.
+        let folded: [Region; 5] = [(0, 3, false), (3, 12, false), (4, 10, true), (5, 7, false), (7, 9, false)];
+        assert_eq!(at_caret(&folded, 4, true), Some(3));
+        assert_eq!(at_caret(&folded, 4, false), Some(4));
+        // Expand inside: the outermost folded one around.
+        let both: [Region; 5] = [(0, 3, false), (3, 12, false), (4, 10, true), (5, 7, true), (7, 9, false)];
+        assert_eq!(at_caret(&both, 6, false), Some(4));
+        assert_eq!(at_caret(&regions, 6, false), None);
     }
 
     #[test]

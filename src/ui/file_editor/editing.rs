@@ -221,13 +221,15 @@ impl FileEditor {
         });
     }
 
-    /// Code › Folding › Collapse (Ctrl+-): the innermost open region at the
-    /// caret, again for the next one out; the caret goes to its first line,
-    /// as IntelliJ keeps it visible.
+    /// Code › Folding › Collapse (Ctrl+-): the open region starting on the
+    /// caret's line, else the innermost open one around it, again for the
+    /// next one out (`fold_levels::at_caret`); the caret goes to its first
+    /// line, as IntelliJ keeps it visible.
     pub(super) fn collapse_region(&mut self, _: &CollapseRegion, _: &mut Window, cx: &mut Context<Self>) {
         let (line, _) = self.cursor(cx);
         self.state.update(cx, |state, cx| {
-            if let Some(start) = state.fold_at_line(line as usize, true, cx) {
+            if let Some(start) = crate::domain::fold_levels::at_caret(&state.fold_regions(), line as usize, true) {
+                state.set_folds(&[(start, true)], cx);
                 if start < line as usize {
                     let at = state.text().line_start_offset(start);
                     state.set_selected_range(at..at, cx);
@@ -236,11 +238,14 @@ impl FileEditor {
         });
     }
 
-    /// Expand (Ctrl+=): the folded region at the caret.
+    /// Expand (Ctrl+=): the folded region starting on the caret's line, else
+    /// the outermost folded one around it.
     pub(super) fn expand_region(&mut self, _: &ExpandRegion, _: &mut Window, cx: &mut Context<Self>) {
         let (line, _) = self.cursor(cx);
         self.state.update(cx, |state, cx| {
-            state.fold_at_line(line as usize, false, cx);
+            if let Some(start) = crate::domain::fold_levels::at_caret(&state.fold_regions(), line as usize, false) {
+                state.set_folds(&[(start, false)], cx);
+            }
         });
     }
 
