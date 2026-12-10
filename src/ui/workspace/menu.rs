@@ -121,10 +121,32 @@ pub(super) fn main_menu(
                         window.refresh();
                     }))
             })
+            // IntelliJ's View menu: Recent Files, Recent Locations, Recent Changes.
+            .separator()
+            .menu("Recent Files", Box::new(RecentFiles))
+            .menu("Recent Locations", Box::new(RecentLocations))
+            .menu("Recent Changes", Box::new(RecentChanges))
     });
     let (e, f) = (entity.clone(), focus.clone());
-    let menu = menu.submenu("Navigate", window, cx, move |menu, _, _| {
+    // IntelliJ's GoToMenu with LangActions' GoToCodeGroup: history, the
+    // Go to popups, errors and edits, Select In, the editor's Go To
+    // commands, then structure and hierarchies.
+    let menu = menu.submenu("Navigate", window, cx, move |menu, _, cx| {
+        let code = |label: SharedString, name: &'static str, action: Box<dyn gpui_kit::Action>, cx: &App| editor_command(&e, label, name, action, cx);
+        let super_text: SharedString = e
+            .read(cx)
+            .editor()
+            .and_then(|editor| {
+                let editor = editor.read(cx);
+                let kotlin = editor.path().ends_with(".kt") || editor.path().ends_with(".kts");
+                e.read(cx).code_index.read(cx).super_of(editor.path(), editor.caret_line(cx) as u32).map(|of| of.menu_text(kotlin))
+            })
+            .unwrap_or("Super Method")
+            .into();
         menu.action_context(f.clone())
+            .menu("Back", Box::new(NavigateBack))
+            .menu("Forward", Box::new(NavigateForward))
+            .separator()
             .item(crate::ui::file_menus::entry("Search Everywhere", "Double Shift").on_click(on(&e, |this, window, cx| this.open_search_everywhere(SeTab::All, window, cx))))
             .menu("Find Action…", Box::new(FindAction))
             .separator()
@@ -133,14 +155,25 @@ pub(super) fn main_menu(
             .menu("Symbol…", Box::new(GotoSymbol))
             .menu("Line/Column…", Box::new(GotoLine))
             .separator()
-            .menu("Recent Files", Box::new(RecentFiles))
-            .menu("Recent Locations", Box::new(RecentLocations))
+            .item(code("Next Highlighted Error".into(), "file_editor::GotoNextError", Box::new(crate::ui::file_editor::goto_error::GotoNextError), cx))
+            .item(code("Previous Highlighted Error".into(), "file_editor::GotoPreviousError", Box::new(crate::ui::file_editor::goto_error::GotoPreviousError), cx))
             .menu("Last Edit Location", Box::new(LastEditLocation))
-            .menu("File Structure", Box::new(FileStructure))
             .separator()
-            .menu("Back", Box::new(NavigateBack))
-            .menu("Forward", Box::new(NavigateForward))
+            .menu("Previous Occurrence", Box::new(PreviousOccurrence))
+            .menu("Next Occurrence", Box::new(NextOccurrence))
+            .separator()
             .menu("Select in Project View", Box::new(SelectInProject))
+            .separator()
+            .item(code("Declaration or Usages".into(), "file_editor::GotoDeclaration", Box::new(crate::ui::file_editor::GotoDeclaration), cx))
+            .item(code("Implementation(s)".into(), "file_editor::GotoImplementation", Box::new(crate::ui::file_editor::GotoImplementation), cx))
+            .item(code("Type Declaration".into(), "file_editor::GotoTypeDeclaration", Box::new(crate::ui::file_editor::GotoTypeDeclaration), cx))
+            .item(code(super_text, "file_editor::GotoSuperMethod", Box::new(crate::ui::file_editor::GotoSuperMethod), cx))
+            .item(code("Test".into(), "file_editor::GotoTest", Box::new(crate::ui::file_editor::GotoTest), cx))
+            .separator()
+            .menu("File Structure", Box::new(FileStructure))
+            .item(code("Type Hierarchy".into(), "file_editor::TypeHierarchy", Box::new(crate::ui::file_editor::TypeHierarchy), cx))
+            .item(code("Method Hierarchy".into(), "file_editor::MethodHierarchy", Box::new(crate::ui::file_editor::MethodHierarchy), cx))
+            .item(code("Call Hierarchy".into(), "file_editor::CallHierarchy", Box::new(crate::ui::file_editor::CallHierarchy), cx))
             .separator()
             .menu("Find in Files…", Box::new(FindInPath))
             .menu("Replace in Files…", Box::new(ReplaceInPath))
@@ -370,7 +403,7 @@ pub(super) fn find_action_entries(
         ("Settings…", "File", Box::new(OpenSettings)),
         ("Project Structure…", "File", Box::new(ProjectStructure)),
         ("Hide All Tool Windows", "View", Box::new(HideAllToolWindows)),
-        ("Recent Locations", "Navigate", Box::new(RecentLocations)),
+        ("Recent Locations", "View", Box::new(RecentLocations)),
         ("Last Edit Location", "Navigate", Box::new(LastEditLocation)),
         ("Download Sources", "Build", Box::new(DownloadAllSources)),
         ("Generate Signed Bundle / APK…", "Build", Box::new(GenerateSignedApk)),
@@ -396,4 +429,28 @@ pub(super) fn find_action_entries(
             run,
         })
         .collect()
+}
+
+/// An editor command in the main menu, as IntelliJ's: its shortcut in the
+/// active keymap; it runs in the open editor, and is disabled without one.
+fn editor_command(entity: &Entity<Workspace>, label: SharedString, name: &'static str, action: Box<dyn gpui_kit::Action>, cx: &App) -> PopupMenuItem {
+    let shortcut = crate::ui::keymap::first_shortcut(name, cx).flatten().unwrap_or_default();
+    let editor = entity.read(cx).editor().cloned();
+    let disabled = editor.is_none();
+    PopupMenuItem::element(move |_, cx| {
+        let palette = cx.palette().clone();
+        h_flex()
+            .w_full()
+            .min_w(px(220.))
+            .gap_6()
+            .child(div().flex_1().child(label.clone()))
+            .when(!shortcut.is_empty(), |el| el.child(div().text_color(palette.text_secondary).child(shortcut.clone())))
+    })
+    .disabled(disabled)
+    .on_click(move |_, window, cx| {
+        if let Some(editor) = &editor {
+            editor.update(cx, |editor, cx| editor.focus(window, cx));
+            window.dispatch_action(action.boxed_clone(), cx);
+        }
+    })
 }
