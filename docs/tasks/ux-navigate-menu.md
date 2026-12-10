@@ -5,7 +5,7 @@ features: 主菜单
 status: claimed
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-navigate-menu
-pr:
+pr: 472
 claimed: 2026-12-10
 files: src/ui/workspace/menu.rs（Navigate、View 两个子菜单）, src/ui/file_editor.rs（goto_error 模块改 pub(crate) 一行）
 ---
