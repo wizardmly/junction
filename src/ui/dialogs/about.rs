@@ -119,6 +119,7 @@ pub const KEYMAP: &[(&str, &str, &str, &str)] = &[
     ("Editor", "Go to Super Method", "Ctrl+U", "⌘U"),
     ("Editor", "Go to Test", "Ctrl+Shift+T", "⇧⌘T"),
     ("Editor", "Next / Previous Method", "Alt+Down / Up", "⌃↓ / ↑"),
+    ("Editor", "Move Caret to Matching Brace", "Ctrl+Shift+M", "⌃M"),
     ("Editor", "Quick Definition", "Ctrl+Shift+I", "⌘Y"),
     ("Editor", "Highlight Usages in File", "Ctrl+Shift+F7", "⇧⌘F7"),
     ("Editor", "Complete Current Statement", "Ctrl+Shift+Enter", "⇧⌘Enter"),

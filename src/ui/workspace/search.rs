@@ -272,6 +272,11 @@ impl Workspace {
                     editor.update(cx, |e, cx| e.method_up_down(false, window, cx));
                 }
             })),
+            ("Move Caret to Matching Brace", if cfg!(target_os = "macos") { "⌃M" } else { "Ctrl+Shift+M" }, op(|this, window, cx| {
+                if let Some(editor) = this.editor().cloned() {
+                    editor.update(cx, |e, cx| e.match_brace(window, cx));
+                }
+            })),
             ("Go to Super Method", if cfg!(target_os = "macos") { "⌘U" } else { "Ctrl+U" }, op(|this, window, cx| {
                 if let Some(editor) = this.editor().cloned() {
                     editor.update(cx, |e, cx| e.goto_super(window, cx));

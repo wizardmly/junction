@@ -1,0 +1,85 @@
+//! Matching brace highlighting, as IntelliJ's BraceHighlightingHandler:
+//! the brace next to the caret and its pair get MATCHED_BRACE_ATTRIBUTES'
+//! background, worked out off the main thread whenever the caret or the
+//! text changes. Also Move Caret to Matching Brace (Ctrl+Shift+M, ⌃M on
+//! macOS), IntelliJ's MatchBraceAction. The matching is
+//! `index::brace_match`.
+
+use gpui_kit::component::input::{RangeDecoration, RangeDecorationCollection, RangeDecorationStyle};
+use gpui_kit::{AppContext as _, Context, Hsla, KeyBinding, Task, Window, actions};
+
+use super::FileEditor;
+use crate::index::brace_match::Code;
+use crate::index::lang::Lang;
+
+actions!(file_editor, [MatchBrace]);
+
+/// Bigger files aren't scanned on every caret move.
+const MAX_TEXT: usize = 2 << 20;
+
+pub fn bindings(context: &'static str) -> [KeyBinding; 1] {
+    [KeyBinding::new(if cfg!(target_os = "macos") { "ctrl-m" } else { "ctrl-shift-m" }, MatchBrace, Some(context))]
+}
+
+#[derive(Default)]
+pub(super) struct BraceHighlight {
+    /// The text's length and the caret the highlighting is for.
+    key: (usize, usize),
+    shown: Option<RangeDecorationCollection>,
+    task: Option<Task<()>>,
+}
+
+impl FileEditor {
+    /// The caret moved or the text changed: the braces at the caret again.
+    pub(super) fn follow_braces(&mut self, cx: &mut Context<Self>) {
+        let Some(lang) = Lang::from_path(&self.path) else { return };
+        let state = self.state.read(cx);
+        let key = (state.text().len(), state.cursor());
+        if self.braces.key == key {
+            return;
+        }
+        self.braces.key = key;
+        if key.0 > MAX_TEXT {
+            self.show_braces(key, None, cx);
+            return;
+        }
+        let text = state.text().to_string();
+        let found = cx.background_spawn(async move { Code::new(&text, lang).highlight(key.1) });
+        self.braces.task = Some(cx.spawn(async move |this, cx| {
+            let found = found.await;
+            this.update(cx, |this, cx| this.show_braces(key, found, cx)).ok();
+        }));
+    }
+
+    fn show_braces(&mut self, key: (usize, usize), found: Option<(usize, usize)>, cx: &mut Context<Self>) {
+        if self.braces.key != key {
+            return;
+        }
+        let color = matched_brace(cx);
+        let decorations: Vec<RangeDecoration> = found
+            .into_iter()
+            .flat_map(|(a, b)| [a, b])
+            .map(|at| RangeDecoration::new(at..at + 1).with_style(RangeDecorationStyle::Fill).with_color(color))
+            .collect();
+        match &self.braces.shown {
+            Some(shown) => shown.set(decorations, cx),
+            None if !decorations.is_empty() => self.braces.shown = Some(self.state.update(cx, |e, cx| e.create_range_decorations_collection(decorations, cx))),
+            None => {}
+        }
+    }
+
+    /// Navigate › Navigate in File › Move Caret to Matching Brace.
+    pub(crate) fn match_brace(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(lang) = Lang::from_path(&self.path) else { return };
+        let state = self.state.read(cx);
+        let text = state.text().to_string();
+        let Some(to) = Code::new(&text, lang).navigation_target(state.cursor()) else { return };
+        self.state.update(cx, |state, cx| state.set_selected_range(to..to, cx));
+    }
+}
+
+/// The new UI's MATCHED_BRACE_ATTRIBUTES background.
+fn matched_brace(cx: &gpui_kit::App) -> Hsla {
+    use crate::theme::ActivePalette as _;
+    gpui_kit::rgb(if cx.palette().dark { 0x43454a } else { 0x93d9d9 }).into()
+}

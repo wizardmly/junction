@@ -31,6 +31,7 @@ mod test_marks;
 mod caret_usages;
 pub(crate) mod goto_error;
 pub(crate) mod method_nav;
+pub(crate) mod brace_match;
 mod error_stripe;
 mod stripe_lens;
 mod inspection_popup;
@@ -153,6 +154,7 @@ pub fn init(cx: &mut gpui_kit::App) {
     editing::init(cx);
     cx.bind_keys(goto_error::bindings(CONTEXT));
     cx.bind_keys(method_nav::bindings(CONTEXT));
+    cx.bind_keys(brace_match::bindings(CONTEXT));
     cx.bind_keys([
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-s" } else { "ctrl-s" }, SaveFile, Some(CONTEXT)),
         KeyBinding::new("secondary-alt-z", RollbackLines, Some(CONTEXT)),
@@ -525,6 +527,7 @@ pub struct FileEditor {
     import_hint_task: Option<gpui_kit::Task<()>>,
     import_hint_key: (usize, usize),
     caret_usages: caret_usages::CaretUsages,
+    braces: brace_match::BraceHighlight,
     stripe_lens: stripe_lens::StripeLens,
     /// Where F2 left the caret with a problem's description showing.
     error_popup_at: Option<gpui_kit::component::input::Position>,
@@ -813,6 +816,7 @@ impl FileEditor {
             this.follow_folds(cx);
             this.follow_resource_folds(cx);
             this.follow_caret_usages(cx);
+            this.follow_braces(cx);
             this.follow_error_popup(cx);
         }), cx.subscribe(&state, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
@@ -903,6 +907,7 @@ impl FileEditor {
             import_hint_task: None,
             import_hint_key: (0, 0),
             caret_usages: Default::default(),
+            braces: Default::default(),
             stripe_lens: Default::default(),
             error_popup_at: None,
             import_hint_dismissed: Vec::new(),
@@ -3761,6 +3766,7 @@ impl Render for FileEditor {
             .on_action(cx.listener(|this, _: &goto_error::ShowErrorDescription, _, cx| this.show_error_description(cx)))
             .on_action(cx.listener(|this, _: &method_nav::MethodDown, window, cx| this.method_up_down(true, window, cx)))
             .on_action(cx.listener(|this, _: &method_nav::MethodUp, window, cx| this.method_up_down(false, window, cx)))
+            .on_action(cx.listener(|this, _: &brace_match::MatchBrace, window, cx| this.match_brace(window, cx)))
             .on_action(cx.listener(|this, _: &overrides::OverrideMethods, window, cx| this.override_methods(false, window, cx)))
             .on_action(cx.listener(|this, _: &overrides::ImplementMethods, window, cx| this.override_methods(true, window, cx)))
             .on_action(cx.listener(Self::save))
