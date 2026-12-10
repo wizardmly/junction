@@ -224,6 +224,8 @@ pub const PHYSICAL_DEVICE_PHONE: AsIcon = AsIcon { light: &[("as/physical-device
 pub const PHYSICAL_DEVICE_TV: AsIcon = AsIcon { light: &[("as/physical-device-tv.l0.svg", 0x6c707eff)], dark: &[("as/physical-device-tv.d0.svg", 0xced0d6ff)] };
 pub const PHYSICAL_DEVICE_WEAR: AsIcon = AsIcon { light: &[("as/physical-device-wear.l0.svg", 0x6c707eff)], dark: &[("as/physical-device-wear.d0.svg", 0xced0d6ff)] };
 pub const PIN: AsIcon = AsIcon { light: &[("as/pin.l0.svg", 0x6c707eff)], dark: &[("as/pin.d0.svg", 0xced0d6ff)] };
+pub const PLAY_BACK: AsIcon = AsIcon { light: &[("as/play-back.l0.svg", 0x6c707eff)], dark: &[("as/play-back.d0.svg", 0xced0d6ff)] };
+pub const PLAY_FORWARD: AsIcon = AsIcon { light: &[("as/play-forward.l0.svg", 0x6c707eff)], dark: &[("as/play-forward.d0.svg", 0xced0d6ff)] };
 pub const PRESERVE_CASE: AsIcon = AsIcon { light: &[("as/preserve-case.l0.svg", 0x6c707eff)], dark: &[("as/preserve-case.d0.svg", 0xced0d6ff)] };
 pub const PREVIEW: AsIcon = AsIcon { light: &[("as/preview.l0.svg", 0x6c707eff)], dark: &[("as/preview.d0.svg", 0xced0d6ff)] };
 pub const PREVIEW_ONLY: AsIcon = AsIcon { light: &[("as/preview-only.l0.svg", 0x6c707eff)], dark: &[("as/preview-only.d0.svg", 0xced0d6ff)] };
@@ -1091,6 +1093,10 @@ pub static FILES: &[(&str, &[u8])] = &[
     ("as/physical-device-wear.d0.svg", include_bytes!("../../assets/as-icons/gen/physical-device-wear.d0.svg")),
     ("as/pin.l0.svg", include_bytes!("../../assets/as-icons/gen/pin.l0.svg")),
     ("as/pin.d0.svg", include_bytes!("../../assets/as-icons/gen/pin.d0.svg")),
+    ("as/play-back.l0.svg", include_bytes!("../../assets/as-icons/gen/play-back.l0.svg")),
+    ("as/play-back.d0.svg", include_bytes!("../../assets/as-icons/gen/play-back.d0.svg")),
+    ("as/play-forward.l0.svg", include_bytes!("../../assets/as-icons/gen/play-forward.l0.svg")),
+    ("as/play-forward.d0.svg", include_bytes!("../../assets/as-icons/gen/play-forward.d0.svg")),
     ("as/preserve-case.l0.svg", include_bytes!("../../assets/as-icons/gen/preserve-case.l0.svg")),
     ("as/preserve-case.d0.svg", include_bytes!("../../assets/as-icons/gen/preserve-case.d0.svg")),
     ("as/preview.l0.svg", include_bytes!("../../assets/as-icons/gen/preview.l0.svg")),
