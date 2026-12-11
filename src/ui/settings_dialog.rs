@@ -623,6 +623,7 @@ fn copy_options(from: &Settings, to: &mut Settings) {
     to.diff.unindent_on_backspace = from.diff.unindent_on_backspace;
     to.diff.xml_closing_tag = from.diff.xml_closing_tag;
     to.diff.xml_auto_close_tag = from.diff.xml_auto_close_tag;
+    to.diff.sticky_lines = from.diff.sticky_lines;
     to.disabled_intentions = from.disabled_intentions.clone();
     to.project.preview_tab = from.project.preview_tab;
 }
@@ -1618,6 +1619,8 @@ impl SettingsView {
             .child(self.note("The editor, and the diff and merge viewers", cx))
             .child(self.section("Highlight on Caret Movement", cx))
             .child(self.check("settings-caret-usages", "Highlight usages of element at caret", d.highlight_usages_at_caret, query, |s, v| s.diff.highlight_usages_at_caret = v, cx))
+            .child(self.section("Sticky Lines", cx))
+            .child(self.check("settings-sticky-lines", "Show sticky lines while scrolling", d.sticky_lines, query, |s, v| s.diff.sticky_lines = v, cx))
     }
 
     /// Editor › General › Appearance.

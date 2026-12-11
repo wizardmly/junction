@@ -344,6 +344,9 @@ pub struct DiffSettings {
     /// and Auto-close tag on typing '</'.
     pub xml_closing_tag: bool,
     pub xml_auto_close_tag: bool,
+    /// Editor › General › Sticky Lines: Show sticky lines while scrolling
+    /// (on by default, as in IntelliJ 2024.1+ and Android Studio).
+    pub sticky_lines: bool,
 }
 
 impl Default for DiffSettings {
@@ -394,6 +397,7 @@ impl Default for DiffSettings {
             unindent_on_backspace: BackspaceUnindent::default(),
             xml_closing_tag: true,
             xml_auto_close_tag: true,
+            sticky_lines: true,
         }
     }
 }
@@ -489,7 +493,7 @@ impl Breadcrumbs {
 }
 
 impl DiffSettings {
-    fn fields(&mut self) -> [(&'static str, &mut bool); 40] {
+    fn fields(&mut self) -> [(&'static str, &mut bool); 41] {
         [
             ("diff_smart_end", &mut self.smart_end),
             ("diff_insert_pair_brace", &mut self.insert_pair_brace),
@@ -501,6 +505,7 @@ impl DiffSettings {
             ("diff_smart_indent", &mut self.smart_indent),
             ("diff_xml_closing_tag", &mut self.xml_closing_tag),
             ("diff_xml_auto_close_tag", &mut self.xml_auto_close_tag),
+            ("diff_sticky_lines", &mut self.sticky_lines),
             ("diff_structure_view_single_click", &mut self.view_single_click),
             ("diff_structure_view_autoscroll_from_source", &mut self.view_autoscroll_from_source),
             ("diff_structure_view_alphabetically", &mut self.view_alphabetically),
