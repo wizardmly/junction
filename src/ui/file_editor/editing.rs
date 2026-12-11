@@ -324,8 +324,13 @@ impl FileEditor {
         self.edit_each(true, line_edit::join_lines, window, cx);
     }
 
+    /// Start New Line (Shift+Enter): Enter at the end of every caret's line,
+    /// with the indent Enter gives there.
     pub(super) fn start_new_line(&mut self, _: &StartNewLine, window: &mut Window, cx: &mut Context<Self>) {
-        self.edit_each(true, |t, s| Some(line_edit::start_new_line(t, s)), window, cx);
+        if self.read_only() {
+            return self.read_only_hint(window, cx);
+        }
+        self.state.update(cx, |state, cx| state.start_new_line(window, cx));
     }
 
     /// Complete Current Statement (Ctrl+Shift+Enter): `domain::complete_statement`

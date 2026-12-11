@@ -302,21 +302,6 @@ pub fn join_lines(text: &str, sel: Range<usize>) -> Option<Edited> {
     Some(Edited { text: out, selection: caret..caret })
 }
 
-/// Shift+Enter: a new line after the caret's, indented like it.
-pub fn start_new_line(text: &str, sel: Range<usize>) -> Edited {
-    let start = line_start(text, sel.start);
-    let end = line_end(text, sel.end);
-    let line = &text[start..end];
-    let mut indent = line[..line.len() - line.trim_start().len()].to_owned();
-    if line.trim_end().ends_with(['{', '(', '[']) {
-        indent.push_str("    ");
-    }
-    let mut out = text.to_owned();
-    out.insert_str(end, &format!("\n{indent}"));
-    let caret = end + 1 + indent.len();
-    Edited { text: out, selection: caret..caret }
-}
-
 /// Ctrl+Shift+U: the selection (or the word at the caret) in upper case,
 /// or lower case when it has no lower-case letter.
 pub fn toggle_case(text: &str, sel: Range<usize>) -> Edited {
@@ -615,11 +600,10 @@ mod tests {
     }
 
     #[test]
-    fn joins_and_starts_lines() {
+    fn joins_lines() {
         assert_eq!(join_lines("val a =\n    1 + 2\nx", 2..2).unwrap(), Edited { text: "val a = 1 + 2\nx".into(), selection: 7..7 });
         assert_eq!(join_lines("foo(\n  a\n)", 0..0).unwrap().text, "foo(a\n)");
         assert!(join_lines("last", 1..1).is_none());
-        assert_eq!(start_new_line("    if (x) {\n}", 5..5), Edited { text: "    if (x) {\n        \n}".into(), selection: 21..21 });
     }
 
     #[test]
