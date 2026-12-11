@@ -2,10 +2,10 @@
 id: ux-quick-definition-more-menu
 title: Quick Definition 弹窗的 ⋮ 菜单（Edit Source、Open in Find Tool Window）和 F4
 features: Quick Definition（Ctrl+Shift+I，macOS ⌘Y）
-status: claimed
+status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-quick-definition-more-menu
-pr:
+pr: 494
 claimed: 2026-12-11
 files: src/ui/file_editor/quick_definition.rs, src/ui/file_editor.rs（一个事件）, src/ui/workspace/files.rs（几行）
 ---
