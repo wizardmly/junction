@@ -57,6 +57,9 @@ impl AutoClosingPair {
 pub struct IndentationRules {
     pub increase_indent_pattern: Option<Arc<Regex>>,
     pub decrease_indent_pattern: Option<Arc<Regex>>,
+    /// Junction: text the increase pattern matches that still opens no
+    /// indent (HTML's empty elements, `<br>`, `<meta …>`).
+    pub except_increase_pattern: Option<Arc<Regex>>,
 }
 
 impl IndentationRules {
@@ -64,7 +67,29 @@ impl IndentationRules {
         Self {
             increase_indent_pattern: Some(Arc::new(increase)),
             decrease_indent_pattern: Some(Arc::new(decrease)),
+            except_increase_pattern: None,
         }
+    }
+
+    /// Junction: XML's or HTML's. A line ending with a start tag left open
+    /// (not `/>`, an end tag, a comment or a declaration) indents the next
+    /// one and a line starting with an end tag goes back a level, as
+    /// IntelliJ's XML formatter places child elements; in HTML the empty
+    /// elements (IntelliJ's `BasicHtmlUtil.EMPTY_TAGS_MAP`) have no children.
+    pub fn markup(html: bool) -> Self {
+        let except = if html {
+            r"(?i)(/>|<(area|base|basefont|br|col|embed|frame|hr|meta|img|input|isindex|link|param|source|track|wbr)(\s[^<>]*)?>)\s*$"
+        } else {
+            r"/>\s*$"
+        };
+        Self::new(Regex::new(r"<[^/!?<>\s][^<>]*>\s*$").unwrap(), Regex::new(r"^\s*</").unwrap())
+            .except_increase(Regex::new(except).unwrap())
+    }
+
+    /// Junction: text matching `except` opens no indent.
+    pub fn except_increase(mut self, except: Regex) -> Self {
+        self.except_increase_pattern = Some(Arc::new(except));
+        self
     }
 }
 
@@ -161,7 +186,14 @@ impl LanguageConfig {
                         .iter()
                         .any(|p| !p.open.is_empty() && text.trim_end().ends_with(p.open.as_ref()))
                 },
-                |r| r.is_match(text),
+                |r| {
+                    r.is_match(text)
+                        && !self
+                            .indentation_rules
+                            .as_ref()
+                            .and_then(|r| r.except_increase_pattern.as_ref())
+                            .is_some_and(|e| e.is_match(text))
+                },
             )
     }
 
@@ -170,5 +202,29 @@ impl LanguageConfig {
             .as_ref()
             .and_then(|r| r.decrease_indent_pattern.as_ref())
             .is_some_and(|r| r.is_match(text))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn markup_indents_after_an_open_start_tag() {
+        let xml = LanguageConfig::default().indentation_rules(IndentationRules::markup(false));
+        for opens in ["<LinearLayout>", "  <a x=\"1\">", "<b>text</b><c>"] {
+            assert!(xml.opens_indent(opens), "{opens}");
+        }
+        for stays in ["<a/>", "<a x=\"1\" />", "</a>", "<a>t</a>", "<!-- c -->", "<?xml version=\"1.0\"?>", "text", "  x=\"1\">"] {
+            assert!(!xml.opens_indent(stays), "{stays}");
+        }
+        assert!(xml.closes_indent("  </a>"));
+        assert!(!xml.closes_indent("<a>"));
+        let html = LanguageConfig::default().indentation_rules(IndentationRules::markup(true));
+        assert!(html.opens_indent("<div class=\"a\">"));
+        assert!(html.opens_indent("<head>"));
+        for stays in ["<br>", "<META charset=\"utf-8\">", "<img src=\"a\">", "<p>hi<br>", "<a/>"] {
+            assert!(!html.opens_indent(stays), "{stays}");
+        }
     }
 }
