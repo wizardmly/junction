@@ -2,10 +2,10 @@
 id: ux-sticky-lines-settings
 title: Sticky Lines 的设置和菜单（最大行数、按语言开关、右键菜单、gutter 开关）
 features: 编辑器 › 显示
-status: claimed
+status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-sticky-lines-settings
-pr:
+pr: 522
 claimed: 2026-12-11
 files: src/settings.rs, src/ui/settings_dialog.rs, src/ui/file_editor/sticky_lines.rs, src/ui/file_editor.rs, docs/FEATURES.md
 ---
