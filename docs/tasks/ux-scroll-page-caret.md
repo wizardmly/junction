@@ -2,10 +2,10 @@
 id: ux-scroll-page-caret
 title: 编辑器 Scroll Up/Down 与 Move Caret to Page Top/Bottom
 features: 编辑器 › 光标与滚动
-status: claimed
+status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-scroll-page-caret
-pr:
+pr: 519
 claimed: 2026-12-11
 files: vendor/gpui-base/src/input/base/movement.rs, src/ui/file_editor/scrolling.rs, src/ui/file_editor.rs, src/ui/keymap.rs, docs/FEATURES.md
 ---
