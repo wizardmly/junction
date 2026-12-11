@@ -2,10 +2,10 @@
 id: ux-surround-selection
 title: 选中文字后输入引号或括号就把它包起来
 features: 基本编辑操作；设置（Smart Keys 页）
-status: claimed
+status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-surround-selection
-pr:
+pr: 498
 claimed: 2026-12-11
 files:
   - vendor/gpui-base/src/input/base/state.rs
