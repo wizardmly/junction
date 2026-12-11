@@ -2,10 +2,10 @@
 id: ux-insert-pair-brace
 title: Enter 时补 '}'（Smart Keys › Insert pair '}'）
 features: docs/FEATURES.md 第 9 节 Smart Keys 页、第 49 节
-status: claimed
+status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-insert-pair-brace
-pr:
+pr: 501
 claimed: 2026-12-11
 files: vendor/gpui-base/src/input/base/state.rs, src/settings.rs, src/ui/settings_dialog.rs, src/ui/file_editor.rs, docs/FEATURES.md
 ---
