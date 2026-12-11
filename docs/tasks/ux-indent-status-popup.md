@@ -2,10 +2,10 @@
 id: ux-indent-status-popup
 title: 状态栏缩进组件的弹出菜单（Indents Detection）
 features: docs/FEATURES.md 第 49 节
-status: claimed
+status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-indent-status-popup
-pr:
+pr: 503
 claimed: 2026-12-11
 files: src/ui/status_bar.rs, src/ui/file_editor.rs, src/domain/code_style.rs, docs/FEATURES.md
 ---
