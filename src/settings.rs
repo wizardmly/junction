@@ -330,6 +330,8 @@ pub struct DiffSettings {
     pub pair_brackets: bool,
     pub pair_quotes: bool,
     pub smart_indent: bool,
+    /// Smart Keys: Surround selection on typing quote or brace.
+    pub surround_selection: bool,
     /// Smart Keys › HTML/CSS: Insert closing tag on tag completion (`>`)
     /// and Auto-close tag on typing '</'.
     pub xml_closing_tag: bool,
@@ -377,6 +379,7 @@ impl Default for DiffSettings {
             pair_brackets: true,
             pair_quotes: true,
             smart_indent: true,
+            surround_selection: true,
             xml_closing_tag: true,
             xml_auto_close_tag: true,
         }
@@ -443,8 +446,9 @@ impl Breadcrumbs {
 }
 
 impl DiffSettings {
-    fn fields(&mut self) -> [(&'static str, &mut bool); 36] {
+    fn fields(&mut self) -> [(&'static str, &mut bool); 37] {
         [
+            ("diff_surround_selection", &mut self.surround_selection),
             ("diff_smart_home", &mut self.smart_home),
             ("diff_pair_brackets", &mut self.pair_brackets),
             ("diff_pair_quotes", &mut self.pair_quotes),
