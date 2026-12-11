@@ -2311,10 +2311,7 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// it, when it surrounds the selection (IntelliJ's
     /// `SelectionQuotingTypedHandler`).
     fn surround_target(&self, range: &Range<usize>, text: &str) -> Option<String> {
-        if !self.surround_selection
-            || !self.is_code_editor()
-            || self.silent_replace_text
-            || self.ime_marked_range.is_some()
+        if !self.surrounds_on_typing()
             || !self.selections.is_single()
             || range.is_empty()
             || *range != self.selected_range()
@@ -2322,6 +2319,60 @@ impl<M: InputModeKind> InputBaseState<M> {
             return None;
         }
         surround_selection_text(&self.text.slice(range.clone()).to_string(), text)
+    }
+
+    fn surrounds_on_typing(&self) -> bool {
+        self.surround_selection
+            && self.is_code_editor()
+            && !self.silent_replace_text
+            && self.ime_marked_range.is_none()
+    }
+
+    /// Junction: typing `text` at several carets, IntelliJ runs
+    /// `SelectionQuotingTypedHandler` at each: every selection it wraps
+    /// stays on its text between the delimiters, the other carets type
+    /// `text` as usual. `None` when it wraps none of them. Returns the
+    /// edits sorted by position and the selections after them, in
+    /// `self.selections` order.
+    fn surround_edits_at_carets(&self, text: &str) -> Option<(Vec<(Range<usize>, String)>, Vec<CursorSelection>)> {
+        if !self.surrounds_on_typing() {
+            return None;
+        }
+        let mut sorted: Vec<CursorSelection> = self.selections.iter().copied().collect();
+        sorted.sort_by_key(|sel| sel.start);
+        let mut edits = Vec::with_capacity(sorted.len());
+        let mut after = Vec::with_capacity(sorted.len());
+        let mut wrapped = false;
+        let mut delta = 0isize;
+        for sel in &sorted {
+            let start = (sel.start as isize + delta) as usize;
+            let wrap = (!sel.is_empty())
+                .then(|| surround_selection_text(&self.text.slice(sel.start..sel.end).to_string(), text))
+                .flatten();
+            let (replacement, mut moved) = match wrap {
+                Some(wrap) => {
+                    wrapped = true;
+                    let close = wrap.chars().last().map_or(0, char::len_utf8);
+                    let mut moved = CursorSelection::new(sel.id, start + text.len(), start + wrap.len() - close);
+                    moved.reversed = sel.reversed;
+                    (wrap, moved)
+                }
+                None => (text.to_string(), CursorSelection::new(sel.id, start + text.len(), start + text.len())),
+            };
+            moved.column_anchor = None;
+            delta += replacement.len() as isize - sel.len() as isize;
+            edits.push((sel.start..sel.end, replacement));
+            after.push(moved);
+        }
+        if !wrapped {
+            return None;
+        }
+        let after = self
+            .selections
+            .iter()
+            .filter_map(|sel| after.iter().find(|moved| moved.id == sel.id).copied())
+            .collect();
+        Some((edits, after))
     }
 
     fn pairs_allowed(&self, open: &str, close: &str) -> bool {
@@ -4994,6 +5045,22 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
                 && !self.selections.is_single();
             if multi_cursor {
                 self.selections.merge_overlapping();
+                if let Some((edits, after)) = self.surround_edits_at_carets(new_text) {
+                    let before: Vec<CursorSelection> = self.selections.iter().copied().collect();
+                    let intent = requested_intent.unwrap_or(EditIntent::Atomic);
+                    self.undo_manager.begin_transaction_with(intent);
+                    self.undo_manager.set_pending_intent(intent);
+                    self.replace_text_in_ranges(&edits, window, cx);
+                    self.selections.replace_all(after);
+                    self.update_preferred_column();
+                    self.undo_manager.record_selections(before, self.selections.iter().copied().collect());
+                    self.undo_manager.commit_transaction();
+                    if !self.silent_replace_text {
+                        M::on_text_typed(self, &range, new_text, window, cx);
+                    }
+                    cx.notify();
+                    return;
+                }
                 if let Some((edits, carets)) = self.typed_edits_at_carets(new_text) {
                     // Junction: the app's typed edits at every caret, one undo.
                     let before: Vec<CursorSelection> = self.selections.iter().copied().collect();
@@ -11462,6 +11529,43 @@ mod tests {
                 assert_eq!(state.active_selection().id, active_id);
                 state.undo(&Undo, window, cx);
                 assert_eq!(state.value(), "<a\n<b\nc\n");
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn test_typed_quote_surrounds_every_selection(cx: &mut TestAppContext) {
+        let view = InputView::<EditorMode>::new(cx);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        let input = view.input;
+        setup_cursors(&mut cx, &input, "ab cd ef|");
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                let mut first = CursorSelection::new(state.selections.generate_id(), 0, 2);
+                first.reversed = true;
+                let second = CursorSelection::new(state.selections.generate_id(), 3, 5);
+                let mut all: Vec<_> = vec![first, second];
+                all.extend(state.selections.iter().copied());
+                state.selections.replace_all(all);
+                let active = state.active_selection().id;
+                state.replace_text_in_range(None, "\"", window, cx);
+                assert_eq!(state.value(), "\"ab\" \"cd\" ef\"\n");
+                let after: Vec<_> = state.selections.iter().map(|s| (s.start, s.end, s.reversed)).collect();
+                assert_eq!(after, vec![(1, 3, true), (6, 8, false), (13, 13, false)]);
+                assert_eq!(state.active_selection().id, active);
+                // Another quote swaps the quotes at both selections.
+                let (x, y) = (state.selections.generate_id(), state.selections.generate_id());
+                state.selections.replace_all(vec![CursorSelection::new(x, 0, 4), CursorSelection::new(y, 5, 9)]);
+                state.replace_text_in_range(None, "'", window, cx);
+                assert_eq!(state.value(), "'ab' 'cd' ef\"\n");
+                state.undo(&Undo, window, cx);
+                assert_eq!(state.value(), "\"ab\" \"cd\" ef\"\n");
+                // Without the setting the selections are replaced.
+                state.set_surround_selection(false);
+                let (x, y) = (state.selections.generate_id(), state.selections.generate_id());
+                state.selections.replace_all(vec![CursorSelection::new(x, 1, 3), CursorSelection::new(y, 6, 8)]);
+                state.replace_text_in_range(None, "(", window, cx);
+                assert_eq!(state.value(), "\"(\" \"(\" ef\"\n");
             });
         });
     }
