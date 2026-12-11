@@ -2,10 +2,10 @@
 id: ux-xml-enter-indent
 title: XML / HTML 里 Enter、空行按 End、Backspace 按标签层级缩进
 features: docs/FEATURES.md 第 49 节
-status: claimed
+status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-xml-enter-indent
-pr:
+pr: 510
 claimed: 2026-12-11
 files: vendor/gpui-base/src/input/editor/language_config.rs, vendor/gpui-component/src/input/language_config.rs, docs/FEATURES.md
 ---
