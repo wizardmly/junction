@@ -77,6 +77,7 @@ pub const ENTRIES: &[Entry] = &[
     entry(E, "Delete Line", "file_editor::DeleteLine", "EditorDeleteLine"),
     entry(E, "Duplicate Line or Selection", "editing::DuplicateLine", "EditorDuplicate"),
     entry(E, "Join Lines", "editing::JoinLines", "EditorJoinLines"),
+    entry(E, "Split Line", "editing::SplitLine", "EditorSplitLine"),
     entry(E, "Start New Line", "editing::StartNewLine", "EditorStartNewLine"),
     entry(E, "Start New Line Before Current", "editing::StartNewLineBefore", "EditorStartNewLineBefore"),
     entry(E, "Toggle Case", "editing::ToggleCase", "EditorToggleCase"),

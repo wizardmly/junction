@@ -22,7 +22,7 @@ actions!(
     editing,
     [ExpandToLevel1, ExpandToLevel2, ExpandToLevel3, ExpandToLevel4, ExpandToLevel5, ExpandAllToLevel1, ExpandAllToLevel2, ExpandAllToLevel3, ExpandAllToLevel4, ExpandAllToLevel5]
 );
-actions!(editing, [DuplicateLine, CommentLine, CommentBlock, MoveLineUp, MoveLineDown, MoveStatementUp, MoveStatementDown, MoveElementLeft, MoveElementRight, Inline, UnwrapRemove, SafeDelete, CollapseRegion, ExpandRegion, CollapseAllRegions, ExpandAllRegions, CollapseRegionRecursively, ExpandRegionRecursively, ExtendSelection, ShrinkSelection, JoinLines, StartNewLine, StartNewLineBefore, CompleteStatement, ToggleCase, ToggleColumnMode, FillParagraph, SortLines, ReverseLines, Transpose, SelectNextOccurrence, UnselectOccurrence, SelectAllOccurrences]);
+actions!(editing, [DuplicateLine, CommentLine, CommentBlock, MoveLineUp, MoveLineDown, MoveStatementUp, MoveStatementDown, MoveElementLeft, MoveElementRight, Inline, UnwrapRemove, SafeDelete, CollapseRegion, ExpandRegion, CollapseAllRegions, ExpandAllRegions, CollapseRegionRecursively, ExpandRegionRecursively, ExtendSelection, ShrinkSelection, JoinLines, SplitLine, StartNewLine, StartNewLineBefore, CompleteStatement, ToggleCase, ToggleColumnMode, FillParagraph, SortLines, ReverseLines, Transpose, SelectNextOccurrence, UnselectOccurrence, SelectAllOccurrences]);
 
 /// In the editor's input, over the input's own bindings for these keys.
 const INPUT: &str = "FileEditor > Input";
@@ -56,6 +56,7 @@ pub fn init(cx: &mut gpui_kit::App) {
         KeyBinding::new(if mac { "alt-up" } else { "ctrl-w" }, ExtendSelection, Some(INPUT)),
         KeyBinding::new(if mac { "alt-down" } else { "ctrl-shift-w" }, ShrinkSelection, Some(INPUT)),
         KeyBinding::new("ctrl-shift-j", JoinLines, Some(INPUT)),
+        KeyBinding::new("secondary-enter", SplitLine, Some(INPUT)),
         KeyBinding::new("shift-enter", StartNewLine, Some(INPUT)),
         KeyBinding::new(if mac { "cmd-alt-enter" } else { "ctrl-alt-enter" }, StartNewLineBefore, Some(INPUT)),
         KeyBinding::new(if mac { "cmd-shift-enter" } else { "ctrl-shift-enter" }, CompleteStatement, Some(INPUT)),
@@ -332,6 +333,15 @@ impl FileEditor {
             return self.read_only_hint(window, cx);
         }
         self.state.update(cx, |state, cx| state.start_new_line(window, cx));
+    }
+
+    /// Split Line (Ctrl+Enter, ⌘↩ on macOS): Enter with the caret staying
+    /// before the break.
+    pub(super) fn split_line(&mut self, _: &SplitLine, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only() {
+            return self.read_only_hint(window, cx);
+        }
+        self.state.update(cx, |state, cx| state.split_line(window, cx));
     }
 
     /// Start New Line Before Current (Ctrl+Alt+Enter): a blank line above

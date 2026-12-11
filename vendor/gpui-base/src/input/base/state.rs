@@ -2911,6 +2911,70 @@ impl<M: InputModeKind> InputBaseState<M> {
         cx.notify();
     }
 
+    /// Junction: IntelliJ's Split Line (`SplitLineAction`): Enter at every
+    /// caret, the caret staying where it was, before the line break. With
+    /// only whitespace before every caret, the line's indent is copied onto
+    /// a new line above instead and the caret ends that line.
+    pub fn split_line(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_multi_line() {
+            return;
+        }
+        M::hide_context_menu(self, cx);
+        self.selections.merge_overlapping();
+        let starts: Vec<usize> = self
+            .selections
+            .iter()
+            .map(|sel| self.text.line_start_offset(self.text.offset_to_point(sel.start).row))
+            .collect();
+        let blank_before = self.selections.iter().zip(&starts).all(|(sel, &start)| {
+            sel.is_empty() && self.text.slice(start..sel.start).chars().all(|c| c == ' ' || c == '\t')
+        });
+        if blank_before {
+            let before: Vec<CursorSelection> = self.selections.iter().copied().collect();
+            let mut order: Vec<usize> = (0..before.len()).collect();
+            order.sort_by_key(|&i| before[i].start);
+            let mut edits = Vec::with_capacity(order.len());
+            let mut at = vec![0; before.len()];
+            let mut delta = 0;
+            for &i in &order {
+                let (start, caret) = (starts[i], before[i].start);
+                let indent = self.text.slice(start..caret).to_string();
+                at[i] = caret + delta;
+                delta += indent.len() + 1;
+                edits.push((start..start, format!("{indent}\n")));
+            }
+            self.undo_manager.break_transaction_coalescing();
+            self.undo_manager.begin_transaction_with(EditIntent::Atomic);
+            self.replace_text_in_ranges(&edits, window, cx);
+            let after = before.iter().zip(&at).map(|(sel, &at)| CursorSelection::new(sel.id, at, at)).collect();
+            self.selections.replace_all(after);
+            self.update_preferred_column();
+            self.undo_manager.record_selections(before, self.selections.iter().copied().collect());
+            self.undo_manager.commit_transaction();
+            self.pause_blink_cursor(cx);
+            cx.notify();
+            return;
+        }
+        let len = self.text.len();
+        self.enter(&Enter { secondary: false, shift: false }, window, cx);
+        if self.text.len() == len {
+            return;
+        }
+        // Each caret now starts the line Enter made: back before its break.
+        let after: Vec<CursorSelection> = self
+            .selections
+            .iter()
+            .map(|sel| {
+                let start = self.text.line_start_offset(self.text.offset_to_point(sel.cursor_offset()).row);
+                let at = start.saturating_sub(1);
+                CursorSelection::new(sel.id, at, at)
+            })
+            .collect();
+        self.selections.replace_all(after);
+        self.update_preferred_column();
+        cx.notify();
+    }
+
     pub fn clean(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.replace_text("", window, cx);
         self.set_selection(0, 0);
@@ -11188,6 +11252,39 @@ mod tests {
                 state.start_new_line_before(window, cx);
                 assert_eq!(state.value(), "\nab\n\nc\n");
                 assert_eq!(state.selection_ranges(), vec![0..0, 4..4]);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn test_split_line_keeps_the_caret(cx: &mut TestAppContext) {
+        let view = InputView::<EditorMode>::new(cx);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        setup_cursors(&mut cx, &view.input, "  foo(|bar)");
+        cx.update(|window, cx| {
+            view.input.update(cx, |state, cx| {
+                crate::input::set_language_config(state.language_name(), LanguageConfig::default(), cx);
+                state.split_line(window, cx);
+                assert_eq!(state.value(), "  foo(\n    bar)\n");
+                assert_eq!(state.selection_ranges(), vec![6..6]);
+            });
+        });
+        // Only whitespace before the caret: the indent goes on a new line above.
+        setup_cursors(&mut cx, &view.input, "x\n  |y");
+        cx.update(|window, cx| {
+            view.input.update(cx, |state, cx| {
+                state.split_line(window, cx);
+                assert_eq!(state.value(), "x\n  \n  y\n");
+                assert_eq!(state.selection_ranges(), vec![4..4]);
+            });
+        });
+        // Several carets.
+        setup_cursors(&mut cx, &view.input, "a|b\nc|d");
+        cx.update(|window, cx| {
+            view.input.update(cx, |state, cx| {
+                state.split_line(window, cx);
+                assert_eq!(state.value(), "a\nb\nc\nd\n");
+                assert_eq!(state.selection_ranges(), vec![1..1, 5..5]);
             });
         });
     }
