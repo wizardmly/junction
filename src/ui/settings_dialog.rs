@@ -47,6 +47,8 @@ enum Page {
     CodeFolding,
     EditorFont,
     GutterIcons,
+    SmartKeys,
+    HtmlCss,
     EditorTabs,
     CodeStyle,
     LiveTemplates,
@@ -78,6 +80,8 @@ const TREE: &[(&str, Option<Page>, &[Page])] = &[
             Page::Console,
             Page::EditorTabs,
             Page::GutterIcons,
+            Page::SmartKeys,
+            Page::HtmlCss,
             Page::CodeEditing,
             Page::EditorFont,
             Page::CodeStyle,
@@ -104,6 +108,8 @@ impl Page {
             Page::CodeFolding => "Code Folding",
             Page::EditorFont => "Font",
             Page::GutterIcons => "Gutter Icons",
+            Page::SmartKeys => "Smart Keys",
+            Page::HtmlCss => "HTML/CSS",
             Page::EditorTabs => "Editor Tabs",
             Page::CodeStyle => "Code Style",
             Page::LiveTemplates => "Live Templates",
@@ -122,19 +128,40 @@ impl Page {
 
     /// The page this one sits under in the tree, a level deeper than it:
     /// Editor › General's Appearance, Auto Import, Code Folding, Console,
-    /// Editor Tabs and Gutter Icons.
+    /// Editor Tabs, Gutter Icons and Smart Keys, and Smart Keys' HTML/CSS.
     fn parent(self) -> Option<Page> {
-        matches!(self, Page::EditorAppearance | Page::AutoImport | Page::CodeFolding | Page::Console | Page::EditorTabs | Page::GutterIcons)
-            .then_some(Page::EditorGeneral)
+        match self {
+            Page::EditorAppearance | Page::AutoImport | Page::CodeFolding | Page::Console | Page::EditorTabs | Page::GutterIcons | Page::SmartKeys => Some(Page::EditorGeneral),
+            Page::HtmlCss => Some(Page::SmartKeys),
+            _ => None,
+        }
+    }
+
+    /// How many pages this one sits under.
+    fn depth(self) -> usize {
+        std::iter::successors(self.parent(), |p| p.parent()).count()
+    }
+
+    /// Whether `page` sits somewhere under this one.
+    fn is_above(self, page: Page) -> bool {
+        std::iter::successors(page.parent(), |p| p.parent()).any(|p| p == self)
     }
 
     /// The breadcrumb over the page.
     fn path(self) -> String {
         let name = match self.parent() {
-            Some(parent) => format!("{} › {}", parent.name(), self.name()),
+            Some(parent) => format!("{} › {}", parent.path_in_group(), self.name()),
             None => self.name().to_owned(),
         };
         TREE.iter().find(|(_, _, pages)| pages.contains(&self)).map_or(name.clone(), |(group, _, _)| format!("{group} › {name}"))
+    }
+
+    /// The page's breadcrumb without its group.
+    fn path_in_group(self) -> String {
+        match self.parent() {
+            Some(parent) => format!("{} › {}", parent.path_in_group(), self.name()),
+            None => self.name().to_owned(),
+        }
     }
 
     /// What the search finds the page by besides its name: its options.
@@ -151,6 +178,8 @@ impl Page {
             Page::CodeFolding => &["Code Folding", "Fold", "Collapse", "Fold by default", "File header", "Imports", "Android", "String References", "Strings"],
             Page::EditorFont => &["Font", "Size", "Line height"],
             Page::GutterIcons => &["Gutter", "Icons", "Bookmarks", "Implemented", "Overridden"],
+            Page::SmartKeys => &["Smart Keys", "Home moves caret to first non-whitespace character", "Insert paired brackets (), [], {}, <>", "Insert pair quote", "Enter", "Smart indent"],
+            Page::HtmlCss => &["HTML/CSS", "XML/HTML", "Insert closing tag on tag completion", "Auto-close tag on typing '</'"],
             Page::EditorTabs => &["Tabs", "Close button", "Mark modified", "Tab limit", "Preview tab"],
             Page::CodeStyle => &["Code Style", "Tabs and Indents", "Use tab character", "Tab size", "Indent", "Continuation indent", "Detect and use existing file indents", "Hard wrap at", "Right margin", "Blank Lines", "Keep maximum blank lines", "In declarations", "In code", "Before '}'", "Minimum blank lines", "Around method", "Around field", "Around class", "After class header", "Before declaration with comment or annotation", "Before package", "Before method body", "Spaces", "Before parentheses", "Around operators", "Additive", "Multiplicative", "Lambda arrow", "Around arrow in function types", "Around arrow in 'when' clause", "Before lambda arrow", "Unary operator", "Range operator", "In simple one line methods", "Within", "Brackets", "Array initializer braces", "Grouping parentheses", "Method declaration parentheses", "Method call parentheses", "Type cast parentheses", "Annotation parentheses", "Code braces", "Angle brackets", "Record header", "Deconstruction list", "Builder methods", "Keep builder methods indents", "Do not indent top level class members", "Wrap trailing semicolon after call chain", "Multi-catch types", "In lambda declaration", "Spaces inside block braces when body is present", "Before comma", "After comma", "Before keywords", "Before colon", "After colon", "new type definition", "Comment Code", "Line comment at first column", "Add a space at line comment start", "Wrapping and Braces", "Method call arguments", "Method declaration parameters", "Chained method calls", "Extends / implements list", "Assignment statement", "Assignment and expression body", "Do not wrap", "Wrap if long", "Chop down if long", "Keep when reformatting: Line breaks", "Simple blocks in one line", "Simple methods in one line", "Simple lambdas in one line", "Simple classes in one line", "Control statement in one line", "'for()' statement", "Align when multiline", "'try-with-resources'", "New line after '('", "Place ')' on new line", "Special 'else if' treatment", "'assert' statement", "Place ':' on new line", "Parenthesized expression", "Function declaration parameters", "Function call arguments", "Record components", "Do not keep line breaks", "'else' on new line", "'while' on new line", "'catch' on new line", "'finally' on new line", "Braces placement", "In class declaration", "In method declaration", "Next line", "End of line", "Force braces", "When multiline", "Always", "Do not force", "Put left brace on new line", "Binary expressions", "Operation sign on next line", "Ternary operation", "'?' and ':' signs on next line", "Class annotations", "Method annotations", "Field annotations", "Enum constants", "Wrap always", "Elvis expressions", "Local variable annotations", "Parameter annotations", "Array initializer", "Throws list", "Throws keyword", "Annotation parameters", "'when' statements", "Align 'when' branches in columns", "Line break after multiline 'when' entry", "Use continuation indent", "Expression body functions", "Chained function calls", "Comment at first column", "'switch' statement", "Indent 'case' branches", "context parameters", "Imports", "Class count to use import with '*'", "Names count to use static import with '*'", "Packages to use import with '*'", "Top-level symbols, use import with '*' when at least", "Java statics and enum members, use import with '*' when at least", "Optimize Imports", "star import", "Java", "Kotlin", "Groovy", "XML", "Reformat"],
             Page::LiveTemplates => &["Live Templates", "Templates", "Abbreviation", "Template text", "User", "Template Group", "Import", "Export", "sout", "fori", "iter", "main", "psvm"],
@@ -583,6 +612,12 @@ fn copy_options(from: &Settings, to: &mut Settings) {
     to.diff.optimize_imports_kotlin = from.diff.optimize_imports_kotlin;
     to.diff.refactor_in_editor = from.diff.refactor_in_editor;
     to.diff.fold_android_strings = from.diff.fold_android_strings;
+    to.diff.smart_home = from.diff.smart_home;
+    to.diff.pair_brackets = from.diff.pair_brackets;
+    to.diff.pair_quotes = from.diff.pair_quotes;
+    to.diff.smart_indent = from.diff.smart_indent;
+    to.diff.xml_closing_tag = from.diff.xml_closing_tag;
+    to.diff.xml_auto_close_tag = from.diff.xml_auto_close_tag;
     to.disabled_intentions = from.disabled_intentions.clone();
     to.project.preview_tab = from.project.preview_tab;
 }
@@ -636,12 +671,12 @@ impl Render for SettingsView {
             for page in pages.iter().copied() {
                 let found = shown.contains(&page);
                 // A page whose own pages match stays, grayed, over them.
-                let over_found = shown.iter().any(|p| p.parent() == Some(page));
+                let over_found = shown.iter().any(|p| page.is_above(*p));
                 if !found && !over_found {
                     continue;
                 }
                 let entity = entity.clone();
-                let indent = if page.parent().is_some() { 32. } else { 16. };
+                let indent = 16. * (1 + page.depth()) as f32;
                 tree = tree.child(
                     tree_row(SharedString::from(format!("settings-page-{page:?}")), page.name(), indent, page == self.page, found, &palette).on_click(move |_, _, cx| {
                         if found {
@@ -670,6 +705,8 @@ impl Render for SettingsView {
                 Page::CodeFolding => self.code_folding(&query, cx).into_any_element(),
                 Page::EditorFont => self.editor_font(&query, cx).into_any_element(),
                 Page::GutterIcons => self.gutter_icons(&query, cx).into_any_element(),
+                Page::SmartKeys => self.smart_keys(&query, cx).into_any_element(),
+                Page::HtmlCss => self.html_css(&query, cx).into_any_element(),
                 Page::EditorTabs => self.editor_tabs(&query, cx).into_any_element(),
                 Page::CodeStyle => self.code_style_page(&query, cx).into_any_element(),
                 Page::Commit => self.commit_page(&query, cx).into_any_element(),
@@ -1693,6 +1730,31 @@ impl SettingsView {
             .child(self.section("Android", cx))
             .child(self.check("settings-fold-android-strings", "String References", d.fold_android_strings, query, |s, v| s.diff.fold_android_strings = v, cx))
             .child(self.note("R.string.x, getString(R.string.x, …) and @string/x are shown as their values; the caret's line shows the code", cx))
+    }
+
+    /// Editor › General › Smart Keys: the options whose behaviour Junction
+    /// has, with IntelliJ's labels (`EditorSmartKeysConfigurable`).
+    fn smart_keys(&self, query: &str, cx: &mut Context<Self>) -> impl IntoElement {
+        let d = &self.draft.diff;
+        v_flex()
+            .gap_2()
+            .child(self.check("settings-smart-home", "Home moves caret to first non-whitespace character", d.smart_home, query, |s, v| s.diff.smart_home = v, cx))
+            .child(self.check("settings-pair-brackets", "Insert paired brackets (), [], {}, <>", d.pair_brackets, query, |s, v| s.diff.pair_brackets = v, cx))
+            .child(self.check("settings-pair-quotes", "Insert pair quote", d.pair_quotes, query, |s, v| s.diff.pair_quotes = v, cx))
+            .child(self.section("Enter", cx))
+            .child(self.check("settings-smart-indent", "Smart indent", d.smart_indent, query, |s, v| s.diff.smart_indent = v, cx))
+            .child(self.note("One more indent after an opening brace, and Enter between braces puts the closing one on its own line", cx))
+    }
+
+    /// Smart Keys › HTML/CSS: the XML/HTML group (`WebSmartKeysConfigurable`).
+    fn html_css(&self, query: &str, cx: &mut Context<Self>) -> impl IntoElement {
+        let d = &self.draft.diff;
+        v_flex()
+            .gap_2()
+            .child(self.section("XML/HTML", cx))
+            .child(self.check("settings-xml-closing-tag", "Insert closing tag on tag completion", d.xml_closing_tag, query, |s, v| s.diff.xml_closing_tag = v, cx))
+            .child(self.check("settings-xml-auto-close", "Auto-close tag on typing '</'", d.xml_auto_close_tag, query, |s, v| s.diff.xml_auto_close_tag = v, cx))
+            .child(self.note("In XML files: > adds the end tag, </ completes it, / at the end of a start tag adds >", cx))
     }
 
     fn gutter_icons(&self, query: &str, cx: &mut Context<Self>) -> impl IntoElement {

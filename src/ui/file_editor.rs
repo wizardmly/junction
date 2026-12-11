@@ -788,13 +788,17 @@ impl FileEditor {
                 .default_value(initial)
                 .fold_by_default(default_folds)
         });
+        // Settings › Editor › General › Smart Keys.
+        let xml_options = std::rc::Rc::new(std::cell::Cell::new(xml_typed_options(&view)));
+        state.update(cx, |state, cx| apply_smart_keys(state, &view, window, cx));
         if revision.is_none() && !external && path.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("xml")) {
             // IntelliJ's closing tags on `>` and `</`.
-            let hook: gpui_kit::component::input::TypedHook = std::rc::Rc::new(|text, caret, typed| {
+            let options = xml_options.clone();
+            let hook: gpui_kit::component::input::TypedHook = std::rc::Rc::new(move |text, caret, typed| {
                 if typed != ">" && typed != "/" {
                     return None;
                 }
-                crate::index::xml_typed::typed(&text.to_string(), caret, typed).map(|t| gpui_kit::component::input::TypedEdit { before: t.before, text: t.text, replaces: t.replaces, caret: t.caret })
+                crate::index::xml_typed::typed(&text.to_string(), caret, typed, options.get()).map(|t| gpui_kit::component::input::TypedEdit { before: t.before, text: t.text, replaces: t.replaces, caret: t.caret })
             });
             state.update(cx, |state, _| state.set_typed_hook(Some(hook)));
         }
@@ -811,7 +815,9 @@ impl FileEditor {
             if view.fold_android_strings != shown.fold_android_strings {
                 this.update_previews(false, cx);
             }
+            xml_options.set(xml_typed_options(&view));
             settings_state.update(cx, |state, cx| {
+                apply_smart_keys(state, &view, window, cx);
                 state.set_line_number(view.show_line_numbers, window, cx);
                 state.set_show_whitespaces(view.show_whitespaces, window, cx);
                 state.set_indent_guides(view.show_indent_guides, window, cx);
@@ -4170,6 +4176,18 @@ fn imports_count(n: usize) -> String {
     format!("{n} {}", if n == 1 { "import" } else { "imports" })
 }
 
+/// Smart Keys › HTML/CSS for the XML typing handlers.
+fn xml_typed_options(view: &crate::settings::DiffSettings) -> crate::index::xml_typed::Options {
+    crate::index::xml_typed::Options { closing_tag: view.xml_closing_tag, auto_close: view.xml_auto_close_tag }
+}
+
+/// Smart Keys' Home, paired brackets / quotes and Enter's smart indent.
+fn apply_smart_keys(state: &mut EditorState, view: &crate::settings::DiffSettings, window: &mut Window, cx: &mut Context<EditorState>) {
+    state.set_smart_home(view.smart_home);
+    state.set_auto_pairs(view.pair_brackets, view.pair_quotes);
+    state.set_smart_indent(view.smart_indent, window, cx);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4385,3 +4403,4 @@ impl SignatureChange {
         }
     }
 }
+

@@ -323,6 +323,17 @@ pub struct DiffSettings {
     /// `AUTOSCROLL_FROM_SOURCE`).
     pub view_single_click: bool,
     pub view_autoscroll_from_source: bool,
+    /// Editor › General › Smart Keys (IntelliJ's defaults, all on): Home
+    /// moves caret to first non-whitespace character, Insert paired
+    /// brackets, Insert pair quote, and Enter's Smart indent.
+    pub smart_home: bool,
+    pub pair_brackets: bool,
+    pub pair_quotes: bool,
+    pub smart_indent: bool,
+    /// Smart Keys › HTML/CSS: Insert closing tag on tag completion (`>`)
+    /// and Auto-close tag on typing '</'.
+    pub xml_closing_tag: bool,
+    pub xml_auto_close_tag: bool,
 }
 
 impl Default for DiffSettings {
@@ -362,6 +373,12 @@ impl Default for DiffSettings {
             view_properties: true,
             view_single_click: true,
             view_autoscroll_from_source: false,
+            smart_home: true,
+            pair_brackets: true,
+            pair_quotes: true,
+            smart_indent: true,
+            xml_closing_tag: true,
+            xml_auto_close_tag: true,
         }
     }
 }
@@ -426,8 +443,14 @@ impl Breadcrumbs {
 }
 
 impl DiffSettings {
-    fn fields(&mut self) -> [(&'static str, &mut bool); 30] {
+    fn fields(&mut self) -> [(&'static str, &mut bool); 36] {
         [
+            ("diff_smart_home", &mut self.smart_home),
+            ("diff_pair_brackets", &mut self.pair_brackets),
+            ("diff_pair_quotes", &mut self.pair_quotes),
+            ("diff_smart_indent", &mut self.smart_indent),
+            ("diff_xml_closing_tag", &mut self.xml_closing_tag),
+            ("diff_xml_auto_close_tag", &mut self.xml_auto_close_tag),
             ("diff_structure_view_single_click", &mut self.view_single_click),
             ("diff_structure_view_autoscroll_from_source", &mut self.view_autoscroll_from_source),
             ("diff_structure_view_alphabetically", &mut self.view_alphabetically),

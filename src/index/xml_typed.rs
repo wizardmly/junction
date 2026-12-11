@@ -153,13 +153,27 @@ fn line_indent(text: &str, at: usize) -> &str {
     &line[..line.len() - line.trim_start_matches([' ', '\t']).len()]
 }
 
+/// What Settings › Editor › General › Smart Keys › HTML/CSS turns on
+/// (IntelliJ's `WebEditorOptions`, both on by default).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Options {
+    /// "Insert closing tag on tag completion": everything `>` does.
+    pub closing_tag: bool,
+    /// "Auto-close tag on typing '</'": `</` completing the end tag and `/`
+    /// ending an unfinished start tag (stepping over `/>` stays).
+    pub auto_close: bool,
+}
+
 /// The edit for `typed` typed at `caret` in an XML `text`, if IntelliJ
 /// makes one.
-pub fn typed(text: &str, caret: usize, typed: &str) -> Option<Typed> {
+pub fn typed(text: &str, caret: usize, typed: &str, options: Options) -> Option<Typed> {
     let b = text.as_bytes();
     let simple = |text: &str, replaces: usize, caret: usize| Some(Typed { before: 0, text: text.to_owned(), replaces, caret });
     match typed {
         ">" => {
+            if !options.closing_tag {
+                return None;
+            }
             if text[..caret].ends_with("/>") && b.get(caret).is_some_and(|c| c.is_ascii_whitespace()) {
                 // Right after an empty element's end: nothing more.
                 if let (At::Text, _) = context(text, caret) {
@@ -190,6 +204,9 @@ pub fn typed(text: &str, caret: usize, typed: &str) -> Option<Typed> {
         "/" => {
             if caret > 0 && b[caret - 1] == b'<' {
                 // `</`: the innermost open tag's end.
+                if !options.auto_close {
+                    return None;
+                }
                 let (At::StartTag { start, .. }, open) = context(text, caret) else { return None };
                 if start != caret - 1 || b.get(caret).is_some_and(|&c| is_name_char(c)) {
                     return None;
@@ -223,7 +240,7 @@ pub fn typed(text: &str, caret: usize, typed: &str) -> Option<Typed> {
                 }
                 return None;
             }
-            if caret < name_end || !b.get(caret).is_none_or(|c| c.is_ascii_whitespace() || *c == b'<') || ends_later(text, caret) {
+            if !options.auto_close || caret < name_end || !b.get(caret).is_none_or(|c| c.is_ascii_whitespace() || *c == b'<') || ends_later(text, caret) {
                 return None;
             }
             simple("/>", 0, 1)
@@ -239,9 +256,14 @@ mod tests {
     /// `|` marks the caret; the text after typing `c` there, `|` at the
     /// caret again.
     fn type_in(text: &str, c: &str) -> String {
+        type_with(text, c, Options { closing_tag: true, auto_close: true })
+    }
+
+
+    fn type_with(text: &str, c: &str, options: Options) -> String {
         let caret = text.find('|').unwrap();
         let text = text.replacen('|', "", 1);
-        let edit = typed(&text, caret, c).unwrap_or(Typed { before: 0, text: c.to_owned(), replaces: 0, caret: c.len() });
+        let edit = typed(&text, caret, c, options).unwrap_or(Typed { before: 0, text: c.to_owned(), replaces: 0, caret: c.len() });
         let start = caret - edit.before;
         format!("{}{}|{}{}", &text[..start], &edit.text[..edit.caret], &edit.text[edit.caret..], &text[caret + edit.replaces..])
     }
@@ -287,5 +309,19 @@ mod tests {
         // In a value or a name, or the tag goes on: only the slash.
         assert_eq!(type_in("<a x=\"|\">", "/"), "<a x=\"/|\">");
         assert_eq!(type_in("<a | x=\"1\">", "/"), "<a /| x=\"1\">");
+    }
+
+    #[test]
+    fn smart_keys_turn_the_handlers_off() {
+        let no_closing = Options { closing_tag: false, auto_close: true };
+        assert_eq!(type_with("<a|", ">", no_closing), "<a>|");
+        assert_eq!(type_with("<a|>", ">", no_closing), "<a>|>");
+        assert_eq!(type_with("<a>\n<|", "/", no_closing), "<a>\n</a>|");
+        let no_auto_close = Options { closing_tag: true, auto_close: false };
+        assert_eq!(type_with("<a>\n<|", "/", no_auto_close), "<a>\n</|");
+        assert_eq!(type_with("<a x=\"1\"|", "/", no_auto_close), "<a x=\"1\"/|");
+        // IntelliJ's beforeCharTyped still steps over `/>`.
+        assert_eq!(type_with("<a |/>", "/", no_auto_close), "<a /|>");
+        assert_eq!(type_with("<a|", ">", no_auto_close), "<a>|</a>");
     }
 }
