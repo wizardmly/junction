@@ -962,6 +962,11 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.mode.ensure_highlighter_factory(factory);
     }
 
+    /// Junction: the colors the editor paints with.
+    pub fn editor_style(&self) -> &InputEditorStyle {
+        &self.editor_style
+    }
+
     pub fn set_editor_style(&mut self, style: InputEditorStyle) {
         self.editor_style = style.clone();
         self.projected_editor_style = style;
@@ -979,6 +984,11 @@ impl<M: InputModeKind> InputBaseState<M> {
         let layout = self.last_layout.as_ref()?;
         let fold = if self.mode.is_folding() { super::element::FOLD_ICON_HITBOX_WIDTH } else { px(0.) };
         Some(self.input_bounds.origin.x + layout.line_number_width - super::element::LINE_NUMBER_RIGHT_MARGIN - fold - self.gutter_extra)
+    }
+
+    /// Junction: the room reserved after the line numbers.
+    pub fn gutter_extra(&self) -> Pixels {
+        self.gutter_extra
     }
 
     /// Junction: reserves `width` in the gutter after the line numbers.

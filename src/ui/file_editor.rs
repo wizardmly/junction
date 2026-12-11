@@ -33,6 +33,7 @@ pub(crate) mod goto_error;
 pub(crate) mod method_nav;
 pub(crate) mod brace_match;
 pub(crate) mod scrolling;
+pub(crate) mod context_info;
 mod error_stripe;
 mod stripe_lens;
 mod inspection_popup;
@@ -157,6 +158,7 @@ pub fn init(cx: &mut gpui_kit::App) {
     cx.bind_keys(method_nav::bindings(CONTEXT));
     cx.bind_keys(brace_match::bindings(CONTEXT));
     cx.bind_keys(scrolling::bindings(CONTEXT));
+    cx.bind_keys(context_info::bindings(CONTEXT));
     cx.bind_keys([
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-s" } else { "ctrl-s" }, SaveFile, Some(CONTEXT)),
         KeyBinding::new("secondary-alt-z", RollbackLines, Some(CONTEXT)),
@@ -539,6 +541,7 @@ pub struct FileEditor {
     /// caret), and the names Esc dismissed it for.
     import_hint: Option<import_hint::ImportHint>,
     import_hint_task: Option<gpui_kit::Task<()>>,
+    context_info: Option<context_info::Shown>,
     import_hint_key: (usize, usize),
     caret_usages: caret_usages::CaretUsages,
     braces: brace_match::BraceHighlight,
@@ -1026,6 +1029,7 @@ impl FileEditor {
             parameter_task: None,
             import_hint: None,
             import_hint_task: None,
+            context_info: None,
             import_hint_key: (0, 0),
             caret_usages: Default::default(),
             braces: Default::default(),
@@ -3798,6 +3802,7 @@ impl FileEditor {
 
 impl Render for FileEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.expire_context_info(cx);
         let java_file = self.path.ends_with(".java");
         let palette = cx.palette().clone();
         let read_only = self.read_only();
@@ -3877,7 +3882,7 @@ impl Render for FileEditor {
             .capture_action(cx.listener(|this, _: &gpui_kit::component::input::Escape, _, cx| {
                 if this.template_escape(cx) {
                     cx.stop_propagation();
-                } else if !this.state.read(cx).is_completion_menu_open(cx) && (this.close_quick_doc(cx) || this.close_parameter_info(cx) || this.dismiss_import_hint(cx)) {
+                } else if !this.state.read(cx).is_completion_menu_open(cx) && (this.close_quick_doc(cx) || this.close_parameter_info(cx) || this.close_context_info(cx) || this.dismiss_import_hint(cx)) {
                     cx.stop_propagation();
                 }
             }))
@@ -3900,6 +3905,7 @@ impl Render for FileEditor {
             .on_action(cx.listener(|this, _: &brace_match::CodeBlockEnd, _, cx| this.code_block(true, false, cx)))
             .on_action(cx.listener(|this, _: &brace_match::CodeBlockStartWithSelection, _, cx| this.code_block(false, true, cx)))
             .on_action(cx.listener(|this, _: &brace_match::CodeBlockEndWithSelection, _, cx| this.code_block(true, true, cx)))
+            .on_action(cx.listener(|this, _: &context_info::ContextInfo, window, cx| this.context_info(window, cx)))
             .on_action(cx.listener(|this, _: &scrolling::ScrollUp, _, cx| this.scroll_lines(-1, cx)))
             .on_action(cx.listener(|this, _: &scrolling::ScrollDown, _, cx| this.scroll_lines(1, cx)))
             .on_action(cx.listener(|this, _: &scrolling::PageTop, window, cx| this.page_edge(false, false, window, cx)))
@@ -4280,6 +4286,7 @@ impl Render for FileEditor {
                 .children(self.render_template_lookup(cx))
                 .children(self.render_parameter_info(cx))
                 .children(self.render_import_hint(cx))
+                .children(self.render_context_info(cx))
                 .children(self.render_context_actions(cx))
                 .children(self.render_test_menu(cx))
                 .children(self.render_color_edit(window, cx))

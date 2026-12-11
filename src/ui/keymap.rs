@@ -149,6 +149,7 @@ pub const ENTRIES: &[Entry] = &[
     entry(VIEW, "Quick Documentation", "file_editor::QuickDocumentation", "QuickJavaDoc"),
     entry(VIEW, "Quick Definition", "file_editor::QuickDefinition", "QuickImplementations"),
     entry(VIEW, "Parameter Info", "file_editor::ParameterInfo", "ParameterInfo"),
+    entry(VIEW, "Context Info", "file_editor::ContextInfo", "EditorContextInfo"),
     entry(VIEW, "Error Description", "file_editor::ShowErrorDescription", "ShowErrorDescription"),
     entry(VIEW, "Recent Files", "workspace::RecentFiles", "RecentFiles"),
     entry(VIEW, "Recent Locations", "workspace::RecentLocations", "RecentLocations"),
