@@ -4,6 +4,10 @@
 //! one; `<![CDATA[` with `]]>`. Comments, processing instructions and the
 //! DOCTYPE hold none. The caret rules (which brace is meant, looking past
 //! blanks, Move Caret to Matching Brace) are the same as `brace_match`'s.
+//!
+//! In HTML (IntelliJ's HtmlBraceMatcher) tag names match in any case, an
+//! empty element (`<br>`, `<img>`…) has no end tag, and the text of a
+//! `<script>` or `<style>` holds no tags.
 
 use std::ops::Range;
 
@@ -30,8 +34,50 @@ fn find(text: &str, from: usize, what: &str) -> Option<usize> {
     text.get(from..)?.find(what).map(|i| from + i)
 }
 
+/// HTML's empty elements, which have no end tag (IntelliJ's
+/// `BasicHtmlUtil.EMPTY_TAGS_MAP`).
+pub fn is_html_void(name: &str) -> bool {
+    const VOID: &[&str] =
+        &["area", "base", "basefont", "br", "col", "embed", "frame", "hr", "meta", "img", "input", "isindex", "link", "param", "source", "track", "wbr"];
+    VOID.iter().any(|v| v.eq_ignore_ascii_case(name))
+}
+
+/// Whether an HTML element's content is script or style text, not tags.
+pub fn is_html_raw_text(name: &str) -> bool {
+    name.eq_ignore_ascii_case("script") || name.eq_ignore_ascii_case("style")
+}
+
+/// Where the raw text of a `name` element begun at `from` ends: at its
+/// `</name` (in any case), or at the end of the text.
+pub fn raw_text_end(text: &str, from: usize, name: &str) -> usize {
+    let b = text.as_bytes();
+    let mut i = from;
+    while let Some(p) = find(text, i, "</") {
+        let end = p + 2 + name.len();
+        if text.get(p + 2..end).is_some_and(|n| n.eq_ignore_ascii_case(name)) && name_end(b, end) == end {
+            return p;
+        }
+        i = p + 2;
+    }
+    text.len()
+}
+
+/// Whether an end tag's name closes a start tag's.
+pub fn same_name(start: &str, end: &str, html: bool) -> bool {
+    if html { start.eq_ignore_ascii_case(end) } else { start == end }
+}
+
 impl XmlBraces {
     pub fn new(text: &str) -> Self {
+        Self::build(text, false)
+    }
+
+    /// An HTML text's braces.
+    pub fn html(text: &str) -> Self {
+        Self::build(text, true)
+    }
+
+    fn build(text: &str, html: bool) -> Self {
         let b = text.as_bytes();
         let mut braces: Vec<Brace> = Vec::new();
         // Open start tags: their `<` brace and name.
@@ -74,7 +120,7 @@ impl XmlBraces {
                     i = gt;
                     continue;
                 }
-                let pair = open_tags.iter().rposition(|(_, open)| *open == name).map(|k| {
+                let pair = open_tags.iter().rposition(|(_, open)| same_name(open, name, html)).map(|k| {
                     let (brace, _) = open_tags[k];
                     open_tags.truncate(k);
                     brace
@@ -108,7 +154,13 @@ impl XmlBraces {
                             break j + 2;
                         }
                         Some(b'>') => {
+                            if html && is_html_void(name) {
+                                break j + 1;
+                            }
                             open_tags.push((open, name));
+                            if html && is_html_raw_text(name) {
+                                break raw_text_end(text, j + 1, name);
+                            }
                             break j + 1;
                         }
                         Some(b'<') => break j,
@@ -201,9 +253,13 @@ mod tests {
 
     /// `|` marks the caret; returns the highlighted braces in `«`…`»`.
     fn highlighted(text: &str) -> String {
+        highlighted_with(text, XmlBraces::new)
+    }
+
+    fn highlighted_with(text: &str, braces: fn(&str) -> XmlBraces) -> String {
         let caret = text.find('|').unwrap();
         let text = text.replacen('|', "", 1);
-        let Some((a, b)) = XmlBraces::new(&text).highlight(&text, caret) else { return text };
+        let Some((a, b)) = braces(&text).highlight(&text, caret) else { return text };
         let (a, b) = if a.start < b.start { (a, b) } else { (b, a) };
         format!(
             "{}«{}»{}«{}»{}",
@@ -226,6 +282,19 @@ mod tests {
         // A start tag's own `>` and an end tag's `</` aren't braces.
         assert_eq!(highlighted("<a>|t</a>"), "<a>t</a>");
         assert_eq!(highlighted("<a>t<|/a>"), "<a>t</a>");
+    }
+
+    #[test]
+    fn html_names_match_in_any_case_past_empty_elements_and_scripts() {
+        let html = |text| highlighted_with(text, XmlBraces::html);
+        assert_eq!(html("|<DIV><br><img src=\"a\"></div>"), "«<»DIV><br><img src=\"a\"></div«>»");
+        // An empty element pairs with nothing.
+        assert_eq!(html("<p>|<br></p>"), "<p><br></p>");
+        // A script's text holds no tags.
+        assert_eq!(html("|<script>if (a<b) x = '</div>';</script>"), "«<»script>if (a<b) x = '</div>';</script«>»");
+        assert_eq!(html("|<style>a > b {}</STYLE>"), "«<»style>a > b {}</STYLE«>»");
+        // In XML, names match strictly.
+        assert_eq!(highlighted("|<DIV></div>"), "<DIV></div>");
     }
 
     #[test]

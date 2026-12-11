@@ -878,10 +878,12 @@ impl FileEditor {
                 .fold_by_default(default_folds)
         });
         // Settings › Editor › General › Smart Keys.
-        let xml_options = std::rc::Rc::new(std::cell::Cell::new(xml_typed_options(&view)));
+        let markup = brace_match::markup_of(&path);
+        let html = markup == Some(true);
+        let xml_options = std::rc::Rc::new(std::cell::Cell::new(xml_typed_options(&view, html)));
         state.update(cx, |state, cx| apply_smart_keys(state, &view, window, cx));
-        if revision.is_none() && !external && path.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("xml")) {
-            // IntelliJ's closing tags on `>` and `</`.
+        if revision.is_none() && !external && markup.is_some() {
+            // IntelliJ's closing tags on `>` and `</`, in XML and HTML.
             let options = xml_options.clone();
             let hook: gpui_kit::component::input::TypedHook = std::rc::Rc::new(move |text, caret, typed| {
                 if typed != ">" && typed != "/" {
@@ -912,7 +914,7 @@ impl FileEditor {
             if view.fold_android_strings != shown.fold_android_strings {
                 this.update_previews(false, cx);
             }
-            xml_options.set(xml_typed_options(&view));
+            xml_options.set(xml_typed_options(&view, html));
             settings_state.update(cx, |state, cx| {
                 apply_smart_keys(state, &view, window, cx);
                 state.set_line_number(view.show_line_numbers, window, cx);
@@ -4279,8 +4281,8 @@ fn imports_count(n: usize) -> String {
 }
 
 /// Smart Keys › HTML/CSS for the XML typing handlers.
-fn xml_typed_options(view: &crate::settings::DiffSettings) -> crate::index::xml_typed::Options {
-    crate::index::xml_typed::Options { closing_tag: view.xml_closing_tag, auto_close: view.xml_auto_close_tag }
+fn xml_typed_options(view: &crate::settings::DiffSettings, html: bool) -> crate::index::xml_typed::Options {
+    crate::index::xml_typed::Options { closing_tag: view.xml_closing_tag, auto_close: view.xml_auto_close_tag, html }
 }
 
 /// Smart Keys' Home, End on a blank line, paired brackets / quotes, surrounding the selection,

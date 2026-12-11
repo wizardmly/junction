@@ -10,8 +10,12 @@
 //!   `/` at the end of an unfinished start tag makes it `/>`; `/` before a
 //!   start tag's `/>` steps over it; `/` in an empty `<a|></a>` makes it
 //!   `<a/>`.
+//!
+//! In HTML too, where tag names match in any case, an empty element
+//! (`<br>`, `<img>`…) gets no end tag and is never open, and a `<script>`
+//! or `<style>` holds no tags (IntelliJ's `HtmlUtil.isSingleHtmlTag`).
 
-use super::xml_brace::XmlBraces;
+use super::xml_brace::{XmlBraces, is_html_raw_text, is_html_void, raw_text_end, same_name};
 
 /// What the typed character becomes: `text` in place of it, of `before`
 /// bytes before the caret and `replaces` bytes after it; the caret ends
@@ -44,7 +48,7 @@ fn find(text: &str, from: usize, what: &str) -> Option<usize> {
 }
 
 /// The caret's place, and the start tags open there (their `<` and name).
-fn context(text: &str, caret: usize) -> (At, Vec<(usize, &str)>) {
+fn context(text: &str, caret: usize, html: bool) -> (At, Vec<(usize, &str)>) {
     let b = text.as_bytes();
     let mut open: Vec<(usize, &str)> = Vec::new();
     let mut i = 0;
@@ -78,7 +82,7 @@ fn context(text: &str, caret: usize) -> (At, Vec<(usize, &str)>) {
             let name = &text[i + 2..name_end];
             match b[name_end..].iter().position(|&c| c == b'>' || c == b'<').map(|p| name_end + p) {
                 Some(gt) if b[gt] == b'>' && gt < caret => {
-                    if let Some(k) = open.iter().rposition(|(_, n)| *n == name) {
+                    if let Some(k) = open.iter().rposition(|(_, n)| same_name(n, name, html)) {
                         open.truncate(k);
                     }
                     i = gt + 1;
@@ -112,10 +116,18 @@ fn context(text: &str, caret: usize) -> (At, Vec<(usize, &str)>) {
                     break;
                 }
                 None if c == b'>' => {
-                    if name_end > i + 1 {
-                        open.push((i, &text[i + 1..name_end]));
+                    let name = &text[i + 1..name_end];
+                    if !name.is_empty() && !(html && is_html_void(name)) {
+                        open.push((i, name));
                     }
                     i = j + 1;
+                    if html && is_html_raw_text(name) {
+                        // Script or style text: no tags until its end tag.
+                        i = raw_text_end(text, i, name);
+                        if i >= caret {
+                            return (At::Other, open);
+                        }
+                    }
                     break;
                 }
                 None if c == b'<' => {
@@ -162,6 +174,8 @@ pub struct Options {
     /// "Auto-close tag on typing '</'": `</` completing the end tag and `/`
     /// ending an unfinished start tag (stepping over `/>` stays).
     pub auto_close: bool,
+    /// The text is HTML, not XML.
+    pub html: bool,
 }
 
 /// The edit for `typed` typed at `caret` in an XML `text`, if IntelliJ
@@ -176,11 +190,11 @@ pub fn typed(text: &str, caret: usize, typed: &str, options: Options) -> Option<
             }
             if text[..caret].ends_with("/>") && b.get(caret).is_some_and(|c| c.is_ascii_whitespace()) {
                 // Right after an empty element's end: nothing more.
-                if let (At::Text, _) = context(text, caret) {
+                if let (At::Text, _) = context(text, caret, options.html) {
                     return simple("", 0, 0);
                 }
             }
-            let (At::StartTag { start, name_end, quoted: false }, _) = context(text, caret) else { return None };
+            let (At::StartTag { start, name_end, quoted: false }, _) = context(text, caret, options.html) else { return None };
             if b.get(caret) == Some(&b'>') {
                 // Over the tag's own `>`.
                 return simple(">", 1, 1);
@@ -189,14 +203,15 @@ pub fn typed(text: &str, caret: usize, typed: &str, options: Options) -> Option<
                 return None;
             }
             let name = &text[start + 1..name_end.min(caret)];
-            if name.is_empty() || ends_later(text, caret) {
+            if name.is_empty() || ends_later(text, caret) || options.html && is_html_void(name) {
                 return None;
             }
             let mut after = String::with_capacity(text.len() + 1);
             after.push_str(&text[..caret]);
             after.push('>');
             after.push_str(&text[caret..]);
-            if XmlBraces::new(&after).is_paired(start) {
+            let braces = if options.html { XmlBraces::html(&after) } else { XmlBraces::new(&after) };
+            if braces.is_paired(start) {
                 return None;
             }
             Some(Typed { before: 0, text: format!("></{name}>"), replaces: 0, caret: 1 })
@@ -207,7 +222,7 @@ pub fn typed(text: &str, caret: usize, typed: &str, options: Options) -> Option<
                 if !options.auto_close {
                     return None;
                 }
-                let (At::StartTag { start, .. }, open) = context(text, caret) else { return None };
+                let (At::StartTag { start, .. }, open) = context(text, caret, options.html) else { return None };
                 if start != caret - 1 || b.get(caret).is_some_and(|&c| is_name_char(c)) {
                     return None;
                 }
@@ -219,7 +234,7 @@ pub fn typed(text: &str, caret: usize, typed: &str, options: Options) -> Option<
                 let caret = text.len();
                 return Some(Typed { before, text, replaces: 0, caret });
             }
-            let (At::StartTag { start, name_end, quoted: false }, _) = context(text, caret) else { return None };
+            let (At::StartTag { start, name_end, quoted: false }, _) = context(text, caret, options.html) else { return None };
             if name_end == start + 1 {
                 return None;
             }
@@ -256,7 +271,7 @@ mod tests {
     /// `|` marks the caret; the text after typing `c` there, `|` at the
     /// caret again.
     fn type_in(text: &str, c: &str) -> String {
-        type_with(text, c, Options { closing_tag: true, auto_close: true })
+        type_with(text, c, Options { closing_tag: true, auto_close: true, html: false })
     }
 
 
@@ -266,6 +281,27 @@ mod tests {
         let edit = typed(&text, caret, c, options).unwrap_or(Typed { before: 0, text: c.to_owned(), replaces: 0, caret: c.len() });
         let start = caret - edit.before;
         format!("{}{}|{}{}", &text[..start], &edit.text[..edit.caret], &edit.text[edit.caret..], &text[caret + edit.replaces..])
+    }
+
+    fn type_html(text: &str, c: &str) -> String {
+        type_with(text, c, Options { closing_tag: true, auto_close: true, html: true })
+    }
+
+    #[test]
+    fn html_skips_empty_elements_and_scripts() {
+        assert_eq!(type_html("<div|", ">"), "<div>|</div>");
+        // Empty elements get no end tag, in any case, and are never open.
+        assert_eq!(type_html("<p><br|", ">"), "<p><br>|");
+        assert_eq!(type_html("<p><IMG src=\"a\"|", ">"), "<p><IMG src=\"a\">|");
+        assert_eq!(type_html("<ul>\n  <li><br><input>x\n  <|", "/"), "<ul>\n  <li><br><input>x\n  </li>|");
+        // End tags close start tags of any case.
+        assert_eq!(type_html("<UL><li>a</LI><|", "/"), "<UL><li>a</LI></UL>|");
+        assert_eq!(type_html("<div|</DIV>", ">"), "<div>|</DIV>");
+        // A script's or style's text holds no tags.
+        assert_eq!(type_html("<script>if (a <b|", ">"), "<script>if (a <b>|");
+        assert_eq!(type_html("<div><script>x = '<p>';</script><|", "/"), "<div><script>x = '<p>';</script></div>|");
+        // In XML, `<br>` is an ordinary start tag.
+        assert_eq!(type_in("<br|", ">"), "<br>|</br>");
     }
 
     #[test]
@@ -313,11 +349,11 @@ mod tests {
 
     #[test]
     fn smart_keys_turn_the_handlers_off() {
-        let no_closing = Options { closing_tag: false, auto_close: true };
+        let no_closing = Options { closing_tag: false, auto_close: true, html: false };
         assert_eq!(type_with("<a|", ">", no_closing), "<a>|");
         assert_eq!(type_with("<a|>", ">", no_closing), "<a>|>");
         assert_eq!(type_with("<a>\n<|", "/", no_closing), "<a>\n</a>|");
-        let no_auto_close = Options { closing_tag: true, auto_close: false };
+        let no_auto_close = Options { closing_tag: true, auto_close: false, html: false };
         assert_eq!(type_with("<a>\n<|", "/", no_auto_close), "<a>\n</|");
         assert_eq!(type_with("<a x=\"1\"|", "/", no_auto_close), "<a x=\"1\"/|");
         // IntelliJ's beforeCharTyped still steps over `/>`.

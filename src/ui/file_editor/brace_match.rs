@@ -15,25 +15,41 @@ use crate::index::brace_match::Code;
 use crate::index::lang::Lang;
 use crate::index::xml_brace::XmlBraces;
 
-/// Whose braces a file has: a code language's, or XML's tags.
+/// Whether a file is tag markup: `Some(false)` for XML, `Some(true)`
+/// for HTML (`.html` / `.htm`; XHTML is XML).
+pub(super) fn markup_of(path: &str) -> Option<bool> {
+    let (_, ext) = path.rsplit_once('.')?;
+    if ext.eq_ignore_ascii_case("xml") || ext.eq_ignore_ascii_case("xhtml") {
+        Some(false)
+    } else if ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm") {
+        Some(true)
+    } else {
+        None
+    }
+}
+
+/// Whose braces a file has: a code language's, or XML's or HTML's tags.
 #[derive(Clone, Copy)]
 enum Braces {
     Code(Lang),
     Xml,
+    Html,
 }
 
 impl Braces {
     fn of(path: &str) -> Option<Self> {
-        if path.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("xml")) {
-            return Some(Self::Xml);
+        match markup_of(path) {
+            Some(false) => Some(Self::Xml),
+            Some(true) => Some(Self::Html),
+            None => Lang::from_path(path).map(Self::Code),
         }
-        Lang::from_path(path).map(Self::Code)
     }
 
     fn highlight(self, text: &str, offset: usize) -> Option<(Range<usize>, Range<usize>)> {
         match self {
             Self::Code(lang) => Code::new(text, lang).highlight(offset).map(|(a, b)| (a..a + 1, b..b + 1)),
             Self::Xml => XmlBraces::new(text).highlight(text, offset),
+            Self::Html => XmlBraces::html(text).highlight(text, offset),
         }
     }
 
@@ -41,6 +57,7 @@ impl Braces {
         match self {
             Self::Code(lang) => Code::new(text, lang).navigation_target(offset),
             Self::Xml => XmlBraces::new(text).navigation_target(offset),
+            Self::Html => XmlBraces::html(text).navigation_target(offset),
         }
     }
 }
