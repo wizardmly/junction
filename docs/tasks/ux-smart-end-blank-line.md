@@ -2,10 +2,10 @@
 id: ux-smart-end-blank-line
 title: 空行按 End 把光标放到缩进位置（Smart Keys › End on blank line moves caret to indent position）
 features: docs/FEATURES.md 第 9 节 Smart Keys 页、第 49 节
-status: claimed
+status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-smart-end-blank-line
-pr:
+pr: 504
 claimed: 2026-12-11
 files: vendor/gpui-base/src/input/base/state.rs, vendor/gpui-base/src/input/base/movement.rs, src/settings.rs, src/ui/settings_dialog.rs, src/ui/file_editor.rs, docs/FEATURES.md
 ---
