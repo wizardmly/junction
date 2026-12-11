@@ -2,10 +2,10 @@
 id: ux-context-info
 title: 编辑器 Context Info（Alt+Q）
 features: 编辑器 › 导航与提示
-status: claimed
+status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-context-info
-pr:
+pr: 520
 claimed: 2026-12-11
 files: src/index/context_info.rs, src/ui/file_editor/context_info.rs, src/ui/file_editor.rs, src/ui/keymap.rs, docs/FEATURES.md
 ---
