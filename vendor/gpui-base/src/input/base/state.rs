@@ -2312,6 +2312,49 @@ impl<M: InputModeKind> InputBaseState<M> {
         hook(&self.text, range.start, text)
     }
 
+    /// Junction: the app's edits for one typed character at several
+    /// collapsed carets, as IntelliJ runs its typed handlers at each caret:
+    /// the edits in order and each caret's offset before and after them, or
+    /// `None` when the hook changes nothing or two edits would overlap.
+    fn typed_edits_at_carets(&self, text: &str) -> Option<(Vec<(Range<usize>, String)>, Vec<(usize, usize)>)> {
+        let hook = self.typed_hook.as_ref()?;
+        if self.silent_replace_text
+            || self.ime_marked_range.is_some()
+            || text.chars().count() != 1
+            || self.selections.iter().any(|sel| !sel.is_empty())
+        {
+            return None;
+        }
+        let mut carets: Vec<usize> = self.selections.iter().map(|sel| sel.start).collect();
+        carets.sort_unstable();
+        carets.dedup();
+        let mut hooked = false;
+        // Each edit's range, text, and the caret's place in that text.
+        let mut planned: Vec<(Range<usize>, String, usize)> = Vec::with_capacity(carets.len());
+        for &caret in &carets {
+            match hook(&self.text, caret, text) {
+                Some(edit) => {
+                    hooked = true;
+                    let start = caret.saturating_sub(edit.before);
+                    let end = (caret + edit.replaces).min(self.text.len());
+                    let at = edit.caret.min(edit.text.len());
+                    planned.push((start..end, edit.text, at));
+                }
+                None => planned.push((caret..caret, text.to_owned(), text.len())),
+            }
+        }
+        if !hooked || planned.windows(2).any(|w| w[0].0.end > w[1].0.start) {
+            return None;
+        }
+        let mut shift = 0isize;
+        let mut after = Vec::with_capacity(planned.len());
+        for ((range, text, at), &caret) in planned.iter().zip(&carets) {
+            after.push((caret, (range.start as isize + shift) as usize + at));
+            shift += text.len() as isize - range.len() as isize;
+        }
+        Some((planned.into_iter().map(|(range, text, _)| (range, text)).collect(), after))
+    }
+
     /// Decide pairing against the pre-edit text, before an opening quote can
     /// change its own syntax context. Ordinary characters never query syntax.
     fn auto_close_target(&self, range: &Range<usize>, text: &str) -> Option<(usize, SharedString)> {
@@ -4899,6 +4942,31 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
                 && !self.selections.is_single();
             if multi_cursor {
                 self.selections.merge_overlapping();
+                if let Some((edits, carets)) = self.typed_edits_at_carets(new_text) {
+                    // Junction: the app's typed edits at every caret, one undo.
+                    let before: Vec<CursorSelection> = self.selections.iter().copied().collect();
+                    let intent = requested_intent.unwrap_or(EditIntent::Atomic);
+                    self.undo_manager.begin_transaction_with(intent);
+                    self.undo_manager.set_pending_intent(intent);
+                    self.replace_text_in_ranges(&edits, window, cx);
+                    // Each caret keeps its id, so the active one stays active.
+                    let after: Vec<CursorSelection> = before
+                        .iter()
+                        .map(|sel| {
+                            let at = carets.iter().find(|(old, _)| *old == sel.start).map_or(sel.start, |&(_, new)| new);
+                            CursorSelection::new(sel.id, at, at)
+                        })
+                        .collect();
+                    self.selections.replace_all(after);
+                    self.update_preferred_column();
+                    self.undo_manager.record_selections(before, self.selections.iter().copied().collect());
+                    self.undo_manager.commit_transaction();
+                    if !self.silent_replace_text {
+                        M::on_text_typed(self, &range, new_text, window, cx);
+                    }
+                    cx.notify();
+                    return;
+                }
                 let mut edits: Vec<(Range<usize>, String)> = self
                     .selections
                     .iter()
@@ -11254,6 +11322,37 @@ mod tests {
 
                 assert_eq!(state.value(), "ab\ncd\n");
                 assert_eq!(state.selections.iter().copied().collect::<Vec<_>>(), before);
+            });
+        });
+    }
+
+    /// Junction: the typed hook runs at every caret, as IntelliJ's typed
+    /// handlers do, and the whole keystroke is one undo.
+    #[gpui::test]
+    fn test_typed_hook_at_every_caret(cx: &mut TestAppContext) {
+        let view = multi_line(cx);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        let input = view.input;
+
+        setup_cursors(&mut cx, &input, "<a|\n<b|\nc|");
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                let active_id = state.active_selection().id;
+                // `>` after a tag name closes it; elsewhere `>` is typed as is.
+                let hook: TypedHook = std::rc::Rc::new(|text: &Rope, caret: usize, typed: &str| {
+                    let before = text.slice(0..caret).to_string();
+                    let name = before.rsplit_once('<').map(|(_, n)| n.to_owned())?;
+                    (typed == ">" && !name.is_empty() && !name.contains('\n'))
+                        .then(|| TypedEdit { before: 0, text: format!("></{name}>"), replaces: 0, caret: 1 })
+                });
+                state.set_typed_hook(Some(hook));
+                state.replace_text_in_range(None, ">", window, cx);
+                assert_eq!(state.value(), "<a></a>\n<b></b>\nc>\n");
+                let carets: Vec<usize> = state.selections.iter().map(|sel| sel.start).collect();
+                assert_eq!(carets, vec![3, 11, 18]);
+                assert_eq!(state.active_selection().id, active_id);
+                state.undo(&Undo, window, cx);
+                assert_eq!(state.value(), "<a\n<b\nc\n");
             });
         });
     }
