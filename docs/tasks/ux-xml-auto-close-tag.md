@@ -2,10 +2,10 @@
 id: ux-xml-auto-close-tag
 title: XML 里输入 > 和 </ 自动补全结束标签
 features: 括号配对高亮和 Move Caret to Matching Brace
-status: claimed
+status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-xml-auto-close-tag
-pr:
+pr: 495
 claimed: 2026-12-11
 files:
   - src/index/xml_typed.rs
