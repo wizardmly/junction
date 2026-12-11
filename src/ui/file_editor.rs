@@ -4182,12 +4182,14 @@ fn xml_typed_options(view: &crate::settings::DiffSettings) -> crate::index::xml_
 }
 
 /// Smart Keys' Home, paired brackets / quotes, surrounding the selection,
-/// Tab out of pairs, Unindent on Backspace and Enter's smart indent.
+/// Tab out of pairs, Unindent on Backspace, Enter's smart indent and
+/// Insert pair '}'.
 fn apply_smart_keys(state: &mut EditorState, view: &crate::settings::DiffSettings, window: &mut Window, cx: &mut Context<EditorState>) {
     state.set_smart_home(view.smart_home);
     state.set_auto_pairs(view.pair_brackets, view.pair_quotes);
     state.set_surround_selection(view.surround_selection);
     state.set_tab_out(view.tab_out);
+    state.set_insert_pair_brace(view.insert_pair_brace);
     state.set_smart_backspace(match view.unindent_on_backspace {
         crate::settings::BackspaceUnindent::Off => gpui_kit::component::input::SmartBackspace::Off,
         crate::settings::BackspaceUnindent::Indent => gpui_kit::component::input::SmartBackspace::Indent,

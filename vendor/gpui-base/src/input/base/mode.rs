@@ -116,6 +116,22 @@ impl LayoutMode {
         }
     }
 
+    /// Junction: the code editor's language name.
+    pub(super) fn language_name(&self) -> gpui::SharedString {
+        match self {
+            Self::CodeEditor { language, .. } => language.name(),
+            _ => gpui::SharedString::default(),
+        }
+    }
+
+    /// Junction: [`Self::syntax_context_at`] for many offsets.
+    pub(super) fn syntax_contexts_at(&self, text: &Rope, offsets: &[usize]) -> Vec<crate::input::SyntaxContext> {
+        match self {
+            Self::CodeEditor { language, .. } => language.contexts_at(text, offsets),
+            _ => vec![crate::input::SyntaxContext::Code; offsets.len()],
+        }
+    }
+
     pub(super) fn syntax_context_at(
         &self,
         text: &Rope,

@@ -94,6 +94,12 @@ pub enum SyntaxContext {
 /// Base never imports a parser; implementations live in UI crates or apps.
 pub trait SyntaxContextProvider {
     fn context_at(&self, text: &Rope, offset: usize) -> SyntaxContext;
+
+    /// Junction: the context at each of `offsets`, for callers that ask
+    /// about many places in one text.
+    fn contexts_at(&self, text: &Rope, offsets: &[usize]) -> Vec<SyntaxContext> {
+        offsets.iter().map(|&offset| self.context_at(text, offset)).collect()
+    }
 }
 
 #[derive(Clone, Copy, Default)]
