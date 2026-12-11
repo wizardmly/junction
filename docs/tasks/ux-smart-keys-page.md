@@ -2,10 +2,10 @@
 id: ux-smart-keys-page
 title: Settings › Editor › General › Smart Keys 设置页
 features: 设置（Settings 对话框结构 / Smart Keys 页）
-status: claimed
+status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-smart-keys-page
-pr:
+pr: 497
 claimed: 2026-12-11
 files:
   - src/ui/settings_dialog.rs
