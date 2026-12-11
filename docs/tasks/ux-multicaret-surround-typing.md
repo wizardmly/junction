@@ -2,10 +2,10 @@
 id: ux-multicaret-surround-typing
 title: 多光标 / 列选择时输入引号或括号把每个选区各自包起来
 features: docs/FEATURES.md 第 49 节
-status: claimed
+status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-multicaret-surround-typing
-pr:
+pr: 513
 claimed: 2026-12-11
 files: vendor/gpui-base/src/input/base/state.rs, docs/FEATURES.md
 ---
