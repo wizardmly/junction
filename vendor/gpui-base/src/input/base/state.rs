@@ -319,6 +319,22 @@ pub(crate) fn init(cx: &mut App) {
     ]);
 }
 
+/// Junction: what one typed character becomes, decided by the app (as
+/// IntelliJ's `TypedHandlerDelegate`): `text` goes in place of the typed
+/// character, of the `before` bytes before the caret and of the `replaces`
+/// bytes after it, and the caret ends `caret` bytes into it. One edit, so
+/// one Undo takes it back.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TypedEdit {
+    pub before: usize,
+    pub text: String,
+    pub replaces: usize,
+    pub caret: usize,
+}
+
+/// Junction: asked with the text, the caret and the character typed there.
+pub type TypedHook = Rc<dyn Fn(&Rope, usize, &str) -> Option<TypedEdit>>;
+
 /// A mouse position resolved for a columnar (block) selection.
 ///
 /// A position past the end of a short row has no glyph to land on, so `offset` clips to
@@ -423,6 +439,8 @@ pub struct InputBaseState<M: InputModeKind> {
     /// display (row, column) of its anchor and head, and the selections it
     /// made; another selection starts a new block.
     pub(super) column_keys: Option<((usize, usize), (usize, usize), Vec<Range<usize>>)>,
+    /// Junction: the app's say in what a typed character becomes.
+    pub(super) typed_hook: Option<TypedHook>,
     /// The selection a long press made, with its handles and edit menu.
     pub(super) touch_selection: super::touch::TouchSelection,
     pub(crate) disabled: bool,
@@ -799,6 +817,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             column_select_start: None,
             column_mode: false,
             column_keys: None,
+            typed_hook: None,
             last_cursor: None,
             scroll_handle: ScrollHandle::new(),
             scroll_size: gpui::size(px(0.), px(0.)),
@@ -1797,6 +1816,29 @@ impl<M: InputModeKind> InputBaseState<M> {
             .record_selections(cursors, self.selections.iter().copied().collect());
         self.undo_manager.commit_transaction();
         self.pause_blink_cursor(cx);
+    }
+
+    /// Junction: sets what typed characters may become (see [`TypedEdit`]).
+    pub fn set_typed_hook(&mut self, hook: Option<TypedHook>) {
+        self.typed_hook = hook;
+    }
+
+    /// Junction: the app's edit for a typed character, under the same
+    /// conditions as auto-closing: one interactive keystroke at a single
+    /// caret without a selection.
+    fn typed_edit(&self, range: &Range<usize>, text: &str) -> Option<TypedEdit> {
+        let hook = self.typed_hook.as_ref()?;
+        if self.silent_replace_text
+            || self.ime_marked_range.is_some()
+            || !self.selections.is_single()
+            || !self.active_selection().is_empty()
+            || !range.is_empty()
+            || range.start != self.cursor()
+            || text.chars().count() != 1
+        {
+            return None;
+        }
+        hook(&self.text, range.start, text)
     }
 
     /// Decide pairing against the pre-edit text, before an opening quote can
@@ -4376,7 +4418,17 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
                 if let Some(intent) = requested_intent {
                     self.undo_manager.set_pending_intent(intent);
                 }
-                if let Some((open_len, closer)) = self.auto_close_target(&range, new_text) {
+                if let Some(edit) = self.typed_edit(&range, new_text) {
+                    let start = range.start.saturating_sub(edit.before);
+                    let end = (range.end + edit.replaces).min(self.text.len());
+                    self.replace_text_in_ranges(&[(start..end, edit.text.clone())], window, cx);
+                    self.set_cursor_to(start + edit.caret.min(edit.text.len()));
+                    self.update_preferred_column();
+                    self.undo_manager.record_selections(
+                        vec![selection_before],
+                        self.selections.iter().copied().collect(),
+                    );
+                } else if let Some((open_len, closer)) = self.auto_close_target(&range, new_text) {
                     // One edit keeps the pair atomic even at undo coalescing limits.
                     let replacement = format!("{new_text}{closer}");
                     self.replace_text_in_ranges(&[(range.clone(), replacement)], window, cx);

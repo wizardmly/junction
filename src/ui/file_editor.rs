@@ -788,6 +788,16 @@ impl FileEditor {
                 .default_value(initial)
                 .fold_by_default(default_folds)
         });
+        if revision.is_none() && !external && path.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("xml")) {
+            // IntelliJ's closing tags on `>` and `</`.
+            let hook: gpui_kit::component::input::TypedHook = std::rc::Rc::new(|text, caret, typed| {
+                if typed != ">" && typed != "/" {
+                    return None;
+                }
+                crate::index::xml_typed::typed(&text.to_string(), caret, typed).map(|t| gpui_kit::component::input::TypedEdit { before: t.before, text: t.text, replaces: t.replaces, caret: t.caret })
+            });
+            state.update(cx, |state, _| state.set_typed_hook(Some(hook)));
+        }
         let settings_state = state.clone();
         let mut shown = view;
         let settings = cx.observe_global_in::<crate::settings::Settings>(window, move |this, window, cx| {

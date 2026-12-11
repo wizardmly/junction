@@ -120,6 +120,11 @@ impl XmlBraces {
         Self { braces }
     }
 
+    /// Whether an opening brace starts at `at` and has its pair.
+    pub fn is_paired(&self, at: usize) -> bool {
+        self.at(at).is_some_and(|i| self.braces[i].range.start == at && self.braces[i].open && self.braces[i].pair.is_some())
+    }
+
     /// The brace token covering `at`.
     fn at(&self, at: usize) -> Option<usize> {
         let i = self.braces.partition_point(|b| b.range.end <= at);
