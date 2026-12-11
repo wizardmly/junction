@@ -449,6 +449,8 @@ pub struct InputBaseState<M: InputModeKind> {
     /// Junction: Smart Keys "Home moves caret to first non-whitespace
     /// character".
     pub(super) smart_home: bool,
+    /// Junction: Smart Keys "Surround selection on typing quote or brace".
+    pub(super) surround_selection: bool,
     /// The selection a long press made, with its handles and edit menu.
     pub(super) touch_selection: super::touch::TouchSelection,
     pub(crate) disabled: bool,
@@ -829,6 +831,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             pair_brackets: true,
             pair_quotes: true,
             smart_home: true,
+            surround_selection: true,
             last_cursor: None,
             scroll_handle: ScrollHandle::new(),
             scroll_size: gpui::size(px(0.), px(0.)),
@@ -1901,6 +1904,28 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// character".
     pub fn set_smart_home(&mut self, smart_home: bool) {
         self.smart_home = smart_home;
+    }
+
+    /// Junction: Smart Keys' "Surround selection on typing quote or brace".
+    pub fn set_surround_selection(&mut self, surround: bool) {
+        self.surround_selection = surround;
+    }
+
+    /// Junction: what typing `text` over the lone selection `range` makes
+    /// it, when it surrounds the selection (IntelliJ's
+    /// `SelectionQuotingTypedHandler`).
+    fn surround_target(&self, range: &Range<usize>, text: &str) -> Option<String> {
+        if !self.surround_selection
+            || !self.is_code_editor()
+            || self.silent_replace_text
+            || self.ime_marked_range.is_some()
+            || !self.selections.is_single()
+            || range.is_empty()
+            || *range != self.selected_range()
+        {
+            return None;
+        }
+        surround_selection_text(&self.text.slice(range.clone()).to_string(), text)
     }
 
     fn pairs_allowed(&self, open: &str, close: &str) -> bool {
@@ -4502,7 +4527,21 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
                 if let Some(intent) = requested_intent {
                     self.undo_manager.set_pending_intent(intent);
                 }
-                if let Some(edit) = self.typed_edit(&range, new_text) {
+                if let Some(text) = self.surround_target(&range, new_text) {
+                    // The selection stays on what it was, now between the
+                    // delimiters, facing the same way.
+                    let reversed = self.active_selection().reversed;
+                    self.replace_text_in_ranges(&[(range.clone(), text.clone())], window, cx);
+                    let open = new_text.len();
+                    let close = text.chars().last().map_or(0, char::len_utf8);
+                    self.set_selection(range.start + open, range.start + text.len() - close);
+                    self.active_selection_mut().reversed = reversed;
+                    self.update_preferred_column();
+                    self.undo_manager.record_selections(
+                        vec![selection_before],
+                        self.selections.iter().copied().collect(),
+                    );
+                } else if let Some(edit) = self.typed_edit(&range, new_text) {
                     let start = range.start.saturating_sub(edit.before);
                     let end = (range.end + edit.replaces).min(self.text.len());
                     self.replace_text_in_ranges(&[(start..end, edit.text.clone())], window, cx);
@@ -5050,6 +5089,49 @@ impl<M: InputModeKind> Render for InputBaseState<M> {
         // `Self` is concrete enough to name its own entity type.
         M::register_actions(element, &entity, window)
     }
+}
+
+/// Junction: IntelliJ's `SelectionQuotingTypedHandler`: typing a quote or
+/// an opening bracket over `selected` wraps it, swapping the delimiters it
+/// already has for the typed ones. `None` when the typed text replaces the
+/// selection as usual (not a delimiter, or `<` over a comparison operator).
+pub(super) fn surround_selection_text(selected: &str, typed: &str) -> Option<String> {
+    fn is_quote(c: char) -> bool {
+        matches!(c, '"' | '\'' | '`')
+    }
+    fn is_bracket(c: char) -> bool {
+        matches!(c, '(' | '{' | '[' | '<')
+    }
+    fn matching(c: char) -> char {
+        match c {
+            '(' => ')',
+            '{' => '}',
+            '[' => ']',
+            '<' => '>',
+            c => c,
+        }
+    }
+    let mut chars = typed.chars();
+    let (Some(c), None) = (chars.next(), chars.next()) else {
+        return None;
+    };
+    if selected.is_empty() || !(is_quote(c) || is_bracket(c)) {
+        return None;
+    }
+    if c == '<' && selected.chars().count() <= 3 && selected.chars().all(|x| matches!(x, '<' | '>' | '=' | '!')) {
+        return None;
+    }
+    let mut inner = selected;
+    if let (Some(first), Some(last)) = (selected.chars().next(), selected.chars().last())
+        && selected.chars().count() > 1
+        && ((is_bracket(first) && is_bracket(c)) || (is_quote(first) && is_quote(c)))
+        && last == matching(first)
+        && (is_quote(first) || first != c)
+        && selected[first.len_utf8()..].find(last).map(|i| i + first.len_utf8()) == Some(selected.len() - last.len_utf8())
+    {
+        inner = &selected[first.len_utf8()..selected.len() - last.len_utf8()];
+    }
+    Some(format!("{c}{inner}{}", matching(c)))
 }
 
 #[cfg(test)]
@@ -9413,6 +9495,25 @@ mod tests {
                 .update(cx, |state, cx| state.backspace(&Backspace, window, cx));
         });
         assert_cursors(&mut cx, &view.input, "中|abc");
+    }
+
+    #[test]
+    fn test_surround_selection_text() {
+        let wrap = |selected: &str, typed: &str| surround_selection_text(selected, typed);
+        assert_eq!(wrap("a + b", "(").as_deref(), Some("(a + b)"));
+        assert_eq!(wrap("name", "\"").as_deref(), Some("\"name\""));
+        assert_eq!(wrap("x", "`").as_deref(), Some("`x`"));
+        assert_eq!(wrap("x", "<").as_deref(), Some("<x>"));
+        // Delimiters already there are swapped for the typed ones.
+        assert_eq!(wrap("\"name\"", "'").as_deref(), Some("'name'"));
+        assert_eq!(wrap("[a]", "(").as_deref(), Some("(a)"));
+        assert_eq!(wrap("(a)", "(").as_deref(), Some("((a))"));
+        assert_eq!(wrap("(a)(b)", "[").as_deref(), Some("[(a)(b)]"));
+        // Not a delimiter, or `<` over a comparison: the selection is replaced.
+        assert_eq!(wrap("x", "a"), None);
+        assert_eq!(wrap("x", ")"), None);
+        assert_eq!(wrap(">=", "<"), None);
+        assert_eq!(wrap("", "("), None);
     }
 
     #[gpui::test]
