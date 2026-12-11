@@ -260,6 +260,9 @@ impl<M: InputModeKind> InputBaseState<M> {
         cx: &mut Context<Self>,
     ) {
         if !self.is_editable() || !self.is_multi_line() || !self.mode.is_indentable() {
+            if self.is_multi_line() && self.mode.is_indentable() {
+                self.reject_readonly_edit(cx);
+            }
             cx.propagate();
             return;
         }

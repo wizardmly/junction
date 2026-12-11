@@ -133,7 +133,7 @@ impl LogcatView {
                     this.completion = None;
                     cx.notify();
                 }
-                InputEvent::Focus | InputEvent::CompletionCommand { .. } => {}
+                InputEvent::Focus | InputEvent::CompletionCommand { .. } | InputEvent::ReadOnlyEdit => {}
             }),
             cx.observe(&devices, |this, _, cx| this.follow_device(cx)),
             // A launch's application ID joins `package:mine` (a debug suffix

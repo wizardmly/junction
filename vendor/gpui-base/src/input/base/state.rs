@@ -131,6 +131,9 @@ pub enum InputEvent {
     /// Junction: a completion item with a command was picked (after its
     /// text went in): the command's name and its first argument, if any.
     CompletionCommand { command: String, argument: Option<String> },
+    /// Junction: the user tried to change the text of a `readonly` input
+    /// (typing, Enter, Backspace, Delete, Tab, paste), which was rejected.
+    ReadOnlyEdit,
 }
 
 pub(super) const CONTEXT: &str = "Input";
@@ -1276,6 +1279,15 @@ impl<M: InputModeKind> InputBaseState<M> {
         !self.disabled && !self.readonly
     }
 
+    /// Junction: tell the owner that a user edit was rejected because the
+    /// input is `readonly` (not `disabled`), so it can say so like
+    /// IntelliJ's "File is read-only" hint.
+    pub(crate) fn reject_readonly_edit(&self, cx: &mut Context<Self>) {
+        if self.readonly && !self.disabled {
+            cx.emit(InputEvent::ReadOnlyEdit);
+        }
+    }
+
     /// Set true to clear the input by pressing Escape key.
     pub fn clean_on_escape(mut self) -> Self {
         self.clean_on_escape = true;
@@ -1877,6 +1889,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         cx: &mut Context<Self>,
     ) {
         if !self.is_editable() {
+            self.reject_readonly_edit(cx);
             return;
         }
         let cursors: Vec<CursorSelection> = self.selections.iter().copied().collect();
@@ -3391,6 +3404,7 @@ impl<M: InputModeKind> InputBaseState<M> {
 
     pub(super) fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
         if !self.is_editable() {
+            self.reject_readonly_edit(cx);
             return;
         }
         if let Some(clipboard) = cx.read_from_clipboard() {
@@ -4523,7 +4537,11 @@ impl<M: InputModeKind> InputBaseState<M> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.is_editable() || edits.is_empty() {
+        if edits.is_empty() {
+            return;
+        }
+        if !self.is_editable() {
+            self.reject_readonly_edit(cx);
             return;
         }
 
@@ -4824,6 +4842,7 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
     ) {
         let requested_intent = self.undo_manager.take_pending_intent();
         if !self.is_editable() {
+            self.reject_readonly_edit(cx);
             return;
         }
         let selection_before = *self.active_selection();
@@ -5088,6 +5107,7 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
     ) {
         let requested_intent = self.undo_manager.take_pending_intent();
         if !self.is_editable() {
+            self.reject_readonly_edit(cx);
             return;
         }
         let selection_before = *self.active_selection();
@@ -6821,6 +6841,19 @@ mod tests {
             });
         });
 
+        // Junction: each rejected user edit tells the owner (IntelliJ's
+        // "File is read-only" hint); programmatic edits don't.
+        let rejected = std::rc::Rc::new(std::cell::Cell::new(0));
+        cx.update(|_, cx| {
+            let rejected = rejected.clone();
+            cx.subscribe(&input, move |_, event: &InputEvent, _| {
+                if matches!(event, InputEvent::ReadOnlyEdit) {
+                    rejected.set(rejected.get() + 1);
+                }
+            })
+            .detach();
+        });
+
         // Typing (and IME) goes through the input handler, it must be rejected.
         cx.update(|window, cx| {
             input.update(cx, |state, cx| {
@@ -6831,6 +6864,7 @@ mod tests {
         cx.update(|_, cx| {
             input.read_with(cx, |state, _| assert_eq!(state.value(), "hello"));
         });
+        assert_eq!(rejected.get(), 2);
 
         // The programmatic APIs are not limited by the readonly mode.
         cx.update(|window, cx| {
@@ -6842,6 +6876,17 @@ mod tests {
         cx.update(|_, cx| {
             input.read_with(cx, |state, _| assert_eq!(state.value(), "changed"));
         });
+        assert_eq!(rejected.get(), 2);
+
+        // A disabled input rejects edits silently.
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_disabled(true, cx);
+                state.replace_text_in_range(None, "x", window, cx);
+                state.set_disabled(false, cx);
+            });
+        });
+        assert_eq!(rejected.get(), 2);
 
         // And the user can edit again after leaving the readonly mode.
         // The caret is at the start, because `set_value` has reset the selection.
