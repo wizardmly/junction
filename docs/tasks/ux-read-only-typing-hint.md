@@ -2,10 +2,10 @@
 id: ux-read-only-typing-hint
 title: 在只读文件里打字时提示 “File is read-only”
 features: docs/FEATURES.md 第 49 节
-status: claimed
+status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-read-only-typing-hint
-pr:
+pr: 506
 claimed: 2026-12-11
 files: vendor/gpui-base/src/input/base/state.rs, vendor/gpui-base/src/input/editor/indent.rs, src/ui/file_editor.rs, src/ui/file_editor/editing.rs, src/ui/logcat_view/mod.rs, docs/FEATURES.md
 ---
