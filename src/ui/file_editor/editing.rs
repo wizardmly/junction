@@ -495,8 +495,27 @@ impl FileEditor {
         if self.selection_steps.last() != Some(&current) {
             self.selection_steps.clear();
         }
+        if self.selection_steps.is_empty() {
+            let cursor = self.state.read(cx).cursor();
+            self.selection_carets = current.iter().map(|r| if r.is_empty() || current.len() > 1 || !(r.start..=r.end).contains(&cursor) { r.end } else { cursor }).collect();
+        }
         let lang = crate::index::lang::Lang::from_path(&self.path);
-        let grown: Vec<Range<usize>> = current.iter().map(|r| crate::index::selection::extend(lang, &text, r.clone()).unwrap_or_else(|| r.clone())).collect();
+        // Kotlin follows IntelliJ's PSI and selectioners; the caret stays.
+        let kotlin = (lang == Some(crate::index::lang::Lang::Kotlin)).then(|| crate::index::symbols::parse(crate::index::lang::Lang::Kotlin, &text)).flatten();
+        let carets = self.selection_carets.clone();
+        let grown: Vec<Range<usize>> = current
+            .iter()
+            .map(|r| {
+                let next = match &kotlin {
+                    Some(tree) => {
+                        let caret = carets.iter().copied().find(|c| r.start <= *c && *c <= r.end).unwrap_or(r.end);
+                        crate::index::kotlin_selection::extend(tree, &text, r.clone(), caret)
+                    }
+                    None => crate::index::selection::extend(lang, &text, r.clone()),
+                };
+                next.unwrap_or_else(|| r.clone())
+            })
+            .collect();
         if grown == current {
             return;
         }

@@ -1296,6 +1296,7 @@ Linux 实测（Xvfb，`pi2` Kotlin 工程，2026-10-29）：`fun repeatIt(times:
 | Comment with Block Comment：选区包成 `/* … */`（XML `<!-- … -->`），已是块注释时去掉；没选中时插入空注释、光标在中间 | Ctrl+Shift+/ / ⌥⌘/ | ✅ |
 | Move Line Up / Down：选中的行（或当前行）和上 / 下一行交换，选区跟着走 | Alt+Shift+↑/↓ | ✅ |
 | Extend Selection：单词 → 外层语法节点逐级扩大，括号 / 花括号先选内部内容再选整体，最后是全文；没有语法时按行、全文 | Ctrl+W / ⌥↑ | ✅ |
+| Kotlin 的 Extend Selection 照 IntelliJ（2026-12-11，`src/index/kotlin_selection.rs`，照 `SelectWordHandler` 和 Kotlin 插件的各个 `Kotlin*Selectioner`）：语法树先转成 Kotlin PSI 的形状（`a.b(c)` 是 `a` `.` `b(c)`，lambda 的语句是不带花括号的块，声明上方各行和同一行后面的注释归声明，getter / setter 归属性），从光标处的元素往上，每一层问所有 Selectioner 要候选范围，取第一层里包住选区的最小那个。于是有：`fetch` → `fetch(id)` → `api.fetch(id)`，`bar.and` 这种“被调用的表达式”，占满一行时选整行（含换行），按空行或花括号分组的语句组，块的内容和整个块，类成员整体（连带空行），注释正文的单词 / 句子，`/* */` 的内部，KDoc 的一行文字和 `@param` 标签，字符串模板的 `$x`、`${…}` 和引号内全部，类型连 `:`（`: Int?`），父类型列表连 `:`，`return@label`，`` `转义名` `` 的内部，空白处先选空格；每一步都按开始扩大时的光标位置算（IntelliJ 的光标留在原处，这里编辑器的光标落在选区末尾）。IntelliJ 的 57 组 Kotlin 选区测试数据全部一致（其中 18 组写进单元测试）。其他语言还是按语法节点逐级扩大。Linux 实测 | Ctrl+W / ⌥↑ | ✅ |
 | Shrink Selection：按扩大的步骤退回 | Ctrl+Shift+W / ⌥↓ | ✅ |
 | Join Lines：下一行（或选中的行）接到当前行末尾，去掉缩进、用一个空格连接（括号边不加空格） | Ctrl+Shift+J | ✅ |
 | Start New Line：在当前行下面开新行并缩进（行末是 `{` 时多缩进一级）。2026-12-11：照 IntelliJ 的 `StartNewLineAction` 改成把每个光标移到行尾再执行 Enter，缩进和在行尾按 Enter 完全一样：用文件的缩进单位（以前固定加 4 格，2 格缩进的文件里多缩）、认 XML 开始标签和跨行属性等 Enter 的规则；同一行上的几个光标只开一行，补全弹窗先关掉。Linux Xvfb 实测 | Shift+Enter | ✅ |
