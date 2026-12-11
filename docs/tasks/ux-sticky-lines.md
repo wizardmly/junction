@@ -2,10 +2,10 @@
 id: ux-sticky-lines
 title: 编辑器 Sticky Lines（滚动时顶部固定外层声明行）
 features: 编辑器 › 显示
-status: claimed
+status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-sticky-lines
-pr:
+pr: 521
 claimed: 2026-12-11
 files: src/index/sticky_lines.rs, src/ui/file_editor/sticky_lines.rs, src/ui/file_editor.rs, src/settings.rs, src/ui/settings_dialog.rs, vendor/gpui-base/src/input/base/state.rs, docs/FEATURES.md
 ---
