@@ -401,8 +401,9 @@ impl FindPopup {
         if fresh {
             let text = text_search::read_text(&root.join(&m.path)).unwrap_or_default();
             let language = crate::ui::file_editor::language_for(&m.path);
+            let tab = crate::ui::file_editor::preview_tab_size(&m.path, language, &text, cx);
             let state = cx.new(|cx| {
-                let mut state = EditorState::new(window, cx).language(language).line_number(true).soft_wrap(false).default_value(text);
+                let mut state = EditorState::new(window, cx).language(language).line_number(true).soft_wrap(false).tab_size(tab).default_value(text);
                 state.set_readonly(true, cx);
                 state
             });

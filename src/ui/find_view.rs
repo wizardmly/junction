@@ -512,8 +512,9 @@ impl FindView {
         if fresh {
             let language = crate::ui::file_editor::language_for(&target.path);
             let value = text.clone();
+            let tab = crate::ui::file_editor::preview_tab_size(&target.path, language, &text, cx);
             let state = cx.new(|cx| {
-                let mut state = EditorState::new(window, cx).language(language).line_number(true).soft_wrap(false).default_value(value);
+                let mut state = EditorState::new(window, cx).language(language).line_number(true).soft_wrap(false).tab_size(tab).default_value(value);
                 state.set_readonly(true, cx);
                 state
             });

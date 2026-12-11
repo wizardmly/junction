@@ -151,8 +151,9 @@ fn open(
             .map(|(target, body)| {
                 let language = super::language_for(&target.path);
                 let lines = body.lines().count().clamp(1, MAX_LINES as usize);
+                let tab = super::preview_tab_size(&target.path, language, &body, cx);
                 let state = cx.new(|cx| {
-                    let mut state = EditorState::new(window, cx).language(language).line_number(false).folding(false).soft_wrap(false).default_value(body);
+                    let mut state = EditorState::new(window, cx).language(language).line_number(false).folding(false).soft_wrap(false).tab_size(tab).default_value(body);
                     state.set_readonly(true, cx);
                     state
                 });
