@@ -302,6 +302,24 @@ pub fn join_lines(text: &str, sel: Range<usize>) -> Option<Edited> {
     Some(Edited { text: out, selection: caret..caret })
 }
 
+/// The end of every line `sel` covers, IntelliJ's
+/// `AddCaretPerSelectedLineAction`: a selection ending at the start of a
+/// later line leaves that line out.
+pub fn line_ends_in(text: &str, sel: Range<usize>) -> Vec<usize> {
+    let first = line_start(text, sel.start);
+    let last = if sel.end > first && line_start(text, sel.end) == sel.end { sel.end - 1 } else { line_end(text, sel.end) };
+    let mut ends = Vec::new();
+    let mut at = first;
+    loop {
+        let end = line_end(text, at);
+        ends.push(end);
+        if end >= last || end >= text.len() {
+            return ends;
+        }
+        at = end + 1;
+    }
+}
+
 /// Ctrl+Shift+U: the selection (or the word at the caret) in upper case,
 /// or lower case when it has no lower-case letter.
 pub fn toggle_case(text: &str, sel: Range<usize>) -> Edited {
@@ -604,6 +622,16 @@ mod tests {
         assert_eq!(join_lines("val a =\n    1 + 2\nx", 2..2).unwrap(), Edited { text: "val a = 1 + 2\nx".into(), selection: 7..7 });
         assert_eq!(join_lines("foo(\n  a\n)", 0..0).unwrap().text, "foo(a\n)");
         assert!(join_lines("last", 1..1).is_none());
+    }
+
+    #[test]
+    fn line_ends_of_a_selection() {
+        let text = "ab\ncd\nef";
+        assert_eq!(line_ends_in(text, 1..7), vec![2, 5, 8]);
+        // Ending at a line's start leaves that line out.
+        assert_eq!(line_ends_in(text, 0..6), vec![2, 5]);
+        assert_eq!(line_ends_in(text, 3..3), vec![5]);
+        assert_eq!(line_ends_in("ab\n", 0..3), vec![2]);
     }
 
     #[test]

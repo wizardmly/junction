@@ -117,6 +117,7 @@ pub const ENTRIES: &[Entry] = &[
     entry(E, "Move Caret to Next Word with Selection", "input::SelectToNextWordEnd", "EditorNextWordWithSelection"),
     entry(E, "Clone Caret Above", "input::AddCursorAbove", ""),
     entry(E, "Clone Caret Below", "input::AddCursorBelow", ""),
+    entry(E, "Add Carets to Ends of Selected Lines", "editing::AddCaretPerSelectedLine", "EditorAddCaretPerSelectedLine"),
     entry(E, "Backspace", "input::Backspace", "EditorBackSpace"),
     entry(E, "Delete to Word Start", "input::DeleteToPreviousWordStart", "EditorDeleteToWordStart"),
     entry(E, "Delete to Word End", "input::DeleteToNextWordEnd", "EditorDeleteToWordEnd"),

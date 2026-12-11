@@ -340,7 +340,7 @@ impl Workspace {
         for (name, shortcut, run) in windows {
             add(name, shortcut, "Window", run);
         }
-        let more = super::menu::find_action_entries(&out, weak, cx);
+        let more = super::menu::find_action_entries(&out, weak, self.editor().cloned(), cx);
         out.extend(more);
         out
     }

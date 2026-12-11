@@ -3947,6 +3947,7 @@ impl Render for FileEditor {
             .on_action(cx.listener(Self::start_new_line))
             .on_action(cx.listener(Self::start_new_line_before))
             .on_action(cx.listener(Self::split_line))
+            .on_action(cx.listener(Self::add_caret_per_selected_line))
             .on_action(cx.listener(Self::complete_statement))
             .on_action(cx.listener(Self::toggle_case))
             .on_action(cx.listener(Self::run_to_cursor))
