@@ -78,6 +78,7 @@ pub const ENTRIES: &[Entry] = &[
     entry(E, "Duplicate Line or Selection", "editing::DuplicateLine", "EditorDuplicate"),
     entry(E, "Join Lines", "editing::JoinLines", "EditorJoinLines"),
     entry(E, "Start New Line", "editing::StartNewLine", "EditorStartNewLine"),
+    entry(E, "Start New Line Before Current", "editing::StartNewLineBefore", "EditorStartNewLineBefore"),
     entry(E, "Toggle Case", "editing::ToggleCase", "EditorToggleCase"),
     entry(E, "Column Selection Mode", "editing::ToggleColumnMode", "EditorToggleColumnMode"),
     entry(E, "Fill Paragraph", "editing::FillParagraph", "FillParagraph"),

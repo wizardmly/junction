@@ -2874,6 +2874,48 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.enter(&Enter { secondary: false, shift: false }, window, cx);
     }
 
+    /// Junction: IntelliJ's Start New Line Before Current
+    /// (`StartNewLineBeforeAction`): a blank line above every caret's line,
+    /// the caret on it at the indent End would give it (Smart Keys' "End on
+    /// blank line moves caret to indent position"). One undo step.
+    pub fn start_new_line_before(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_multi_line() {
+            return;
+        }
+        M::hide_context_menu(self, cx);
+        let before: Vec<CursorSelection> = self.selections.iter().copied().collect();
+        let row_of = |s: &Self, sel: &CursorSelection| s.text.offset_to_point(sel.cursor_offset()).row;
+        let mut rows: Vec<usize> = before.iter().map(|sel| row_of(self, sel)).collect();
+        rows.sort_unstable();
+        rows.dedup();
+        let code = self.is_code_editor() && self.smart_end;
+        let mut edits = Vec::with_capacity(rows.len());
+        let mut carets = Vec::with_capacity(rows.len());
+        let mut delta = 0;
+        for &row in &rows {
+            let start = self.text.line_start_offset(row);
+            let indent = if code { self.proper_indent(row, "").unwrap_or_default() } else { String::new() };
+            carets.push((row, start + delta + indent.len()));
+            delta += indent.len() + 1;
+            edits.push((start..start, format!("{indent}\n")));
+        }
+        // The active caret's line stays first.
+        let active = row_of(self, &before[0]);
+        let mut after: Vec<CursorSelection> = Vec::with_capacity(carets.len());
+        for (_, at) in carets.iter().filter(|(row, _)| *row == active).chain(carets.iter().filter(|(row, _)| *row != active)) {
+            after.push(CursorSelection::new(self.selections.generate_id(), *at, *at));
+        }
+        self.undo_manager.break_transaction_coalescing();
+        self.undo_manager.begin_transaction_with(EditIntent::Atomic);
+        self.replace_text_in_ranges(&edits, window, cx);
+        self.selections.replace_all(after);
+        self.update_preferred_column();
+        self.undo_manager.record_selections(before, self.selections.iter().copied().collect());
+        self.undo_manager.commit_transaction();
+        self.pause_blink_cursor(cx);
+        cx.notify();
+    }
+
     pub fn clean(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.replace_text("", window, cx);
         self.set_selection(0, 0);
@@ -11107,6 +11149,32 @@ mod tests {
                 state.start_new_line(window, cx);
                 assert_eq!(state.value(), "ab\n\nc\n\n");
                 assert_eq!(state.selection_ranges(), vec![3..3, 6..6]);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn test_start_new_line_before_current(cx: &mut TestAppContext) {
+        let view = InputView::<EditorMode>::new(cx);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        setup_cursors(&mut cx, &view.input, "fun a() {\n    x()\n}|");
+        cx.update(|window, cx| {
+            view.input.update(cx, |state, cx| {
+                crate::input::set_language_config(state.language_name(), LanguageConfig::default(), cx);
+                state.start_new_line_before(window, cx);
+                assert_eq!(state.value(), "fun a() {\n    x()\n    \n}\n");
+                assert_eq!(state.selection_ranges(), vec![22..22]);
+                state.undo(&Undo, window, cx);
+                assert_eq!(state.value(), "fun a() {\n    x()\n}\n");
+            });
+        });
+        // On the first line; carets on one line make one new line.
+        setup_cursors(&mut cx, &view.input, "a|b|\nc|");
+        cx.update(|window, cx| {
+            view.input.update(cx, |state, cx| {
+                state.start_new_line_before(window, cx);
+                assert_eq!(state.value(), "\nab\n\nc\n");
+                assert_eq!(state.selection_ranges(), vec![0..0, 4..4]);
             });
         });
     }

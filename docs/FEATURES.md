@@ -1297,6 +1297,7 @@ Linux 实测（Xvfb，`pi2` Kotlin 工程，2026-10-29）：`fun repeatIt(times:
 | Shrink Selection：按扩大的步骤退回 | Ctrl+Shift+W / ⌥↓ | ✅ |
 | Join Lines：下一行（或选中的行）接到当前行末尾，去掉缩进、用一个空格连接（括号边不加空格） | Ctrl+Shift+J | ✅ |
 | Start New Line：在当前行下面开新行并缩进（行末是 `{` 时多缩进一级）。2026-12-11：照 IntelliJ 的 `StartNewLineAction` 改成把每个光标移到行尾再执行 Enter，缩进和在行尾按 Enter 完全一样：用文件的缩进单位（以前固定加 4 格，2 格缩进的文件里多缩）、认 XML 开始标签和跨行属性等 Enter 的规则；同一行上的几个光标只开一行，补全弹窗先关掉。Linux Xvfb 实测 | Shift+Enter | ✅ |
+| Start New Line Before Current（2026-12-11，照 IntelliJ 的 `StartNewLineBeforeAction`）：在每个光标所在行的上面开一个空行，光标停在新行该有的缩进处（同 End on blank line 的缩进：上面有字的那行的缩进，那行留着没关的括号时多一级；Smart Keys 里关掉 End on blank line 时不缩进），同一行上的几个光标只开一行，一步撤销；Keymap 页和 Find Action 里有。Linux Xvfb 实测 | Ctrl+Alt+Enter（macOS ⌥⌘↩） | ✅ |
 | Complete Current Statement（2026-12-06，照 IntelliJ smart enter 的测试用例）：Java / Kotlin 里补全光标所在行的语句：关上没关的括号、方括号和字符串，Java 加 `;`、`case 1` 加 `:`；`if` / `while` / `for` / `switch` / `when` / `catch` 补条件括号和代码块（条件为空时光标进括号），`else` / `try` / `finally` / `init` 补代码块，函数补 `()` 和函数体（`abstract`、接口里的、`= 表达式` 的不补，Java 的加 `;`），`class Foo` 补类体；行末已有 `{` 时在块里开新行，块没关时补 `}`。改了东西时光标停在语句末尾，没什么可补时在下一行开新行。其他语言等同 Start New Line。Kotlin `when` 块里的分支（`1`、`1, 2`、`is A`、`else`、`1 ->`）补 ` -> {` 和代码块（2026-12-06）。没做：跨多行的语句、`do … while` 的条件补全。Linux 实测 | Ctrl+Shift+Enter / ⇧⌘Enter | 🟡 |
 | Toggle Case：选区（或光标处的单词）转大写，已全大写时转小写 | Ctrl+Shift+U / ⌘⇧U | ✅ |
 | Move Statement Up / Down：光标所在行开始的整个语句 / 声明（多行的函数、类一起）和同一块里的上 / 下一个交换，中间的空行留在原处；到块的边上不动；没有语法的文件按行移动（`src/index/selection.rs::move_statement`） | Ctrl+Shift+↑/↓ / ⌘⇧↑/↓ | ✅ |
