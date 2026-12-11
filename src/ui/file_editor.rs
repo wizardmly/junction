@@ -966,6 +966,7 @@ impl FileEditor {
                     this.template_edited(window, cx);
                     this.parameter_info_autopopup(window, cx);
                 }
+                InputEvent::ReadOnlyEdit => this.read_only_hint(window, cx),
                 // A live template picked in the completion popup expands.
                 InputEvent::CompletionCommand { command, .. } if command == crate::domain::live_templates::EXPAND_COMMAND => {
                     this.expand_template(window, cx);
@@ -3292,7 +3293,7 @@ impl FileEditor {
     /// Delete Line (Ctrl+Y): the lines the selection touches.
     fn delete_line(&mut self, _: &DeleteLine, window: &mut Window, cx: &mut Context<Self>) {
         if self.read_only() {
-            return;
+            return self.read_only_hint(window, cx);
         }
         let text = self.text(cx);
         let (start, end) = self.selected_lines(cx);

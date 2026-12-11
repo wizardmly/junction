@@ -84,9 +84,19 @@ impl FileEditor {
         cx.notify();
     }
 
+    /// IntelliJ's "File is read-only" hint (`EditorModificationUtil.requestWriting`)
+    /// when the user tries to edit a library file or a revision.
+    pub(super) fn read_only_hint(&self, window: &mut Window, cx: &mut Context<Self>) {
+        use gpui_kit::component::{notification::Notification, WindowExt as _};
+        struct ReadOnlyHint;
+        if self.image.is_none() {
+            window.push_notification(Notification::info("File is read-only").id::<ReadOnlyHint>(), cx);
+        }
+    }
+
     fn edit_with(&mut self, edit: impl FnOnce(&str, Range<usize>) -> Option<Edited>, window: &mut Window, cx: &mut Context<Self>) {
         if self.read_only() {
-            return;
+            return self.read_only_hint(window, cx);
         }
         let text = self.text(cx);
         let selection = self.state.read(cx).selected_range();
@@ -118,7 +128,7 @@ impl FileEditor {
             return self.edit_with(one, window, cx);
         }
         if self.read_only() {
-            return;
+            return self.read_only_hint(window, cx);
         }
         let old = self.text(cx);
         let Some((new, selections)) = all(&old, &ranges) else { return };
