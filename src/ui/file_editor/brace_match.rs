@@ -2,7 +2,8 @@
 //! the brace next to the caret and its pair get MATCHED_BRACE_ATTRIBUTES'
 //! background, worked out off the main thread whenever the caret or the
 //! text changes. Also Move Caret to Matching Brace (Ctrl+Shift+M, ⌃M on
-//! macOS), IntelliJ's MatchBraceAction. The matching is
+//! macOS), IntelliJ's MatchBraceAction, and Move Caret to Code Block
+//! Start / End (Ctrl+[ / Ctrl+]). The matching is
 //! `index::brace_match`, and `index::xml_brace` in XML files.
 
 use gpui_kit::component::input::{RangeDecoration, RangeDecorationCollection, RangeDecorationStyle};
@@ -77,13 +78,20 @@ impl Braces {
     }
 }
 
-actions!(file_editor, [MatchBrace]);
+actions!(file_editor, [MatchBrace, CodeBlockStart, CodeBlockEnd, CodeBlockStartWithSelection, CodeBlockEndWithSelection]);
 
 /// Bigger files aren't scanned on every caret move.
 const MAX_TEXT: usize = 2 << 20;
 
-pub fn bindings(context: &'static str) -> [KeyBinding; 1] {
-    [KeyBinding::new(if cfg!(target_os = "macos") { "ctrl-m" } else { "ctrl-shift-m" }, MatchBrace, Some(context))]
+pub fn bindings(context: &'static str) -> [KeyBinding; 5] {
+    let mac = cfg!(target_os = "macos");
+    [
+        KeyBinding::new(if mac { "ctrl-m" } else { "ctrl-shift-m" }, MatchBrace, Some(context)),
+        KeyBinding::new(if mac { "cmd-alt-[" } else { "ctrl-[" }, CodeBlockStart, Some(context)),
+        KeyBinding::new(if mac { "cmd-alt-]" } else { "ctrl-]" }, CodeBlockEnd, Some(context)),
+        KeyBinding::new(if mac { "cmd-alt-shift-[" } else { "ctrl-shift-[" }, CodeBlockStartWithSelection, Some(context)),
+        KeyBinding::new(if mac { "cmd-alt-shift-]" } else { "ctrl-shift-]" }, CodeBlockEndWithSelection, Some(context)),
+    ]
 }
 
 #[derive(Default)]
@@ -140,6 +148,29 @@ impl FileEditor {
         let text = state.text().to_string();
         let Some(to) = braces.navigation_target(&text, state.cursor()) else { return };
         self.state.update(cx, |state, cx| state.set_selected_range(to..to, cx));
+    }
+}
+
+impl FileEditor {
+    /// Move Caret to Code Block Start / End (Ctrl+[ / Ctrl+], ⌥⌘[ / ⌥⌘] on
+    /// macOS; IntelliJ's `CodeBlockStartAction` / `CodeBlockEndAction`),
+    /// with Shift extending the selection from its anchor. In code files;
+    /// the active caret only, as IntelliJ.
+    pub(crate) fn code_block(&mut self, end: bool, select: bool, cx: &mut Context<Self>) {
+        let Some(Braces::Code(lang)) = Braces::of(&self.path) else { return };
+        let state = self.state.read(cx);
+        let text = state.text().to_string();
+        let (range, caret) = (state.selected_range(), state.cursor());
+        let code = Code::new(&text, lang);
+        let Some(to) = (if end { code.block_end(caret) } else { code.block_start(caret) }) else { return };
+        let anchor = if !select {
+            to
+        } else if caret == range.start {
+            range.end
+        } else {
+            range.start
+        };
+        self.state.update(cx, |state, cx| state.select_between(anchor, to, cx));
     }
 }
 

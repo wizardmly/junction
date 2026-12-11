@@ -160,6 +160,55 @@ impl<'a> Code<'a> {
         }
         None
     }
+
+    fn curly(&self, at: usize, brace: u8) -> bool {
+        self.text.get(at) == Some(&brace) && self.is_code(at)
+    }
+
+    /// Move Caret to Code Block End (IntelliJ's `CodeBlockUtil` with its
+    /// brace matcher, where only `{` `}` are structural): before the `}`
+    /// closing the block around the caret, one block further out when the
+    /// caret is already before a `}`; past the pair of a `{` right after
+    /// the caret.
+    pub fn block_end(&self, caret: usize) -> Option<usize> {
+        if self.curly(caret, b'{') {
+            return self.pair_of(caret).map(|close| close + 1);
+        }
+        let mut depth = 0usize;
+        for i in caret..self.text.len() {
+            if self.curly(i, b'}') && i != caret {
+                if depth == 0 {
+                    return Some(i);
+                }
+                depth -= 1;
+            } else if self.curly(i, b'{') {
+                depth += 1;
+            }
+        }
+        None
+    }
+
+    /// Move Caret to Code Block Start: after the `{` opening the block
+    /// around the caret, one block further out when the caret is already
+    /// after a `{`; onto the pair of a `}` right before the caret.
+    pub fn block_start(&self, caret: usize) -> Option<usize> {
+        let before = caret.checked_sub(1)?;
+        if self.curly(before, b'}') {
+            return self.pair_of(before);
+        }
+        let mut depth = 0usize;
+        for i in (0..=before.min(self.text.len().saturating_sub(1))).rev() {
+            if self.curly(i, b'{') && i != before {
+                if depth == 0 {
+                    return Some(i + 1);
+                }
+                depth -= 1;
+            } else if self.curly(i, b'}') {
+                depth += 1;
+            }
+        }
+        None
+    }
 }
 
 #[cfg(test)]
@@ -218,5 +267,28 @@ mod tests {
         // Inside the call's parentheses: the parenthesis.
         assert_eq!(code.navigation_target(text.find("2").unwrap()), Some(text.find("g(").unwrap() + 1));
         assert_eq!(code.navigation_target(0), None);
+    }
+
+    #[test]
+    fn move_caret_to_code_block_start_and_end() {
+        let text = "fun f() {\n    if (x) {\n        g(\"}\")\n    }\n    h()\n}\n";
+        let code = Code::new(text, Lang::Kotlin);
+        let outer = text.find('{').unwrap();
+        let inner = text.find("x) {").unwrap() + 3;
+        let inner_close = text.find("    }").unwrap() + 4;
+        let outer_close = text.rfind('}').unwrap();
+        let g = text.find("g(").unwrap();
+        // Inside the inner block, past the brace in the string.
+        assert_eq!(code.block_end(g), Some(inner_close));
+        assert_eq!(code.block_start(g), Some(inner + 1));
+        // Already at the block's edge: the block around it.
+        assert_eq!(code.block_end(inner_close), Some(outer_close));
+        assert_eq!(code.block_start(inner + 1), Some(outer + 1));
+        // Before a `{` / after a `}`: across the pair.
+        assert_eq!(code.block_end(inner), Some(inner_close + 1));
+        assert_eq!(code.block_start(inner_close + 1), Some(inner));
+        // Outside any block.
+        assert_eq!(code.block_end(outer_close + 1), None);
+        assert_eq!(code.block_start(0), None);
     }
 }

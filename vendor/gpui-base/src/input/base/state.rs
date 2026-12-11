@@ -200,14 +200,9 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("pagedown", MovePageDown, Some(CONTEXT)),
         KeyBinding::new("tab", IndentInline, Some(CONTEXT)),
         KeyBinding::new("shift-tab", OutdentInline, Some(CONTEXT)),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-]", Indent, Some(CONTEXT)),
-        #[cfg(not(target_os = "macos"))]
-        KeyBinding::new("ctrl-]", Indent, Some(CONTEXT)),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-[", Outdent, Some(CONTEXT)),
-        #[cfg(not(target_os = "macos"))]
-        KeyBinding::new("ctrl-[", Outdent, Some(CONTEXT)),
+        // Junction: no Indent / Outdent on Ctrl+] / Ctrl+[ (Cmd on macOS):
+        // IntelliJ has Move Caret to Code Block End / Start there, and Back /
+        // Forward on macOS's Cmd+[ / Cmd+].
         KeyBinding::new("shift-left", SelectLeft, Some(CONTEXT)),
         KeyBinding::new("shift-right", SelectRight, Some(CONTEXT)),
         KeyBinding::new("shift-up", SelectUp, Some(CONTEXT)),
@@ -3997,6 +3992,24 @@ impl<M: InputModeKind> InputBaseState<M> {
     ///
     /// Non-empty ranges expand to character boundaries. Empty ranges remain empty and are
     /// clipped to the preceding character boundary.
+    /// Junction: one selection from `anchor` to `head` with the caret at
+    /// `head` (backwards when `head` comes first), scrolled into view.
+    pub fn select_between(&mut self, anchor: usize, head: usize, cx: &mut Context<Self>) {
+        self.undo_manager.break_transaction_coalescing();
+        let anchor = self.text.clip_offset(anchor, Bias::Left);
+        let head = self.text.clip_offset(head, Bias::Left);
+        self.selections.remove_all_but_active();
+        let sel = self.active_selection_mut();
+        sel.start = anchor.min(head);
+        sel.end = anchor.max(head);
+        sel.reversed = head < anchor;
+        sel.column_anchor = None;
+        self.selected_word_range = None;
+        self.update_preferred_column();
+        self.scroll_to(head, None, cx);
+        cx.notify();
+    }
+
     pub fn set_selected_range(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
         let range = self.normalize_token_range(range);
         let end_bias = if range.start == range.end {
