@@ -1,0 +1,17 @@
+---
+id: ux-html-script-braces
+title: HTML 的 script 里 JS 括号配对高亮和 Move Caret to Matching Brace
+features: docs/FEATURES.md 第 9 节（括号配对高亮）
+status: claimed
+owner: Claude（项目线程）/ 替 Megan 干活
+branch: task/ux-html-script-braces
+pr:
+claimed: 2026-12-11
+files: src/index/xml_brace.rs, src/ui/file_editor/brace_match.rs, docs/FEATURES.md
+---
+
+## 要做什么
+
+上一轮 HTML 有了标签配对，但 `<script>` 里的 `(` `)` `[` `]` `{` `}` 不高亮配对，Ctrl+Shift+M 也不跳。IntelliJ 的 HtmlBraceMatcher 在嵌入的脚本里交给 JavaScript 的括号配对。照着做：光标在 script 内容里时按 JavaScript 配括号（注释、字符串里的不算），找不到再按标签。style 里的 CSS 先不做（Junction 没有 CSS 的词法，用 JS 的会把 `url(http://…)` 的 `//` 当注释）。
+
+## 进度
