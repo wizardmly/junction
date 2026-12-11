@@ -2,10 +2,10 @@
 id: ux-xml-enter-between-tags
 title: XML / HTML 里在 `<a>|</a>` 中间按 Enter 把结束标签挪到下一行
 features: docs/FEATURES.md 第 49 节
-status: claimed
+status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-xml-enter-between-tags
-pr:
+pr: 511
 claimed: 2026-12-11
 files: vendor/gpui-base/src/input/editor/language_config.rs, vendor/gpui-base/src/input/base/state.rs, docs/FEATURES.md
 ---
