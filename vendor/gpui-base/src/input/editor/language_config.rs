@@ -214,6 +214,45 @@ impl LanguageConfig {
             && self.closes_indent(after)
     }
 
+    /// Junction: Enter in markup after a start tag that spans lines, as
+    /// Android Studio's XML style does it. `before` is the text up to the
+    /// caret. Inside the tag's attributes the new line continues one level
+    /// deeper than the tag's line; right after its `>` the content goes one
+    /// level deeper, and after `/>` (or an HTML void element) it lines up
+    /// with the tag. Returns the offset of the tag's `<` in `before` and
+    /// whether to go one level deeper; `None` leaves Enter to the line rules.
+    pub(crate) fn markup_enter_anchor(&self, before: &str) -> Option<(usize, bool)> {
+        if !self.indentation_rules.as_ref().is_some_and(|r| r.split_on_enter) {
+            return None;
+        }
+        let lt = before.rfind('<')?;
+        let tag = &before[lt..];
+        if !tag[1..].starts_with(|c: char| c.is_alphabetic() || c == '_' || c == ':') || tag.contains("-->") {
+            return None;
+        }
+        // The first `>` outside quoted attribute values ends the tag.
+        let mut quote = None;
+        let gt = tag.char_indices().find_map(|(i, c)| {
+            match quote {
+                Some(q) if c == q => quote = None,
+                Some(_) => {}
+                None if c == '"' || c == '\'' => quote = Some(c),
+                None if c == '>' => return Some(i),
+                None => {}
+            }
+            None
+        });
+        let Some(gt) = gt else {
+            return Some((lt, true));
+        };
+        // Content after the tag, or a tag on one line: the line rules apply.
+        if !tag[gt + 1..].trim().is_empty() || !tag[..gt].contains('\n') {
+            return None;
+        }
+        let flat = tag[..=gt].split_whitespace().collect::<Vec<_>>().join(" ");
+        Some((lt, self.opens_indent(&flat)))
+    }
+
     pub(crate) fn closes_indent(&self, text: &str) -> bool {
         self.indentation_rules
             .as_ref()
@@ -250,5 +289,15 @@ mod tests {
         assert!(!xml.splits_on_enter("  <a>", " </a>"));
         assert!(!html.splits_on_enter("<p><br>", "</p>"));
         assert!(!LanguageConfig::default().splits_on_enter("<a>", "</a>"));
+        // A start tag spanning lines anchors Enter to the tag's `<`.
+        assert_eq!(xml.markup_enter_anchor("x\n  <a"), Some((4, true)));
+        assert_eq!(xml.markup_enter_anchor("<a\n b=\"1\">"), Some((0, true)));
+        assert_eq!(xml.markup_enter_anchor("<a\n b=\"1\"/>"), Some((0, false)));
+        assert_eq!(html.markup_enter_anchor("<br\n class=\"x\">"), Some((0, false)));
+        assert_eq!(xml.markup_enter_anchor("<a b=\"1\">"), None);
+        assert_eq!(xml.markup_enter_anchor("<a\n b=\"1\">t"), None);
+        assert_eq!(xml.markup_enter_anchor("</a"), None);
+        assert_eq!(xml.markup_enter_anchor("<!-- <a\n -->"), None);
+        assert_eq!(LanguageConfig::default().markup_enter_anchor("<a"), None);
     }
 }

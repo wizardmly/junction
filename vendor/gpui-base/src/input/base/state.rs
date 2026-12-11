@@ -1797,6 +1797,33 @@ impl<M: InputModeKind> InputBaseState<M> {
     }
 
     /// Get indent string of the next line, relative to the given `offset`.
+    /// Junction: for Enter at `offset` in markup, inside or right after a
+    /// start tag that spans lines, the indent of the tag's line and whether
+    /// the new line goes one level deeper (see `markup_enter_anchor`).
+    fn markup_tag_indent(&self, rules: &crate::input::LanguageConfig, offset: usize) -> Option<(String, bool)> {
+        if !rules.indentation_rules.as_ref().is_some_and(|r| r.split_on_enter) {
+            return None;
+        }
+        const LOOKBACK_ROWS: usize = 200;
+        let row = self.text.offset_to_point(offset).row;
+        let from = self.text.line_start_offset(row.saturating_sub(LOOKBACK_ROWS));
+        let before = self.text.slice(from..offset).to_string();
+        let (lt, deeper) = rules.markup_enter_anchor(&before)?;
+        let tag_line = before[..lt].rfind('\n').map_or(0, |i| i + 1);
+        let indent = before[tag_line..].chars().take_while(|c| *c == ' ' || *c == '\t').collect();
+        Some((indent, deeper))
+    }
+
+    /// Append one indent level, a tab or `tab_size` spaces.
+    fn push_indent_unit(&self, indent: &mut String) {
+        let tab = self.mode.tab_size();
+        if tab.hard_tabs {
+            indent.push('\t');
+        } else {
+            indent.extend(std::iter::repeat_n(' ', tab.tab_size));
+        }
+    }
+
     pub(super) fn indent_of_next_line_at(&mut self, offset: usize) -> String {
         if self.is_single_line() {
             return "".into();
@@ -1842,6 +1869,13 @@ impl<M: InputModeKind> InputBaseState<M> {
                     .slice(current_line_start_pos..offset)
                     .chars()
                     .collect();
+                // Junction: a start tag whose attributes span lines.
+                if let Some((mut indent, deeper)) = self.markup_tag_indent(&rules, offset) {
+                    if deeper {
+                        self.push_indent_unit(&mut indent);
+                    }
+                    return indent;
+                }
                 if rules.opens_indent(line_before.trim_end()) {
                     let tab = self.mode.tab_size();
                     if tab.hard_tabs {
@@ -2675,7 +2709,14 @@ impl<M: InputModeKind> InputBaseState<M> {
                                 == crate::input::SyntaxContext::Code
                         {
                             let off = self.cursor();
-                            let is_pair = rules.brackets.iter().any(|p| {
+                            // Junction: `>|</a>` ending a start tag that spans
+                            // lines splits around the tag's own indent.
+                            let tag_indent = if self.text_after_matches(off, "</") && self.text_before_matches(off, ">") {
+                                self.markup_tag_indent(&rules, off).filter(|(_, deeper)| *deeper).map(|(indent, _)| indent)
+                            } else {
+                                None
+                            };
+                            let is_pair = tag_indent.is_some() || rules.brackets.iter().any(|p| {
                                 !p.open.is_empty()
                                     && !p.close.is_empty()
                                     && p.open != p.close
@@ -2700,6 +2741,9 @@ impl<M: InputModeKind> InputBaseState<M> {
                                         break;
                                     }
                                     indent.push(c);
+                                }
+                                if let Some(tag_indent) = tag_indent {
+                                    indent = tag_indent;
                                 }
                                 // Extra level only with smart indent enabled.
                                 let mut inner = indent.clone();
@@ -10948,6 +10992,38 @@ mod tests {
         setup_cursors(&mut cx, &view.input, "<a>t|</a>");
         cx.update(|window, cx| view.input.update(cx, |state, cx| state.enter(&enter, window, cx)));
         assert_cursors(&mut cx, &view.input, "<a>t\n|</a>");
+    }
+
+    #[gpui::test]
+    fn test_enter_in_start_tag_spanning_lines(cx: &mut TestAppContext) {
+        let view = InputView::<EditorMode>::new(cx);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        let enter = Enter { secondary: false, shift: false };
+        cx.update(|_, cx| {
+            view.input.update(cx, |state, cx| {
+                crate::input::set_language_config(
+                    state.language_name(),
+                    LanguageConfig::default().indentation_rules(crate::input::IndentationRules::markup(false)),
+                    cx,
+                );
+            });
+        });
+        for (before, after) in [
+            // Attributes continue one level deeper than the tag.
+            ("<a|", "<a\n  |"),
+            ("<a\n  x=\"1\"|", "<a\n  x=\"1\"\n  |"),
+            ("<a x=\"b>c\"|", "<a x=\"b>c\"\n  |"),
+            // The content goes one level deeper than the tag, not the attributes.
+            ("  <a\n      x=\"1\">|", "  <a\n      x=\"1\">\n    |"),
+            // The end tag right after it goes back to the tag's indent.
+            ("  <a\n      x=\"1\">|</a>", "  <a\n      x=\"1\">\n    |\n  </a>"),
+            // A self-closing tag's sibling lines up with the tag.
+            ("  <a\n    x=\"1\" />|", "  <a\n    x=\"1\" />\n  |"),
+        ] {
+            setup_cursors(&mut cx, &view.input, before);
+            cx.update(|window, cx| view.input.update(cx, |state, cx| state.enter(&enter, window, cx)));
+            assert_cursors(&mut cx, &view.input, after);
+        }
     }
 
     #[gpui::test]
