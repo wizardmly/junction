@@ -31,7 +31,7 @@ impl gpui_base::input::LanguageProvider for ComponentLanguages {
 pub(crate) fn init(cx: &mut gpui::App) {
     gpui_base::input::set_language_provider(
         std::rc::Rc::new(ComponentLanguages {
-            defaults: ["text", "json", "python"]
+            defaults: ["text", "json", "python", "xml", "html"]
                 .into_iter()
                 .map(|name| (name, std::rc::Rc::new(default_language_config(name))))
                 .collect(),
@@ -51,6 +51,8 @@ fn default_language_config(language: &str) -> LanguageConfig {
             Regex::new(r"^\s*[\}\)\]]").unwrap(),
         )
     });
+    static XML_INDENT: LazyLock<IndentationRules> = LazyLock::new(|| IndentationRules::markup(false));
+    static HTML_INDENT: LazyLock<IndentationRules> = LazyLock::new(|| IndentationRules::markup(true));
     match language.to_lowercase().as_str() {
         "text" => LanguageConfig::default()
             .brackets([])
@@ -67,6 +69,8 @@ fn default_language_config(language: &str) -> LanguageConfig {
                 .map(|p| p.not_in([SyntaxContext::String, SyntaxContext::Comment])),
             ),
         "python" => LanguageConfig::default().indentation_rules(PYTHON_INDENT.clone()),
+        "xml" => LanguageConfig::default().indentation_rules(XML_INDENT.clone()),
+        "html" => LanguageConfig::default().indentation_rules(HTML_INDENT.clone()),
         _ => LanguageConfig::default(),
     }
 }
