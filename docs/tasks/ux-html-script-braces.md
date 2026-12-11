@@ -2,10 +2,10 @@
 id: ux-html-script-braces
 title: HTML 的 script 里 JS 括号配对高亮和 Move Caret to Matching Brace
 features: docs/FEATURES.md 第 9 节（括号配对高亮）
-status: claimed
+status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-html-script-braces
-pr:
+pr: 508
 claimed: 2026-12-11
 files: src/index/xml_brace.rs, src/ui/file_editor/brace_match.rs, docs/FEATURES.md
 ---
