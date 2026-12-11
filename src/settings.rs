@@ -334,6 +334,8 @@ pub struct DiffSettings {
     pub surround_selection: bool,
     /// Smart Keys: Jump outside closing bracket/quote with Tab when typing.
     pub tab_out: bool,
+    /// Smart Keys: Unindent on Backspace.
+    pub unindent_on_backspace: BackspaceUnindent,
     /// Smart Keys › HTML/CSS: Insert closing tag on tag completion (`>`)
     /// and Auto-close tag on typing '</'.
     pub xml_closing_tag: bool,
@@ -383,6 +385,7 @@ impl Default for DiffSettings {
             smart_indent: true,
             surround_selection: true,
             tab_out: true,
+            unindent_on_backspace: BackspaceUnindent::default(),
             xml_closing_tag: true,
             xml_auto_close_tag: true,
         }
@@ -415,6 +418,37 @@ impl HighlightingLevel {
             HighlightingLevel::AllProblems => "all",
             HighlightingLevel::Syntax => "syntax",
             HighlightingLevel::None => "none",
+        }
+    }
+}
+
+/// Smart Keys' "Unindent on Backspace" (IntelliJ's `SmartBackspaceMode`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BackspaceUnindent {
+    Off,
+    /// To nearest indent position.
+    Indent,
+    /// To proper indent position (IntelliJ's default).
+    #[default]
+    Proper,
+}
+
+impl BackspaceUnindent {
+    pub const ALL: [BackspaceUnindent; 3] = [BackspaceUnindent::Off, BackspaceUnindent::Indent, BackspaceUnindent::Proper];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            BackspaceUnindent::Off => "Disabled",
+            BackspaceUnindent::Indent => "To nearest indent position",
+            BackspaceUnindent::Proper => "To proper indent position",
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            BackspaceUnindent::Off => "off",
+            BackspaceUnindent::Indent => "indent",
+            BackspaceUnindent::Proper => "proper",
         }
     }
 }
@@ -766,6 +800,11 @@ impl Settings {
                         settings.diff.highlighting = level;
                     }
                 }
+                "diff_unindent_on_backspace" => {
+                    if let Some(mode) = BackspaceUnindent::ALL.into_iter().find(|m| m.key() == value) {
+                        settings.diff.unindent_on_backspace = mode;
+                    }
+                }
                 "diff_breadcrumbs" => {
                     if let Some(place) = Breadcrumbs::ALL.into_iter().find(|b| b.key() == value) {
                         settings.diff.breadcrumbs = place;
@@ -874,6 +913,7 @@ impl Settings {
         text.push_str(&self.code_style.lines());
         text.push_str(&format!("diff_highlighting_level={}\n", self.diff.highlighting.key()));
         text.push_str(&format!("diff_breadcrumbs={}\n", self.diff.breadcrumbs.key()));
+        text.push_str(&format!("diff_unindent_on_backspace={}\n", self.diff.unindent_on_backspace.key()));
         let [a, d, h] = self.log.columns;
         text.push_str(&format!("log_columns={a},{d},{h}\n"));
         let mut project = self.project.clone();
