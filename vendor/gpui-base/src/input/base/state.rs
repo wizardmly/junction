@@ -324,6 +324,20 @@ pub(crate) fn init(cx: &mut App) {
 /// character, of the `before` bytes before the caret and of the `replaces`
 /// bytes after it, and the caret ends `caret` bytes into it. One edit, so
 /// one Undo takes it back.
+/// Junction: Smart Keys' "Unindent on Backspace" (IntelliJ's
+/// `SmartBackspaceMode`): Backspace in a line's indent goes back to the
+/// previous indent stop, or to where the line belongs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SmartBackspace {
+    /// Disabled: one character, as anywhere.
+    Off,
+    /// To nearest indent position.
+    Indent,
+    /// To proper indent position (IntelliJ's default).
+    #[default]
+    AutoIndent,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TypedEdit {
     pub before: usize,
@@ -454,6 +468,8 @@ pub struct InputBaseState<M: InputModeKind> {
     /// Junction: Smart Keys "Jump outside closing bracket/quote with Tab
     /// when typing".
     pub(super) tab_out: bool,
+    /// Junction: Smart Keys "Unindent on Backspace".
+    pub(super) smart_backspace: SmartBackspace,
     /// The selection a long press made, with its handles and edit menu.
     pub(super) touch_selection: super::touch::TouchSelection,
     pub(crate) disabled: bool,
@@ -836,6 +852,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             smart_home: true,
             surround_selection: true,
             tab_out: true,
+            smart_backspace: SmartBackspace::default(),
             last_cursor: None,
             scroll_handle: ScrollHandle::new(),
             scroll_size: gpui::size(px(0.), px(0.)),
@@ -1921,6 +1938,117 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.tab_out = tab_out;
     }
 
+    /// Junction: Smart Keys' "Unindent on Backspace".
+    pub fn set_smart_backspace(&mut self, mode: SmartBackspace) {
+        self.smart_backspace = mode;
+    }
+
+    /// Junction: what Backspace replaces, and with what, when the lone caret
+    /// is in a line's indent: IntelliJ's `SimpleIndentingBackspaceHandler`
+    /// (back to the previous multiple of the indent size) and
+    /// `SmartIndentingBackspaceHandler` (the whole indent to where the line
+    /// belongs; already there or further left, joined to the line above).
+    fn unindent_on_backspace(&self) -> Option<(Range<usize>, String)> {
+        if self.smart_backspace == SmartBackspace::Off
+            || !self.is_code_editor()
+            || self.column_mode
+            || !self.selections.is_single()
+            || !self.active_selection().is_empty()
+        {
+            return None;
+        }
+        let offset = self.cursor();
+        let row = self.text.offset_to_point(offset).row;
+        let line_start = self.text.line_start_offset(row);
+        let line_end = self.text.line_end_offset(row);
+        let before = self.text.slice(line_start..offset).to_string();
+        if offset == line_start || !before.chars().all(|c| c == ' ' || c == '\t') {
+            return None;
+        }
+        let tab = self.mode.tab_size();
+        let size = tab.tab_size.max(1);
+        let width = |indent: &str| {
+            indent.chars().fold(0, |w, c| if c == '\t' { size * (w / size + 1) } else { w + 1 })
+        };
+        if self.smart_backspace == SmartBackspace::Indent {
+            let target = (width(&before) - 1) / size * size;
+            let mut kept = 0;
+            for (i, c) in before.char_indices() {
+                if width(&before[..i + c.len_utf8()]) > target {
+                    break;
+                }
+                kept = i + c.len_utf8();
+            }
+            let pad = " ".repeat(target - width(&before[..kept]));
+            return Some((line_start + kept..offset, pad));
+        }
+        let rules = self.mode.language_config()?;
+        let after = self.text.slice(offset..line_end).to_string();
+        let end = offset + after.len() - after.trim_start_matches([' ', '\t']).len();
+        let rest = self.text.slice(end..line_end).to_string();
+        // Where the line belongs (IntelliJ asks the formatter): the line
+        // above with text's indent, a level more when that line leaves a
+        // bracket open, a continuation indent for a call chain's `.next()`
+        // line, a level less when the line starts with a closer.
+        let leading = |text: &str| text[..text.len() - text.trim_start_matches([' ', '\t']).len()].to_owned();
+        let level = if tab.hard_tabs { "\t".to_owned() } else { " ".repeat(size) };
+        let mut target = String::new();
+        if let Some(above) = (0..row).rev().find(|&r| {
+            !self.text.slice(self.text.line_start_offset(r)..self.text.line_end_offset(r)).to_string().trim().is_empty()
+        }) {
+            let (start, end) = (self.text.line_start_offset(above), self.text.line_end_offset(above));
+            let text = self.text.slice(start..end).to_string();
+            target = leading(&text);
+            // A call chain's `.next()` lines get a continuation indent.
+            let chained = |line: &str| line.trim_start().starts_with('.') || line.trim_start().starts_with("?.");
+            if chained(&rest) && !chained(&text) {
+                target.push_str(&level);
+            }
+            // An opener left open on it (or the language's own rule).
+            let code = |at: usize| M::editing_syntax_context(self, at) == crate::input::SyntaxContext::Code;
+            let mut open = 0usize;
+            for (i, c) in text.char_indices() {
+                match c {
+                    '(' | '[' | '{' if code(start + i) => open += 1,
+                    ')' | ']' | '}' if code(start + i) => open = open.saturating_sub(1),
+                    _ => {}
+                }
+            }
+            if open > 0 || (rules.opens_indent(text.trim_end()) && code(start + text.trim_end().len())) {
+                target.push_str(&level);
+            }
+        }
+        if rest.starts_with(['}', ')', ']']) || rules.closes_indent(&rest) {
+            if target.ends_with('\t') {
+                target.pop();
+            } else {
+                let spaces = target.len() - target.trim_end_matches(' ').len();
+                target.truncate(target.len() - spaces.min(size));
+            }
+        }
+        if width(&self.text.slice(line_start..end).to_string()) > width(&target) {
+            return Some((line_start..end, target));
+        }
+        if row == 0 {
+            return Some((0..end, String::new()));
+        }
+        let above_start = self.text.line_start_offset(row - 1);
+        let above = self.text.slice(above_start..self.text.line_end_offset(row - 1)).to_string();
+        let start = above_start + above.trim_end_matches([' ', '\t']).len();
+        if start == above_start && start != 0 {
+            // A blank line above goes, the line keeps its place.
+            return Some((start..end, target));
+        }
+        // Joined: a space between words, none next to brackets or on a
+        // blank line (IntelliJ asks the formatter).
+        let last = above.trim_end().chars().last();
+        let first = rest.chars().next();
+        let tight = first.is_none()
+            || last.is_some_and(|c| matches!(c, '(' | '[' | '{' | '<' | '.'))
+            || first.is_some_and(|c| matches!(c, ')' | ']' | '}' | '>' | '.' | ',' | ';'));
+        Some((start..end, if tight { String::new() } else { " ".to_owned() }))
+    }
+
     /// Junction: Tab right before a closer the editor inserted with its
     /// opener steps over it, as IntelliJ's `BraceOrQuoteOutAction` does
     /// for the scopes `TabOutScopesTracker` registers on typing a pair.
@@ -2094,6 +2222,21 @@ impl<M: InputModeKind> InputBaseState<M> {
         // propagates.
         if self.selections.is_single() && self.active_selection().is_empty() && self.cursor() == 0 {
             cx.propagate();
+            return;
+        }
+
+        // Junction: Smart Keys' "Unindent on Backspace".
+        if self.is_editable()
+            && let Some((range, replacement)) = self.unindent_on_backspace()
+        {
+            let before = *self.active_selection();
+            self.undo_manager.break_transaction_coalescing();
+            self.replace_text_in_ranges(&[(range.clone(), replacement.clone())], window, cx);
+            self.set_cursor_to(range.start + replacement.len());
+            self.update_preferred_column();
+            self.undo_manager.record_selections(vec![before], self.selections.iter().copied().collect());
+            self.pause_blink_cursor(cx);
+            cx.notify();
             return;
         }
 
@@ -9442,6 +9585,45 @@ mod tests {
             });
         });
         assert_cursors(&mut cx, &view.input, "(x|)");
+    }
+
+    #[gpui::test]
+    fn test_unindent_on_backspace(cx: &mut TestAppContext) {
+        let view = InputView::<EditorMode>::new(cx);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        let mut press = |mode: SmartBackspace, text: &str, expected: &str| {
+            setup_cursors(&mut cx, &view.input, text);
+            cx.update(|window, cx| {
+                view.input.update(cx, |state, cx| {
+                    state.set_tab_size(crate::input::TabSize { tab_size: 2, hard_tabs: false }, cx);
+                    state.set_smart_backspace(mode);
+                    state.backspace(&Backspace, window, cx);
+                });
+            });
+            assert_cursors(&mut cx, &view.input, expected);
+        };
+        let proper = SmartBackspace::AutoIndent;
+        // At the proper indent: joined to the line above.
+        press(proper, "f {\n  |\n}", "f {|\n}");
+        press(proper, "f {\n  |x\n}", "f {|x\n}");
+        press(proper, "a\n|  b", "a|  b");
+        press(proper, "a = 1\n|b", "a = 1|b");
+        // Further right: back to the proper indent.
+        press(proper, "f {\n      |x\n}", "f {\n  |x\n}");
+        press(proper, "f { g()\n      |x\n}", "f { g()\n  |x\n}");
+        press(proper, "f {\n    |}", "f {\n|}");
+        press(proper, "a\n \n  |b", "a\n \n|b");
+        // A call chain's line belongs a continuation indent in.
+        press(proper, "a\n  b\n    |.c()", "a\n  b|.c()");
+        press(proper, "a\n  b\n      |.c()", "a\n  b\n    |.c()");
+        // A blank line above goes.
+        press(proper, "f {\n \n  |x\n}", "f {\n  |x\n}");
+        // Text before the caret: one character.
+        press(proper, "f {\n  x |\n}", "f {\n  x|\n}");
+        // To nearest indent position.
+        press(SmartBackspace::Indent, "    |x", "  |x");
+        press(SmartBackspace::Indent, "   |x", "  |x");
+        press(SmartBackspace::Off, "    |x", "   |x");
     }
 
     #[gpui::test]
