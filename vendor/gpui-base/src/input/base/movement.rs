@@ -480,4 +480,117 @@ impl<M: InputModeKind> InputBaseState<M> {
             cx,
         );
     }
+
+    /// Junction: scroll the viewport by `lines` display rows (negative is
+    /// up), leaving the carets where they are -- IntelliJ's Scroll Up /
+    /// Scroll Down (`EditorActionUtil.scrollRelatively` without moving the
+    /// caret).
+    pub fn scroll_by_lines(&mut self, lines: isize, cx: &mut Context<Self>) {
+        if self.is_single_line() || lines == 0 {
+            return;
+        }
+        let Some(line_height) = self.last_layout.as_ref().map(|l| l.line_height) else {
+            return;
+        };
+        let mut offset = self
+            .deferred_scroll_offset
+            .take()
+            .unwrap_or_else(|| self.scroll_handle.offset());
+        offset.y -= line_height * lines as f32;
+        self.update_scroll_offset(Some(offset), cx);
+    }
+
+    /// The first and last display rows wholly inside the viewport (a row cut
+    /// by an edge is skipped when there is another), `None` before layout.
+    fn fully_visible_display_rows(&self) -> Option<(usize, usize)> {
+        let line_height = f32::from(self.last_layout.as_ref()?.line_height);
+        if line_height <= 0. {
+            return None;
+        }
+        let y = self
+            .deferred_scroll_offset
+            .map_or_else(|| self.scroll_handle.offset().y, |o| o.y);
+        let top = f32::from(-y).max(0.);
+        let bottom = top + f32::from(self.input_bounds.size.height);
+        let max_row = self.display_map.display_row_count().saturating_sub(1);
+        // A sliver under a pixel is rounding, not a cut-off row.
+        let first = ((top / line_height - 0.01).ceil().max(0.) as usize).min(max_row);
+        let last = ((bottom / line_height + 0.01).floor() as usize)
+            .saturating_sub(1)
+            .clamp(first, max_row);
+        Some((first, last))
+    }
+
+    /// The display row a caret at `offset` is drawn on.
+    fn caret_display_row(&self, offset: usize, line_end_affinity: bool) -> usize {
+        let wrap_row = self
+            .display_map
+            .offset_to_wrap_display_point_with_affinity(offset, line_end_affinity)
+            .row;
+        self.display_map
+            .wrap_row_to_display_row(wrap_row)
+            .unwrap_or_else(|| self.display_map.nearest_visible_display_row(wrap_row))
+    }
+
+    /// Where a caret lands `lines` display rows away, keeping its column:
+    /// by x when its row was laid out, else (a caret scrolled out of view
+    /// with no remembered x) by its column in the buffer line.
+    fn page_edge_target(
+        &self,
+        sel: &CursorSelection,
+        lines: isize,
+    ) -> (usize, Option<(Pixels, usize)>, bool) {
+        let affinity = self.line_end_affinity_for(sel);
+        let anchor = sel
+            .column_anchor
+            .or_else(|| self.preferred_column_for_with_affinity(sel.cursor_offset(), affinity));
+        let (mut offset, affinity) = self.vertical_target(sel.cursor_offset(), anchor, affinity, lines);
+        if anchor.is_none() {
+            let column = self.text.offset_to_point(sel.cursor_offset()).column;
+            let row = self.text.offset_to_point(offset).row;
+            offset = self.text.line_start_offset(row) + column.min(self.text.slice_line(row).len());
+        }
+        (offset, anchor, affinity)
+    }
+
+    /// Junction: Move Caret to Page Top / Bottom (IntelliJ's
+    /// `EditorActionUtil.moveCaretPageTop` / `moveCaretPageBottom`): every
+    /// caret goes to the first (last) row wholly in view, keeping its column;
+    /// `select` extends the selections instead.
+    pub fn move_caret_to_page_edge(
+        &mut self,
+        bottom: bool,
+        select: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_single_line() {
+            return;
+        }
+        let Some((first, last)) = self.fully_visible_display_rows() else {
+            return;
+        };
+        let target = if bottom { last } else { first } as isize;
+        let delta = |s: &Self, sel: &CursorSelection| {
+            let affinity = s.line_end_affinity_for(sel);
+            target - s.caret_display_row(sel.cursor_offset(), affinity) as isize
+        };
+        if select {
+            self.select_all_cursors_to_with_affinity(
+                |s, sel| {
+                    let (offset, _, affinity) = s.page_edge_target(sel, delta(s, sel));
+                    (offset, affinity)
+                },
+                true,
+                cx,
+            );
+        } else {
+            self.move_all_cursors(
+                |s, sel| s.page_edge_target(sel, delta(s, sel)),
+                None,
+                window,
+                cx,
+            );
+        }
+    }
 }
