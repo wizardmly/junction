@@ -4334,7 +4334,7 @@ impl<M: InputModeKind> InputBaseState<M> {
 
     /// Extend selections with caret affinity, preserving their column anchors even
     /// when vertical movement collapses a selection to a cursor.
-    fn select_all_cursors_to_with_affinity(
+    pub(super) fn select_all_cursors_to_with_affinity(
         &mut self,
         f: impl Fn(&Self, &CursorSelection) -> (usize, bool),
         preserve_column: bool,
@@ -7374,6 +7374,72 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         assert_search_reveals_with_padding_after_manual_scroll(true, cx);
+    }
+
+    #[gpui::test]
+    fn test_scroll_lines_and_move_caret_to_page_edges(cx: &mut TestAppContext) {
+        let input_view = InputView::new(cx);
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+        let input = input_view.input;
+        let text = (0..200).map(|row| format!("line {row}")).collect::<Vec<_>>().join("\n");
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_value(text, window, cx);
+                state.move_to(3, None, cx);
+            });
+        });
+        cx.run_until_parked();
+        // Half of row 50 is scrolled off the top.
+        cx.update(|_, cx| {
+            input.update(cx, |state, cx| {
+                let line_height = state.last_layout.as_ref().unwrap().line_height;
+                state.set_scroll_offset(point(px(0.), -line_height * 50.5), cx);
+            });
+        });
+        cx.run_until_parked();
+        let row_col = |state: &InputBaseState<EditorMode>, offset: usize| {
+            let p = state.text.offset_to_point(offset);
+            (p.row, p.column)
+        };
+
+        // Scroll Down moves the view one line and leaves the caret.
+        cx.update(|_, cx| {
+            input.update(cx, |state, cx| {
+                let before = state.scroll_handle.offset().y;
+                let line_height = state.last_layout.as_ref().unwrap().line_height;
+                state.scroll_by_lines(1, cx);
+                assert_eq!(state.scroll_handle.offset().y, before - line_height);
+                state.scroll_by_lines(-1, cx);
+                assert_eq!(state.scroll_handle.offset().y, before);
+                assert_eq!(state.cursor(), 3);
+            });
+        });
+        cx.run_until_parked();
+
+        // Page Top: the first row wholly in view, same column.
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| state.move_caret_to_page_edge(false, false, window, cx));
+        });
+        cx.run_until_parked();
+        input.read_with(&cx, |state, _| {
+            assert_eq!(row_col(state, state.cursor()), (51, 3));
+            assert!(state.active_selection().is_empty());
+        });
+
+        // Page Bottom with Selection: the last row wholly in view.
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| state.move_caret_to_page_edge(true, true, window, cx));
+        });
+        cx.run_until_parked();
+        input.read_with(&cx, |state, _| {
+            let line_height = f32::from(state.last_layout.as_ref().unwrap().line_height);
+            let height = f32::from(state.input_bounds.size.height);
+            let last = ((50.5 * line_height + height) / line_height).floor() as usize - 1;
+            let sel = state.active_selection();
+            assert_eq!(row_col(state, sel.start), (51, 3));
+            assert_eq!(row_col(state, sel.end), (last, 3));
+            assert!(state.visible_row_range().unwrap().contains(&last));
+        });
     }
 
     fn assert_search_reveals_with_padding_after_manual_scroll(

@@ -32,6 +32,7 @@ mod caret_usages;
 pub(crate) mod goto_error;
 pub(crate) mod method_nav;
 pub(crate) mod brace_match;
+pub(crate) mod scrolling;
 mod error_stripe;
 mod stripe_lens;
 mod inspection_popup;
@@ -155,6 +156,7 @@ pub fn init(cx: &mut gpui_kit::App) {
     cx.bind_keys(goto_error::bindings(CONTEXT));
     cx.bind_keys(method_nav::bindings(CONTEXT));
     cx.bind_keys(brace_match::bindings(CONTEXT));
+    cx.bind_keys(scrolling::bindings(CONTEXT));
     cx.bind_keys([
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-s" } else { "ctrl-s" }, SaveFile, Some(CONTEXT)),
         KeyBinding::new("secondary-alt-z", RollbackLines, Some(CONTEXT)),
@@ -3898,6 +3900,12 @@ impl Render for FileEditor {
             .on_action(cx.listener(|this, _: &brace_match::CodeBlockEnd, _, cx| this.code_block(true, false, cx)))
             .on_action(cx.listener(|this, _: &brace_match::CodeBlockStartWithSelection, _, cx| this.code_block(false, true, cx)))
             .on_action(cx.listener(|this, _: &brace_match::CodeBlockEndWithSelection, _, cx| this.code_block(true, true, cx)))
+            .on_action(cx.listener(|this, _: &scrolling::ScrollUp, _, cx| this.scroll_lines(-1, cx)))
+            .on_action(cx.listener(|this, _: &scrolling::ScrollDown, _, cx| this.scroll_lines(1, cx)))
+            .on_action(cx.listener(|this, _: &scrolling::PageTop, window, cx| this.page_edge(false, false, window, cx)))
+            .on_action(cx.listener(|this, _: &scrolling::PageBottom, window, cx| this.page_edge(true, false, window, cx)))
+            .on_action(cx.listener(|this, _: &scrolling::PageTopWithSelection, window, cx| this.page_edge(false, true, window, cx)))
+            .on_action(cx.listener(|this, _: &scrolling::PageBottomWithSelection, window, cx| this.page_edge(true, true, window, cx)))
             .on_action(cx.listener(|this, _: &overrides::OverrideMethods, window, cx| this.override_methods(false, window, cx)))
             .on_action(cx.listener(|this, _: &overrides::ImplementMethods, window, cx| this.override_methods(true, window, cx)))
             .on_action(cx.listener(Self::save))
