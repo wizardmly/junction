@@ -2,10 +2,10 @@
 id: ux-start-new-line-indent
 title: Start New Line（Shift+Enter）按 Enter 的规则缩进
 features: docs/FEATURES.md 第 49 节
-status: claimed
+status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-start-new-line-indent
-pr:
+pr: 514
 claimed: 2026-12-11
 files: vendor/gpui-base/src/input/base/state.rs, src/ui/file_editor/editing.rs, src/domain/line_edit.rs, docs/FEATURES.md
 ---
