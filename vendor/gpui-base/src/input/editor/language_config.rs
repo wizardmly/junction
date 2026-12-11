@@ -60,6 +60,10 @@ pub struct IndentationRules {
     /// Junction: text the increase pattern matches that still opens no
     /// indent (HTML's empty elements, `<br>`, `<meta …>`).
     pub except_increase_pattern: Option<Arc<Regex>>,
+    /// Junction: Enter between text that opens an indent and text that
+    /// closes it (`<a>|</a>`) puts the closer on a line of its own, as
+    /// between brackets (IntelliJ's `EnterBetweenXmlTagsHandler`).
+    pub split_on_enter: bool,
 }
 
 impl IndentationRules {
@@ -68,6 +72,7 @@ impl IndentationRules {
             increase_indent_pattern: Some(Arc::new(increase)),
             decrease_indent_pattern: Some(Arc::new(decrease)),
             except_increase_pattern: None,
+            split_on_enter: false,
         }
     }
 
@@ -82,8 +87,10 @@ impl IndentationRules {
         } else {
             r"/>\s*$"
         };
-        Self::new(Regex::new(r"<[^/!?<>\s][^<>]*>\s*$").unwrap(), Regex::new(r"^\s*</").unwrap())
-            .except_increase(Regex::new(except).unwrap())
+        let mut rules = Self::new(Regex::new(r"<[^/!?<>\s][^<>]*>\s*$").unwrap(), Regex::new(r"^\s*</").unwrap())
+            .except_increase(Regex::new(except).unwrap());
+        rules.split_on_enter = true;
+        rules
     }
 
     /// Junction: text matching `except` opens no indent.
@@ -197,6 +204,16 @@ impl LanguageConfig {
             )
     }
 
+    /// Junction: whether Enter between `before` (the line up to the caret)
+    /// and `after` (the rest of it) splits them like `{|}`.
+    pub(crate) fn splits_on_enter(&self, before: &str, after: &str) -> bool {
+        self.indentation_rules.as_ref().is_some_and(|r| r.split_on_enter)
+            && before.ends_with('>')
+            && after.starts_with("</")
+            && self.opens_indent(before)
+            && self.closes_indent(after)
+    }
+
     pub(crate) fn closes_indent(&self, text: &str) -> bool {
         self.indentation_rules
             .as_ref()
@@ -226,5 +243,12 @@ mod tests {
         for stays in ["<br>", "<META charset=\"utf-8\">", "<img src=\"a\">", "<p>hi<br>", "<a/>"] {
             assert!(!html.opens_indent(stays), "{stays}");
         }
+        // Enter between a start tag and an end tag splits them.
+        assert!(xml.splits_on_enter("  <a x=\"1\">", "</a>"));
+        assert!(!xml.splits_on_enter("  <a>t", "</a>"));
+        assert!(!xml.splits_on_enter("  <a> ", "</a>"));
+        assert!(!xml.splits_on_enter("  <a>", " </a>"));
+        assert!(!html.splits_on_enter("<p><br>", "</p>"));
+        assert!(!LanguageConfig::default().splits_on_enter("<a>", "</a>"));
     }
 }
