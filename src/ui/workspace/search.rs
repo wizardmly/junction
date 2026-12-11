@@ -277,6 +277,8 @@ impl Workspace {
                     editor.update(cx, |e, cx| e.match_brace(window, cx));
                 }
             })),
+            ("Move Caret to Code Block Start", if cfg!(target_os = "macos") { "⌥⌘[" } else { "Ctrl+[" }, op(|this, _, cx| if let Some(editor) = this.editor().cloned() { editor.update(cx, |e, cx| e.code_block(false, false, cx)) })),
+            ("Move Caret to Code Block End", if cfg!(target_os = "macos") { "⌥⌘]" } else { "Ctrl+]" }, op(|this, _, cx| if let Some(editor) = this.editor().cloned() { editor.update(cx, |e, cx| e.code_block(true, false, cx)) })),
             ("Go to Super Method", if cfg!(target_os = "macos") { "⌘U" } else { "Ctrl+U" }, op(|this, window, cx| {
                 if let Some(editor) = this.editor().cloned() {
                     editor.update(cx, |e, cx| e.goto_super(window, cx));
