@@ -2848,6 +2848,32 @@ impl<M: InputModeKind> InputBaseState<M> {
         });
     }
 
+    /// Junction: IntelliJ's Start New Line (`StartNewLineAction`): every
+    /// caret moves to the end of its line and Enter runs there, so the new
+    /// line gets the language's indent (an open `{`, an XML start tag, the
+    /// file's indent unit). Carets on one line make one new line.
+    pub fn start_new_line(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_multi_line() {
+            return;
+        }
+        M::hide_context_menu(self, cx);
+        let mut ends: Vec<usize> = self
+            .selections
+            .iter()
+            .map(|sel| self.text.line_end_offset(self.text.offset_to_point(sel.cursor_offset()).row))
+            .collect();
+        // The active caret's line stays first.
+        let active = ends[0];
+        ends.sort_unstable();
+        ends.dedup();
+        ends.retain(|end| *end != active);
+        ends.insert(0, active);
+        self.undo_manager.break_transaction_coalescing();
+        let carets = ends.into_iter().map(|end| CursorSelection::new(self.selections.generate_id(), end, end)).collect();
+        self.selections.replace_all(carets);
+        self.enter(&Enter { secondary: false, shift: false }, window, cx);
+    }
+
     pub fn clean(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.replace_text("", window, cx);
         self.set_selection(0, 0);
@@ -11059,6 +11085,30 @@ mod tests {
         setup_cursors(&mut cx, &view.input, "<a>t|</a>");
         cx.update(|window, cx| view.input.update(cx, |state, cx| state.enter(&enter, window, cx)));
         assert_cursors(&mut cx, &view.input, "<a>t\n|</a>");
+    }
+
+    #[gpui::test]
+    fn test_start_new_line_enters_at_line_end(cx: &mut TestAppContext) {
+        let view = InputView::<EditorMode>::new(cx);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        setup_cursors(&mut cx, &view.input, "  fo|o {\n  }");
+        cx.update(|window, cx| {
+            view.input.update(cx, |state, cx| {
+                crate::input::set_language_config(state.language_name(), LanguageConfig::default(), cx);
+                state.start_new_line(window, cx);
+                assert_eq!(state.value(), "  foo {\n    \n  }\n");
+                assert_eq!(state.selection_ranges(), vec![12..12]);
+            });
+        });
+        // Carets on one line make one new line; the active caret stays first.
+        setup_cursors(&mut cx, &view.input, "a|b|\nc|");
+        cx.update(|window, cx| {
+            view.input.update(cx, |state, cx| {
+                state.start_new_line(window, cx);
+                assert_eq!(state.value(), "ab\n\nc\n\n");
+                assert_eq!(state.selection_ranges(), vec![3..3, 6..6]);
+            });
+        });
     }
 
     #[gpui::test]
