@@ -21,6 +21,8 @@ struct Brace {
 /// The braces of an XML text, in order.
 pub struct XmlBraces {
     braces: Vec<Brace>,
+    /// HTML: the text of each `<script>`, between its start and end tags.
+    scripts: Vec<Range<usize>>,
 }
 
 fn name_end(b: &[u8], from: usize) -> usize {
@@ -80,6 +82,7 @@ impl XmlBraces {
     fn build(text: &str, html: bool) -> Self {
         let b = text.as_bytes();
         let mut braces: Vec<Brace> = Vec::new();
+        let mut scripts: Vec<Range<usize>> = Vec::new();
         // Open start tags: their `<` brace and name.
         let mut open_tags: Vec<(usize, &str)> = Vec::new();
         let push = |braces: &mut Vec<Brace>, range: Range<usize>, open: bool, pair: Option<usize>| {
@@ -159,7 +162,11 @@ impl XmlBraces {
                             }
                             open_tags.push((open, name));
                             if html && is_html_raw_text(name) {
-                                break raw_text_end(text, j + 1, name);
+                                let end = raw_text_end(text, j + 1, name);
+                                if name.eq_ignore_ascii_case("script") {
+                                    scripts.push(j + 1..end);
+                                }
+                                break end;
                             }
                             break j + 1;
                         }
@@ -169,7 +176,14 @@ impl XmlBraces {
                 };
             }
         }
-        Self { braces }
+        Self { braces, scripts }
+    }
+
+    /// The text of the `<script>` the caret at `offset` is in (at either
+    /// end too), in HTML.
+    pub fn script_at(&self, offset: usize) -> Option<Range<usize>> {
+        let i = self.scripts.partition_point(|r| r.end < offset);
+        self.scripts.get(i).filter(|r| r.start <= offset).cloned()
     }
 
     /// Whether an opening brace starts at `at` and has its pair.
