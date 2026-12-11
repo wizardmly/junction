@@ -2,10 +2,10 @@
 id: ux-code-block-start-end
 title: Ctrl+[ / Ctrl+] 改成 Move Caret to Code Block Start / End
 features: docs/FEATURES.md 第 49 节
-status: claimed
+status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-code-block-start-end
-pr:
+pr: 516
 claimed: 2026-12-11
 files: src/index/brace_match.rs, src/ui/file_editor/brace_match.rs, src/ui/file_editor.rs, src/ui/keymap.rs, src/ui/workspace/search.rs, vendor/gpui-base/src/input/base/state.rs, docs/FEATURES.md
 ---
