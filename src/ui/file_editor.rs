@@ -512,6 +512,8 @@ pub struct FileEditor {
     /// Extend Selection's steps (every caret's selection, sorted), for
     /// Shrink Selection.
     selection_steps: Vec<Vec<std::ops::Range<usize>>>,
+    /// Where the carets were when Extend Selection started: they stay put.
+    selection_carets: Vec<usize>,
     /// The language server's code actions being asked for (Alt+Enter).
     server_actions_task: Option<gpui_kit::Task<()>>,
     /// Add names to call arguments, waiting on the callee's declaration.
@@ -1020,6 +1022,7 @@ impl FileEditor {
             strings_banner_hidden: false,
             sources_status: None,
             selection_steps: Vec::new(),
+            selection_carets: Vec::new(),
             server_actions_task: None,
             argument_names_task: None,
             vector: None,

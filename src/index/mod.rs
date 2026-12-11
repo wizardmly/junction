@@ -44,6 +44,7 @@ pub mod quick_doc;
 pub mod extract_method;
 pub mod introduce_parameter;
 pub mod method_breakpoint;
+pub mod kotlin_selection;
 pub mod selection;
 pub mod generate;
 pub mod overrides;
