@@ -2,10 +2,10 @@
 id: ux-split-line
 title: Split Line（Ctrl+Enter）
 features: docs/FEATURES.md 第 49 节
-status: claimed
+status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-split-line
-pr:
+pr: 517
 claimed: 2026-12-11
 files: vendor/gpui-base/src/input/base/state.rs, src/ui/file_editor/editing.rs, src/ui/file_editor.rs, src/ui/keymap.rs, docs/FEATURES.md
 ---
