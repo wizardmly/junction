@@ -28,6 +28,11 @@ impl AutoClosedPairs {
             .any(|(_, close)| close.start + index == cursor && close.len() == len)
     }
 
+    /// Junction: the end of an inserted closer that starts at `cursor`.
+    pub(crate) fn closer_end_at(&self, cursor: usize) -> Option<usize> {
+        self.pairs.iter().find(|(_, close)| close.start == cursor && !close.is_empty()).map(|(_, close)| close.end)
+    }
+
     pub(crate) fn adjust(&mut self, edit: &Range<usize>, new_len: usize) {
         let delta = new_len as isize - edit.len() as isize;
         let shift = |range: &mut Range<usize>| {
