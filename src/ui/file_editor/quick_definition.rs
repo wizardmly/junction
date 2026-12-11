@@ -1,6 +1,8 @@
 //! Quick Definition, as IntelliJ's Ctrl+Shift+I (⌘Y on macOS): the
 //! source of the declaration under the caret in a popup below it, without
-//! leaving the file. Enter opens it (IntelliJ's Edit Source), Esc closes.
+//! leaving the file. Enter or F4 opens it (IntelliJ's Edit Source), Esc
+//! closes; the ⋮ at the top right has Edit Source and Open in Find Tool
+//! Window.
 //! Several declarations (overloads, same-named ones) are paged through as
 //! IntelliJ's `DefinitionSwitcher` does: a dropdown of their locations,
 //! then Back, "1/3", Forward (← and →, round and round).
@@ -20,6 +22,7 @@ use gpui_kit::{point, px, AppContext as _, Context, Entity, FontWeight, Interact
 use super::{FileEditor, FileEditorEvent};
 use crate::index::nav::Target;
 use crate::index::service::Nav;
+use crate::ui::find_view::FoundItem;
 use crate::theme::ActivePalette as _;
 
 /// At most this many lines of a long declaration.
@@ -96,10 +99,28 @@ impl FileEditor {
                 }
                 let at = this.state.read(cx).range_to_bounds(&(offset..offset)).map(|b| b.bottom_left() + point(px(0.), px(4.)));
                 let editor = cx.entity().downgrade();
+                let find_editor = editor.clone();
+                // IntelliJ's "Definition of …", the Find tab's title.
+                let name = crate::index::nav::word_at(&text, offset).map(|(name, _)| name).unwrap_or_else(|| definitions[0].0.name.clone());
+                let items: Vec<FoundItem> = definitions
+                    .iter()
+                    .map(|(target, body)| FoundItem {
+                        // The declaration's line, as IntelliJ's usage view shows it.
+                        title: body.lines().find(|l| !target.name.is_empty() && l.contains(target.name.as_str())).or(body.lines().next()).unwrap_or("").trim().to_owned(),
+                        detail: format!("{}:{}", target.path, target.line + 1),
+                        icon: crate::ui::common::file_icon(&target.path),
+                        target: target.clone(),
+                    })
+                    .collect();
+                let on_find = move |window: &mut Window, cx: &mut gpui_kit::App| {
+                    window.close_dialog(cx);
+                    let (title, items) = (format!("Definition of {name}"), items.clone());
+                    find_editor.update(cx, |_, cx| cx.emit(FileEditorEvent::ShowItems { title, items })).ok();
+                };
                 open(definitions, at, move |target, window, cx| {
                     window.close_dialog(cx);
                     editor.update(cx, |_, cx| cx.emit(FileEditorEvent::Navigate { targets: vec![target], at: None })).ok();
-                }, window, cx);
+                }, on_find, window, cx);
             })
             .ok();
         })
@@ -116,7 +137,14 @@ struct Page {
     lines: usize,
 }
 
-fn open(definitions: Vec<(Target, String)>, at: Option<gpui_kit::Point<gpui_kit::Pixels>>, on_edit: impl Fn(Target, &mut Window, &mut gpui_kit::App) + 'static, window: &mut Window, cx: &mut gpui_kit::App) {
+fn open(
+    definitions: Vec<(Target, String)>,
+    at: Option<gpui_kit::Point<gpui_kit::Pixels>>,
+    on_edit: impl Fn(Target, &mut Window, &mut gpui_kit::App) + 'static,
+    on_find: impl Fn(&mut Window, &mut gpui_kit::App) + 'static,
+    window: &mut Window,
+    cx: &mut gpui_kit::App,
+) {
     let pages: Rc<Vec<Page>> = Rc::new(
         definitions
             .into_iter()
@@ -139,6 +167,7 @@ fn open(definitions: Vec<(Target, String)>, at: Option<gpui_kit::Point<gpui_kit:
     let height = (pages.iter().map(|p| p.lines).max().unwrap_or(1) as f32 * 20. + 16.).min(420.);
     let current = Rc::new(Cell::new(0usize));
     let on_edit = Rc::new(on_edit);
+    let on_find: Rc<dyn Fn(&mut Window, &mut gpui_kit::App)> = Rc::new(on_find);
     let first = pages[0].state.clone();
     // Kept inside the window when the caret is near its right edge.
     let at = at.map(|at| {
@@ -153,6 +182,9 @@ fn open(definitions: Vec<(Target, String)>, at: Option<gpui_kit::Point<gpui_kit:
         } else {
             h_flex().gap_2().child(div().text_sm().font_weight(FontWeight::BOLD).child(page.file.clone())).child(div().text_xs().text_color(muted).child(page.dir.clone())).into_any_element()
         };
+        // The ⋮ stays clear of the dialog's close button.
+        let title = h_flex().w_full().gap_2().child(div().flex_1().min_w_0().child(title)).child(div().mr_6().child(more(on_edit.clone(), page.target.clone(), on_find.clone())));
+        let (key_edit, key_target) = (on_edit.clone(), page.target.clone());
         let (enter_edit, enter_target) = (on_edit.clone(), page.target.clone());
         let (ok_edit, ok_target) = (on_edit.clone(), page.target.clone());
         let (keys_pages, keys_current) = (pages.clone(), current.clone());
@@ -163,6 +195,13 @@ fn open(definitions: Vec<(Target, String)>, at: Option<gpui_kit::Point<gpui_kit:
             .child(
                 div()
                     .h(px(height))
+                    // F4, IntelliJ's other Edit Source key.
+                    .on_key_down(move |event: &gpui_kit::KeyDownEvent, window, cx| {
+                        if event.keystroke.key == "f4" && !event.keystroke.modifiers.modified() {
+                            cx.stop_propagation();
+                            key_edit(key_target.clone(), window, cx);
+                        }
+                    })
                     // The read-only editor would take Enter as a newline; here it opens the source.
                     .capture_action(move |_: &Enter, window, cx| {
                         cx.stop_propagation();
@@ -194,6 +233,20 @@ fn open(definitions: Vec<(Target, String)>, at: Option<gpui_kit::Point<gpui_kit:
         }
     });
     window.defer(cx, move |window, cx| first.update(cx, |s, cx| s.focus(window, cx)));
+}
+
+/// The ⋮ at the top right: IntelliJ's gear actions, Edit Source (F4,
+/// Enter) and Open in Find Tool Window.
+fn more(
+    on_edit: Rc<impl Fn(Target, &mut Window, &mut gpui_kit::App) + 'static>,
+    target: Target,
+    on_find: Rc<dyn Fn(&mut Window, &mut gpui_kit::App)>,
+) -> impl gpui_kit::IntoElement {
+    crate::ui::common::tool_button("quick-definition-more", crate::ui::as_icons::MORE_VERTICAL, "More").dropdown_menu(move |menu, _, _| {
+        let (on_edit, target, on_find) = (on_edit.clone(), target.clone(), on_find.clone());
+        menu.item(PopupMenuItem::new("Edit Source").icon(crate::ui::as_icons::EDIT).on_click(move |_, window, cx| on_edit(target.clone(), window, cx)))
+            .item(PopupMenuItem::new("Open in Find Tool Window").icon(crate::ui::as_icons::TW_FIND).on_click(move |_, window, cx| on_find(window, cx)))
+    })
 }
 
 /// Shows page `ix` and gives its editor the focus.

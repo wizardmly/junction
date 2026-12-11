@@ -173,6 +173,12 @@ impl Workspace {
                 self.find.update(cx, |find, cx| find.show_refactoring(word, header, occurrences, run, cx));
                 self.show_find_window(cx);
             }
+            FileEditorEvent::ShowItems { title, items } => {
+                let (title, items) = (title.clone(), items.clone());
+                self.find.update(cx, |view, cx| view.show_items(title, items, cx));
+                self.show_find_window(cx);
+                cx.notify();
+            }
             FileEditorEvent::Rename { text, offset } => {
                 let Some(path) = self.editor().map(|e| e.read(cx).path().to_owned()) else { return };
                 self.rename_symbol(path, text.clone(), *offset, window, cx);
