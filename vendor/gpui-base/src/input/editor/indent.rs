@@ -205,6 +205,15 @@ impl<M: InputModeKind> InputBaseState<M> {
         if M::accept_inline_completion(self, window, cx) {
             return;
         }
+        // Junction: Tab out of a pair the editor just closed.
+        if let Some(target) = self.tab_out_target() {
+            self.undo_manager.break_transaction_coalescing();
+            self.set_cursor_to(target);
+            self.update_preferred_column();
+            self.pause_blink_cursor(cx);
+            cx.notify();
+            return;
+        }
         self.indent(false, window, cx);
     }
 

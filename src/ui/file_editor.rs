@@ -4181,12 +4181,13 @@ fn xml_typed_options(view: &crate::settings::DiffSettings) -> crate::index::xml_
     crate::index::xml_typed::Options { closing_tag: view.xml_closing_tag, auto_close: view.xml_auto_close_tag }
 }
 
-/// Smart Keys' Home, paired brackets / quotes, surrounding the selection
-/// and Enter's smart indent.
+/// Smart Keys' Home, paired brackets / quotes, surrounding the selection,
+/// Tab out of pairs and Enter's smart indent.
 fn apply_smart_keys(state: &mut EditorState, view: &crate::settings::DiffSettings, window: &mut Window, cx: &mut Context<EditorState>) {
     state.set_smart_home(view.smart_home);
     state.set_auto_pairs(view.pair_brackets, view.pair_quotes);
     state.set_surround_selection(view.surround_selection);
+    state.set_tab_out(view.tab_out);
     state.set_smart_indent(view.smart_indent, window, cx);
 }
 

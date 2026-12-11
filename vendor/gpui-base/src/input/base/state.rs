@@ -451,6 +451,9 @@ pub struct InputBaseState<M: InputModeKind> {
     pub(super) smart_home: bool,
     /// Junction: Smart Keys "Surround selection on typing quote or brace".
     pub(super) surround_selection: bool,
+    /// Junction: Smart Keys "Jump outside closing bracket/quote with Tab
+    /// when typing".
+    pub(super) tab_out: bool,
     /// The selection a long press made, with its handles and edit menu.
     pub(super) touch_selection: super::touch::TouchSelection,
     pub(crate) disabled: bool,
@@ -832,6 +835,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             pair_quotes: true,
             smart_home: true,
             surround_selection: true,
+            tab_out: true,
             last_cursor: None,
             scroll_handle: ScrollHandle::new(),
             scroll_size: gpui::size(px(0.), px(0.)),
@@ -1909,6 +1913,26 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// Junction: Smart Keys' "Surround selection on typing quote or brace".
     pub fn set_surround_selection(&mut self, surround: bool) {
         self.surround_selection = surround;
+    }
+
+    /// Junction: Smart Keys' "Jump outside closing bracket/quote with Tab
+    /// when typing".
+    pub fn set_tab_out(&mut self, tab_out: bool) {
+        self.tab_out = tab_out;
+    }
+
+    /// Junction: Tab right before a closer the editor inserted with its
+    /// opener steps over it, as IntelliJ's `BraceOrQuoteOutAction` does
+    /// for the scopes `TabOutScopesTracker` registers on typing a pair.
+    pub(super) fn tab_out_target(&self) -> Option<usize> {
+        if !self.tab_out
+            || !self.is_code_editor()
+            || !self.selections.is_single()
+            || !self.active_selection().is_empty()
+        {
+            return None;
+        }
+        self.mode.auto_closed_pairs().closer_end_at(self.cursor())
     }
 
     /// Junction: what typing `text` over the lone selection `range` makes
@@ -9418,6 +9442,39 @@ mod tests {
             });
         });
         assert_cursors(&mut cx, &view.input, "(x|)");
+    }
+
+    #[gpui::test]
+    fn test_tab_out_of_an_inserted_pair(cx: &mut TestAppContext) {
+        let view = InputView::<EditorMode>::new(cx);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        setup_cursors(&mut cx, &view.input, "f|");
+        cx.update(|window, cx| {
+            view.input.update(cx, |state, cx| {
+                state.replace_text_in_range(None, "(", window, cx);
+                state.replace_text_in_range(None, "x", window, cx);
+                state.indent_inline(&IndentInline, window, cx);
+            });
+        });
+        assert_cursors(&mut cx, &view.input, "f(x)|");
+        // A closer the editor didn't insert: Tab indents as usual.
+        setup_cursors(&mut cx, &view.input, "f(|)");
+        cx.update(|window, cx| {
+            view.input.update(cx, |state, cx| {
+                state.indent_inline(&IndentInline, window, cx);
+            });
+        });
+        view.input.read_with(&cx, |state, _| assert_ne!(state.cursor(), 3));
+        // Turned off.
+        setup_cursors(&mut cx, &view.input, "f|");
+        cx.update(|window, cx| {
+            view.input.update(cx, |state, cx| {
+                state.set_tab_out(false);
+                state.replace_text_in_range(None, "(", window, cx);
+                state.indent_inline(&IndentInline, window, cx);
+            });
+        });
+        view.input.read_with(&cx, |state, _| assert_ne!(state.cursor(), 3));
     }
 
     #[gpui::test]
