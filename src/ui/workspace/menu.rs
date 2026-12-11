@@ -510,6 +510,7 @@ pub(super) fn main_menu(
 pub(super) fn find_action_entries(
     existing: &[crate::ui::search_everywhere::ActionEntry],
     entity: gpui_kit::WeakEntity<Workspace>,
+    editor: Option<Entity<crate::ui::file_editor::FileEditor>>,
     cx: &App,
 ) -> Vec<crate::ui::search_everywhere::ActionEntry> {
     type Run = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -579,6 +580,17 @@ pub(super) fn find_action_entries(
     for (name, group, action) in actions {
         let keys = shortcut(action.as_ref());
         entries.push((name, group, &[], keys, dispatch(action)));
+    }
+    // The Keymap page's editor actions, run in the open editor: IntelliJ's
+    // Find Action lists them all.
+    for entry in crate::ui::keymap::ENTRIES.iter().filter(|e| e.group == "Editor Actions") {
+        let (Some(editor), Ok(action)) = (editor.clone(), cx.build_action(entry.action, None)) else { continue };
+        let keys = crate::ui::keymap::first_shortcut(entry.action, cx).flatten().unwrap_or_default();
+        let run: Run = Rc::new(move |window, cx| {
+            editor.update(cx, |editor, cx| editor.focus(window, cx));
+            window.dispatch_action(action.boxed_clone(), cx);
+        });
+        entries.push((entry.name, "Editor Actions", &[], keys, run));
     }
     entries
         .into_iter()

@@ -22,7 +22,7 @@ actions!(
     editing,
     [ExpandToLevel1, ExpandToLevel2, ExpandToLevel3, ExpandToLevel4, ExpandToLevel5, ExpandAllToLevel1, ExpandAllToLevel2, ExpandAllToLevel3, ExpandAllToLevel4, ExpandAllToLevel5]
 );
-actions!(editing, [DuplicateLine, CommentLine, CommentBlock, MoveLineUp, MoveLineDown, MoveStatementUp, MoveStatementDown, MoveElementLeft, MoveElementRight, Inline, UnwrapRemove, SafeDelete, CollapseRegion, ExpandRegion, CollapseAllRegions, ExpandAllRegions, CollapseRegionRecursively, ExpandRegionRecursively, ExtendSelection, ShrinkSelection, JoinLines, SplitLine, StartNewLine, StartNewLineBefore, CompleteStatement, ToggleCase, ToggleColumnMode, FillParagraph, SortLines, ReverseLines, Transpose, SelectNextOccurrence, UnselectOccurrence, SelectAllOccurrences]);
+actions!(editing, [DuplicateLine, CommentLine, CommentBlock, MoveLineUp, MoveLineDown, MoveStatementUp, MoveStatementDown, MoveElementLeft, MoveElementRight, Inline, UnwrapRemove, SafeDelete, CollapseRegion, ExpandRegion, CollapseAllRegions, ExpandAllRegions, CollapseRegionRecursively, ExpandRegionRecursively, ExtendSelection, ShrinkSelection, JoinLines, SplitLine, AddCaretPerSelectedLine, StartNewLine, StartNewLineBefore, CompleteStatement, ToggleCase, ToggleColumnMode, FillParagraph, SortLines, ReverseLines, Transpose, SelectNextOccurrence, UnselectOccurrence, SelectAllOccurrences]);
 
 /// In the editor's input, over the input's own bindings for these keys.
 const INPUT: &str = "FileEditor > Input";
@@ -57,6 +57,7 @@ pub fn init(cx: &mut gpui_kit::App) {
         KeyBinding::new(if mac { "alt-down" } else { "ctrl-shift-w" }, ShrinkSelection, Some(INPUT)),
         KeyBinding::new("ctrl-shift-j", JoinLines, Some(INPUT)),
         KeyBinding::new("secondary-enter", SplitLine, Some(INPUT)),
+        KeyBinding::new("alt-shift-g", AddCaretPerSelectedLine, Some(INPUT)),
         KeyBinding::new("shift-enter", StartNewLine, Some(INPUT)),
         KeyBinding::new(if mac { "cmd-alt-enter" } else { "ctrl-alt-enter" }, StartNewLineBefore, Some(INPUT)),
         KeyBinding::new(if mac { "cmd-shift-enter" } else { "ctrl-shift-enter" }, CompleteStatement, Some(INPUT)),
@@ -333,6 +334,32 @@ impl FileEditor {
             return self.read_only_hint(window, cx);
         }
         self.state.update(cx, |state, cx| state.start_new_line(window, cx));
+    }
+
+    /// Add Carets to Ends of Selected Lines (Alt+Shift+G, IntelliJ's
+    /// `AddCaretPerSelectedLineAction`): every selection becomes a caret at
+    /// the end of each line it covers (not the line it ends at the start
+    /// of); the caret that was active leaves its place to the caret on its
+    /// selection's last line, or first when it was selected backwards.
+    pub(super) fn add_caret_per_selected_line(&mut self, _: &AddCaretPerSelectedLine, _: &mut Window, cx: &mut Context<Self>) {
+        let state = self.state.read(cx);
+        let text = state.text().to_string();
+        let active = state.selected_range();
+        let reversed = !active.is_empty() && state.cursor() == active.start;
+        let ranges = state.selection_ranges();
+        let mut carets = Vec::new();
+        for (i, range) in ranges.iter().enumerate() {
+            let ends = line_edit::line_ends_in(&text, range.clone());
+            if i == 0 {
+                // The active one first.
+                let (first, rest) = if reversed { (ends.first(), &ends[1.min(ends.len())..]) } else { (ends.last(), &ends[..ends.len().saturating_sub(1)]) };
+                carets.splice(0..0, first.into_iter().chain(rest).map(|&at| at..at));
+            } else {
+                carets.extend(ends.into_iter().map(|at| at..at));
+            }
+        }
+        self.state.update(cx, |state, cx| state.set_selection_ranges(carets, cx));
+        cx.notify();
     }
 
     /// Split Line (Ctrl+Enter, ⌘↩ on macOS): Enter with the caret staying
