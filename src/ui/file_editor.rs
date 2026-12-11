@@ -360,6 +360,15 @@ fn registered_grammars_compile() {
     }
 }
 
+/// The tab width and indent a read-only preview shows `text` of `path`
+/// with: the file's own indent or Code Style's, as its editor would
+/// (`FileEditor::apply_indent`, without `.editorconfig`).
+pub fn preview_tab_size(path: &str, language: &str, text: &str, cx: &gpui_kit::App) -> gpui_kit::component::input::TabSize {
+    let style = &crate::settings::Settings::get(cx).code_style;
+    let indent = style.detected_indent(language, path, None, text).unwrap_or_else(|| style.configured_indent(language, path, None));
+    gpui_kit::component::input::TabSize { tab_size: indent.size, hard_tabs: indent.tab }
+}
+
 /// The tree-sitter language for a file name (plain text when unknown).
 pub fn language_for(path: &str) -> &'static str {
     let name = path.rsplit(['/', '\\']).next().unwrap_or(path).to_ascii_lowercase();

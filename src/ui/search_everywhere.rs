@@ -561,8 +561,9 @@ impl SearchEverywhere {
         if self.preview.as_ref().is_none_or(|(p, _)| *p != target.path) {
             let text = text_search::read_text(&root.join(&target.path)).unwrap_or_default();
             let language = crate::ui::file_editor::language_for(&target.path);
+            let tab = crate::ui::file_editor::preview_tab_size(&target.path, language, &text, cx);
             let state = cx.new(|cx| {
-                let mut state = EditorState::new(window, cx).language(language).line_number(true).soft_wrap(false).default_value(text);
+                let mut state = EditorState::new(window, cx).language(language).line_number(true).soft_wrap(false).tab_size(tab).default_value(text);
                 state.set_readonly(true, cx);
                 state
             });

@@ -220,15 +220,19 @@ impl ApkAnalyzer {
         self.shown = Some(Shown::Loading);
         let archive = ApkFile { path: self.path.clone() };
         let path = row.path.clone();
+        let entry = row.path.clone();
         self._task = Some(cx.spawn_in(window, async move |this, cx| {
             let detail = cx.background_spawn(async move { analyze_apk::detail(&archive, &path) }).await;
             this.update_in(cx, |this, window, cx| {
                 this.shown = Some(match detail {
-                    Detail::Text { text, language } => Shown::Text(cx.new(|cx| {
-                        let mut state = EditorState::new(window, cx).language(language).line_number(true).soft_wrap(false).default_value(text);
-                        state.set_readonly(true, cx);
-                        state
-                    })),
+                    Detail::Text { text, language } => Shown::Text({
+                        let tab = crate::ui::file_editor::preview_tab_size(&entry, language, &text, cx);
+                        cx.new(|cx| {
+                            let mut state = EditorState::new(window, cx).language(language).line_number(true).soft_wrap(false).tab_size(tab).default_value(text);
+                            state.set_readonly(true, cx);
+                            state
+                        })
+                    }),
                     Detail::Dex(summary) => Shown::Dex(summary),
                     Detail::None(message) => Shown::Message(message),
                 });
