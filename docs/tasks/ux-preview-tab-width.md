@@ -2,10 +2,10 @@
 id: ux-preview-tab-width
 title: 预览类编辑器的 Tab 宽度和缩进照文件 / Code Style（不再是 2 列）
 features: docs/FEATURES.md 第 49 节
-status: claimed
+status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-preview-tab-width
-pr:
+pr: 505
 claimed: 2026-12-11
 files: src/ui/file_editor.rs, src/ui/file_editor/quick_definition.rs, src/ui/find_popup.rs, src/ui/search_everywhere.rs, src/ui/find_view.rs, src/ui/apk_analyzer.rs, docs/FEATURES.md
 ---
