@@ -2,10 +2,10 @@
 id: ux-xml-attribute-indent
 title: XML 开始标签的属性分多行写时，回车按 Android 风格缩进
 features: docs/FEATURES.md 第 49 节
-status: claimed
+status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-xml-attribute-indent
-pr:
+pr: 512
 claimed: 2026-12-11
 files: vendor/gpui-base/src/input/editor/language_config.rs, vendor/gpui-base/src/input/base/state.rs, docs/FEATURES.md
 ---
