@@ -252,6 +252,9 @@ pub enum FileEditorEvent {
     /// A refactoring's preview in the Find tool window (Safe Delete's
     /// usages in comments and strings): Do Refactor runs `run`.
     PreviewRefactoring { word: String, header: String, occurrences: Vec<crate::domain::rename::Occurrence>, run: std::rc::Rc<dyn Fn(Vec<crate::domain::rename::Occurrence>, &mut Window, &mut gpui_kit::App)> },
+    /// Results to list in the Find tool window (Quick Definition's Open
+    /// in Find Tool Window), in a tab of this title.
+    ShowItems { title: String, items: Vec<crate::ui::find_view::FoundItem> },
     /// Copy Path/Reference…: the Copy popup for this file.
     CopyPathReference,
     /// Saved: re-index this file.
