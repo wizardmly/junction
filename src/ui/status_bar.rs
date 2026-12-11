@@ -63,7 +63,7 @@ impl Render for CaretStatus {
             }))
             .child(widget("status-separator", if format.crlf { "CRLF" } else { "LF" }.into(), "Line Separator"))
             .child(widget("status-encoding", "UTF-8".into(), "File Encoding"))
-            .child(widget("status-indent", format.indent.into(), "Indent"))
+            .child(widget("status-indent", format.indent.clone().into(), "Indent"))
             .when(read_only, |el| el.child(Icon::new(icons::LOCKED).xsmall().text_color(palette.text_secondary)))
     }
 }

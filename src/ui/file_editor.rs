@@ -681,42 +681,15 @@ fn line_of(text: &str, offset: usize) -> usize {
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextFormat {
     pub crlf: bool,
-    /// "4 spaces", "2 spaces" or "Tab".
-    pub indent: &'static str,
+    /// "4 spaces", "2 spaces" or "Tab": what typing indents with
+    /// (`FileEditor::apply_indent`).
+    pub indent: String,
 }
 
 impl TextFormat {
     pub fn of(text: &str) -> Self {
         let crlf = text.find('\n').is_some_and(|ix| ix > 0 && text.as_bytes()[ix - 1] == b'\r');
-        let mut tabs = 0;
-        let mut widths = [0usize; 9];
-        for line in text.lines().take(2000) {
-            if line.starts_with('\t') {
-                tabs += 1;
-            } else {
-                let n = line.len() - line.trim_start_matches(' ').len();
-                if n > 0 && n < line.len() {
-                    // The unit that divides the indent: 2, 4 or 8.
-                    for unit in [8, 4, 2] {
-                        if n % unit == 0 {
-                            widths[unit] += 1;
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-        let spaces: usize = widths.iter().sum();
-        let indent = if tabs > spaces {
-            "Tab"
-        } else if widths[2] > 0 && widths[2] * 5 >= spaces {
-            "2 spaces"
-        } else if widths[8] > 0 && widths[4] == 0 && widths[2] == 0 {
-            "8 spaces"
-        } else {
-            "4 spaces"
-        };
-        Self { crlf, indent }
+        Self { crlf, indent: "4 spaces".to_owned() }
     }
 }
 
@@ -729,6 +702,17 @@ impl FileEditor {
 
     pub fn format(&self) -> &TextFormat {
         &self.format
+    }
+
+    /// Sets the indent that Enter, Tab and the other smart keys use, and
+    /// the status bar shows, as IntelliJ's indent options for the file:
+    /// `.editorconfig`, the file's own indent, else Code Style's.
+    fn apply_indent(&mut self, text: &str, cx: &mut Context<Self>) {
+        let (editorconfig, _) = crate::infra::editorconfig::style_for(self.repository.root(), &self.absolute_path());
+        let language = self.state.read(cx).language_name();
+        let indent = crate::settings::Settings::get(cx).code_style.editing_indent(&language, &self.path, editorconfig.as_deref(), text);
+        self.format.indent = indent.label();
+        self.state.update(cx, |state, cx| state.set_tab_size(gpui_kit::component::input::TabSize { tab_size: indent.size, hard_tabs: indent.tab }, cx));
     }
 
     pub fn input(&self) -> &Entity<EditorState> {
@@ -804,7 +788,15 @@ impl FileEditor {
         }
         let settings_state = state.clone();
         let mut shown = view;
+        let mut shown_style = crate::settings::Settings::get(cx).code_style.clone();
         let settings = cx.observe_global_in::<crate::settings::Settings>(window, move |this, window, cx| {
+            let style = crate::settings::Settings::get(cx).code_style.clone();
+            if style != shown_style {
+                let text = this.state.read(cx).value().to_string();
+                this.apply_indent(&text, cx);
+                shown_style = style;
+                cx.notify();
+            }
             let view = crate::settings::Settings::get(cx).diff.clone();
             if view == shown {
                 return;
@@ -967,6 +959,8 @@ impl FileEditor {
             _subscriptions: subscriptions,
         };
         this.update_markers(cx);
+        let saved = this.saved.clone();
+        this.apply_indent(&saved, cx);
         this.line_count = this.state.read(cx).text().lines_len();
         if this.breakpoint_file().is_some() {
             this.breakpoint_text = Some(this.text(cx));
@@ -2781,6 +2775,7 @@ impl FileEditor {
                 };
                 if disk != this.saved {
                     this.format = TextFormat::of(&disk);
+                    this.apply_indent(&disk, cx);
                     this.saved = disk.clone();
                     this.state.update(cx, |state, cx| state.set_value(disk, window, cx));
                 }
@@ -3155,6 +3150,7 @@ impl FileEditor {
         match std::fs::write(self.repository.root().join(&self.own), &text) {
             Ok(()) => {
                 self.format = TextFormat::of(&text);
+                self.apply_indent(&text, cx);
                 self.saved = text;
                 cx.emit(FileEditorEvent::FilesChanged);
                 cx.emit(FileEditorEvent::Saved(self.path.clone()));
