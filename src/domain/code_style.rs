@@ -351,6 +351,160 @@ impl CodeStyle {
     }
 }
 
+/// What typing indents with in an editor: tabs, or so many spaces.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EditingIndent {
+    pub tab: bool,
+    /// Columns per level (a tab's width when `tab`).
+    pub size: usize,
+}
+
+impl EditingIndent {
+    /// The status bar's "4 spaces" or "Tab".
+    pub fn label(self) -> String {
+        match (self.tab, self.size) {
+            (true, _) => "Tab".to_owned(),
+            (false, 1) => "1 space".to_owned(),
+            (false, n) => format!("{n} spaces"),
+        }
+    }
+
+    /// From `.editorconfig`'s unit ("\t" or spaces).
+    fn of_unit(unit: &str) -> Self {
+        if unit.contains('\t') { Self { tab: true, size: 4 } } else { Self { tab: false, size: unit.len().max(1) } }
+    }
+}
+
+/// How a file is indented, as IntelliJ's `IndentOptionsDetectorImpl` and
+/// `IndentOptionsAdjusterImpl` find it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DetectedIndent {
+    Tabs,
+    /// Spaces, by so many columns a level when that's clear.
+    Spaces(Option<usize>),
+}
+
+/// The file's indent, from how its lines step in over their parents
+/// (IntelliJ's `IndentUsageStatisticsImpl`): tabs when more lines start
+/// with one than with spaces; spaces when 80% of the indented lines do, by
+/// the step 80% of them take. IntelliJ asks the formatter which lines carry
+/// a normal indent; here a line that steps in counts only after a line
+/// ending with an opener (`{`, `[`, `:`, `>`), so continuation lines
+/// (wrapped arguments and parameters, XML attributes) don't. Comments don't
+/// count; files under three lines or over a megabyte aren't looked at, and
+/// only the first 500 lines that count are.
+pub fn detect_indent(text: &str) -> Option<DetectedIndent> {
+    if text.len() > 1024 * 1024 || text.lines().take(3).count() < 3 {
+        return None;
+    }
+    let (mut tab_lines, mut space_lines) = (0usize, 0usize);
+    let mut usages: std::collections::BTreeMap<usize, usize> = std::collections::BTreeMap::new();
+    let (mut previous, mut previous_relative) = (0usize, 0usize);
+    let mut parents: Vec<(usize, usize)> = vec![(0, 0)];
+    let mut opened = false;
+    let mut counted = 0;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let comment = ["*", "//", "/*", "#", "<!--", "--"].iter().any(|c| trimmed.starts_with(c));
+        if comment {
+            continue;
+        }
+        let after_opener = std::mem::replace(&mut opened, trimmed.ends_with(['{', '[', ':', '>']));
+        if counted == 500 {
+            break;
+        }
+        let lead = &line[..line.len() - line.trim_start().len()];
+        if lead.contains('\t') {
+            tab_lines += 1;
+            counted += 1;
+            continue;
+        }
+        let indent = lead.len();
+        if indent > previous && !after_opener {
+            // A continuation line.
+            continue;
+        }
+        counted += 1;
+        let mut relative = indent as isize - previous as isize;
+        if relative < 0 {
+            while parents.len() > 1 && parents.last().is_some_and(|p| p.0 > indent) {
+                parents.pop();
+            }
+            let parent = parents.last().copied().unwrap_or((0, 0));
+            previous = parent.0;
+            previous_relative = parent.1;
+            relative = indent as isize - previous as isize;
+        }
+        let relative = if relative == 0 {
+            previous_relative
+        } else {
+            parents.push((indent, relative as usize));
+            relative as usize
+        };
+        *usages.entry(relative).or_default() += 1;
+        previous_relative = relative;
+        previous = indent;
+        if indent > 0 {
+            space_lines += 1;
+        }
+    }
+    if tab_lines > space_lines {
+        return Some(DetectedIndent::Tabs);
+    }
+    let total = space_lines + tab_lines;
+    if total == 0 || space_lines as f64 / total as f64 <= 0.8 {
+        return None;
+    }
+    // The most used step, the larger on a tie; a step of 0 gives way.
+    let mut ranked: Vec<(usize, usize)> = usages.into_iter().collect();
+    ranked.sort_by(|a, b| b.1.cmp(&a.1).then(b.0.cmp(&a.0)));
+    let best = match ranked.first() {
+        Some(&(0, _)) => ranked.get(1).copied(),
+        other => other.copied(),
+    };
+    let size = best.filter(|&(size, used)| size <= 8 && used as f64 / space_lines as f64 > 0.8).map(|(size, _)| size);
+    Some(DetectedIndent::Spaces(size))
+}
+
+impl CodeStyle {
+    /// What an editor for `language` indents with (IntelliJ's
+    /// `CodeStyle.getIndentOptions` for a file): `.editorconfig`'s unit
+    /// first, then the file's own when "Detect and use existing file
+    /// indents for editing" is on (plain text has no formatter, so it
+    /// isn't detected), else the language's Tabs and Indents, or IntelliJ's
+    /// default for languages the settings don't list.
+    pub fn editing_indent(&self, language: &str, path: &str, editorconfig: Option<&str>, text: &str) -> EditingIndent {
+        if let Some(unit) = editorconfig {
+            return EditingIndent::of_unit(unit);
+        }
+        let configured = match StyleLang::of_path(path) {
+            Some(lang) => {
+                let style = self.get(lang);
+                EditingIndent { tab: style.use_tab, size: if style.use_tab { 4 } else { style.indent.max(1) } }
+            }
+            None => match language {
+                "json" | "yaml" | "dart" | "ruby" => EditingIndent { tab: false, size: 2 },
+                "go" | "make" => EditingIndent { tab: true, size: 4 },
+                _ => EditingIndent { tab: false, size: 4 },
+            },
+        };
+        if !self.detect_indents || language == "plaintext" {
+            return configured;
+        }
+        match detect_indent(text) {
+            Some(DetectedIndent::Tabs) => EditingIndent { tab: true, size: 4 },
+            Some(DetectedIndent::Spaces(size)) => EditingIndent {
+                tab: false,
+                size: size.filter(|&n| n > 0).unwrap_or(if configured.tab { 4 } else { configured.size }),
+            },
+            None => configured,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -418,5 +572,42 @@ mod tests {
         assert_eq!(read.min_blank(StyleLang::Kotlin), MinBlankLines { after_class_header: 2, ..Default::default() });
         assert_eq!(StyleLang::of_path("app/build.gradle.kts"), Some(StyleLang::Kotlin));
         assert_eq!(StyleLang::of_path("build.gradle"), Some(StyleLang::Groovy));
+    }
+
+    #[test]
+    fn detects_the_files_own_indent() {
+        let four = "class A {\n    fun f(\n            x: Int,\n            y: Int,\n    ) {\n        if (x > y) {\n            g()\n        }\n    }\n}\n";
+        assert_eq!(detect_indent(four), Some(DetectedIndent::Spaces(Some(4))));
+        let two = "fn main() {\n  let a = 1;\n  if a > 0 {\n    b();\n  }\n}\n";
+        assert_eq!(detect_indent(two), Some(DetectedIndent::Spaces(Some(2))));
+        let tabs = "func f() {\n\tif x {\n\t\ty()\n\t}\n}\n";
+        assert_eq!(detect_indent(tabs), Some(DetectedIndent::Tabs));
+        // Attributes on their own lines are continuation, the children a level in.
+        let xml = "<LinearLayout\n        android:id=\"@+id/a\"\n        android:orientation=\"vertical\">\n    <Button\n            android:id=\"@+id/b\" />\n    <TextView\n            android:id=\"@+id/c\" />\n</LinearLayout>\n";
+        assert_eq!(detect_indent(xml), Some(DetectedIndent::Spaces(Some(4))));
+        // Comments don't count; nothing indented, nothing detected.
+        assert_eq!(detect_indent("a\n/**\n * doc\n */\nb\n"), None);
+        assert_eq!(detect_indent("a {\n  b\n}"), Some(DetectedIndent::Spaces(Some(2))));
+        assert_eq!(detect_indent("a {\n  b"), None);
+    }
+
+    #[test]
+    fn editing_indent_follows_editorconfig_the_file_then_code_style() {
+        let mut style = CodeStyle::default();
+        let two = "fun main() {\n  val a = 1\n  if (a > 0) {\n    b()\n  }\n}\n";
+        let flat = "val a = 1\nval b = 2\nval c = 3\n";
+        let four = EditingIndent { tab: false, size: 4 };
+        assert_eq!(style.editing_indent("kotlin", "A.kt", None, flat), four);
+        assert_eq!(style.editing_indent("kotlin", "A.kt", None, two), EditingIndent { tab: false, size: 2 });
+        assert_eq!(style.editing_indent("kotlin", "A.kt", Some("\t"), two), EditingIndent { tab: true, size: 4 });
+        assert_eq!(style.editing_indent("kotlin", "A.kt", Some("   "), two).label(), "3 spaces");
+        // Plain text isn't detected; languages the settings don't list get IntelliJ's default.
+        assert_eq!(style.editing_indent("plaintext", "a.txt", None, two), four);
+        assert_eq!(style.editing_indent("json", "a.json", None, flat), EditingIndent { tab: false, size: 2 });
+        assert_eq!(style.editing_indent("go", "a.go", None, flat).label(), "Tab");
+        style.detect_indents = false;
+        assert_eq!(style.editing_indent("kotlin", "A.kt", None, two), four);
+        style.set(StyleLang::Kotlin, LangStyle { use_tab: true, ..style.get(StyleLang::Kotlin) });
+        assert!(style.editing_indent("kotlin", "A.kt", None, two).tab);
     }
 }

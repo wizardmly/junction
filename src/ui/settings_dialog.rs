@@ -1818,7 +1818,7 @@ impl SettingsView {
             .gap_2()
             .child(self.section("General", cx))
             .child(self.check("settings-detect-indents", "Detect and use existing file indents for editing", d.detect_indents, query, |s, v| s.code_style.detect_indents = v, cx))
-            .child(self.note("Reformat keeps a file's own indent unit; .editorconfig's indent wins over both", cx))
+            .child(self.note("Typing and Reformat keep a file's own indent unit; .editorconfig's indent wins over both", cx))
             .child(self.row("Hard wrap at:", query, h_flex().gap_2().items_center().child(div().w(px(70.)).child(Input::new(&self.hard_wrap).small())).child(div().text_xs().text_color(cx.palette().text_secondary).child("columns")), cx))
             .child(self.note("Where Reformat Code wraps long lines (Wrapping and Braces); .editorconfig's max_line_length wins", cx));
         for (lang, indent, continuation) in &self.indents {
