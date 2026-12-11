@@ -2,10 +2,10 @@
 id: ux-unindent-on-backspace
 title: 缩进里按 Backspace 一次退到该在的位置（Unindent on Backspace）
 features: 基本编辑操作；设置（Smart Keys 页）
-status: claimed
+status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-unindent-on-backspace
-pr:
+pr: 500
 claimed: 2026-12-11
 files:
   - vendor/gpui-base/src/input/base/state.rs
