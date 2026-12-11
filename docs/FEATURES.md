@@ -1312,6 +1312,7 @@ Linux 实测（Xvfb，`pi2` Kotlin 工程，2026-10-29）：`fun repeatIt(times:
 | 多光标下的 Join Lines 和 Move Element Left / Right（2026-11-05）：每个光标各做一次（Join Lines 同一行上的光标只做一次），一次可撤销。Linux 实测：第 4、10 行（下面各是空行）各一个光标按 Ctrl+Shift+J，两处空行都并掉 | | ✅ |
 | 多光标下的 Shrink Selection（2026-11-09）：多光标时 Extend Selection 记下每一步所有光标的选区，Shrink Selection 一起退回一步；扩大时合并成一个的选区退回时恢复成原来的几个。Linux 实测：第 2、3 行各一个光标在 `this` 上，Ctrl+W 三次扩大到整条声明和 `best = this[i]`，Ctrl+Shift+W 两次依次退回 `this[0]` / `this[i]` 和 `this` / `this` | | ✅ |
 | 窗口不激活时选区照样显示（2026-12-10，同 IntelliJ）：切到别的应用后编辑器里的选区和 Find 的匹配高亮不再消失，光标照旧只在窗口激活时显示；单行输入框不变。Linux Xvfb 实测 | | ✅ |
+| Smart Home / End（2026-12-11，照 IntelliJ 的 `EditorActionUtil.moveCaretToLineStart` / `moveCaretToLineEnd`，Smart Keys 的 “Home moves caret to first non-whitespace character” 默认开）：Home 先到这一行第一个非空白字符前，再按到第 0 列，在第 0 列时又回到文字前；空行上到上面最近一行文字的缩进；End 先停在行尾空白前，再按到真正的行尾；Shift+Home / Shift+End 同样扩选区。以前 Home 总到第 0 列、End 总到行尾。没做：Smart Keys 设置页的开关。Linux Xvfb 实测 | Home / End | ✅ |
 
 Linux 实测（Xvfb，Kotlin 文件）：光标在 `return price * rate …` 行，Ctrl+D 复制出第 6 行，Ctrl+/ 把它注释成 `//        return …` 并把光标移到 `}`，Alt+Shift+↑ 把 `}` 移到注释行上面；三次 Ctrl+Z 逐个撤销。Shapes.kt 里光标在 `class Tile : Square()` 上按 Ctrl+Shift+↑，它整个跳到四行的 `open class Square … { … }` 前面；再按两次 Ctrl+Shift+↓，依次越过 Square 和 `class Disc`。Main.kt 里光标在 `cart.total(count = 1, price = 2.0)` 的 `count` 上按 Ctrl+Alt+Shift+→，变成 `total(price = 2.0, count = 1)`。Cart.kt 光标在 `return` 行：Ctrl+- 折起 `total`，再按折起整个类，Ctrl+= 展开类（`total` 仍折着）；Ctrl+Shift+- 全部折起，Ctrl+Shift+= 全部展开。光标在 `rate` 上连按三次 Ctrl+W，选区依次是 `rate`、`price * rate`、`price * rate * count`。
 
