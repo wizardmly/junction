@@ -49,7 +49,16 @@ impl Braces {
         match self {
             Self::Code(lang) => Code::new(text, lang).highlight(offset).map(|(a, b)| (a..a + 1, b..b + 1)),
             Self::Xml => XmlBraces::new(text).highlight(text, offset),
-            Self::Html => XmlBraces::html(text).highlight(text, offset),
+            Self::Html => {
+                // In a script, JavaScript's braces first (IntelliJ's
+                // HtmlBraceMatcher hands embedded code to its language).
+                let braces = XmlBraces::html(text);
+                let script = braces.script_at(offset).and_then(|r| {
+                    let (a, b) = Code::new(&text[r.clone()], Lang::JavaScript).highlight(offset - r.start)?;
+                    Some((r.start + a..r.start + a + 1, r.start + b..r.start + b + 1))
+                });
+                script.or_else(|| braces.highlight(text, offset))
+            }
         }
     }
 
@@ -57,7 +66,13 @@ impl Braces {
         match self {
             Self::Code(lang) => Code::new(text, lang).navigation_target(offset),
             Self::Xml => XmlBraces::new(text).navigation_target(offset),
-            Self::Html => XmlBraces::html(text).navigation_target(offset),
+            Self::Html => {
+                let braces = XmlBraces::html(text);
+                let script = braces
+                    .script_at(offset)
+                    .and_then(|r| Some(r.start + Code::new(&text[r.clone()], Lang::JavaScript).navigation_target(offset - r.start)?));
+                script.or_else(|| braces.navigation_target(offset))
+            }
         }
     }
 }
@@ -132,4 +147,36 @@ impl FileEditor {
 fn matched_brace(cx: &gpui_kit::App) -> Hsla {
     use crate::theme::ActivePalette as _;
     gpui_kit::rgb(if cx.palette().dark { 0x43454a } else { 0x93d9d9 }).into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `|` marks the caret; the highlighted braces in `«`…`»`.
+    fn highlighted(path: &str, text: &str) -> String {
+        let caret = text.find('|').unwrap();
+        let text = text.replacen('|', "", 1);
+        let Some((a, b)) = Braces::of(path).unwrap().highlight(&text, caret) else { return text };
+        let (a, b) = if a.start < b.start { (a, b) } else { (b, a) };
+        format!("{}«{}»{}«{}»{}", &text[..a.start], &text[a.clone()], &text[a.end..b.start], &text[b.clone()], &text[b.end..])
+    }
+
+    #[test]
+    fn html_scripts_match_javascript_braces() {
+        let page = "<div><script>if (a) { f('}'); }|</script></div>";
+        assert_eq!(highlighted("a.html", page), "<div><script>if (a) «{» f('}'); «}»</script></div>");
+        // Past the script's braces, its tags.
+        assert_eq!(highlighted("a.html", "|<div><script>{</script></div>"), "«<»div><script>{</script></div«>»");
+        assert_eq!(highlighted("a.html", "<div><script>x|</script></div>"), "<div><script>x</script></div>");
+        // Move Caret to Matching Brace: the enclosing `{` in the script.
+        let text = "<script>f({ a: [1| ] })</script>";
+        let caret = text.find('|').unwrap();
+        let text = text.replacen('|', "", 1);
+        assert_eq!(Braces::Html.navigation_target(&text, caret), text.find('['));
+        // A style's text isn't JavaScript.
+        assert_eq!(highlighted("a.html", "<style>a { b: c }|</style>"), "<style>a { b: c }</style>");
+        // XML has no scripts.
+        assert_eq!(highlighted("a.xml", "<script>{ }|</script>"), "<script>{ }</script>");
+    }
 }
