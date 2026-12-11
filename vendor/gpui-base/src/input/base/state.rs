@@ -441,6 +441,14 @@ pub struct InputBaseState<M: InputModeKind> {
     pub(super) column_keys: Option<((usize, usize), (usize, usize), Vec<Range<usize>>)>,
     /// Junction: the app's say in what a typed character becomes.
     pub(super) typed_hook: Option<TypedHook>,
+    /// Junction: IntelliJ's Smart Keys "Insert paired brackets" and "Insert
+    /// pair quote": which auto-closing pairs are inserted, typed over and
+    /// deleted together.
+    pub(super) pair_brackets: bool,
+    pub(super) pair_quotes: bool,
+    /// Junction: Smart Keys "Home moves caret to first non-whitespace
+    /// character".
+    pub(super) smart_home: bool,
     /// The selection a long press made, with its handles and edit menu.
     pub(super) touch_selection: super::touch::TouchSelection,
     pub(crate) disabled: bool,
@@ -818,6 +826,9 @@ impl<M: InputModeKind> InputBaseState<M> {
             column_mode: false,
             column_keys: None,
             typed_hook: None,
+            pair_brackets: true,
+            pair_quotes: true,
+            smart_home: true,
             last_cursor: None,
             scroll_handle: ScrollHandle::new(),
             scroll_size: gpui::size(px(0.), px(0.)),
@@ -1652,7 +1663,7 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// above with text.
     pub(super) fn smart_start_of_line_at(&self, offset: usize, line_end_affinity: bool) -> usize {
         let start = self.start_of_line_at(offset, line_end_affinity);
-        if !self.is_code_editor() {
+        if !self.is_code_editor() || !self.smart_home {
             return start;
         }
         let start = self.step_out_of_collapsed_fold(start, offset);
@@ -1879,6 +1890,23 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.typed_hook = hook;
     }
 
+    /// Junction: Smart Keys' "Insert paired brackets" and "Insert pair
+    /// quote" (a pair whose opener is its closer is a quote).
+    pub fn set_auto_pairs(&mut self, brackets: bool, quotes: bool) {
+        self.pair_brackets = brackets;
+        self.pair_quotes = quotes;
+    }
+
+    /// Junction: Smart Keys' "Home moves caret to first non-whitespace
+    /// character".
+    pub fn set_smart_home(&mut self, smart_home: bool) {
+        self.smart_home = smart_home;
+    }
+
+    fn pairs_allowed(&self, open: &str, close: &str) -> bool {
+        if open == close { self.pair_quotes } else { self.pair_brackets }
+    }
+
     /// Junction: the app's edit for a typed character, under the same
     /// conditions as auto-closing: one interactive keystroke at a single
     /// caret without a selection.
@@ -1920,7 +1948,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         {
             return None;
         }
-        for (open, close, not_in) in rules.closing_pairs() {
+        for (open, close, not_in) in rules.closing_pairs().filter(|(open, close, _)| self.pairs_allowed(open, close)) {
             let Some(prefix) = open.strip_suffix(text) else {
                 continue;
             };
@@ -1981,7 +2009,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         }
         let rules = self.mode.language_config()?;
         let cursor = self.cursor();
-        for (open, close, not_in) in rules.closing_pairs() {
+        for (open, close, not_in) in rules.closing_pairs().filter(|(open, close, _)| self.pairs_allowed(open, close)) {
             for (index, _) in close.char_indices() {
                 if !close[index..].starts_with(new_text)
                     || !self.text_before_matches(cursor, &close[..index])
@@ -2028,7 +2056,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         {
             let off = self.cursor();
             let deletion = self.mode.language_config().and_then(|rules| {
-                rules.closing_pairs().find_map(|(open, close, not_in)| {
+                rules.closing_pairs().filter(|(open, close, _)| self.pairs_allowed(open, close)).find_map(|(open, close, not_in)| {
                     if !self.text_before_matches(off, open) || !self.text_after_matches(off, close)
                     {
                         return None;
