@@ -2,10 +2,10 @@
 id: ux-editor-indent-unit
 title: 编辑器的缩进单位照 Code Style / 文件已有的缩进（不再固定 2 格）
 features: docs/FEATURES.md 第 9 节 Code Style、第 49 节
-status: claimed
+status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-editor-indent-unit
-pr:
+pr: 502
 claimed: 2026-12-11
 files: src/ui/file_editor.rs, src/domain/code_style.rs, src/ui/status_bar.rs, docs/FEATURES.md
 ---
