@@ -470,6 +470,8 @@ pub struct InputBaseState<M: InputModeKind> {
     pub(super) tab_out: bool,
     /// Junction: Smart Keys "Unindent on Backspace".
     pub(super) smart_backspace: SmartBackspace,
+    /// Junction: Smart Keys "Insert pair '}'".
+    pub(super) insert_pair_brace: bool,
     /// The selection a long press made, with its handles and edit menu.
     pub(super) touch_selection: super::touch::TouchSelection,
     pub(crate) disabled: bool,
@@ -853,6 +855,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             surround_selection: true,
             tab_out: true,
             smart_backspace: SmartBackspace::default(),
+            insert_pair_brace: true,
             last_cursor: None,
             scroll_handle: ScrollHandle::new(),
             scroll_size: gpui::size(px(0.), px(0.)),
@@ -1943,6 +1946,156 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.smart_backspace = mode;
     }
 
+    /// Junction: Smart Keys' "Insert pair '}'".
+    pub fn set_insert_pair_brace(&mut self, on: bool) {
+        self.insert_pair_brace = on;
+    }
+
+    /// Junction: Enter right after a `{` that nothing closes adds the `}`
+    /// below, as IntelliJ's `EnterAfterUnmatchedBraceHandler` does. The rest
+    /// of the line (with the lines of a bracket opened on it) moves into the
+    /// new block. Returns the range to replace, its replacement and where the
+    /// caret goes.
+    fn brace_on_enter(&self) -> Option<(Range<usize>, String, usize)> {
+        if !self.insert_pair_brace
+            || !self.is_code_editor()
+            || self.column_mode
+            || !self.selections.is_single()
+            || !self.active_selection().is_empty()
+        {
+            return None;
+        }
+        let rules = self.mode.language_config()?;
+        if !rules.brackets.iter().any(|p| p.open.as_ref() == "{" && p.close.as_ref() == "}") {
+            return None;
+        }
+        let caret = self.cursor();
+        let row = self.text.offset_to_point(caret).row;
+        let line_start = self.text.line_start_offset(row);
+        let line_end = self.text.line_end_offset(row);
+        let before = self.text.slice(line_start..caret).to_string();
+        // Kotlin also after `{ ` (KotlinEnterAfterUnmatchedBraceHandler).
+        let head = if self.mode.language_name() == "kotlin" {
+            before.trim_end_matches([' ', '\t'])
+        } else {
+            before.as_str()
+        };
+        if !head.ends_with('{') {
+            return None;
+        }
+        let start = line_start + head.len();
+        let unmatched = self.unmatched_braces_before(start - 1)?;
+        if unmatched == 0 {
+            return None;
+        }
+        // `{{` gets `}}` (IntelliJ's generateStringToInsert).
+        let closers = head
+            .chars()
+            .rev()
+            .take_while(|c| matches!(c, '{' | ' ' | '\t'))
+            .filter(|&c| c == '{')
+            .count()
+            .clamp(1, unmatched);
+        let rest = self.text.slice(start..line_end).to_string();
+        let lead = rest.len() - rest.trim_start_matches([' ', '\t']).len();
+        // Where the `}` goes: before a closer or separator right after the
+        // caret, else after what starts there, which IntelliJ takes from the
+        // PSI and here runs to the end of the line, or past it while a
+        // bracket opened on the line stays open.
+        let mut end = start + lead;
+        if rest[lead..].chars().next().is_some_and(|c| !")];,%<?".contains(c)) {
+            let mut stops = Vec::new();
+            let mut at = end;
+            for c in self.text.slice(end..).chars() {
+                if matches!(c, '(' | '[' | '{' | ')' | ']' | '}' | '\n' | '\r') {
+                    stops.push((at, c));
+                    if matches!(c, '\n' | '\r') && stops.len() > 4096 {
+                        break;
+                    }
+                }
+                at += c.len_utf8();
+            }
+            end = at;
+            let offsets: Vec<usize> = stops.iter().map(|&(at, _)| at).collect();
+            let contexts = self.mode.syntax_contexts_at(&self.text, &offsets);
+            let mut depth = 0usize;
+            for (&(at, c), context) in stops.iter().zip(contexts) {
+                let code = context == crate::input::SyntaxContext::Code;
+                match c {
+                    '\n' | '\r' if depth == 0 => {
+                        end = at;
+                        break;
+                    }
+                    '(' | '[' | '{' if code => depth += 1,
+                    ')' | ']' | '}' if code => {
+                        if depth == 0 {
+                            end = at;
+                            break;
+                        }
+                        depth -= 1;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let moved = self.text.slice(start + lead..end).to_string();
+        let moved = moved.trim_end_matches([' ', '\t']);
+        let line = self.text.slice(line_start..line_end).to_string();
+        let indent = &line[..line.len() - line.trim_start_matches([' ', '\t']).len()];
+        let tab = self.mode.tab_size();
+        let level = if tab.hard_tabs { "\t".to_owned() } else { " ".repeat(tab.tab_size.max(1)) };
+        let smart = self.mode.is_smart_indent();
+        let inner = if smart { format!("{indent}{level}") } else { indent.to_owned() };
+        // The moved lines below the first go a level deeper with the block.
+        let moved = moved
+            .split('\n')
+            .enumerate()
+            .map(|(i, l)| if i == 0 || !smart || l.trim().is_empty() { l.to_owned() } else { format!("{level}{l}") })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let replacement = format!("\n{inner}{moved}\n{indent}{}", "}".repeat(closers));
+        Some((start..end, replacement, start + 1 + inner.len()))
+    }
+
+    /// How many `{` up to the one at `brace` stay open after the `}` that
+    /// follow (IntelliJ's `getUnmatchedLBracesNumberBefore`); braces outside
+    /// code don't count, and `None` when the one at `brace` is not code.
+    fn unmatched_braces_before(&self, brace: usize) -> Option<usize> {
+        let mut braces = Vec::new();
+        let mut at = 0usize;
+        for chunk in self.text.chunks() {
+            for (i, b) in chunk.bytes().enumerate() {
+                if b == b'{' || b == b'}' {
+                    braces.push((at + i, b));
+                }
+            }
+            at += chunk.len();
+        }
+        let offsets: Vec<usize> = braces.iter().map(|&(at, _)| at).collect();
+        let contexts = self.mode.syntax_contexts_at(&self.text, &offsets);
+        let (mut open, mut closed_after) = (0isize, 0isize);
+        for (&(pos, b), context) in braces.iter().zip(contexts) {
+            if context != crate::input::SyntaxContext::Code {
+                if pos == brace {
+                    return None;
+                }
+                continue;
+            }
+            match (b, pos <= brace) {
+                (b'{', true) => open += 1,
+                (b'{', false) => closed_after -= 1,
+                (_, true) => open = (open - 1).max(0),
+                _ => {
+                    closed_after += 1;
+                    if closed_after == open {
+                        return Some(0);
+                    }
+                }
+            }
+        }
+        Some((open - closed_after).max(0) as usize)
+    }
+
     /// Junction: what Backspace replaces, and with what, when the lone caret
     /// is in a line's indent: IntelliJ's `SimpleIndentingBackspaceHandler`
     /// (back to the previous multiple of the indent size) and
@@ -2404,7 +2557,18 @@ impl<M: InputModeKind> InputBaseState<M> {
                 // Skipped inside strings and comments: splitting there would
                 // restructure literal text.
                 let mut split = false;
-                if self.is_code_editor() && self.active_selection().is_empty() {
+                if let Some((range, replacement, caret)) = self.brace_on_enter() {
+                    let before = *self.active_selection();
+                    self.undo_manager.break_transaction_coalescing();
+                    self.replace_text_in_ranges(&[(range, replacement)], window, cx);
+                    self.set_cursor_to(caret);
+                    self.update_preferred_column();
+                    self.undo_manager
+                        .record_selections(vec![before], self.selections.iter().copied().collect());
+                    self.pause_blink_cursor(cx);
+                    split = true;
+                }
+                if !split && self.is_code_editor() && self.active_selection().is_empty() {
                     if let Some(rules) = self.mode.language_config() {
                         if self.mode.is_smart_indent()
                             && M::editing_syntax_context(self, self.cursor())
@@ -9627,6 +9791,39 @@ mod tests {
     }
 
     #[gpui::test]
+    fn test_insert_pair_brace_on_enter(cx: &mut TestAppContext) {
+        let view = InputView::<EditorMode>::new(cx);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        let mut press = |on: bool, text: &str, expected: &str| {
+            setup_cursors(&mut cx, &view.input, text);
+            cx.update(|window, cx| {
+                view.input.update(cx, |state, cx| {
+                    state.set_tab_size(crate::input::TabSize { tab_size: 2, hard_tabs: false }, cx);
+                    state.set_insert_pair_brace(on);
+                    state.enter(&Enter { secondary: false, shift: false }, window, cx);
+                });
+            });
+            assert_cursors(&mut cx, &view.input, expected);
+        };
+        press(true, "f {|", "f {\n  |\n}");
+        press(true, "f {|  ", "f {\n  |\n}");
+        // The rest of the line moves into the block.
+        press(true, "f {|x()", "f {\n  |x()\n}");
+        press(true, "  g {| x()\n  y", "  g {\n    |x()\n  }\n  y");
+        // With the lines of a bracket opened on it.
+        press(true, "f {|a(1,\n  2)\nb", "f {\n  |a(1,\n    2)\n}\nb");
+        // Before a closer or separator.
+        press(true, "f({|)", "f({\n  |\n})");
+        press(true, "{{|", "{{\n  |\n}}");
+        // A `}` later closes it: Enter as usual.
+        press(true, "f {|\n  x\n}", "f {\n  |\n  x\n}");
+        press(true, "a {\n  f {|\n}", "a {\n  f {\n    |\n  }\n}");
+        // Not right after the `{`, or turned off.
+        press(true, "f { |", "f { \n  |");
+        press(false, "f {|", "f {\n  |");
+    }
+
+    #[gpui::test]
     fn test_tab_out_of_an_inserted_pair(cx: &mut TestAppContext) {
         let view = InputView::<EditorMode>::new(cx);
         let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
@@ -10525,6 +10722,8 @@ mod tests {
         setup_cursors(&mut cx, &view.input, "fn main() {|");
         cx.update(|window, cx| {
             view.input.update(cx, |state, cx| {
+                // Without Insert pair '}' (see test_insert_pair_brace_on_enter).
+                state.set_insert_pair_brace(false);
                 state.enter(
                     &Enter {
                         secondary: false,

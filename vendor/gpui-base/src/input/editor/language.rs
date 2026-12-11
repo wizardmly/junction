@@ -134,6 +134,11 @@ impl EditorLanguage {
     }
 
     pub(crate) fn context_at(&self, text: &Rope, offset: usize) -> SyntaxContext {
+        self.contexts_at(text, &[offset])[0]
+    }
+
+    /// Junction: [`Self::context_at`] for many offsets of one text.
+    pub(crate) fn contexts_at(&self, text: &Rope, offsets: &[usize]) -> Vec<SyntaxContext> {
         let source = self.languages.0.borrow().provider.clone();
         let mut syntax = self.syntax.borrow_mut();
         if syntax
@@ -148,8 +153,9 @@ impl EditorLanguage {
         }
         let provider = syntax.as_ref().and_then(|syntax| syntax.provider.clone());
         drop(syntax);
-        provider.map_or(SyntaxContext::Code, |provider| {
-            provider.context_at(text, offset)
-        })
+        provider.map_or_else(
+            || vec![SyntaxContext::Code; offsets.len()],
+            |provider| provider.contexts_at(text, offsets),
+        )
     }
 }

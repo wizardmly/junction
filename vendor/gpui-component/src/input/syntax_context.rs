@@ -76,9 +76,12 @@ impl TreeSitterSyntaxContext {
 #[cfg(feature = "tree-sitter")]
 impl SyntaxContextProvider for TreeSitterSyntaxContext {
     fn context_at(&self, text: &Rope, offset: usize) -> gpui_base::input::SyntaxContext {
+        self.contexts_at(text, &[offset])[0]
+    }
+
+    fn contexts_at(&self, text: &Rope, offsets: &[usize]) -> Vec<gpui_base::input::SyntaxContext> {
         use std::ops::ControlFlow;
 
-        let offset = offset.min(text.len());
         let mut cached = self.tree.borrow_mut();
         if cached
             .as_ref()
@@ -110,8 +113,18 @@ impl SyntaxContextProvider for TreeSitterSyntaxContext {
             *cached = Some((text.clone(), tree));
         }
         let Some((_, Some(tree))) = cached.as_ref() else {
-            return gpui_base::input::SyntaxContext::Code;
+            return vec![gpui_base::input::SyntaxContext::Code; offsets.len()];
         };
+        offsets
+            .iter()
+            .map(|&offset| Self::context_in(tree, text, offset.min(text.len())))
+            .collect()
+    }
+}
+
+#[cfg(feature = "tree-sitter")]
+impl TreeSitterSyntaxContext {
+    fn context_in(tree: &tree_sitter::Tree, text: &Rope, offset: usize) -> gpui_base::input::SyntaxContext {
         let mut node = tree.root_node().descendant_for_byte_range(offset, offset);
         // At the very end the range may match nothing; try the last byte.
         if node.is_none() && offset > 0 {
