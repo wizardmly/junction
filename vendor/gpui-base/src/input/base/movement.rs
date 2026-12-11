@@ -404,6 +404,22 @@ impl<M: InputModeKind> InputBaseState<M> {
     }
 
     pub(super) fn end(&mut self, _: &MoveEnd, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((range, indent)) = self.end_on_blank_line() {
+            let before = *self.active_selection();
+            let changed = self.text.slice(range.clone()).to_string() != indent;
+            if changed {
+                self.undo_manager.break_transaction_coalescing();
+                self.replace_text_in_ranges(&[(range.clone(), indent.clone())], window, cx);
+            }
+            self.set_cursor_to(range.start + indent.len());
+            self.update_preferred_column();
+            if changed {
+                self.undo_manager.record_selections(vec![before], self.selections.iter().copied().collect());
+            }
+            self.pause_blink_cursor(cx);
+            cx.notify();
+            return;
+        }
         self.move_all_cursors(
             |s, sel| {
                 let affinity = s.line_end_affinity_for(sel);
