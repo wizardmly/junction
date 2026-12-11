@@ -19,3 +19,10 @@ files: src/settings.rs, src/ui/settings_dialog.rs, src/ui/file_editor/sticky_lin
 - 行号 gutter 右键 › Appearance 里加 Show Sticky Lines。
 
 ## 进度
+
+- 2026-12-11：做完。
+  - `DiffSettings`：`sticky_lines_limit`（键 `diff_sticky_lines_limit`，夹在 1–20）、`sticky_lines_off`（键 `diff_sticky_lines_off`，逗号分隔的 `Lang::key`）。
+  - 设置页：`SettingsView::sticky_lines_options`，最大行数输入框 `sticky_limit`（Apply 时解析），语言勾选框用 `Lang::ALL` 按名字排三列；总开关关掉时整块半透明、控件禁用；`Page::EditorGeneral` 的搜索词加了 Sticky Lines 相关文字（上一个 PR 漏了，搜 “sticky” 搜不到）。
+  - `ui/file_editor/sticky_lines.rs`：上限读设置；所在语言被关掉时不算作用域；面板 `.context_menu` 三项；等宽字体从面板挪到每一行上，菜单才用界面字体。
+  - `file_editor.rs`：`ToggleStickyLines` 动作和 gutter Appearance 菜单项；设置观察者在 `sticky_lines_off` 变化时也重算。
+  - Xvfb：右键固定行出菜单，Disable for Kotlin 后固定行消失、设置里 Kotlin 变成未勾；设置里搜 “sticky” 跳到 Editor › General；重新勾上 Kotlin、最大行数改 2 后只固定两行。

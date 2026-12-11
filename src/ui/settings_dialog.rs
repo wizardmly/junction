@@ -170,7 +170,7 @@ impl Page {
             Page::Appearance => &["Theme", "Dark", "Light", "Sync with OS", "UI Options", "Compact mode"],
             Page::System => &["System", "Startup", "Reopen projects on startup", "Confirm before exiting", "Exit", "Sync external changes", "Synchronize", "Switching to the IDE window"],
             Page::Keymap => &["Shortcut", "Keyboard"],
-            Page::EditorGeneral => &["Soft Wraps", "Soft-wrap", "Highlight on Caret Movement", "Highlight usages of element at caret"],
+            Page::EditorGeneral => &["Soft Wraps", "Soft-wrap", "Highlight on Caret Movement", "Highlight usages of element at caret", "Sticky Lines", "Show sticky lines while scrolling", "Maximum number of lines:", "Languages:"],
             Page::EditorAppearance => &["Show line numbers", "Show whitespaces", "Show indent guides", "Diff", "Merge", "Code Assistance", "Show code lens on scrollbar hover"],
             Page::Console => &["Console", "Override console cycle buffer size", "Cycle buffer"],
             Page::CodeEditing => &["Code Editing", "Refactorings", "Specify refactoring options", "In modal dialogs", "In the editor"],
@@ -248,6 +248,8 @@ pub struct SettingsView {
     git_path: Entity<InputState>,
     font_size: Entity<InputState>,
     tab_limit: Entity<InputState>,
+    /// Editor › General › Sticky Lines: Maximum number of lines.
+    sticky_limit: Entity<InputState>,
     /// Code Style: each language's indent and continuation indent.
     indents: Vec<(StyleLang, Entity<InputState>, Entity<InputState>)>,
     /// Blank Lines: in declarations, in code, before `}` (not XML).
@@ -318,6 +320,7 @@ impl SettingsView {
         let fetch_interval = input(initial.fetch_interval_minutes.max(1).to_string(), window, cx);
         let font_size = input(format!("{}", initial.editor_font_size()), window, cx);
         let tab_limit = input(initial.diff.tab_limit.to_string(), window, cx);
+        let sticky_limit = input(initial.diff.sticky_lines_limit.to_string(), window, cx);
         let indents = StyleLang::ALL
             .into_iter()
             .map(|lang| {
@@ -433,6 +436,7 @@ impl SettingsView {
             git_path,
             font_size,
             tab_limit,
+            sticky_limit,
             indents,
             keep_blank,
             min_blank,
@@ -505,6 +509,9 @@ impl SettingsView {
         }
         if let Ok(limit) = self.tab_limit.read(cx).value().trim().parse::<usize>() {
             next.diff.tab_limit = limit.clamp(1, 100);
+        }
+        if let Ok(limit) = self.sticky_limit.read(cx).value().trim().parse::<usize>() {
+            next.diff.sticky_lines_limit = limit.clamp(1, 20);
         }
         if let Ok(column) = self.hard_wrap.read(cx).value().trim().parse::<usize>() {
             next.code_style.hard_wrap = column.clamp(10, 1000);
@@ -624,6 +631,8 @@ fn copy_options(from: &Settings, to: &mut Settings) {
     to.diff.xml_closing_tag = from.diff.xml_closing_tag;
     to.diff.xml_auto_close_tag = from.diff.xml_auto_close_tag;
     to.diff.sticky_lines = from.diff.sticky_lines;
+    to.diff.sticky_lines_limit = from.diff.sticky_lines_limit;
+    to.diff.sticky_lines_off = from.diff.sticky_lines_off.clone();
     to.disabled_intentions = from.disabled_intentions.clone();
     to.project.preview_tab = from.project.preview_tab;
 }
@@ -1621,6 +1630,47 @@ impl SettingsView {
             .child(self.check("settings-caret-usages", "Highlight usages of element at caret", d.highlight_usages_at_caret, query, |s, v| s.diff.highlight_usages_at_caret = v, cx))
             .child(self.section("Sticky Lines", cx))
             .child(self.check("settings-sticky-lines", "Show sticky lines while scrolling", d.sticky_lines, query, |s, v| s.diff.sticky_lines = v, cx))
+            .child(self.sticky_lines_options(query, cx))
+    }
+
+    /// Sticky Lines' Maximum number of lines and Languages, as IntelliJ's
+    /// `StickyLinesConfigurableUI`: indented, grayed while sticky lines are
+    /// off, the languages in three columns by name.
+    fn sticky_lines_options(&self, query: &str, cx: &mut Context<Self>) -> impl IntoElement {
+        let d = &self.draft.diff;
+        let off = !d.sticky_lines;
+        let mut langs: Vec<_> = crate::index::lang::Lang::ALL.to_vec();
+        langs.sort_by_key(|l| l.name());
+        let per_column = langs.len().div_ceil(3);
+        let columns = langs.chunks(per_column).map(|column| {
+            v_flex().gap_1().w(px(150.)).children(column.iter().map(|&lang| {
+                let entity = cx.entity();
+                let on = !d.sticky_lines_off.iter().any(|k| k == lang.key());
+                self.found(lang.name(), query, cx).child(
+                    Checkbox::new(("settings-sticky-lang", lang as usize)).label(lang.name()).checked(on).disabled(off).on_change(move |v, _, cx| {
+                        let v = *v;
+                        entity.update(cx, |this, cx| {
+                            this.set(
+                                |s| {
+                                    s.diff.sticky_lines_off.retain(|k| k != lang.key());
+                                    if !v {
+                                        s.diff.sticky_lines_off.push(lang.key().to_owned());
+                                    }
+                                },
+                                cx,
+                            )
+                        })
+                    }),
+                )
+            }))
+        });
+        v_flex()
+            .pl_6()
+            .gap_2()
+            .when(off, |el| el.opacity(0.5))
+            .child(self.row("Maximum number of lines:", query, div().w(px(50.)).child(Input::new(&self.sticky_limit).small().disabled(off)), cx))
+            .child(div().text_sm().child("Languages:"))
+            .child(h_flex().items_start().gap_4().children(columns))
     }
 
     /// Editor › General › Appearance.

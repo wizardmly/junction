@@ -347,6 +347,10 @@ pub struct DiffSettings {
     /// Editor › General › Sticky Lines: Show sticky lines while scrolling
     /// (on by default, as in IntelliJ 2024.1+ and Android Studio).
     pub sticky_lines: bool,
+    /// Sticky Lines: Maximum number of lines (1–20, IntelliJ's 5).
+    pub sticky_lines_limit: usize,
+    /// Sticky Lines › Languages: the languages turned off, by `Lang::key`.
+    pub sticky_lines_off: Vec<String>,
 }
 
 impl Default for DiffSettings {
@@ -398,6 +402,8 @@ impl Default for DiffSettings {
             xml_closing_tag: true,
             xml_auto_close_tag: true,
             sticky_lines: true,
+            sticky_lines_limit: 5,
+            sticky_lines_off: Vec::new(),
         }
     }
 }
@@ -803,6 +809,14 @@ impl Settings {
                         settings.diff.context_lines = n;
                     }
                 }
+                "diff_sticky_lines_limit" => {
+                    if let Ok(n) = value.parse::<usize>() {
+                        settings.diff.sticky_lines_limit = n.clamp(1, 20);
+                    }
+                }
+                "diff_sticky_lines_off" => {
+                    settings.diff.sticky_lines_off = value.split(',').map(str::trim).filter(|k| !k.is_empty()).map(str::to_owned).collect();
+                }
                 "diff_tab_limit" => {
                     if let Ok(n) = value.parse::<usize>() {
                         settings.diff.tab_limit = n.clamp(1, 100);
@@ -923,6 +937,8 @@ impl Settings {
         }
         text.push_str(&format!("diff_context_lines={}\n", self.diff.context_lines));
         text.push_str(&format!("diff_tab_limit={}\n", self.diff.tab_limit));
+        text.push_str(&format!("diff_sticky_lines_limit={}\n", self.diff.sticky_lines_limit));
+        text.push_str(&format!("diff_sticky_lines_off={}\n", self.diff.sticky_lines_off.join(",")));
         text.push_str(&self.code_style.lines());
         text.push_str(&format!("diff_highlighting_level={}\n", self.diff.highlighting.key()));
         text.push_str(&format!("diff_breadcrumbs={}\n", self.diff.breadcrumbs.key()));
