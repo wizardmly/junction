@@ -967,6 +967,15 @@ impl<M: InputModeKind> InputBaseState<M> {
         &self.editor_style
     }
 
+    /// Junction: the syntax highlighting of `range` (byte offsets), as
+    /// the editor paints it; empty for plain text.
+    pub fn syntax_styles(&self, range: Range<usize>) -> Vec<(Range<usize>, gpui::HighlightStyle)> {
+        let Some(highlighter) = self.mode.highlighter() else { return Vec::new() };
+        let highlighter = highlighter.borrow();
+        let Some(highlighter) = highlighter.as_ref() else { return Vec::new() };
+        highlighter.styles(&range, self.editor_style.highlight_styles.as_ref())
+    }
+
     pub fn set_editor_style(&mut self, style: InputEditorStyle) {
         self.editor_style = style.clone();
         self.projected_editor_style = style;

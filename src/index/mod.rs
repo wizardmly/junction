@@ -14,6 +14,7 @@ pub mod type_declaration;
 pub mod goto_test;
 pub mod method_nav;
 pub mod context_info;
+pub mod sticky_lines;
 pub mod brace_match;
 pub mod xml_brace;
 pub mod xml_typed;

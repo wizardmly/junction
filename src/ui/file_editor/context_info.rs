@@ -104,18 +104,19 @@ impl FileEditor {
         let border = cx.palette().border;
         let lines = (shown.header.end - shown.header.start + 1) as f32;
         let fragment = shown.state.clone();
-        // The editor's own padding (gpui-component's Input, medium size),
-        // left out so the copy's text and gutter sit where the editor's do.
+        // The editor's own padding (gpui-component's Input, medium size):
+        // the copy's text and gutter sit where the editor's do, and the
+        // hint covers the top padding, which text scrolls under.
         let size = gpui_kit::component::Size::Medium;
         let (pad_left, pad_right, pad_y) = (size.input_px().min(px(6.)), size.input_px(), size.input_py());
         Some(
             deferred(
-                anchored().position(point(input.left(), input.top())).child(
+                anchored().position(point(input.left(), input.top() - pad_y)).child(
                     div()
                         .id("context-info")
                         .occlude()
                         .w(input.size.width)
-                        .h(line_height * lines + px(1.))
+                        .h(pad_y + line_height * lines + px(1.))
                         .relative()
                         .overflow_hidden()
                         .bg(background)
@@ -129,7 +130,7 @@ impl FileEditor {
                         .child(
                             div()
                                 .absolute()
-                                .top(-pad_y)
+                                .top_0()
                                 .left(-pad_left)
                                 .w(input.size.width + pad_left + pad_right)
                                 .h(line_height * lines + pad_y * 2.)

@@ -34,6 +34,7 @@ pub(crate) mod method_nav;
 pub(crate) mod brace_match;
 pub(crate) mod scrolling;
 pub(crate) mod context_info;
+mod sticky_lines;
 mod error_stripe;
 mod stripe_lens;
 mod inspection_popup;
@@ -542,6 +543,8 @@ pub struct FileEditor {
     import_hint: Option<import_hint::ImportHint>,
     import_hint_task: Option<gpui_kit::Task<()>>,
     context_info: Option<context_info::Shown>,
+    sticky_scopes: Rc<Vec<crate::index::sticky_lines::Scope>>,
+    sticky_task: Option<gpui_kit::Task<()>>,
     import_hint_key: (usize, usize),
     caret_usages: caret_usages::CaretUsages,
     braces: brace_match::BraceHighlight,
@@ -913,6 +916,9 @@ impl FileEditor {
             if view == shown {
                 return;
             }
+            if view.sticky_lines != shown.sticky_lines {
+                this.update_sticky_lines(false, cx);
+            }
             if view.show_gutter_icons != shown.show_gutter_icons {
                 this.apply_gutter_extra(cx);
             }
@@ -949,6 +955,7 @@ impl FileEditor {
                 this.hide_stripe_lens(cx);
                 this.update_markers(cx);
                 this.update_hierarchy(true, cx);
+                this.update_sticky_lines(true, cx);
                 this.update_problems(true, cx);
                 this.update_inspections(true, cx);
                 this.server_edits += 1;
@@ -1030,6 +1037,8 @@ impl FileEditor {
             import_hint: None,
             import_hint_task: None,
             context_info: None,
+            sticky_scopes: Rc::default(),
+            sticky_task: None,
             import_hint_key: (0, 0),
             caret_usages: Default::default(),
             braces: Default::default(),
@@ -1097,6 +1106,7 @@ impl FileEditor {
             this._subscriptions.push(cx.observe(&tests, |_, _, cx| cx.notify()));
         }
         this.apply_gutter_extra(cx);
+        this.update_sticky_lines(false, cx);
         this
     }
 
@@ -4286,6 +4296,7 @@ impl Render for FileEditor {
                 .children(self.render_template_lookup(cx))
                 .children(self.render_parameter_info(cx))
                 .children(self.render_import_hint(cx))
+                .children(self.render_sticky_lines(cx))
                 .children(self.render_context_info(cx))
                 .children(self.render_context_actions(cx))
                 .children(self.render_test_menu(cx))
