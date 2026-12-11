@@ -4,11 +4,14 @@
 //! IntelliJ's `StickyLinesPanel`. Which scopes and where they sit are
 //! `index::sticky_lines`; here they are found off the main thread after
 //! each edit and drawn with the editor's own highlighting, line numbers
-//! and font. A click goes to the line, the wheel scrolls the editor.
+//! and font. A click goes to the line, the wheel scrolls the editor, and
+//! the right button opens IntelliJ's `EditorStickyLinesSettings` group
+//! (Configure Sticky Lines…, Disable for <language>, Disable).
 
 use std::rc::Rc;
 
 use gpui_kit::component::input::RopeExt as _;
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::{
     AppContext as _, Context, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, ScrollWheelEvent,
     StyledText, Styled as _, anchored, deferred, div, point, prelude::FluentBuilder as _,
@@ -18,14 +21,13 @@ use super::FileEditor;
 use crate::index::sticky_lines;
 use crate::theme::ActivePalette as _;
 
-/// IntelliJ's default "Maximum number of sticky lines".
-const LIMIT: usize = 5;
-
 impl FileEditor {
     /// Finds the file's scopes again, `debounce`d while typing.
     pub(super) fn update_sticky_lines(&mut self, debounce: bool, cx: &mut Context<Self>) {
         let lang = crate::index::lang::Lang::from_path(&self.path);
-        if !crate::settings::Settings::get(cx).diff.sticky_lines || self.image.is_some() || lang.is_none() {
+        let view = &crate::settings::Settings::get(cx).diff;
+        let lang_off = lang.is_some_and(|l| view.sticky_lines_off.iter().any(|k| k == l.key()));
+        if !view.sticky_lines || lang_off || self.image.is_some() || lang.is_none() {
             self.sticky_scopes = Rc::default();
             self.sticky_task = None;
             return;
@@ -57,7 +59,8 @@ impl FileEditor {
         let scroll = state.scroll_offset();
         let top = f32::from(-scroll.y) / lh;
         let rows = f32::from(input.size.height) / lh;
-        let pinned = sticky_lines::pinned(&self.sticky_scopes, top, rows, LIMIT, |line| state.display_row_of_line(line as usize) as u32);
+        let limit = crate::settings::Settings::get(cx).diff.sticky_lines_limit.clamp(1, 20);
+        let pinned = sticky_lines::pinned(&self.sticky_scopes, top, rows, limit, |line| state.display_row_of_line(line as usize) as u32);
         if pinned.is_empty() {
             return None;
         }
@@ -106,6 +109,10 @@ impl FileEditor {
                     .left_0()
                     .w(input.size.width)
                     .h(line_height)
+                    // On each line, so the panel's context menu keeps the UI font.
+                    .font_family(font.clone())
+                    .text_size(font_size)
+                    .line_height(line_height)
                     .bg(background)
                     .hover(move |s| s.bg(hover))
                     .cursor_pointer()
@@ -129,6 +136,7 @@ impl FileEditor {
             })
             .collect();
         let state = self.state.clone();
+        let lang = crate::index::lang::Lang::from_path(&self.path);
         Some(
             deferred(
                 anchored().position(point(input.left(), input.top() - pad)).child(
@@ -139,9 +147,6 @@ impl FileEditor {
                         .w(input.size.width)
                         .h(pad + line_height * height)
                         .bg(background)
-                        .font_family(font)
-                        .text_size(font_size)
-                        .line_height(line_height)
                         .shadow_md()
                         .on_scroll_wheel(move |event: &ScrollWheelEvent, _, cx| {
                             state.update(cx, |state, cx| {
@@ -149,7 +154,21 @@ impl FileEditor {
                                 state.set_scroll_offset(state.scroll_offset() + delta, cx);
                             });
                         })
-                        .children(rows),
+                        .children(rows)
+                        .context_menu(move |menu, _, _| {
+                            let menu = menu.item(PopupMenuItem::new("Configure Sticky Lines…").on_click(|_, window, cx| {
+                                crate::ui::settings_dialog::open_page(None, "General", window, cx);
+                            }));
+                            let menu = match lang {
+                                Some(lang) => menu.item(PopupMenuItem::new(format!("Disable for {}", lang.name())).on_click(move |_, _, cx| {
+                                    crate::settings::Settings::update(cx, |s| s.diff.sticky_lines_off.push(lang.key().to_owned()));
+                                })),
+                                None => menu,
+                            };
+                            menu.item(PopupMenuItem::new("Disable").on_click(|_, _, cx| {
+                                crate::settings::Settings::update(cx, |s| s.diff.sticky_lines = false);
+                            }))
+                        }),
                 ),
             )
             .with_priority(0),

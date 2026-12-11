@@ -125,6 +125,7 @@ actions!(
         ToggleSoftWrap,
         ToggleGutterIcons,
         ToggleIndentGuides,
+        ToggleStickyLines,
         ToggleWhitespaces,
         ConfigureSoftWraps,
         ConfigureGutterIcons,
@@ -916,7 +917,7 @@ impl FileEditor {
             if view == shown {
                 return;
             }
-            if view.sticky_lines != shown.sticky_lines {
+            if view.sticky_lines != shown.sticky_lines || view.sticky_lines_off != shown.sticky_lines_off {
                 this.update_sticky_lines(false, cx);
             }
             if view.show_gutter_icons != shown.show_gutter_icons {
@@ -4042,6 +4043,7 @@ impl Render for FileEditor {
             .on_action(cx.listener(|this, _: &ToggleSoftWrap, _, cx| this.toggle_view(|d| d.soft_wrap = !d.soft_wrap, cx)))
             .on_action(cx.listener(|this, _: &ToggleGutterIcons, _, cx| this.toggle_view(|d| d.show_gutter_icons = !d.show_gutter_icons, cx)))
             .on_action(cx.listener(|this, _: &ToggleIndentGuides, _, cx| this.toggle_view(|d| d.show_indent_guides = !d.show_indent_guides, cx)))
+            .on_action(cx.listener(|this, _: &ToggleStickyLines, _, cx| this.toggle_view(|d| d.sticky_lines = !d.sticky_lines, cx)))
             .on_action(cx.listener(|this, _: &ToggleWhitespaces, _, cx| this.toggle_view(|d| d.show_whitespaces = !d.show_whitespaces, cx)))
             .on_action(cx.listener(|_, _: &ConfigureSoftWraps, window, cx| crate::ui::settings_dialog::open_page(None, "General", window, cx)))
             .on_action(cx.listener(|_, _: &ConfigureGutterIcons, window, cx| crate::ui::settings_dialog::open_page(None, "Gutter Icons", window, cx)))
@@ -4125,6 +4127,7 @@ impl Render for FileEditor {
                                     .menu_with_check("Show Line Numbers", view.show_line_numbers, Box::new(ToggleLineNumbers))
                                     .menu_with_check("Show Gutter Icons", view.show_gutter_icons, Box::new(ToggleGutterIcons))
                                     .menu_with_check("Show Indent Guides", view.show_indent_guides, Box::new(ToggleIndentGuides))
+                                    .menu_with_check("Show Sticky Lines", view.sticky_lines, Box::new(ToggleStickyLines))
                                     .menu_with_check("Show Whitespaces", view.show_whitespaces, Box::new(ToggleWhitespaces));
                                 let bookmarked = bookmark_file
                                     .as_ref()
