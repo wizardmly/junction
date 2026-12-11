@@ -2,10 +2,10 @@
 id: ux-smart-home-end
 title: Home 先到行首第一个非空字符，End 先停在行尾空白前
 features: 基本编辑操作
-status: claimed
+status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-smart-home-end
-pr:
+pr: 496
 claimed: 2026-12-11
 files:
   - vendor/gpui-base/src/input/base/state.rs
