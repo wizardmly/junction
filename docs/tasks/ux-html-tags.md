@@ -2,10 +2,10 @@
 id: ux-html-tags
 title: HTML 文件的标签配对高亮和自动补结束标签
 features: docs/FEATURES.md 第 9 节（XML 里自动补结束标签）、第 49 节
-status: claimed
+status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-html-tags
-pr:
+pr: 507
 claimed: 2026-12-11
 files: src/index/xml_brace.rs, src/index/xml_typed.rs, src/ui/file_editor.rs, src/ui/file_editor/brace_match.rs, docs/FEATURES.md
 ---
