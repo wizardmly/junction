@@ -359,6 +359,12 @@ pub struct EditingIndent {
     pub size: usize,
 }
 
+impl Default for EditingIndent {
+    fn default() -> Self {
+        Self { tab: false, size: 4 }
+    }
+}
+
 impl EditingIndent {
     /// The status bar's "4 spaces" or "Tab".
     pub fn label(self) -> String {
@@ -367,6 +373,16 @@ impl EditingIndent {
             (false, 1) => "1 space".to_owned(),
             (false, n) => format!("{n} spaces"),
         }
+    }
+
+    /// One level, as typed.
+    pub fn unit(self) -> String {
+        if self.tab { "\t".to_owned() } else { " ".repeat(self.size) }
+    }
+
+    /// The popup's "4 Spaces" (IntelliJ capitalizes the words).
+    pub fn title(self) -> String {
+        self.label().replace("space", "Space")
     }
 
     /// From `.editorconfig`'s unit ("\t" or spaces).
@@ -471,16 +487,23 @@ pub fn detect_indent(text: &str) -> Option<DetectedIndent> {
 
 impl CodeStyle {
     /// What an editor for `language` indents with (IntelliJ's
-    /// `CodeStyle.getIndentOptions` for a file): `.editorconfig`'s unit
-    /// first, then the file's own when "Detect and use existing file
-    /// indents for editing" is on (plain text has no formatter, so it
-    /// isn't detected), else the language's Tabs and Indents, or IntelliJ's
-    /// default for languages the settings don't list.
+    /// `CodeStyle.getIndentOptions` for a file): the detected indent
+    /// ([`Self::detected_indent`]) when there is one, else the configured.
+    /// `FileEditor::apply_indent` puts the two together itself, to tell
+    /// which it is.
+    #[cfg(test)]
     pub fn editing_indent(&self, language: &str, path: &str, editorconfig: Option<&str>, text: &str) -> EditingIndent {
+        self.detected_indent(language, path, editorconfig, text).unwrap_or_else(|| self.configured_indent(language, path, editorconfig))
+    }
+
+    /// The indent settings give a file: `.editorconfig`'s unit first, else
+    /// the language's Tabs and Indents, or IntelliJ's default for languages
+    /// the settings don't list.
+    pub fn configured_indent(&self, language: &str, path: &str, editorconfig: Option<&str>) -> EditingIndent {
         if let Some(unit) = editorconfig {
             return EditingIndent::of_unit(unit);
         }
-        let configured = match StyleLang::of_path(path) {
+        match StyleLang::of_path(path) {
             Some(lang) => {
                 let style = self.get(lang);
                 EditingIndent { tab: style.use_tab, size: if style.use_tab { 4 } else { style.indent.max(1) } }
@@ -490,19 +513,54 @@ impl CodeStyle {
                 "go" | "make" => EditingIndent { tab: true, size: 4 },
                 _ => EditingIndent { tab: false, size: 4 },
             },
-        };
-        if !self.detect_indents || language == "plaintext" {
-            return configured;
         }
-        match detect_indent(text) {
-            Some(DetectedIndent::Tabs) => EditingIndent { tab: true, size: 4 },
-            Some(DetectedIndent::Spaces(size)) => EditingIndent {
+    }
+
+    /// The file's own indent when "Detect and use existing file indents
+    /// for editing" is on and it differs from the configured one (IntelliJ
+    /// marks only those detected). `.editorconfig` wins over detection, and
+    /// plain text has no formatter, so it isn't detected.
+    pub fn detected_indent(&self, language: &str, path: &str, editorconfig: Option<&str>, text: &str) -> Option<EditingIndent> {
+        if editorconfig.is_some() || !self.detect_indents || language == "plaintext" {
+            return None;
+        }
+        let configured = self.configured_indent(language, path, editorconfig);
+        let detected = match detect_indent(text)? {
+            DetectedIndent::Tabs => EditingIndent { tab: true, size: 4 },
+            DetectedIndent::Spaces(size) => EditingIndent {
                 tab: false,
                 size: size.filter(|&n| n > 0).unwrap_or(if configured.tab { 4 } else { configured.size }),
             },
-            None => configured,
-        }
+        };
+        (detected != configured).then_some(detected)
     }
+}
+
+/// The text with each line's leading indent changed from `from` levels to
+/// `to` levels, what's left over (an alignment, a comment's ` *`) kept as
+/// spaces: the Indents Detection popup's "Reindent File with…" (IntelliJ
+/// re-indents with the formatter; lines inside strings change here too).
+pub fn reindent(text: &str, from: EditingIndent, to: EditingIndent) -> String {
+    let from_size = from.size.max(1);
+    let mut out = String::with_capacity(text.len());
+    for (i, line) in text.split('\n').enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        let body = line.trim_start_matches([' ', '\t']);
+        if body.is_empty() || body == "\r" {
+            out.push_str(line);
+            continue;
+        }
+        let lead = &line[..line.len() - body.len()];
+        let width = lead.chars().fold(0, |w, c| if c == '\t' { w + from_size - w % from_size } else { w + 1 });
+        for _ in 0..width / from_size {
+            out.push_str(&to.unit());
+        }
+        out.push_str(&" ".repeat(width % from_size));
+        out.push_str(body);
+    }
+    out
 }
 
 #[cfg(test)]
@@ -609,5 +667,20 @@ mod tests {
         assert_eq!(style.editing_indent("kotlin", "A.kt", None, two), four);
         style.set(StyleLang::Kotlin, LangStyle { use_tab: true, ..style.get(StyleLang::Kotlin) });
         assert!(style.editing_indent("kotlin", "A.kt", None, two).tab);
+    }
+
+    #[test]
+    fn detected_only_when_it_differs_and_reindents() {
+        let style = CodeStyle::default();
+        let two = "fun main() {\n  val a = 1\n  if (a > 0) {\n    b()\n  }\n}\n";
+        let four = "fun main() {\n    val a = 1\n}\n";
+        assert_eq!(style.detected_indent("kotlin", "A.kt", None, two), Some(EditingIndent { tab: false, size: 2 }));
+        assert_eq!(style.detected_indent("kotlin", "A.kt", None, four), None);
+        assert_eq!(style.detected_indent("kotlin", "A.kt", Some("  "), two), None);
+        assert_eq!(EditingIndent { tab: false, size: 4 }.title(), "4 Spaces");
+        let (from, to) = (EditingIndent { tab: false, size: 2 }, EditingIndent { tab: false, size: 4 });
+        assert_eq!(reindent(two, from, to), "fun main() {\n    val a = 1\n    if (a > 0) {\n        b()\n    }\n}\n");
+        assert_eq!(reindent("/**\n * a\n */\n  x\n   y", from, to), "/**\n * a\n */\n    x\n     y");
+        assert_eq!(reindent("a\n\tb\n", EditingIndent { tab: true, size: 4 }, to), "a\n    b\n");
     }
 }

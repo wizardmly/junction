@@ -684,12 +684,29 @@ pub struct TextFormat {
     /// "4 spaces", "2 spaces" or "Tab": what typing indents with
     /// (`FileEditor::apply_indent`).
     pub indent: String,
+    /// Where that indent came from, for the Indents Detection popup.
+    pub indent_source: IndentSource,
+}
+
+/// A file's indent and where it came from (IntelliJ's indent options and
+/// `DetectableIndentOptionsProvider`'s discarded options).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct IndentSource {
+    pub used: crate::domain::code_style::EditingIndent,
+    /// What the settings (or `.editorconfig`) give the file.
+    pub configured: crate::domain::code_style::EditingIndent,
+    /// `used` is the file's own, detected and different from `configured`.
+    pub detected: bool,
+    /// A detected indent set aside for this file ("Indent New Lines with…").
+    pub rejected: Option<crate::domain::code_style::EditingIndent>,
+    /// "Detect and use existing file indents for editing".
+    pub detection_on: bool,
 }
 
 impl TextFormat {
     pub fn of(text: &str) -> Self {
         let crlf = text.find('\n').is_some_and(|ix| ix > 0 && text.as_bytes()[ix - 1] == b'\r');
-        Self { crlf, indent: "4 spaces".to_owned() }
+        Self { crlf, indent: "4 spaces".to_owned(), indent_source: IndentSource::default() }
     }
 }
 
@@ -710,9 +727,88 @@ impl FileEditor {
     fn apply_indent(&mut self, text: &str, cx: &mut Context<Self>) {
         let (editorconfig, _) = crate::infra::editorconfig::style_for(self.repository.root(), &self.absolute_path());
         let language = self.state.read(cx).language_name();
-        let indent = crate::settings::Settings::get(cx).code_style.editing_indent(&language, &self.path, editorconfig.as_deref(), text);
-        self.format.indent = indent.label();
-        self.state.update(cx, |state, cx| state.set_tab_size(gpui_kit::component::input::TabSize { tab_size: indent.size, hard_tabs: indent.tab }, cx));
+        let style = &crate::settings::Settings::get(cx).code_style;
+        let configured = style.configured_indent(&language, &self.path, editorconfig.as_deref());
+        let mut rejected = self.format.indent_source.rejected;
+        if !style.detect_indents {
+            rejected = None;
+        }
+        let detected = if rejected.is_some() { None } else { style.detected_indent(&language, &self.path, editorconfig.as_deref(), text) };
+        let used = detected.unwrap_or(configured);
+        self.format.indent = used.label();
+        self.format.indent_source = IndentSource { used, configured, detected: detected.is_some(), rejected, detection_on: style.detect_indents };
+        self.state.update(cx, |state, cx| state.set_tab_size(gpui_kit::component::input::TabSize { tab_size: used.size, hard_tabs: used.tab }, cx));
+    }
+
+    /// The Indents Detection popup's "Indent New Lines with 4 Spaces" (and,
+    /// with `reindent`, "Reindent File with 4 Spaces"): the configured
+    /// indent for this file instead of the detected one.
+    pub fn reject_detected_indent(&mut self, reindent: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let source = self.format.indent_source;
+        if !source.detected {
+            return;
+        }
+        self.format.indent_source.rejected = Some(source.used);
+        let text = self.state.read(cx).value().to_string();
+        if reindent {
+            let new = crate::domain::code_style::reindent(&text, source.used, source.configured);
+            if new != text {
+                let cursor = self.state.read(cx).cursor();
+                let line = text[..cursor.min(text.len())].matches('\n').count();
+                let caret = new.split('\n').take(line).map(|l| l.len() + 1).sum::<usize>();
+                let caret = caret + new[caret..].len() - new[caret..].trim_start_matches([' ', '\t']).len();
+                // One edit over the changed lines.
+                let prefix = text.bytes().zip(new.bytes()).take_while(|(a, b)| a == b).count();
+                let start = text[..prefix].rfind('\n').map_or(0, |i| i + 1);
+                let suffix = text.bytes().rev().zip(new.bytes().rev()).take_while(|(a, b)| a == b).count().min(text.len().min(new.len()) - start);
+                let old_end = text.len() - suffix;
+                let old_end = text[old_end..].find('\n').map_or(text.len(), |i| old_end + i);
+                let new_end = new.len() - (text.len() - old_end);
+                let replacement = new[start..new_end].to_owned();
+                self.state.update(cx, |state, cx| {
+                    state.set_selected_range(start..old_end, cx);
+                    state.replace(replacement, window, cx);
+                    state.set_selected_range(caret..caret, cx);
+                });
+            }
+        }
+        let text = self.state.read(cx).value().to_string();
+        self.apply_indent(&text, cx);
+        cx.notify();
+    }
+
+    /// The popup's "Indent New Lines with 2 spaces  detected": the detected
+    /// indent again after it was set aside.
+    pub fn restore_detected_indent(&mut self, cx: &mut Context<Self>) {
+        self.format.indent_source.rejected = None;
+        let text = self.state.read(cx).value().to_string();
+        self.apply_indent(&text, cx);
+        cx.notify();
+    }
+
+    /// The language's name as the popup says it ("Configure Indents for
+    /// Kotlin…").
+    pub fn language_display_name(&self, cx: &gpui_kit::App) -> String {
+        let language = self.state.read(cx).language_name();
+        match language.as_ref() {
+            "plaintext" => "Plain text".to_owned(),
+            "xml" | "json" | "yaml" | "toml" | "html" | "css" | "sql" | "php" => language.to_uppercase(),
+            "javascript" => "JavaScript".to_owned(),
+            "typescript" | "tsx" => "TypeScript".to_owned(),
+            "cpp" => "C/C++".to_owned(),
+            "c" => "C".to_owned(),
+            "objc" => "Objective-C".to_owned(),
+            "csharp" => "C#".to_owned(),
+            "bash" => "Shell Script".to_owned(),
+            "make" => "Makefile".to_owned(),
+            "cmake" => "CMake".to_owned(),
+            "proto" => "Protocol Buffer".to_owned(),
+            "properties" => "Properties".to_owned(),
+            other => {
+                let mut chars = other.chars();
+                chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default()
+            }
+        }
     }
 
     pub fn input(&self) -> &Entity<EditorState> {
