@@ -2681,7 +2681,15 @@ impl<M: InputModeKind> InputBaseState<M> {
                                     && p.open != p.close
                                     && self.text_before_matches(off, p.open.as_ref())
                                     && self.text_after_matches(off, p.close.as_ref())
-                            });
+                            }) || {
+                                // Junction: `<a>|</a>` too.
+                                let affinity = self.line_end_affinity_at(off);
+                                let (start, end) = (self.start_of_line_at(off, affinity), self.end_of_line_at(off, affinity));
+                                rules.splits_on_enter(
+                                    &self.text.slice(start..off).to_string(),
+                                    &self.text.slice(off..end).to_string(),
+                                )
+                            };
                             if is_pair {
                                 // Base indent: leading whitespace only.
                                 let line_end_affinity = self.line_end_affinity_at(off);
@@ -10915,6 +10923,31 @@ mod tests {
             });
         });
         assert_cursors(&mut cx, &view.input, "fn main() {\n  |");
+    }
+
+    /// Junction: Enter in `<a>|</a>` puts the end tag on its own line, as
+    /// IntelliJ's EnterBetweenXmlTagsHandler.
+    #[gpui::test]
+    fn test_enter_between_xml_tags(cx: &mut TestAppContext) {
+        let view = InputView::<EditorMode>::new(cx);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        let enter = Enter { secondary: false, shift: false };
+        setup_cursors(&mut cx, &view.input, "  <a x=\"1\">|</a>");
+        cx.update(|window, cx| {
+            view.input.update(cx, |state, cx| {
+                crate::input::set_language_config(
+                    state.language_name(),
+                    LanguageConfig::default().indentation_rules(crate::input::IndentationRules::markup(false)),
+                    cx,
+                );
+                state.enter(&enter, window, cx);
+            });
+        });
+        assert_cursors(&mut cx, &view.input, "  <a x=\"1\">\n    |\n  </a>");
+        // Not after text.
+        setup_cursors(&mut cx, &view.input, "<a>t|</a>");
+        cx.update(|window, cx| view.input.update(cx, |state, cx| state.enter(&enter, window, cx)));
+        assert_cursors(&mut cx, &view.input, "<a>t\n|</a>");
     }
 
     #[gpui::test]
