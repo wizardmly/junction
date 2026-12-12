@@ -5,7 +5,7 @@ features: 编辑器 › 多光标
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-alt-shift-double-click-word
-pr:
+pr: 530
 claimed: 2026-12-12
 files: vendor/gpui-base/src/input/base/state.rs, vendor/gpui-base/src/input/base/selection.rs
 ---
