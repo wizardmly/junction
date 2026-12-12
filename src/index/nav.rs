@@ -1585,39 +1585,72 @@ pub fn inherited_members(index: &ProjectIndex, path: &str) -> Vec<(u32, SymbolMa
 /// Go to File, best first; library files with `libraries`, or when no
 /// project file matches.
 pub fn search_files(index: &ProjectIndex, query: &str, libraries: bool, limit: usize) -> Vec<(String, i32)> {
+    use std::cmp::Reverse;
+    use std::collections::BinaryHeap;
+
     let query = query.trim();
-    if query.is_empty() {
+    if query.is_empty() || limit == 0 {
         return Vec::new();
     }
     // A query with a slash matches against the whole path, otherwise the name.
     let fuzzy = Fuzzy::new(query);
-    let mut out: Vec<(String, i32)> = index
-        .all_files
-        .iter()
-        .filter_map(|path| {
+    let full_path = query.contains('/');
+    let mut project = index.all_files.iter().filter_map(|path| {
+        let score = if full_path {
+            fuzzy.score(path)?
+        } else {
             let name = path.rsplit('/').next().unwrap_or(path);
-            let score = if query.contains('/') { fuzzy.score(path)? } else { fuzzy.score(name).map(|s| s + 20).or_else(|| fuzzy.score(path))? };
-            Some((path.clone(), score))
-        })
-        .collect();
-    // Library files, after the project's.
-    let libraries = libraries || out.is_empty();
-    for library in index.external.libraries.iter().filter(|_| libraries) {
-        for path in &library.files {
-            let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
-            if let Some(score) = fuzzy.score(name) {
-                out.push((path.clone(), score + 20 - 40));
-            }
+            fuzzy.score(name).map(|s| s + 20).or_else(|| fuzzy.score(path))?
+        };
+        Some((path, score))
+    }).peekable();
+    let libraries = libraries || project.peek().is_none();
+    let external = index.external.libraries.iter().filter(|_| libraries).flat_map(|lib| &lib.files).filter_map(|path| {
+        let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+        fuzzy.score(name).map(|s| (path, s + 20 - 40))
+    });
+
+    // The worst retained match is at the root. Include input order so
+    // equal scores and lengths keep their order even across the cutoff.
+    let mut best = BinaryHeap::new();
+    for (order, (path, score)) in project.chain(external).enumerate() {
+        let entry = (Reverse(score), path.len(), order, path);
+        if best.len() < limit {
+            best.push(entry);
+        } else if entry < *best.peek().unwrap() {
+            *best.peek_mut().unwrap() = entry;
         }
     }
-    out.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.len().cmp(&b.0.len())));
-    out.truncate(limit);
-    out
+    best.into_sorted_vec().into_iter().map(|(Reverse(score), _, _, path)| (path.clone(), score)).collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_search_keeps_stable_ties_and_library_fallback() {
+        let mut index = ProjectIndex::default();
+        index.all_files = ["deep/Map.kt", "z/Map.kt", "a/Map.kt", "Map.kt", "Map/Other.kt"].map(String::from).into();
+        std::sync::Arc::get_mut(&mut index.external).unwrap().libraries.push(crate::index::libraries::LibraryInfo {
+            name: "test".into(),
+            group: "test",
+            root: Default::default(),
+            root_label: None,
+            location: None,
+            files: vec![r"C:\lib\Map.kt".into(), "/lib/Only.kt".into()],
+            aar: None,
+        });
+        let files = |q, libs, k| search_files(&index, q, libs, k).into_iter().map(|(p, _)| p).collect::<Vec<_>>();
+        // A shorter path arrives late. Of the two equal-length paths,
+        // the first encountered must win, even in reverse lexical order.
+        assert_eq!(files("Map", false, 2), ["Map.kt", "z/Map.kt"]);
+        assert_eq!(files("Map", false, usize::MAX), ["Map.kt", "z/Map.kt", "a/Map.kt", "deep/Map.kt", "Map/Other.kt"]);
+        assert_eq!(files("Map/O", false, 1), ["Map/Other.kt"]);
+        assert_eq!(files("Only", false, 1), ["/lib/Only.kt"]);
+        assert_eq!(files("Map", true, 6).last().unwrap(), r"C:\lib\Map.kt");
+        assert!(files("Map", true, 0).is_empty());
+    }
 
     #[test]
     fn matches_qualified_names() {
