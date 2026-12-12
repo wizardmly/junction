@@ -2,7 +2,7 @@
 id: sec33-reformat-rest-74
 title: Reformat：Wrapping and Braces 页剩下的选项（第七十四批）
 features: 第 33 节
-status: claimed
+status: done
 owner: Codex / Jake
 branch: task/sec33-reformat-rest-74
 pr: 550
@@ -25,3 +25,4 @@ IntelliJ 源码：容器里 /home/claude/jetbrains/intellij-community 是稀疏�
 
 - 2026-12-13：认领。本批对照 IntelliJ 实现 JavaDoc 的 Keep invalid tags 和 Enable JavaDoc formatting，验证旧设置兼容性和重复格式化的稳定性。
 - 2026-12-13：`Wrapping` 新增 `keep_invalid_tags`、`javadoc_formatting`，追加在配置第 134、135 位，旧配置默认都开。按 IntelliJ 的 `JDParser.tagParsers`、`JDComment.generate` 和 `CommentFormatter.processComment`，过滤与排序共用 `javadoc_tag_rank`。关闭总开关时子选项禁用、值保留，跳过补星号、注释折行和标签处理。Windows 上 Signal-Android `a012ce59` 最大的 60 个 .kt 和 60 个含 @param 的 .java，默认输出与改前一致；关闭 Keep invalid tags 只删掉 Wallet.java 的两处 @apiNote 和续行（4 行）；关闭总开关时 26 个文件有变化。三组第二遍均为 0 行。Java 父类列表换行另列 sec33-reformat-rest-75。
+- 2026-12-13：补测跨行注解、Java 文本块和旧版 133 位配置。Windows 桌面实测搜索 JavaDoc、开关联动和保存；取消勾选 Keep invalid tags 后，Ctrl+Alt+L 删除示例中的 @custom、保留 @since，并正常格式化方法。见[设置页截图](../screenshots/javadoc-settings.jpg)。本机用 MinGW + LLD 启动，单独运行格式化、代码风格等四个模块的 127 个测试通过。Windows 全量测试链接遇到基线 `bench_android` 无条件引用 `malloc_trim`，由 #551 单独处理。

@@ -1217,8 +1217,7 @@ fn reformat_with(flavor: Flavor, text: &str, only: Option<Range<usize>>, indents
 /// blank ` *` line between a Javadoc's description and its first tag;
 /// with Align parameter / thrown exception descriptions, the `@param`'s
 /// (`@throws`' / `@exception`'s) descriptions in one column after the
-/// longest name, their later lines under it. Line breaks stay; the tags
-/// aren't reordered; `@` lines in a `<pre>` aren't tags.
+/// longest name, their later lines under it. Tags in examples are skipped.
 fn javadoc_layout(text: &str, [blank_after, align_params, align_throws, blank_params, blank_return, use_throws, keep_params, keep_return, keep_throws, p_at_empty, keep_empty, one_line, wrap_margin, preserve_feeds, param_new_line, indent_continuation]: [bool; 16], margin: usize, cont: usize) -> String {
     // Without Do not wrap one line comments, a `/** text */` alone on its
     // line becomes three (IntelliJ's JDComment `generate`).
@@ -1482,8 +1481,22 @@ fn javadoc_layout(text: &str, [blank_after, align_params, align_throws, blank_pa
 /// What a Javadoc documents, from the code after it (annotations skipped):
 /// 0 a class (`JDClassComment`), 1 a method (`JDMethodComment`), 2 else.
 fn javadoc_owner(after: &[&str]) -> u8 {
-    for line in after {
-        let (_, code) = leading_annotations(line.trim());
+    let mut lines = after.iter();
+    while let Some(line) = lines.next() {
+        let mut code = leading_annotations(line.trim()).1;
+        // A leading annotation with a multi-line argument list is not a method.
+        let mut annotation;
+        if code.starts_with('@') && !code.starts_with("@interface") && code.contains('(') {
+            annotation = code.to_owned();
+            for next in lines.by_ref() {
+                annotation.push(' ');
+                annotation.push_str(next.trim());
+                if next.contains(')') && !leading_annotations(&annotation).0.is_empty() {
+                    break;
+                }
+            }
+            code = leading_annotations(&annotation).1;
+        }
         if code.is_empty() || code.starts_with("//") {
             continue;
         }
@@ -8607,6 +8620,11 @@ mod tests {
         assert!(reformat(ImportStyle::Java, one, None).contains("@invalid tag"));
         assert!(reformat_indented(ImportStyle::Java, one, Some(1..2), &style).starts_with("/** @invalid tag */"));
         assert!(reformat_indented(ImportStyle::Kotlin, one, None, &style).contains("@invalid tag"));
+        let annotated = "/**\n * @author A\n * @return wrong\n */\n@SuppressWarnings(\n    {\"unchecked\", \"raw\"})\nclass C {}";
+        let filtered = remove_invalid_javadoc_tags(annotated);
+        assert_eq!(filtered, annotated.replace(" * @return wrong\n", ""));
+        let literal = "String s = \"\"\"\n/**\n * @custom example\n */\n\"\"\";";
+        assert_eq!(remove_invalid_javadoc_tags(literal), literal);
     }
 
     #[test]
