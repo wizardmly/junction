@@ -1936,10 +1936,6 @@ impl SettingsView {
                 let values = d.wrapping(lang).values();
                 let labels = ["Method call arguments:", "Method declaration parameters:", "Chained method calls:", "Extends / implements list:", if lang == StyleLang::Kotlin { "Assignment and expression body:" } else { "Assignment statement:" }];
                 for (i, label) in labels.into_iter().enumerate() {
-                    // Java's extends list isn't wrapped.
-                    if lang == StyleLang::Java && i == 3 {
-                        continue;
-                    }
                     let view = cx.entity();
                     // Java's and Kotlin's dropdowns here offer Wrap always too.
                     let names: &'static [&'static str] = if lang == StyleLang::Java || lang == StyleLang::Kotlin { &Wrap::LABELS_ALWAYS } else { &Wrap::LABELS };
