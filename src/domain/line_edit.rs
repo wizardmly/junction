@@ -276,8 +276,12 @@ pub struct JoinSyntax<'a> {
     pub line_comment: Option<&'a str>,
     /// Block comments end with `*/`, their lines starting with `*`.
     pub stars: bool,
-    /// Java: `int x;` + `x = 1;` join into `int x = 1;`.
+    /// Java: `int x;` + `x = 1;` join into `int x = 1;`, `"a" +` + `"b"`
+    /// into `"ab"`, and a block of one statement loses its braces.
     pub java: bool,
+    /// Java's Force braces › 'if', 'for', 'while' set to Always: those
+    /// blocks keep their braces.
+    pub forced_braces: [bool; 3],
 }
 
 /// Ctrl+Shift+J: the next line (or the selected lines) joined to the
@@ -311,6 +315,31 @@ pub fn join_lines_in(text: &str, sel: Range<usize>, syntax: JoinSyntax) -> Optio
         let left_line = &out[line_start(&out, nl)..left];
         let next_end = line_end(&out, next_start);
         if syntax.java {
+            let from = line_start(&out, nl);
+            if let Some((quote, next_quote)) = join_literals(left_line, &out[next_start..next_end]) {
+                let cut = from + quote..next_start + next_quote + 1;
+                let removed = cut.len();
+                out.replace_range(cut, "");
+                caret = from + quote;
+                end = end.saturating_sub(removed);
+                at = caret;
+                if sel.is_empty() {
+                    break;
+                }
+                continue;
+            }
+            if let Some((statement, close_end)) = unwrap_block(&out, from, left, next_start, syntax.forced_braces) {
+                let brace = left - 1;
+                let removed = close_end - brace - statement.len();
+                out.replace_range(brace..close_end, &statement);
+                caret = brace;
+                end = end.saturating_sub(removed);
+                at = caret;
+                if sel.is_empty() {
+                    break;
+                }
+                continue;
+            }
             if let Some(joined) = join_declaration(left_line, &out[next_start..next_end]) {
                 let from = line_start(&out, nl);
                 let lead = left_line.len() - left_line.trim_start().len();
@@ -368,6 +397,79 @@ fn has_line_comment(line: &str, prefix: &str) -> bool {
         }
     }
     false
+}
+
+/// Java's `LiteralJoinLinesHandler`: `"a" +` (or `"a"`) ending `left`
+/// and `"b"` (or `+ "b"`) starting `next`, as the offsets of the quotes
+/// that go (the first in `left`, the second in `next`).
+fn join_literals(left: &str, next: &str) -> Option<(usize, usize)> {
+    let code = left.trim_end();
+    let before_plus = code.strip_suffix('+').map(str::trim_end);
+    let plus = before_plus.is_some();
+    let code = before_plus.unwrap_or(code);
+    if !code.ends_with('"') || code.ends_with("\"\"\"") {
+        return None;
+    }
+    // The quote closes a string: the line's quotes outside character
+    // literals and escapes pair up.
+    let mut quotes = 0;
+    let mut chars = code.chars();
+    let mut in_char = false;
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                chars.next();
+            }
+            '\'' if quotes % 2 == 0 => in_char = !in_char,
+            '"' if !in_char => quotes += 1,
+            _ => {}
+        }
+    }
+    if quotes % 2 != 0 {
+        return None;
+    }
+    let indent = next.len() - next.trim_start().len();
+    let rest = &next[indent..];
+    let rest_at = match rest.strip_prefix('+') {
+        Some(after) if !plus => indent + 1 + after.len() - after.trim_start().len(),
+        None if plus => indent,
+        _ => return None,
+    };
+    let opening = &next[rest_at..];
+    if !opening.starts_with('"') || opening.starts_with("\"\"\"") {
+        return None;
+    }
+    Some((code.len() - 1, rest_at))
+}
+
+/// Java's `BlockJoinLinesHandler`: `if (x) {` ending at `left` in `text`
+/// (its line starting at `from`), one statement on the next line and `}`
+/// alone on the one after, as the statement and where the `}` line ends;
+/// `if` / `else`, `for` and `while`, unless their braces are forced.
+fn unwrap_block(text: &str, from: usize, left: usize, next_start: usize, forced: [bool; 3]) -> Option<(String, usize)> {
+    let head = text[from..left].trim_start().strip_suffix('{')?.trim_end();
+    let head = head.strip_prefix('}').map_or(head, str::trim_start);
+    let keyword = head.split(|c: char| !c.is_alphanumeric()).next()?;
+    let kind = match keyword {
+        "if" | "else" => 0,
+        "for" => 1,
+        "while" => 2,
+        _ => return None,
+    };
+    if forced[kind] || keyword != "else" && !head.ends_with(')') {
+        return None;
+    }
+    let next_end = line_end(text, next_start);
+    let statement = text[next_start..next_end].trim();
+    if !statement.ends_with(';') || statement.contains(['{', '}']) || statement.starts_with("//") || statement.contains("//") || next_end >= text.len() {
+        return None;
+    }
+    let close_start = next_end + 1;
+    let close_end = line_end(text, close_start);
+    if text[close_start..close_end].trim() != "}" {
+        return None;
+    }
+    Some((statement.to_owned(), close_end))
 }
 
 /// Java's `DeclarationJoinLinesHandler`: a local declaration without an
@@ -733,7 +835,7 @@ mod tests {
 
     #[test]
     fn joins_comments_and_declarations() {
-        let java = JoinSyntax { line_comment: Some("//"), stars: true, java: true };
+        let java = JoinSyntax { line_comment: Some("//"), stars: true, java: true, forced_braces: [false; 3] };
         let join = |text: &str, at: usize| join_lines_in(text, at..at, java).unwrap();
         assert_eq!(join("    // a\n    // b\nx", 4), Edited { text: "    // a b\nx".into(), selection: 8..8 });
         assert_eq!(join("foo(); // a\n// b", 0).text, "foo(); // a b");
@@ -748,6 +850,17 @@ mod tests {
         assert_eq!(join("int x;\nx == 1;", 0).text, "int x; x == 1;");
         assert_eq!(join("int x, y;\nx = 1;", 0).text, "int x, y; x = 1;");
         assert_eq!(join("return x;\nx = 1;", 0).text, "return x; x = 1;");
+        assert_eq!(join("s = \"a\" +\n    \"b\";", 0), Edited { text: "s = \"ab\";".into(), selection: 6..6 });
+        assert_eq!(join("s = \"a\"\n    + \"b\";", 0).text, "s = \"ab\";");
+        assert_eq!(join("s = \"a\\\"\" +\n\"b\";", 0).text, "s = \"a\\\"b\";");
+        assert_eq!(join("s = x +\n\"b\";", 0).text, "s = x + \"b\";");
+        assert_eq!(join("    if (x) {\n        foo();\n    }\n", 4), Edited { text: "    if (x) foo();\n".into(), selection: 11..11 });
+        assert_eq!(join("} else {\n    foo();\n}", 0).text, "} else foo();");
+        assert_eq!(join("for (A a : as) {\n    foo(a);\n}", 0).text, "for (A a : as) foo(a);");
+        assert_eq!(join("if (x) {\n    foo();\n    bar();\n}", 0).text, "if (x) { foo();\n    bar();\n}");
+        assert_eq!(join("void f() {\n    foo();\n}", 0).text, "void f() { foo();\n}");
+        let forced = JoinSyntax { forced_braces: [true, false, false], ..java };
+        assert_eq!(join_lines_in("if (x) {\n    foo();\n}", 0..0, forced).unwrap().text, "if (x) { foo();\n}");
         // Without the language: plain joins.
         assert_eq!(join_lines("// a\n// b", 0..0).unwrap().text, "// a // b");
     }
