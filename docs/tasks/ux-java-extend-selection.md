@@ -5,7 +5,7 @@ features: 编辑器 › 基本编辑操作
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-java-extend-selection
-pr:
+pr: 524
 claimed: 2026-12-12
 files: src/index/kotlin_selection.rs, src/index/java_selection.rs, src/index/select_word.rs, src/index/mod.rs, src/ui/file_editor/editing.rs, docs/FEATURES.md
 ---
