@@ -994,6 +994,10 @@ pub struct Wrapping {
     /// not wrap one line comments, Wrap at right margin, Preserve line feeds
     /// and the last two.
     pub javadoc_layout: [bool; 16],
+    /// JD_KEEP_INVALID_TAGS: retain block tags unknown for this declaration.
+    pub keep_invalid_tags: bool,
+    /// ENABLE_JAVADOC_FORMATTING: the other JavaDoc settings only apply when on.
+    pub javadoc_formatting: bool,
 }
 
 
@@ -1141,21 +1145,21 @@ impl Braces {
 
 impl Wrapping {
     /// IntelliJ's Java defaults: nothing wraps.
-    pub const JAVA: Wrapping = Wrapping { call_args: Wrap::DoNotWrap, params: Wrap::DoNotWrap, chain: Wrap::DoNotWrap, extends: Wrap::DoNotWrap, assignment: Wrap::DoNotWrap, keep_line_breaks: true, braces: Braces::NONE, ops: Operations::NONE, annotations: [AnnotationWrap::DoNotWrap; 3], enum_constants: AnnotationWrap::DoNotWrap, elvis: Wrap::DoNotWrap, local_annotations: AnnotationWrap::DoNotWrap, array_init: Wrap::DoNotWrap, throws_list: Wrap::DoNotWrap, throws_keyword: Wrap::DoNotWrap, annotation_params: Wrap::DoNotWrap, param_annotations: AnnotationWrap::DoNotWrap, keep_one_line: KeepOneLine::ALL, special_else_if: true, for_wrap: Wrap::DoNotWrap, align_for: true, for_parens: [false; 2], resource_wrap: Wrap::DoNotWrap, align_resources: true, resource_parens: [false; 2], assert_wrap: Wrap::DoNotWrap, assert_colon_next: false, call_parens: [false; 2], param_parens: [false; 2], expr_parens: [false; 2], align_params: true, align_args: false, record_wrap: Wrap::DoNotWrap, align_records: true, record_parens: [false; 2], align_binary: false, align_ternary: false, align_throws: false, align_extends: false, align_assignment: false, align_chains: false, align_arrays: false, when_align: false, when_break: true, decon_wrap: Wrap::DoNotWrap, align_decon: true, decon_parens: [true; 2], kotlin_cont: [false; 8], keep_first_column: true, indent_case: true, wrap_first_call: false, group_align: [false; 3], keep_multiple: false, modifier_wrap: false, align_simple_methods: false, assign_sign_next: false, indent_break: true, array_parens: [false; 2], single_annotation: [false; 2], keep_builder_indents: false, flat_top_level: false, semicolon_after_chain: false, catch_wrap: Wrap::WrapIfLong, align_catch: true, align_text_blocks: false, case_new_line: true, switch_wrap: Wrap::WrapIfLong, extends_keyword: Wrap::DoNotWrap, align_brackets: false, align_throws_keyword: false, ensure_margin: false, align_parens: false, prefer_params: false, align_annotation_params: false, annotation_parens: [false; 2], body_new_line: false, enum_annotations: AnnotationWrap::DoNotWrap, record_annotations: false, javadoc_asterisks: true, javadoc_layout: [true, true, true, false, false, true, true, true, true, true, true, false, false, false, false, false] };
+    pub const JAVA: Wrapping = Wrapping { call_args: Wrap::DoNotWrap, params: Wrap::DoNotWrap, chain: Wrap::DoNotWrap, extends: Wrap::DoNotWrap, assignment: Wrap::DoNotWrap, keep_line_breaks: true, braces: Braces::NONE, ops: Operations::NONE, annotations: [AnnotationWrap::DoNotWrap; 3], enum_constants: AnnotationWrap::DoNotWrap, elvis: Wrap::DoNotWrap, local_annotations: AnnotationWrap::DoNotWrap, array_init: Wrap::DoNotWrap, throws_list: Wrap::DoNotWrap, throws_keyword: Wrap::DoNotWrap, annotation_params: Wrap::DoNotWrap, param_annotations: AnnotationWrap::DoNotWrap, keep_one_line: KeepOneLine::ALL, special_else_if: true, for_wrap: Wrap::DoNotWrap, align_for: true, for_parens: [false; 2], resource_wrap: Wrap::DoNotWrap, align_resources: true, resource_parens: [false; 2], assert_wrap: Wrap::DoNotWrap, assert_colon_next: false, call_parens: [false; 2], param_parens: [false; 2], expr_parens: [false; 2], align_params: true, align_args: false, record_wrap: Wrap::DoNotWrap, align_records: true, record_parens: [false; 2], align_binary: false, align_ternary: false, align_throws: false, align_extends: false, align_assignment: false, align_chains: false, align_arrays: false, when_align: false, when_break: true, decon_wrap: Wrap::DoNotWrap, align_decon: true, decon_parens: [true; 2], kotlin_cont: [false; 8], keep_first_column: true, indent_case: true, wrap_first_call: false, group_align: [false; 3], keep_multiple: false, modifier_wrap: false, align_simple_methods: false, assign_sign_next: false, indent_break: true, array_parens: [false; 2], single_annotation: [false; 2], keep_builder_indents: false, flat_top_level: false, semicolon_after_chain: false, catch_wrap: Wrap::WrapIfLong, align_catch: true, align_text_blocks: false, case_new_line: true, switch_wrap: Wrap::WrapIfLong, extends_keyword: Wrap::DoNotWrap, align_brackets: false, align_throws_keyword: false, ensure_margin: false, align_parens: false, prefer_params: false, align_annotation_params: false, annotation_parens: [false; 2], body_new_line: false, enum_annotations: AnnotationWrap::DoNotWrap, record_annotations: false, keep_invalid_tags: true, javadoc_formatting: true, javadoc_asterisks: true, javadoc_layout: [true, true, true, false, false, true, true, true, true, true, true, false, false, false, false, false] };
     /// Kotlin's official style.
-    pub const KOTLIN: Wrapping = Wrapping { call_args: Wrap::ChopIfLong, params: Wrap::ChopIfLong, chain: Wrap::WrapIfLong, extends: Wrap::WrapIfLong, assignment: Wrap::WrapIfLong, keep_line_breaks: true, braces: Braces::NONE, ops: Operations::NONE, annotations: [AnnotationWrap::DoNotWrap; 3], enum_constants: AnnotationWrap::DoNotWrap, elvis: Wrap::WrapIfLong, local_annotations: AnnotationWrap::DoNotWrap, array_init: Wrap::DoNotWrap, throws_list: Wrap::DoNotWrap, throws_keyword: Wrap::DoNotWrap, annotation_params: Wrap::DoNotWrap, param_annotations: AnnotationWrap::DoNotWrap, keep_one_line: KeepOneLine::ALL, special_else_if: true, for_wrap: Wrap::DoNotWrap, align_for: true, for_parens: [false; 2], resource_wrap: Wrap::DoNotWrap, align_resources: true, resource_parens: [false; 2], assert_wrap: Wrap::DoNotWrap, assert_colon_next: false, call_parens: [true; 2], param_parens: [true; 2], expr_parens: [false; 2], align_params: true, align_args: false, record_wrap: Wrap::DoNotWrap, align_records: true, record_parens: [false; 2], align_binary: false, align_ternary: false, align_throws: false, align_extends: false, align_assignment: false, align_chains: false, align_arrays: false, when_align: false, when_break: true, decon_wrap: Wrap::DoNotWrap, align_decon: true, decon_parens: [true; 2], kotlin_cont: [false; 8], keep_first_column: true, indent_case: true, wrap_first_call: false, group_align: [false; 3], keep_multiple: false, modifier_wrap: false, align_simple_methods: false, assign_sign_next: false, indent_break: true, array_parens: [false; 2], single_annotation: [false; 2], keep_builder_indents: false, flat_top_level: false, semicolon_after_chain: false, catch_wrap: Wrap::WrapIfLong, align_catch: true, align_text_blocks: false, case_new_line: true, switch_wrap: Wrap::WrapIfLong, extends_keyword: Wrap::DoNotWrap, align_brackets: false, align_throws_keyword: false, ensure_margin: false, align_parens: false, prefer_params: false, align_annotation_params: false, annotation_parens: [false; 2], body_new_line: false, enum_annotations: AnnotationWrap::DoNotWrap, record_annotations: false, javadoc_asterisks: false, javadoc_layout: [false, false, false, false, false, false, true, true, true, false, true, true, false, false, false, false] };
+    pub const KOTLIN: Wrapping = Wrapping { call_args: Wrap::ChopIfLong, params: Wrap::ChopIfLong, chain: Wrap::WrapIfLong, extends: Wrap::WrapIfLong, assignment: Wrap::WrapIfLong, keep_line_breaks: true, braces: Braces::NONE, ops: Operations::NONE, annotations: [AnnotationWrap::DoNotWrap; 3], enum_constants: AnnotationWrap::DoNotWrap, elvis: Wrap::WrapIfLong, local_annotations: AnnotationWrap::DoNotWrap, array_init: Wrap::DoNotWrap, throws_list: Wrap::DoNotWrap, throws_keyword: Wrap::DoNotWrap, annotation_params: Wrap::DoNotWrap, param_annotations: AnnotationWrap::DoNotWrap, keep_one_line: KeepOneLine::ALL, special_else_if: true, for_wrap: Wrap::DoNotWrap, align_for: true, for_parens: [false; 2], resource_wrap: Wrap::DoNotWrap, align_resources: true, resource_parens: [false; 2], assert_wrap: Wrap::DoNotWrap, assert_colon_next: false, call_parens: [true; 2], param_parens: [true; 2], expr_parens: [false; 2], align_params: true, align_args: false, record_wrap: Wrap::DoNotWrap, align_records: true, record_parens: [false; 2], align_binary: false, align_ternary: false, align_throws: false, align_extends: false, align_assignment: false, align_chains: false, align_arrays: false, when_align: false, when_break: true, decon_wrap: Wrap::DoNotWrap, align_decon: true, decon_parens: [true; 2], kotlin_cont: [false; 8], keep_first_column: true, indent_case: true, wrap_first_call: false, group_align: [false; 3], keep_multiple: false, modifier_wrap: false, align_simple_methods: false, assign_sign_next: false, indent_break: true, array_parens: [false; 2], single_annotation: [false; 2], keep_builder_indents: false, flat_top_level: false, semicolon_after_chain: false, catch_wrap: Wrap::WrapIfLong, align_catch: true, align_text_blocks: false, case_new_line: true, switch_wrap: Wrap::WrapIfLong, extends_keyword: Wrap::DoNotWrap, align_brackets: false, align_throws_keyword: false, ensure_margin: false, align_parens: false, prefer_params: false, align_annotation_params: false, annotation_parens: [false; 2], body_new_line: false, enum_annotations: AnnotationWrap::DoNotWrap, record_annotations: false, keep_invalid_tags: true, javadoc_formatting: true, javadoc_asterisks: false, javadoc_layout: [false, false, false, false, false, false, true, true, true, false, true, true, false, false, false, false] };
 
     pub fn values(&self) -> [Wrap; 5] {
         [self.call_args, self.params, self.chain, self.extends, self.assignment]
     }
 
     pub fn from_values(v: [Wrap; 5]) -> Self {
-        Wrapping { call_args: v[0], params: v[1], chain: v[2], extends: v[3], assignment: v[4], keep_line_breaks: true, braces: Braces::default(), ops: Operations::NONE, annotations: [AnnotationWrap::DoNotWrap; 3], enum_constants: AnnotationWrap::DoNotWrap, elvis: Wrap::DoNotWrap, local_annotations: AnnotationWrap::DoNotWrap, array_init: Wrap::DoNotWrap, throws_list: Wrap::DoNotWrap, throws_keyword: Wrap::DoNotWrap, annotation_params: Wrap::DoNotWrap, param_annotations: AnnotationWrap::DoNotWrap, keep_one_line: KeepOneLine::ALL, special_else_if: true, for_wrap: Wrap::DoNotWrap, align_for: true, for_parens: [false; 2], resource_wrap: Wrap::DoNotWrap, align_resources: true, resource_parens: [false; 2], assert_wrap: Wrap::DoNotWrap, assert_colon_next: false, call_parens: [false; 2], param_parens: [false; 2], expr_parens: [false; 2], align_params: true, align_args: false, record_wrap: Wrap::DoNotWrap, align_records: true, record_parens: [false; 2], align_binary: false, align_ternary: false, align_throws: false, align_extends: false, align_assignment: false, align_chains: false, align_arrays: false, when_align: false, when_break: true, decon_wrap: Wrap::DoNotWrap, align_decon: true, decon_parens: [true; 2], kotlin_cont: [false; 8], keep_first_column: true, indent_case: true, wrap_first_call: false, group_align: [false; 3], keep_multiple: false, modifier_wrap: false, align_simple_methods: false, assign_sign_next: false, indent_break: true, array_parens: [false; 2], single_annotation: [false; 2], keep_builder_indents: false, flat_top_level: false, semicolon_after_chain: false, catch_wrap: Wrap::WrapIfLong, align_catch: true, align_text_blocks: false, case_new_line: true, switch_wrap: Wrap::WrapIfLong, extends_keyword: Wrap::DoNotWrap, align_brackets: false, align_throws_keyword: false, ensure_margin: false, align_parens: false, prefer_params: false, align_annotation_params: false, annotation_parens: [false; 2], body_new_line: false, enum_annotations: AnnotationWrap::DoNotWrap, record_annotations: false, javadoc_asterisks: true, javadoc_layout: [true, true, true, false, false, true, true, true, true, true, true, false, false, false, false, false] }
+        Wrapping { call_args: v[0], params: v[1], chain: v[2], extends: v[3], assignment: v[4], keep_line_breaks: true, braces: Braces::default(), ops: Operations::NONE, annotations: [AnnotationWrap::DoNotWrap; 3], enum_constants: AnnotationWrap::DoNotWrap, elvis: Wrap::DoNotWrap, local_annotations: AnnotationWrap::DoNotWrap, array_init: Wrap::DoNotWrap, throws_list: Wrap::DoNotWrap, throws_keyword: Wrap::DoNotWrap, annotation_params: Wrap::DoNotWrap, param_annotations: AnnotationWrap::DoNotWrap, keep_one_line: KeepOneLine::ALL, special_else_if: true, for_wrap: Wrap::DoNotWrap, align_for: true, for_parens: [false; 2], resource_wrap: Wrap::DoNotWrap, align_resources: true, resource_parens: [false; 2], assert_wrap: Wrap::DoNotWrap, assert_colon_next: false, call_parens: [false; 2], param_parens: [false; 2], expr_parens: [false; 2], align_params: true, align_args: false, record_wrap: Wrap::DoNotWrap, align_records: true, record_parens: [false; 2], align_binary: false, align_ternary: false, align_throws: false, align_extends: false, align_assignment: false, align_chains: false, align_arrays: false, when_align: false, when_break: true, decon_wrap: Wrap::DoNotWrap, align_decon: true, decon_parens: [true; 2], kotlin_cont: [false; 8], keep_first_column: true, indent_case: true, wrap_first_call: false, group_align: [false; 3], keep_multiple: false, modifier_wrap: false, align_simple_methods: false, assign_sign_next: false, indent_break: true, array_parens: [false; 2], single_annotation: [false; 2], keep_builder_indents: false, flat_top_level: false, semicolon_after_chain: false, catch_wrap: Wrap::WrapIfLong, align_catch: true, align_text_blocks: false, case_new_line: true, switch_wrap: Wrap::WrapIfLong, extends_keyword: Wrap::DoNotWrap, align_brackets: false, align_throws_keyword: false, ensure_margin: false, align_parens: false, prefer_params: false, align_annotation_params: false, annotation_parens: [false; 2], body_new_line: false, enum_annotations: AnnotationWrap::DoNotWrap, record_annotations: false, keep_invalid_tags: true, javadoc_formatting: true, javadoc_asterisks: true, javadoc_layout: [true, true, true, false, false, true, true, true, true, true, true, false, false, false, false, false] }
     }
 
     /// The five wraps changed; the other options stay.
     pub fn with_values(self, v: [Wrap; 5]) -> Self {
-        Wrapping { keep_line_breaks: self.keep_line_breaks, braces: self.braces, ops: self.ops, annotations: self.annotations, enum_constants: self.enum_constants, elvis: self.elvis, local_annotations: self.local_annotations, array_init: self.array_init, throws_list: self.throws_list, throws_keyword: self.throws_keyword, annotation_params: self.annotation_params, param_annotations: self.param_annotations, keep_one_line: self.keep_one_line, special_else_if: self.special_else_if, for_wrap: self.for_wrap, align_for: self.align_for, for_parens: self.for_parens, resource_wrap: self.resource_wrap, align_resources: self.align_resources, resource_parens: self.resource_parens, assert_wrap: self.assert_wrap, assert_colon_next: self.assert_colon_next, call_parens: self.call_parens, param_parens: self.param_parens, expr_parens: self.expr_parens, align_params: self.align_params, align_args: self.align_args, record_wrap: self.record_wrap, align_records: self.align_records, record_parens: self.record_parens, align_binary: self.align_binary, align_ternary: self.align_ternary, align_throws: self.align_throws, align_extends: self.align_extends, align_assignment: self.align_assignment, align_chains: self.align_chains, align_arrays: self.align_arrays, when_align: self.when_align, when_break: self.when_break, decon_wrap: self.decon_wrap, align_decon: self.align_decon, decon_parens: self.decon_parens, kotlin_cont: self.kotlin_cont, keep_first_column: self.keep_first_column, indent_case: self.indent_case, wrap_first_call: self.wrap_first_call, group_align: self.group_align, keep_multiple: self.keep_multiple, modifier_wrap: self.modifier_wrap, align_simple_methods: self.align_simple_methods, assign_sign_next: self.assign_sign_next, indent_break: self.indent_break, array_parens: self.array_parens, single_annotation: self.single_annotation, keep_builder_indents: self.keep_builder_indents, flat_top_level: self.flat_top_level, semicolon_after_chain: self.semicolon_after_chain, catch_wrap: self.catch_wrap, align_catch: self.align_catch, align_text_blocks: self.align_text_blocks, case_new_line: self.case_new_line, switch_wrap: self.switch_wrap, extends_keyword: self.extends_keyword, align_brackets: self.align_brackets, align_throws_keyword: self.align_throws_keyword, ensure_margin: self.ensure_margin, align_parens: self.align_parens, prefer_params: self.prefer_params, align_annotation_params: self.align_annotation_params, annotation_parens: self.annotation_parens, body_new_line: self.body_new_line, enum_annotations: self.enum_annotations, record_annotations: self.record_annotations, javadoc_asterisks: self.javadoc_asterisks, javadoc_layout: self.javadoc_layout, ..Wrapping::from_values(v) }
+        Wrapping { keep_line_breaks: self.keep_line_breaks, braces: self.braces, ops: self.ops, annotations: self.annotations, enum_constants: self.enum_constants, elvis: self.elvis, local_annotations: self.local_annotations, array_init: self.array_init, throws_list: self.throws_list, throws_keyword: self.throws_keyword, annotation_params: self.annotation_params, param_annotations: self.param_annotations, keep_one_line: self.keep_one_line, special_else_if: self.special_else_if, for_wrap: self.for_wrap, align_for: self.align_for, for_parens: self.for_parens, resource_wrap: self.resource_wrap, align_resources: self.align_resources, resource_parens: self.resource_parens, assert_wrap: self.assert_wrap, assert_colon_next: self.assert_colon_next, call_parens: self.call_parens, param_parens: self.param_parens, expr_parens: self.expr_parens, align_params: self.align_params, align_args: self.align_args, record_wrap: self.record_wrap, align_records: self.align_records, record_parens: self.record_parens, align_binary: self.align_binary, align_ternary: self.align_ternary, align_throws: self.align_throws, align_extends: self.align_extends, align_assignment: self.align_assignment, align_chains: self.align_chains, align_arrays: self.align_arrays, when_align: self.when_align, when_break: self.when_break, decon_wrap: self.decon_wrap, align_decon: self.align_decon, decon_parens: self.decon_parens, kotlin_cont: self.kotlin_cont, keep_first_column: self.keep_first_column, indent_case: self.indent_case, wrap_first_call: self.wrap_first_call, group_align: self.group_align, keep_multiple: self.keep_multiple, modifier_wrap: self.modifier_wrap, align_simple_methods: self.align_simple_methods, assign_sign_next: self.assign_sign_next, indent_break: self.indent_break, array_parens: self.array_parens, single_annotation: self.single_annotation, keep_builder_indents: self.keep_builder_indents, flat_top_level: self.flat_top_level, semicolon_after_chain: self.semicolon_after_chain, catch_wrap: self.catch_wrap, align_catch: self.align_catch, align_text_blocks: self.align_text_blocks, case_new_line: self.case_new_line, switch_wrap: self.switch_wrap, extends_keyword: self.extends_keyword, align_brackets: self.align_brackets, align_throws_keyword: self.align_throws_keyword, ensure_margin: self.ensure_margin, align_parens: self.align_parens, prefer_params: self.prefer_params, align_annotation_params: self.align_annotation_params, annotation_parens: self.annotation_parens, body_new_line: self.body_new_line, enum_annotations: self.enum_annotations, record_annotations: self.record_annotations, javadoc_asterisks: self.javadoc_asterisks, javadoc_layout: self.javadoc_layout, keep_invalid_tags: self.keep_invalid_tags, javadoc_formatting: self.javadoc_formatting, ..Wrapping::from_values(v) }
     }
 
     fn any(&self) -> bool {
@@ -1233,10 +1237,17 @@ pub fn reformat_groovy(text: &str, only: Option<Range<usize>>, indents: &IndentS
 
 fn reformat_with(flavor: Flavor, text: &str, only: Option<Range<usize>>, indents: &IndentStyle) -> String {
     let out = reformat_pass(flavor, text, only.clone(), indents, 0);
-    match indents.wrapping.unwrap_or(Wrapping::JAVA).javadoc_layout {
-        // (Keep empty tags / lines act when off.)
-        layout if flavor == Flavor::Java && (layout[..6].iter().any(|on| *on) || layout[6..9].iter().any(|on| !*on) || layout[9] || !layout[10] || !layout[11] || layout[12] || layout[14] || layout[15]) && only.is_none() => javadoc_layout(&out, layout, indents.right_margin.unwrap_or(RIGHT_MARGIN), indents.continuation.map_or(8, |(c, _)| c)),
-        _ => out,
+    let w = indents.wrapping.unwrap_or(Wrapping::JAVA);
+    if flavor != Flavor::Java || !w.javadoc_formatting || only.is_some() || !out.contains("/**") {
+        return out;
+    }
+    let out = if w.keep_invalid_tags { out } else { remove_invalid_javadoc_tags(&out) };
+    let layout = w.javadoc_layout;
+    // Keep empty tags / lines act when off.
+    if layout[..6].iter().any(|on| *on) || layout[6..9].iter().any(|on| !*on) || layout[9] || !layout[10] || !layout[11] || layout[12] || layout[14] || layout[15] {
+        javadoc_layout(&out, layout, indents.right_margin.unwrap_or(RIGHT_MARGIN), indents.continuation.map_or(8, |(c, _)| c))
+    } else {
+        out
     }
 }
 
@@ -1245,8 +1256,7 @@ fn reformat_with(flavor: Flavor, text: &str, only: Option<Range<usize>>, indents
 /// blank ` *` line between a Javadoc's description and its first tag;
 /// with Align parameter / thrown exception descriptions, the `@param`'s
 /// (`@throws`' / `@exception`'s) descriptions in one column after the
-/// longest name, their later lines under it. Line breaks stay; the tags
-/// aren't reordered; `@` lines in a `<pre>` aren't tags.
+/// longest name, their later lines under it. Tags in examples are skipped.
 fn javadoc_layout(text: &str, [blank_after, align_params, align_throws, blank_params, blank_return, use_throws, keep_params, keep_return, keep_throws, p_at_empty, keep_empty, one_line, wrap_margin, preserve_feeds, param_new_line, indent_continuation]: [bool; 16], margin: usize, cont: usize) -> String {
     // Without Do not wrap one line comments, a `/** text */` alone on its
     // line becomes three (IntelliJ's JDComment `generate`).
@@ -1286,21 +1296,11 @@ fn javadoc_layout(text: &str, [blank_after, align_params, align_throws, blank_pa
         let star = &lines[end][..lines[end].len() - lines[end].trim_start().len()];
         // Each inner line's text after `* ` (`None`: a bare `*`).
         let body: Vec<&str> = lines[ix + 1..end].iter().map(|l| l.trim_start()[1..].strip_prefix(' ').unwrap_or(&l.trim_start()[1..])).collect();
-        // Which lines start a tag (not in a `<pre>`).
-        let mut pre = false;
-        let tags: Vec<bool> = body
-            .iter()
-            .map(|t| {
-                let tag = !pre && t.starts_with('@');
-                if t.contains("<pre>") { pre = true; }
-                if t.contains("</pre>") { pre = false; }
-                tag
-            })
-            .collect();
+        let mut example = JavadocExample::default();
+        let mut tags: Vec<bool> = body.iter().map(|t| example.starts_tag(t)).collect();
         let mut texts: Vec<String> = body.iter().map(|t| (*t).to_owned()).collect();
         // The lines as written, while unchanged.
         let mut written: Vec<Option<&str>> = lines[ix + 1..end].iter().map(|l| Some(*l)).collect();
-        let mut tags = tags;
         // `@exception` becomes `@throws`; tags with no description go
         // unless kept (`@param x` / `@throws X` / `@return` alone).
         let mut n = 0;
@@ -1381,10 +1381,8 @@ fn javadoc_layout(text: &str, [blank_after, align_params, align_throws, blank_pa
             written.insert(at, None);
         }
         reorder_javadoc_tags(&mut texts, &mut written, javadoc_owner(&lines[end + 1..]));
-        let mut tags: Vec<bool> = {
-            let mut pre = false;
-            texts.iter().map(|t| { let tag = !pre && t.starts_with('@'); if t.contains("<pre>") { pre = true; } if t.contains("</pre>") { pre = false; } tag }).collect()
-        };
+        let mut example = JavadocExample::default();
+        let mut tags: Vec<bool> = texts.iter().map(|t| example.starts_tag(t)).collect();
         let pad = " ".repeat(cont);
         let tag_of = |t: &str| t.split(char::is_whitespace).next().unwrap_or("").to_owned();
         // A tag's later lines (to the next tag, blank line or `<pre>`) a
@@ -1522,15 +1520,122 @@ fn javadoc_layout(text: &str, [blank_after, align_params, align_throws, blank_pa
 /// What a Javadoc documents, from the code after it (annotations skipped):
 /// 0 a class (`JDClassComment`), 1 a method (`JDMethodComment`), 2 else.
 fn javadoc_owner(after: &[&str]) -> u8 {
-    let Some(code) = after.iter().map(|l| l.trim()).find(|l| !l.is_empty() && !l.starts_with('@') || l.starts_with("@interface")) else { return 2 };
-    let words: Vec<&str> = code.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '@')).collect();
-    if words.iter().any(|w| matches!(*w, "class" | "interface" | "enum" | "record" | "@interface")) {
-        0
-    } else if code.find('(').is_some_and(|open| code.find('=').is_none_or(|eq| open < eq)) {
-        1
-    } else {
-        2
+    let mut lines = after.iter();
+    while let Some(line) = lines.next() {
+        let mut code = leading_annotations(line.trim()).1;
+        // A leading annotation with a multi-line argument list is not a method.
+        let mut annotation;
+        if code.starts_with('@') && !code.starts_with("@interface") && code.contains('(') {
+            annotation = code.to_owned();
+            for next in lines.by_ref() {
+                annotation.push(' ');
+                annotation.push_str(next.trim());
+                if next.contains(')') && !leading_annotations(&annotation).0.is_empty() {
+                    break;
+                }
+            }
+            code = leading_annotations(&annotation).1;
+        }
+        if code.is_empty() || code.starts_with("//") {
+            continue;
+        }
+        let head = code.split(['(', '=', '{', '}', ';']).next().unwrap_or("");
+        if head.split_whitespace().any(|w| matches!(w, "class" | "interface" | "enum" | "record" | "@interface")) {
+            return 0;
+        }
+        // A return type and its method name may be on different lines.
+        if let Some(first) = code[head.len()..].chars().next() {
+            return if first == '(' { 1 } else { 2 };
+        }
     }
+    2
+}
+
+/// The tags accepted by IntelliJ's JDParser.tagParsers, in generation
+/// order. Unknown tags, when kept, go between @version and @see.
+fn javadoc_tag_rank(text: &str, owner: u8) -> Option<u8> {
+    match (text.split_whitespace().next()?, owner) {
+        ("@param", 0 | 1) => Some(0),
+        ("@return", 1) => Some(1),
+        ("@throws" | "@exception", 1) => Some(2),
+        ("@author", 0) => Some(3),
+        ("@version", 0) => Some(4),
+        ("@see", _) => Some(6),
+        ("@since", _) => Some(7),
+        ("@deprecated", _) => Some(8),
+        _ => None,
+    }
+}
+
+/// An annotation in a code example is not a Javadoc block tag.
+#[derive(Default)]
+struct JavadocExample {
+    pre: bool,
+    braces: i32,
+}
+
+impl JavadocExample {
+    fn starts_tag(&mut self, body: &str) -> bool {
+        let tag = !self.pre && self.braces == 0 && body.starts_with('@');
+        if body.contains("<pre>") || body.contains("<pre ") { self.pre = true; }
+        if body.contains("</pre>") { self.pre = false; }
+        if !self.pre && (self.braces > 0 || body.contains("{@snippet") || body.contains("{@code")) {
+            self.braces = (self.braces + body.matches('{').count() as i32 - body.matches('}').count() as i32).max(0);
+        }
+        tag
+    }
+}
+
+/// JDComment.generate omits each unknown block tag with its entire
+/// description. Do this before inserting blank lines or aligning tags,
+/// including when one-line comments are kept or leading stars are off.
+fn remove_invalid_javadoc_tags(text: &str) -> String {
+    let lines: Vec<_> = text.split('\n').collect();
+    let states = scan(text, false);
+    let mut out = Vec::with_capacity(lines.len());
+    let mut i = 0;
+    while i < lines.len() {
+        let start = i;
+        let line = lines[i];
+        i += 1;
+        let trimmed = line.trim_start();
+        if states[start].starts_in != Some(State::Code) || !trimmed.starts_with("/**") || trimmed.starts_with("/**/") {
+            out.push(line.to_owned());
+            continue;
+        }
+        let Some(end) = (start..lines.len()).find(|&j| lines[j].contains("*/")) else {
+            out.push(line.to_owned());
+            continue;
+        };
+        let (last, suffix) = lines[end].split_once("*/").unwrap();
+        if !suffix.trim().is_empty() {
+            out.push(line.to_owned());
+            continue;
+        }
+        let owner = javadoc_owner(&lines[end + 1..]);
+        let indent = &line[..line.len() - trimmed.len()];
+        let mut dropping = false;
+        let mut example = JavadocExample::default();
+        for j in start..=end {
+            let raw = if j == end { last } else { lines[j] };
+            let prefix = if j == start { "/**" } else { "*" };
+            let body = raw.trim_start().strip_prefix(prefix).unwrap_or(raw).trim_start();
+            if example.starts_tag(body) {
+                dropping = javadoc_tag_rank(body, owner).is_none();
+            }
+            if !dropping {
+                out.push(lines[j].to_owned());
+            } else if start == end {
+                out.push(format!("{indent}/** */"));
+            } else if j == start {
+                out.push(format!("{indent}/**"));
+            } else if j == end {
+                out.push(format!("{indent} */"));
+            }
+        }
+        i = end + 1;
+    }
+    out.join("\n")
 }
 
 /// IntelliJ regenerates a Javadoc's tags in its own order (JDComment /
@@ -1540,26 +1645,16 @@ fn javadoc_owner(after: &[&str]) -> u8 {
 /// tag sections without blank lines or `<pre>` move, each tag with its
 /// later lines.
 fn reorder_javadoc_tags(texts: &mut Vec<String>, written: &mut Vec<Option<&str>>, owner: u8) {
-    let Some(first) = texts.iter().position(|t| t.starts_with('@')) else { return };
-    if texts[first..].iter().any(|t| t.trim().is_empty() || t.contains("<pre>") || t.contains("{@code") && !t.contains('}')) {
+    let mut example = JavadocExample::default();
+    let Some(first) = texts.iter().position(|t| example.starts_tag(t)) else { return };
+    if texts[first..].iter().any(|t| t.trim().is_empty() || t.contains("<pre") || (t.contains("{@code") || t.contains("{@snippet")) && !t.contains('}')) {
         return;
     }
-    let rank = |t: &str| match (t.split(char::is_whitespace).next().unwrap_or(""), owner) {
-        ("@param", 0 | 1) => 0,
-        ("@return", 1) => 1,
-        ("@throws" | "@exception", 1) => 2,
-        ("@author", 0) => 3,
-        ("@version", 0) => 4,
-        ("@see", _) => 6,
-        ("@since", _) => 7,
-        ("@deprecated", _) => 8,
-        _ => 5,
-    };
     // (rank, first line, line count) of each tag.
     let mut blocks: Vec<(u8, usize, usize)> = Vec::new();
     for n in first..texts.len() {
         if texts[n].starts_with('@') {
-            blocks.push((rank(&texts[n]), n, 1));
+            blocks.push((javadoc_tag_rank(&texts[n], owner).unwrap_or(5), n, 1));
         } else if let Some(last) = blocks.last_mut() {
             last.2 += 1;
         }
@@ -1856,7 +1951,8 @@ fn reformat_pass(flavor: Flavor, text: &str, only: Option<Range<usize>>, indents
     // A block comment kept at column 0: its later lines stay too.
     let mut kept_block = false;
     // JavaDoc › Enable leading asterisks: the open Javadoc
-    let javadoc_stars = flavor == Flavor::Java && wrapping.is_some_and(|w| w.javadoc_asterisks);
+    let skip_javadoc = flavor == Flavor::Java && wrapping.is_some_and(|w| !w.javadoc_formatting);
+    let javadoc_stars = !skip_javadoc && flavor == Flavor::Java && wrapping.is_some_and(|w| w.javadoc_asterisks);
     // (its `/**`'s indent out, the first starless line's indent as written).
     let mut javadoc: Option<(String, Option<usize>)> = None;
     let header_size = kc(4);
@@ -2166,8 +2262,10 @@ fn reformat_pass(flavor: Flavor, text: &str, only: Option<Range<usize>>, indents
             State::Block(_) => kept_block && !text_line.contains("*/"),
             _ => false,
         };
+        let keep_doc = skip_javadoc && (javadoc.is_some() || trimmed.starts_with("/**"));
         let new_line = match starts {
             _ if first_column => (*text_line).to_owned(),
+            State::Block(_) if keep_doc => (*text_line).to_owned(),
             // A block comment's later lines: ` * …` under its `/*`.
             State::Block(_) if body.starts_with('*') => format!("{} {body}", pad(indent)),
             // A Javadoc line without its `*`: one added, what was further in than
@@ -2183,7 +2281,7 @@ fn reformat_pass(flavor: Flavor, text: &str, only: Option<Range<usize>>, indents
         javadoc = match starts {
             State::Block(_) if text_line.contains("*/") => None,
             State::Block(_) => javadoc,
-            _ => text_line.find("/**").filter(|at| !first_column && !text_line[at + 3..].contains("*/") && info.comment.get(*at).copied().unwrap_or(false)).map(|_| (pad(indent), None)),
+            _ => text_line.find("/**").filter(|at| (!first_column || skip_javadoc) && !text_line[at + 3..].contains("*/") && info.comment.get(*at).copied().unwrap_or(false)).map(|_| (pad(indent), None)),
         };
         // Trailing spaces go, but not a comment's own.
         let ends_in_comment = info.comment.last().copied().unwrap_or(false) || matches!(starts, State::Block(_)) && !text_line.contains("*/");
@@ -2214,7 +2312,7 @@ fn reformat_pass(flavor: Flavor, text: &str, only: Option<Range<usize>>, indents
         // Ensure right margin is not exceeded: a block comment's or Javadoc's
         // line past the margin breaks at a space (the comment alone on it).
         let mut line_out = line_out;
-        if let Some(margin) = comment_margin.filter(|_| selected) {
+        if let Some(margin) = comment_margin.filter(|_| selected && !keep_doc) {
             let comment_only = (matches!(starts, State::Block(_)) || trimmed.starts_with("/*")) && line_out.find("*/").is_none_or(|at| at + 2 == line_out.trim_end().len());
             if comment_only && width(&line_out) > margin {
                 if let Some(mut parts) = block_comment_break(&line_out, margin) {
@@ -8556,6 +8654,49 @@ mod tests {
         let laid = reformat_indented(ImportStyle::Java, cont, None, &indented);
         assert_eq!(laid, "class A {\n    /**\n     * Runs it.\n     * @return the result\n     *         over two lines\n     */\n    int f() {\n        return 1;\n    }\n}");
         assert_eq!(reformat_indented(ImportStyle::Java, &laid, None, &indented), laid, "stable");
+    }
+
+    #[test]
+    fn drops_only_unknown_javadoc_blocks_for_the_declaration() {
+        let style = IndentStyle { wrapping: Some(Wrapping { keep_invalid_tags: false, ..Wrapping::JAVA }), ..Default::default() };
+        let format = |s: &str| reformat_indented(ImportStyle::Java, s, None, &style);
+        let doc = "/**\n * Description.\n * @custom first\n *   second\n *\n * another paragraph\n * @param x value\n * @return result\n * @exception E problem\n * @author A\n * @version 1\n * @see Other\n * @since 2\n * @deprecated old\n */";
+        let class = format(&format!("{doc}\nclass C {{}}"));
+        assert!(class.starts_with("/**\n * Description.\n *\n * @param x value\n * @author A\n * @version 1\n * @see Other\n * @since 2\n * @deprecated old\n */"), "{class}");
+        let method = format(&format!("{doc}\n@Deprecated\nint f(int x) {{ return x; }}"));
+        assert!(method.starts_with("/**\n * Description.\n *\n * @param x value\n * @return result\n * @throws E problem\n * @see Other\n * @since 2\n * @deprecated old\n */"), "{method}");
+        let field = format(&format!("{doc}\nint x = f();"));
+        assert!(field.starts_with("/**\n * Description.\n *\n * @see Other\n * @since 2\n * @deprecated old\n */"), "{field}");
+        for once in [class, method, field] {
+            assert_eq!(format(&once), once);
+        }
+        let sample = "/**\n * {@link A}\n * <pre>\n * @Override\n * </pre>\n * {@snippet :\n * @Example\n * void f() {}\n * }\n * @custom remove\n * @since 1\n */\nclass C {}";
+        let once = format(sample);
+        assert!(once.contains("@Override") && once.contains("@Example") && !once.contains("@custom") && once.contains("@since 1"), "{once}");
+        assert_eq!(format(&once), once);
+        let one = "/** @invalid tag */\nint x;";
+        assert!(format(one).starts_with("/** */"));
+        assert!(reformat(ImportStyle::Java, one, None).contains("@invalid tag"));
+        assert!(reformat_indented(ImportStyle::Java, one, Some(1..2), &style).starts_with("/** @invalid tag */"));
+        assert!(reformat_indented(ImportStyle::Kotlin, one, None, &style).contains("@invalid tag"));
+        let annotated = "/**\n * @author A\n * @return wrong\n */\n@SuppressWarnings(\n    {\"unchecked\", \"raw\"})\nclass C {}";
+        let filtered = remove_invalid_javadoc_tags(annotated);
+        assert_eq!(filtered, annotated.replace(" * @return wrong\n", ""));
+        let literal = "String s = \"\"\"\n/**\n * @custom example\n */\n\"\"\";";
+        assert_eq!(remove_invalid_javadoc_tags(literal), literal);
+    }
+
+    #[test]
+    fn disabling_javadoc_formatting_keeps_the_comment_but_formats_code() {
+        let style = IndentStyle {
+            right_margin: Some(40),
+            wrapping: Some(Wrapping { javadoc_formatting: false, keep_invalid_tags: false, ensure_margin: true, ..Wrapping::JAVA }),
+            ..Default::default()
+        };
+        let text = "class A {\n    /** A long comment that goes well past the right margin. */\n    int x=1;\n\n    /**\n       Text without stars.\n\n     * @custom keep\n     * @exception E failed\n     * @param x value\n     */\n    int f(int x) {\n        return x+1;\n    }\n}";
+        let once = reformat_indented(ImportStyle::Java, text, None, &style);
+        assert_eq!(once, text.replace("x=1", "x = 1").replace("x+1", "x + 1"));
+        assert_eq!(reformat_indented(ImportStyle::Java, &once, None, &style), once);
     }
 
     #[test]
