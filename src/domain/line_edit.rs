@@ -298,6 +298,9 @@ fn smart_join(text: &str, from: usize, left: usize, next_start: usize, next_end:
         if let Some(joined) = join_kotlin_property(left_line, next_line) {
             return Some((from + lead..next_end, joined, from + lead));
         }
+        if let Some(done) = kotlin_elvis(text, from, left, next_start) {
+            return Some(done);
+        }
     }
     if let Some((quote, next_quote)) = join_literals(left_line, next_line) {
         return Some((from + quote..next_start + next_quote + 1, String::new(), from + quote));
@@ -318,6 +321,133 @@ fn smart_join(text: &str, from: usize, left: usize, next_start: usize, next_end:
     }
     let indent = next_line.len() - next_line.trim_start().len();
     kotlin_statements(text, from, left_line, next_line.trim_start()).then(|| (left..next_start + indent, "; ".to_owned(), left + 1))
+}
+
+/// Kotlin's `JoinInitializerAndIfToElvisHandler`: a local `val x = foo()`
+/// whose next statement is `if (x == null) return` (or `null == x`,
+/// `x !is T`, the jump alone in braces, no `else`) as
+/// `val x = foo() ?: return` (`foo() as? T ?: return`); an explicit
+/// nullable type of a `val` loses its `?`. The caret goes to the
+/// initializer, where IntelliJ puts it.
+fn kotlin_elvis(text: &str, from: usize, left: usize, next_start: usize) -> Option<(Range<usize>, String, usize)> {
+    let left_line = &text[from..left];
+    let lead = &left_line[..left_line.len() - left_line.trim_start().len()];
+    let code = left_line.trim();
+    let is_val = code.starts_with("val ");
+    if !is_val && !code.starts_with("var ") || code.contains("//") {
+        return None;
+    }
+    let after_keyword = code[4..].trim_start();
+    let name_len = after_keyword.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(after_keyword.len());
+    let name = &after_keyword[..name_len];
+    let bytes = code.as_bytes();
+    let eq = (0..bytes.len()).find(|&i| {
+        bytes[i] == b'=' && bytes.get(i + 1) != Some(&b'=') && (i == 0 || !b"=!<>".contains(&bytes[i - 1]))
+    })?;
+    let ty = code[code.len() - after_keyword.len() + name_len..eq].trim();
+    let ty = match ty.strip_prefix(':') {
+        Some(ty) => Some(ty.trim()),
+        None if ty.is_empty() => None,
+        None => return None,
+    };
+    // IntelliJ gives a `var` without a type the initializer's type; that
+    // takes type inference, so such a `var` joins plainly.
+    if name.is_empty() || !is_val && ty.is_none() {
+        return None;
+    }
+    let init = code[eq + 1..].trim();
+    if init.is_empty() || !balanced(init) || init.ends_with(['+', '-', '*', '/', '%', '.', ',', '(', '=', '&', '|', ':', '?']) {
+        return None;
+    }
+    // The `if` right below, at the declaration's indent.
+    let next_end = line_end(text, next_start);
+    let next_line = &text[next_start..next_end];
+    let next_code = next_line.strip_prefix(lead)?;
+    if next_code.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let (cond, rest) = if_header(next_code)?;
+    let typed = match cond.split_once(" !is ") {
+        Some((var, checked)) if var.trim() == name && !checked.trim().ends_with('?') => Some(checked.trim()),
+        Some(_) => return None,
+        None => {
+            let (a, b) = cond.split_once("==")?;
+            let (a, b) = (a.trim(), b.trim());
+            if !(a == name && b == "null" || a == "null" && b == name) {
+                return None;
+            }
+            None
+        }
+    };
+    let rest = rest.trim();
+    let (jump, end) = match rest {
+        "{" => {
+            let body_start = next_end + 1;
+            let body_end = line_end(text, body_start.min(text.len()));
+            let close_start = body_end + 1;
+            if body_start > text.len() || close_start > text.len() {
+                return None;
+            }
+            let close_end = line_end(text, close_start);
+            if text[close_start..close_end] != format!("{lead}}}") {
+                return None;
+            }
+            (text[body_start..body_end].trim(), close_end)
+        }
+        _ => match rest.strip_prefix('{').and_then(|r| r.strip_suffix('}')) {
+            Some(inner) => (inner.trim(), next_end),
+            None => (rest, next_end),
+        },
+    };
+    let is_jump = ["return", "throw", "break", "continue"]
+        .iter()
+        .any(|k| jump.strip_prefix(k).is_some_and(|r| r.is_empty() || r.starts_with([' ', '@', '('])));
+    let mentions = jump.split(|c: char| !(c.is_alphanumeric() || c == '_')).any(|w| w == name);
+    if !is_jump || mentions || jump.contains("//") || jump.contains(['{', '}']) {
+        return None;
+    }
+    if text[end..].split('\n').skip(1).find(|l| !l.trim().is_empty()).is_some_and(|l| l.trim_start().starts_with("else")) {
+        return None;
+    }
+    let init = init.strip_suffix(jump).and_then(|i| i.trim_end().strip_suffix("?:")).map_or(init, str::trim_end);
+    let left_operand = match typed {
+        Some(checked) if init.contains(' ') => format!("({init}) as? {checked}"),
+        Some(checked) => format!("{init} as? {checked}"),
+        None => init.to_owned(),
+    };
+    let head = match ty {
+        Some(ty) if is_val => format!("{}: {}", &code[..code.len() - after_keyword.len() + name_len], ty.strip_suffix('?').unwrap_or(ty)),
+        _ => code[..eq].trim_end().to_owned(),
+    };
+    let joined = format!("{lead}{head} = {left_operand} ?: {jump}");
+    let caret = from + lead.len() + head.len() + " = ".len();
+    Some((from..end, joined, caret))
+}
+
+/// Whether the brackets of `code` (outside strings) all close.
+fn balanced(code: &str) -> bool {
+    let mut depth = 0i32;
+    let mut quote = None;
+    let mut chars = code.chars();
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (Some(_), '\\') => {
+                chars.next();
+            }
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'') => quote = Some(c),
+            (None, '(' | '[' | '{') => depth += 1,
+            (None, ')' | ']' | '}') => {
+                depth -= 1;
+                if depth < 0 {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    depth == 0 && quote.is_none()
 }
 
 /// Kotlin's `JoinDeclarationAndAssignmentHandler`: a property without an
@@ -1196,6 +1326,17 @@ mod tests {
         assert_eq!(join("if (a) {\n    if (b) {\n        foo();\n    } else {\n    }\n}", 0).text, "if (a) { if (b) {\n        foo();\n    } else {\n    }\n}");
         assert_eq!(kt("if (a) {\n    if (b) {\n        foo()\n    }\n}", 0).text, "if (a && b) {\n    foo()\n}");
         assert_eq!(kt("if (a) {\n    if (b) foo()\n}\nelse bar()", 0).text, "if (a) { if (b) foo()\n}\nelse bar()");
+        assert_eq!(kt("    val x = foo()\n    if (x == null) return\n    bar(x)", 4), Edited { text: "    val x = foo() ?: return\n    bar(x)".into(), selection: 12..12 });
+        assert_eq!(kt("val x: Int? = foo()\nif (null == x) {\n    throw E()\n}", 0).text, "val x: Int = foo() ?: throw E()");
+        assert_eq!(kt("var x: Int? = foo()\nif (x == null) { return@f }", 0).text, "var x: Int? = foo() ?: return@f");
+        assert_eq!(kt("val s = a + b\nif (s !is String) continue", 0).text, "val s = (a + b) as? String ?: continue");
+        assert_eq!(kt("val x = a ?: return\nif (x == null) return", 0).text, "val x = a ?: return");
+        // Not a jump, the variable used in it, an `else`, a `var` with no type: no elvis.
+        assert_eq!(kt("fun f() {\n    val x = foo()\n    if (x == null) bar()\n}", 10).text, "fun f() {\n    val x = foo(); if (x == null) bar()\n}");
+        assert_eq!(kt("val x = foo()\nif (x == null) throw E(x)", 0).text, "val x = foo(); if (x == null) throw E(x)");
+        assert_eq!(kt("val x = foo()\nif (x == null) {\n    return\n}\nelse bar()", 0).text, "val x = foo(); if (x == null) {\n    return\n}\nelse bar()");
+        assert_eq!(kt("var x = foo()\nif (x == null) return", 0).text, "var x = foo(); if (x == null) return");
+        assert_eq!(kt("val y = foo()\nif (x == null) return", 0).text, "val y = foo(); if (x == null) return");
         // Without the language: plain joins.
         assert_eq!(join_lines("// a\n// b", 0..0).unwrap().text, "// a // b");
     }
