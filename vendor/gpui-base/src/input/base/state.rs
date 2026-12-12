@@ -465,6 +465,9 @@ pub struct InputBaseState<M: InputModeKind> {
     /// Junction: what Enter adds after a declaration's parameter when they
     /// don't line up; `None` adds a level.
     pub(super) parameter_indent: Option<String>,
+    /// Junction: whether a call's arguments line up with the first one
+    /// (Java's ALIGN_MULTILINE_PARAMETERS_IN_CALLS).
+    pub(super) align_arguments: bool,
     /// Junction: IntelliJ's Column Selection Mode (Alt+Shift+Insert): a drag
     /// and Shift+arrows select a block.
     pub(super) column_mode: bool,
@@ -874,6 +877,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             code_continuation: None,
             align_parameters: [false; 2],
             parameter_indent: None,
+            align_arguments: false,
             column_mode: false,
             column_keys: None,
             typed_hook: None,
@@ -1947,11 +1951,13 @@ impl<M: InputModeKind> InputBaseState<M> {
                     let row = self.text.offset_to_point(current_line_start_pos).row;
                     let above = (0..row).rev().map(|r| self.text.slice(self.text.line_start_offset(r)..self.text.line_end_offset(r)).to_string()).find(|l| !l.trim().is_empty());
                     // A declaration's next parameter: lined up with the first
-                    // (Java's ALIGN_MULTILINE_PARAMETERS), else a level in.
+                    // (ALIGN_MULTILINE_PARAMETERS), else a level in; a call's
+                    // next argument lined up too with Java's
+                    // ALIGN_MULTILINE_PARAMETERS_IN_CALLS.
                     if line_after.trim().is_empty() && !above.as_deref().is_some_and(|a| goes_on(a.trim(), true)) {
-                        if let Some(column) = parameter_column(line_before.trim_end()) {
+                        if let Some((column, declaration)) = parameter_column(line_before.trim_end(), self.align_arguments) {
                             let record = line_before.split('(').next().is_some_and(|head| head.split_whitespace().any(|w| w == "record"));
-                            if self.align_parameters[usize::from(record)] {
+                            if !declaration || self.align_parameters[usize::from(record)] {
                                 let leading = &line_before[..line_before.len() - line_before.trim_start_matches([' ', '\t']).len()];
                                 let width = line_before[leading.len()..column].chars().count();
                                 return format!("{leading}{}", " ".repeat(width));
@@ -3295,6 +3301,12 @@ impl<M: InputModeKind> InputBaseState<M> {
     pub fn set_parameter_layout(&mut self, align: bool, align_records: bool, unaligned: Option<String>) {
         self.align_parameters = [align, align_records];
         self.parameter_indent = unaligned;
+    }
+
+    /// Junction: whether Enter lines up a call's next argument with the
+    /// first one rather than adding the continuation indent.
+    pub fn set_align_arguments(&mut self, align: bool) {
+        self.align_arguments = align;
     }
 
     /// Junction: the word (double click) or line (triple click) at the
@@ -13127,9 +13139,12 @@ fn finished_statement_start(line: &str, above: &[String], bare: bool) -> Option<
 
 /// Junction: where the first parameter after a declaration's still open
 /// `(` starts on `line` (ending with `,`), as a byte offset into it.
-fn parameter_column(line: &str) -> Option<usize> {
+/// With `calls`, a call's argument too; the flag says whether it is a
+/// declaration's.
+fn parameter_column(line: &str, calls: bool) -> Option<(usize, bool)> {
     let code = line.trim_start();
-    if !code.ends_with(',') || !declares(code) {
+    let declaration = declares(code);
+    if !code.ends_with(',') || !(declaration || calls) {
         return None;
     }
     // The last `(` the line leaves open, outside strings.
@@ -13152,7 +13167,7 @@ fn parameter_column(line: &str) -> Option<usize> {
     }
     let open = *opens.last()?;
     let after = &line[open + 1..];
-    Some(open + 1 + after.len() - after.trim_start().len())
+    Some((open + 1 + after.len() - after.trim_start().len(), declaration))
 }
 
 /// Parentheses and brackets `line` leaves open (negative when it closes

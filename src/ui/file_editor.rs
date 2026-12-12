@@ -762,12 +762,14 @@ impl FileEditor {
         self.format.indent_source = IndentSource { used, configured, detected: detected.is_some(), rejected, detection_on: style.detect_indents };
         let (continuation, code_continuation) = (style.markup_continuation(&self.path, used), style.code_continuation(&self.path, used));
         let parameters = style.parameter_layout(&self.path, used);
+        let align_arguments = style.align_call_arguments(&self.path);
         self.state.update(cx, |state, cx| {
             state.set_tab_size(gpui_kit::component::input::TabSize { tab_size: used.size, hard_tabs: used.tab }, cx);
             state.set_markup_continuation(continuation);
             state.set_code_continuation(code_continuation);
             let (align, align_records, unaligned) = parameters.map_or((false, false, None), |(a, r, u)| (a, r, Some(u)));
             state.set_parameter_layout(align, align_records, unaligned);
+            state.set_align_arguments(align_arguments);
         });
     }
 
