@@ -504,6 +504,34 @@ pub fn load_details_extra(repository: &Repository, hash: &str) -> (Vec<String>, 
     })
 }
 
+/// Fetch one first-parent diff per selected commit in the caller's order.
+/// Fall back to individual diffs on older Git or unexpected output.
+pub(crate) fn batch_changes(repository: &Repository, commits: &[&Commit]) -> Option<Vec<Vec<FileChange>>> {
+    if commits.len() < 2 {
+        return None;
+    }
+    let mut args = vec![
+        "log", "--no-walk=unsorted", "--root", "--diff-merges=first-parent", "--name-status", "-z", "-M", "--format=format:%x00%H %P",
+    ];
+    args.extend(commits.iter().map(|c| c.hash.as_str()));
+    args.push("--");
+    let output = repository.run(args).ok()?;
+    // -z separates records with NUL. Our extra NUL before each header
+    // distinguishes it from a path, even for commits with no changes.
+    let mut records = output.split("\0\0");
+    let mut result = Vec::with_capacity(commits.len());
+    for commit in commits {
+        let record = records.next()?.trim_matches('\0');
+        let (header, changes) = record.split_once('\n').unwrap_or((record, ""));
+        let (hash, parents) = header.split_once(' ')?;
+        if hash != commit.hash || parents.is_empty() != commit.parents.is_empty() {
+            return None;
+        }
+        result.push(parse_name_status(changes));
+    }
+    records.next().is_none().then_some(result)
+}
+
 /// Parses `git diff-tree --name-status -z` output.
 pub(crate) fn parse_name_status(output: &str) -> Vec<FileChange> {
     let mut parts = output.split('\0').filter(|p| !p.is_empty());
@@ -606,6 +634,35 @@ mod tests {
         assert_eq!(commits[0].parents, vec!["p1", "p2"]);
         assert!(commits[1].parents.is_empty());
         assert_eq!(commits[1].subject, "Initial");
+    }
+
+    #[test]
+    fn batch_changes_match_first_parent_diffs_in_selection_order() {
+        let t = crate::git::test_support::TestRepo::new("log-batch-changes");
+        t.git(&["checkout", "-qb", "side"]);
+        t.commit("side.txt", "side", "side");
+        t.git(&["checkout", "-q", "main"]);
+        t.git(&["mv", "a.txt", "name with spaces.txt"]);
+        t.git(&["commit", "-qm", "rename"]);
+        t.git(&["commit", "--allow-empty", "-qm", "empty"]);
+        t.git(&["merge", "--no-ff", "-qm", "merge", "side"]);
+        let all = load_log(&t.repo, &LogFilter::default(), None).unwrap();
+        let find = |s: &str| all.iter().find(|c| c.subject == s).unwrap();
+        let commits = [find("first"), find("empty"), find("rename"), find("merge")];
+        let changes = batch_changes(&t.repo, &commits).unwrap();
+        assert_eq!(changes.len(), commits.len());
+        for (commit, batch) in commits.into_iter().zip(&changes) {
+            let old = if commit.parents.is_empty() { crate::git::patch::EMPTY_TREE.to_owned() } else { format!("{}^", commit.hash) };
+            let expected = crate::git::diff::changed_files(&t.repo, &old, Some(&commit.hash)).unwrap();
+            assert_eq!(*batch, expected, "{}", commit.subject);
+        }
+        assert!(changes[1].is_empty());
+        assert_eq!(changes[2][0].old_path.as_deref(), Some("a.txt"));
+        assert_eq!(changes[3][0].path, "side.txt");
+        assert!(batch_changes(&t.repo, &commits[..1]).is_none());
+        let mut missing = commits[0].clone();
+        missing.hash = "0".repeat(40);
+        assert!(batch_changes(&t.repo, &[commits[0], &missing]).is_none());
     }
 
     #[test]
