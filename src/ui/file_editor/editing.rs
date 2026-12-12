@@ -325,7 +325,9 @@ impl FileEditor {
 
     pub(super) fn join_lines(&mut self, _: &JoinLines, window: &mut Window, cx: &mut Context<Self>) {
         let (line_comment, block) = line_edit::comment_tokens(&self.extension());
-        let syntax = line_edit::JoinSyntax { line_comment, stars: block.is_some_and(|(_, end)| end == "*/"), java: self.path.ends_with(".java") };
+        let force = crate::settings::Settings::get(cx).code_style.wrapping(crate::domain::code_style::StyleLang::Java).braces.force;
+        let forced_braces = force.map(|f| f == crate::domain::reformat::Force::Always);
+        let syntax = line_edit::JoinSyntax { line_comment, stars: block.is_some_and(|(_, end)| end == "*/"), java: self.path.ends_with(".java"), forced_braces };
         self.edit_each(true, |t, s| line_edit::join_lines_in(t, s, syntax), window, cx);
     }
 
