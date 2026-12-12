@@ -1872,7 +1872,8 @@ impl<M: InputModeKind> InputBaseState<M> {
             .map(|r| self.text.slice(self.text.line_start_offset(r)..self.text.line_end_offset(r)).to_string())
             .filter(|l| !l.trim().is_empty())
             .collect();
-        let start = &above[finished_statement_start(line, &above)?];
+        let bare = self.mode.language_name() == "kotlin";
+        let start = &above[finished_statement_start(line, &above, bare)?];
         Some(start[..start.len() - start.trim_start_matches([' ', '\t']).len()].to_owned())
     }
 
@@ -13073,10 +13074,13 @@ fn continues_statement(line: &str, above: Option<&str>) -> bool {
 /// line opening the parentheses `line` closes, and up past lines that
 /// left it going. Enter after it goes back to that line's indent, as
 /// IntelliJ's formatter. Only for a line ending with `;` or `{`, or one
-/// closing parentheses opened above.
-fn finished_statement_start(line: &str, above: &[String]) -> Option<usize> {
+/// closing parentheses opened above; with `bare` statements (Kotlin's,
+/// without `;`) also for a continuation line that leaves nothing open.
+fn finished_statement_start(line: &str, above: &[String], bare: bool) -> Option<usize> {
     let mut open = bracket_balance(line);
-    if !(line.ends_with(';') || line.ends_with('{') || open < 0) || continues_statement(line, None) && !line.ends_with('{') {
+    let ended = line.ends_with(';') || line.ends_with('{') || open < 0;
+    let continued = line.starts_with('.') || line.starts_with("?.") || above.first().is_some_and(|a| goes_on(a.trim(), true));
+    if !(ended || bare && continued) || continues_statement(line, None) && !line.ends_with('{') {
         return None;
     }
     let mut start = None;
@@ -13102,6 +13106,10 @@ fn finished_statement_start(line: &str, above: &[String]) -> Option<usize> {
         start = Some(next);
         below = l.trim();
         next += 1;
+    }
+    // `foo(a,` / `b` is still inside the call.
+    if !ended && start.is_some_and(|i| above[..=i].iter().map(|l| bracket_balance(l.trim())).sum::<i32>() + open != 0) {
+        return None;
     }
     start
 }
