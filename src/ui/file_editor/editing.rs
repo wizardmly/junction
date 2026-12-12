@@ -142,7 +142,24 @@ impl FileEditor {
     }
 
     pub(super) fn duplicate_line(&mut self, _: &DuplicateLine, window: &mut Window, cx: &mut Context<Self>) {
-        self.edit_each(true, |t, s| Some(line_edit::duplicate(t, s)), window, cx);
+        // A caret on a folded region duplicates all of it, as IntelliJ
+        // copies the visual line.
+        let state = self.state.read(cx);
+        let visual: Vec<(usize, Range<usize>)> = state
+            .selection_ranges()
+            .into_iter()
+            .filter(|s| s.is_empty())
+            .map(|s| (s.start, state.visual_line_range(s.start)))
+            .collect();
+        self.edit_each(
+            true,
+            |t, s| match visual.iter().find(|(caret, _)| s.is_empty() && *caret == s.start) {
+                Some((_, lines)) => Some(line_edit::duplicate_lines(t, s, lines.clone())),
+                None => Some(line_edit::duplicate(t, s)),
+            },
+            window,
+            cx,
+        );
     }
 
     pub(super) fn comment_line(&mut self, _: &CommentLine, window: &mut Window, cx: &mut Context<Self>) {
