@@ -2,12 +2,12 @@
 id: ux-keymap-mouse-abbrev-quicklists
 title: Keymap 页补齐 AS 的鼠标快捷键、Abbreviation、Quick Lists 和 AS 自有动作的默认键
 features: [Keymap 页]
-status: open
-owner:
-branch:
+status: claimed
+owner: Codex / Jake
+branch: task/ux-keymap-mouse-abbrev-quicklists
 pr:
-claimed:
-files: [src/domain/keymap.rs, src/ui/keymap.rs, src/ui/keymap_page.rs]
+claimed: 2026-12-13
+files: [src/domain/keymap.rs, src/ui/keymap.rs, src/ui/keymap_page.rs, src/ui/workspace/search.rs, src/ui/search_everywhere.rs]
 ---
 
 ## 要做什么
@@ -21,3 +21,5 @@ files: [src/domain/keymap.rs, src/ui/keymap.rs, src/ui/keymap_page.rs]
 - 工具窗口内部的键（Log、Commit 等）是否进 Keymap 页，照 AS 定。
 
 ## 进度
+
+- 2026-12-13：本次只做 Add Abbreviation、移除缩写、持久化和 Find Action / Actions 匹配。鼠标快捷键、Quick Lists、AS 自有动作及工具窗口按键另拆任务。
