@@ -5,7 +5,7 @@ features: 编辑器 › Complete Current Statement
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-complete-statement-multiline
-pr:
+pr: 531
 claimed: 2026-12-12
 files: src/domain/complete_statement.rs
 ---
