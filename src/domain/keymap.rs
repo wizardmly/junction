@@ -353,9 +353,41 @@ pub struct KeymapSettings {
     /// OS default.
     pub active: String,
     pub user: Vec<UserKeymap>,
+    /// Action id → abbreviations in insertion order, shared by all keymaps.
+    abbreviations: BTreeMap<String, Vec<String>>,
 }
 
 impl KeymapSettings {
+    pub fn abbreviations(&self, action: &str) -> &[String] {
+        self.abbreviations.get(action).map_or(&[], Vec::as_slice)
+    }
+
+    pub fn add_abbreviation(&mut self, action: &str, text: &str) -> bool {
+        let text = text.trim();
+        if action.is_empty() || text.is_empty() || text.contains(['\r', '\n']) {
+            return false;
+        }
+        let names = self.abbreviations.entry(action.to_owned()).or_default();
+        if !names.iter().any(|name| name == text) {
+            names.push(text.to_owned());
+        }
+        true
+    }
+
+    pub fn remove_abbreviation(&mut self, action: &str, text: &str) {
+        if let Some(names) = self.abbreviations.get_mut(action) {
+            names.retain(|name| name != text);
+            if names.is_empty() {
+                self.abbreviations.remove(action);
+            }
+        }
+    }
+
+    /// IntelliJ's AbbreviationManager.findActions uses the exact query.
+    pub fn abbreviated_actions<'a>(&'a self, query: &'a str) -> impl Iterator<Item = &'a str> {
+        self.abbreviations.iter().filter_map(move |(action, names)| names.iter().any(|name| name == query).then_some(action.as_str()))
+    }
+
     pub fn user(&self, name: &str) -> Option<&UserKeymap> {
         self.user.iter().find(|k| k.name == name)
     }
@@ -461,9 +493,15 @@ impl KeymapSettings {
     }
 
     /// The text of `keymaps.conf`:
-    /// `active=<name>`, then `[name]` / `parent=` / `action=keys|keys` blocks.
+    /// Global active keymap and one line per abbreviation, followed by
+    /// the user keymap blocks. Abbreviations can include both | and =.
     pub fn serialize(&self) -> String {
         let mut out = format!("active={}\n", self.active);
+        for (action, names) in &self.abbreviations {
+            for name in names {
+                out.push_str(&format!("abbreviation.{action}={name}\n"));
+            }
+        }
         for keymap in &self.user {
             out.push_str(&format!("\n[{}]\nparent={}\n", keymap.name, keymap.parent));
             for (action, keys) in &keymap.overrides {
@@ -488,6 +526,9 @@ impl KeymapSettings {
             let (key, value) = (key.trim(), value.trim());
             match settings.user.last_mut() {
                 None if key == "active" => settings.active = value.to_owned(),
+                None if key.starts_with("abbreviation.") => {
+                    settings.add_abbreviation(&key["abbreviation.".len()..], value);
+                }
                 None => {}
                 Some(keymap) if key == "parent" => keymap.parent = value.to_owned(),
                 Some(keymap) => {
@@ -605,6 +646,28 @@ mod tests {
         assert_eq!(order, ["XWin", "Eclipse", "Emacs", "GNOME", "KDE", "NetBeans", "Sublime Text", "Visual Studio", "Windows"]);
         assert_eq!(default_keymap(Os::Linux, desktop_from("ubuntu:GNOME")), GNOME);
         assert_eq!(default_keymap(Os::Linux, desktop_from("i3")), XWIN);
+    }
+
+    #[test]
+    fn abbreviations_are_global_and_match_exactly() {
+        let mut s = KeymapSettings::parse("active=Default\n[Mine]\nparent=Default\nReformatCode=ctrl-alt-l\n");
+        let before = s.clone();
+        assert!(!s.add_abbreviation("ReformatCode", " "));
+        assert!(!s.add_abbreviation("ReformatCode", "x\n[Fake]"));
+        assert!(s.add_abbreviation("ReformatCode", " fmt "));
+        s.add_abbreviation("ReformatCode", "fmt");
+        s.add_abbreviation("ReformatCode", "整理|=");
+        s.add_abbreviation("ShowSettings", "fmt");
+        assert_eq!(s.abbreviations("ReformatCode"), ["fmt", "整理|="]);
+        assert_eq!(s.abbreviated_actions("fmt").collect::<Vec<_>>(), ["ReformatCode", "ShowSettings"]);
+        assert_eq!(s.abbreviated_actions("fm").count(), 0);
+        assert_eq!(s.abbreviated_actions("FMT").count(), 0);
+        assert_eq!(KeymapSettings::parse(&s.serialize()), s);
+        s.remove_abbreviation("ReformatCode", "fmt");
+        assert_eq!(s.abbreviated_actions("fmt").collect::<Vec<_>>(), ["ShowSettings"]);
+        s.remove_abbreviation("ShowSettings", "fmt");
+        s.remove_abbreviation("ReformatCode", "整理|=");
+        assert_eq!(s, before);
     }
 
     #[test]
