@@ -471,12 +471,7 @@ impl FindPopup {
         let Ok(re) = text_search::compile(&query) else { return };
         let path = root.join(&m.path);
         let Some(text) = text_search::read_text(&path) else { return };
-        let starts: Vec<usize> = text_search::occurrences(&m.path, &text, &re, query.context)
-            .into_iter()
-            .filter(|r| line_of(&text, r.start) == m.line as usize)
-            .map(|r| r.start)
-            .collect();
-        let (new_text, count) = text_search::replace(&m.path, &text, &query, &re, &replacement, Some(&starts));
+        let (new_text, count) = text_search::replace_lines(&m.path, &text, &query, &re, &replacement, |line| line == m.line);
         if count > 0 && std::fs::write(&path, new_text).is_ok() {
             self.preview = None;
             cx.emit(FindEvent::FilesChanged(vec![m.path.clone()]));
@@ -547,25 +542,18 @@ impl FindPopup {
 pub fn replace_everywhere(root: &std::path::Path, request: &FindRequest) -> Option<Vec<String>> {
     let replacement = request.replacement.clone()?;
     let re = text_search::compile(&request.query).ok()?;
-    let cancel = AtomicBool::new(false);
     let files = request.scope.select(|| crate::index::store::list_files(root));
-    let result = text_search::search(root, &files, &request.query, &re, usize::MAX, &cancel);
-    let mut paths: Vec<String> = result.matches.iter().map(|m| m.path.clone()).collect();
-    paths.dedup();
+    let paths = text_search::matching_files(root, &files, &request.query, &re);
     let mut changed = Vec::new();
     for rel in paths {
         let path = root.join(&rel);
         let Some(text) = text_search::read_text(&path) else { continue };
-        let (new_text, count) = text_search::replace(&rel, &text, &request.query, &re, &replacement, None);
+        let (new_text, count) = text_search::replace(&rel, &text, &request.query, &re, &replacement, |_| true);
         if count > 0 && std::fs::write(&path, new_text).is_ok() {
             changed.push(rel);
         }
     }
     Some(changed)
-}
-
-pub fn line_of(text: &str, offset: usize) -> usize {
-    text.as_bytes()[..offset.min(text.len())].iter().filter(|b| **b == b'\n').count()
 }
 
 pub fn target_of(m: &TextMatch) -> Target {

@@ -472,12 +472,7 @@ impl FindView {
         for (rel, lines) in by_file {
             let path = root.join(&rel);
             let Some(text) = crate::index::text_search::read_text(&path) else { continue };
-            let starts: Vec<usize> = crate::index::text_search::occurrences(&rel, &text, &re, request.query.context)
-                .into_iter()
-                .filter(|r| lines.contains(&(crate::ui::find_popup::line_of(&text, r.start) as u32)))
-                .map(|r| r.start)
-                .collect();
-            let (new_text, count) = crate::index::text_search::replace(&rel, &text, &request.query, &re, &replacement, Some(&starts));
+            let (new_text, count) = crate::index::text_search::replace_lines(&rel, &text, &request.query, &re, &replacement, |line| lines.contains(&line));
             if count > 0 && std::fs::write(&path, new_text).is_ok() {
                 total += count;
                 changed.push(rel);
