@@ -447,6 +447,10 @@ pub struct InputBaseState<M: InputModeKind> {
     /// Junction: the selections a Ctrl+Alt+Shift drag's block is added to
     /// (IntelliJ's `EditorAddRectangularSelectionOnMouseDrag`).
     pub(super) column_add_base: Option<Vec<CursorSelection>>,
+    /// Junction: the last single Alt+Shift+click added a caret, so its
+    /// double / triple click selects a word / line for that caret alone
+    /// (IntelliJ's `myLastPressCreatedCaret`).
+    pub(super) last_press_created_caret: bool,
     /// Junction: IntelliJ's Column Selection Mode (Alt+Shift+Insert): a drag
     /// and Shift+arrows select a block.
     pub(super) column_mode: bool,
@@ -851,6 +855,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             last_selected_range: None,
             column_select_start: None,
             column_add_base: None,
+            last_press_created_caret: false,
             column_mode: false,
             column_keys: None,
             typed_hook: None,
@@ -3171,6 +3176,25 @@ impl<M: InputModeKind> InputBaseState<M> {
         true
     }
 
+    /// Junction: the word (double click) or line (triple click) at the
+    /// caret an Alt+Shift+click just added; the other carets stay.
+    fn select_at_new_caret(&mut self, offset: usize, click_count: usize, cx: &mut Context<Self>) {
+        if !self.last_press_created_caret {
+            self.selecting = false;
+            return;
+        }
+        let range = if click_count == 2 {
+            super::selection::word_range(&self.text, offset)
+        } else {
+            Some(super::selection::line_range(&self.text, offset))
+        };
+        let Some(range) = range else { return };
+        self.set_selection(range.start, range.end);
+        self.selected_word_range = (click_count == 2).then(|| *self.active_selection());
+        self.selections.merge_overlapping();
+        cx.notify();
+    }
+
     #[cfg(test)]
     pub(super) fn add_cursor_at(&mut self, offset: usize, cx: &mut Context<Self>) {
         if !self.is_multi_line() {
@@ -3378,6 +3402,21 @@ impl<M: InputModeKind> InputBaseState<M> {
             return;
         }
 
+        // Junction: IntelliJ's EditorImpl. The double / triple click of an
+        // Alt+Shift+click that added a caret selects the word / line at
+        // that caret, keeping the others; after one that removed a caret it
+        // does nothing.
+        let toggle_caret = event.button == MouseButton::Left
+            && event.modifiers.alt
+            && event.modifiers.shift
+            && self.is_multi_line();
+        if event.click_count == 1 {
+            self.last_press_created_caret = false;
+        } else if toggle_caret {
+            self.select_at_new_caret(offset, event.click_count, cx);
+            return;
+        }
+
         // Triple click to select line
         if event.button == MouseButton::Left && event.click_count >= 3 {
             self.select_line(offset, window, cx);
@@ -3433,6 +3472,7 @@ impl<M: InputModeKind> InputBaseState<M> {
                 // removing does nothing, as EditorImpl.
                 let base = event.modifiers.control.then(|| self.selections.iter().copied().collect::<Vec<_>>());
                 if self.toggle_cursor_at(offset, cx) {
+                    self.last_press_created_caret = true;
                     self.selecting = true;
                     self.column_add_base = base;
                     self.column_select_start = event.modifiers.control.then(|| ColumnarPoint::new(offset, columns_past_line_end));

@@ -55,6 +55,15 @@ impl<M: InputModeKind> InputBaseState<M> {
     }
 }
 
+/// Junction: the word / line a double / triple click selects.
+pub(super) fn word_range(text: &Rope, offset: usize) -> Option<Range<usize>> {
+    TextSelector::word_range(text, offset)
+}
+
+pub(super) fn line_range(text: &Rope, offset: usize) -> Range<usize> {
+    TextSelector::line_range(text, offset)
+}
+
 struct TextSelector;
 impl TextSelector {
     /// Select a line in the given text at the specified offset.
