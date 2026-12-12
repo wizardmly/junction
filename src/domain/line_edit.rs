@@ -301,6 +301,13 @@ fn smart_join(text: &str, from: usize, left: usize, next_start: usize, next_end:
         if let Some(done) = kotlin_elvis(text, from, left, next_start) {
             return Some(done);
         }
+        if let Some(done) = when_entries(text, from, left, next_start) {
+            return Some(done);
+        }
+        if let Some(comma) = redundant_trailing_comma(left_line, next_line) {
+            let indent = next_line.len() - next_line.trim_start().len();
+            return Some((from + comma..next_start + indent, String::new(), from + comma));
+        }
     }
     if let Some((quote, next_quote)) = join_literals(left_line, next_line) {
         return Some((from + quote..next_start + next_quote + 1, String::new(), from + quote));
@@ -422,6 +429,111 @@ fn kotlin_elvis(text: &str, from: usize, left: usize, next_start: usize) -> Opti
     let joined = format!("{lead}{head} = {left_operand} ?: {jump}");
     let caret = from + lead.len() + head.len() + " = ".len();
     Some((from..end, joined, caret))
+}
+
+/// Kotlin's `JoinWhenEntryHandler`: two `when` branches, each on its
+/// line, as one branch when they lead to the same expression
+/// (`1 -> foo()` + `2 -> foo()` → `1, 2 -> foo()`; ` || ` with no
+/// subject), else joined by `; `, as for an `else` branch.
+fn when_entries(text: &str, from: usize, left: usize, next_start: usize) -> Option<(Range<usize>, String, usize)> {
+    let left_line = &text[from..left];
+    let lead = &left_line[..left_line.len() - left_line.trim_start().len()];
+    let code = left_line.trim();
+    let next_line = &text[next_start..line_end(text, next_start)];
+    let next_code = next_line.strip_prefix(lead)?.trim_end();
+    if next_code.starts_with(char::is_whitespace) || [code, next_code].iter().any(|c| c.contains("//") || c.contains("/*") || !balanced(c)) {
+        return None;
+    }
+    let subject = when_subject(&text[..from])?;
+    let (arrow, next_arrow) = (arrow_at(code)?, arrow_at(next_code)?);
+    let expression = code[arrow + 2..].trim();
+    if expression.is_empty() {
+        return None;
+    }
+    let condition = code[..arrow].trim_end();
+    if next_code[..next_arrow].trim() == "else" || next_code[next_arrow + 2..].trim() != expression {
+        let end = from + lead.len() + code.len();
+        return Some((end..next_start + lead.len(), "; ".to_owned(), end + 1));
+    }
+    let separator = if subject { ", " } else { " || " };
+    Some((from + lead.len() + condition.len()..next_start + lead.len(), separator.to_owned(), from + lead.len()))
+}
+
+/// Inside a `when` block (the innermost `{` still open before a line
+/// start): whether it has a subject, `when (x) {`.
+fn when_subject(before: &str) -> Option<bool> {
+    let mut depth = 0i32;
+    for line in before.lines().rev() {
+        let code = line.trim();
+        if code.starts_with("//") || code.starts_with('*') {
+            continue;
+        }
+        for c in code.chars().rev() {
+            match c {
+                '}' => depth += 1,
+                '{' if depth == 0 => {
+                    let at = code.split(|c: char| !(c.is_alphanumeric() || c == '_')).position(|w| w == "when")?;
+                    let word_start: usize = code.split(|c: char| !(c.is_alphanumeric() || c == '_')).take(at).map(|w| w.len() + 1).sum();
+                    return Some(code[word_start + "when".len()..].trim_start().starts_with('('));
+                }
+                '{' => depth -= 1,
+                _ => {}
+            }
+        }
+    }
+    None
+}
+
+/// A branch's `->`, outside strings and brackets.
+fn arrow_at(code: &str) -> Option<usize> {
+    let bytes = code.as_bytes();
+    let mut depth = 0i32;
+    let mut quote = None;
+    let mut i = 0;
+    while i < bytes.len() {
+        let c = bytes[i];
+        match (quote, c) {
+            (Some(_), b'\\') => i += 1,
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, b'"' | b'\'') => quote = Some(c),
+            (None, b'(' | b'[' | b'{') => depth += 1,
+            (None, b')' | b']' | b'}') => depth -= 1,
+            (None, b'-') if depth == 0 && bytes.get(i + 1) == Some(&b'>') => return Some(i),
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Kotlin's `JoinWithTrailingCommaHandler`: a trailing `,` before a closing
+/// bracket that the join brings onto its opener's line (`foo(a, b,` +
+/// `)`), now redundant; its offset in `left`.
+fn redundant_trailing_comma(left: &str, next: &str) -> Option<usize> {
+    let code = left.trim_end();
+    let close = next.trim_start().chars().next()?;
+    if !code.ends_with(',') || !matches!(close, ')' | ']') || code.contains("//") {
+        return None;
+    }
+    let (open, shut) = if close == ')' { ('(', ')') } else { ('[', ']') };
+    let mut depth = 0i32;
+    let mut quote = None;
+    let mut chars = code.chars();
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (Some(_), '\\') => {
+                chars.next();
+            }
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'') => quote = Some(c),
+            (None, c) if c == open => depth += 1,
+            (None, c) if c == shut => depth -= 1,
+            _ => {}
+        }
+    }
+    (depth > 0).then_some(code.len() - 1)
 }
 
 /// Whether the brackets of `code` (outside strings) all close.
@@ -1337,6 +1449,14 @@ mod tests {
         assert_eq!(kt("val x = foo()\nif (x == null) {\n    return\n}\nelse bar()", 0).text, "val x = foo(); if (x == null) {\n    return\n}\nelse bar()");
         assert_eq!(kt("var x = foo()\nif (x == null) return", 0).text, "var x = foo(); if (x == null) return");
         assert_eq!(kt("val y = foo()\nif (x == null) return", 0).text, "val y = foo(); if (x == null) return");
+        let w = "fun f(x: Int) = when (x) {\n    1 -> foo()\n    2 -> foo()\n    3 -> bar()\n    else -> bar()\n}";
+        assert_eq!(kt(w, 27), Edited { text: "fun f(x: Int) = when (x) {\n    1, 2 -> foo()\n    3 -> bar()\n    else -> bar()\n}".into(), selection: 31..31 });
+        assert_eq!(kt(w, 42).text, "fun f(x: Int) = when (x) {\n    1 -> foo()\n    2 -> foo(); 3 -> bar()\n    else -> bar()\n}");
+        assert_eq!(kt(w, 57).text, "fun f(x: Int) = when (x) {\n    1 -> foo()\n    2 -> foo()\n    3 -> bar(); else -> bar()\n}");
+        assert_eq!(kt("when {\n    x > 0 -> \"a\"\n    x < 0 -> \"a\"\n}", 7).text, "when {\n    x > 0 || x < 0 -> \"a\"\n}");
+        assert_eq!(kt("when (x) {\n    1 -> foo() // one\n    2 -> foo()\n}", 11).text, "when (x) {\n    1 -> foo() // one 2 -> foo()\n}");
+        assert_eq!(kt("val y = foo(a, b,\n)", 0), Edited { text: "val y = foo(a, b)".into(), selection: 16..16 });
+        assert_eq!(kt("val y = listOf(\n    a,\n)", 16).text, "val y = listOf(\n    a,)");
         // Without the language: plain joins.
         assert_eq!(join_lines("// a\n// b", 0..0).unwrap().text, "// a // b");
     }
