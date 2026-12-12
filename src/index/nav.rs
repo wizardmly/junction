@@ -1585,9 +1585,6 @@ pub fn inherited_members(index: &ProjectIndex, path: &str) -> Vec<(u32, SymbolMa
 /// Go to File, best first; library files with `libraries`, or when no
 /// project file matches.
 pub fn search_files(index: &ProjectIndex, query: &str, libraries: bool, limit: usize) -> Vec<(String, i32)> {
-    use std::cmp::Reverse;
-    use std::collections::BinaryHeap;
-
     let query = query.trim();
     if query.is_empty() || limit == 0 {
         return Vec::new();
@@ -1609,11 +1606,38 @@ pub fn search_files(index: &ProjectIndex, query: &str, libraries: bool, limit: u
         let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
         fuzzy.score(name).map(|s| (path, s + 20 - 40))
     });
+    best_file_matches(project.chain(external), limit)
+}
 
+/// Merge already ranked index results with ignored files. Match only
+/// ignored basenames and apply visibility before the result limit.
+pub(crate) fn with_ignored_files(
+    indexed: &[(String, i32)],
+    ignored: &[String],
+    query: &str,
+    limit: usize,
+    visible: impl Fn(&str) -> bool,
+) -> Vec<(String, i32)> {
+    let fuzzy = Fuzzy::new(query);
+    let indexed = indexed.iter().map(|(path, score)| (path, *score));
+    let extra = ignored.iter().filter_map(|path| {
+        let file = path.rsplit(['/', '\\']).next().unwrap_or(path);
+        fuzzy.score(file).map(|s| (path, s + 20))
+    });
+    best_file_matches(indexed.chain(extra).filter(|(path, _)| visible(path)), limit)
+}
+
+fn best_file_matches<'a>(matches: impl Iterator<Item = (&'a String, i32)>, limit: usize) -> Vec<(String, i32)> {
+    use std::cmp::Reverse;
+    use std::collections::BinaryHeap;
+
+    if limit == 0 {
+        return Vec::new();
+    }
     // The worst retained match is at the root. Include input order so
     // equal scores and lengths keep their order even across the cutoff.
     let mut best = BinaryHeap::new();
-    for (order, (path, score)) in project.chain(external).enumerate() {
+    for (order, (path, score)) in matches.enumerate() {
         let entry = (Reverse(score), path.len(), order, path);
         if best.len() < limit {
             best.push(entry);
@@ -1627,6 +1651,22 @@ pub fn search_files(index: &ProjectIndex, query: &str, libraries: bool, limit: u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ignored_files_filter_before_limiting_and_preserve_stable_ties() {
+        let score = fuzzy_score("Map", "Map.kt").unwrap() + 20;
+        let indexed = vec![("Map.rs".to_owned(), score + 100), ("z/Map.kt".to_owned(), score)];
+        let ignored = ["Map.rs", r"b\Map.kt", "a/Map.kt", "Map/Other.kt", "Map.kt"].map(String::from);
+        let files = |limit| {
+            with_ignored_files(&indexed, &ignored, "Map", limit, |p| !p.ends_with(".rs"))
+                .into_iter()
+                .map(|(p, _)| p)
+                .collect::<Vec<_>>()
+        };
+        assert!(files(0).is_empty());
+        assert_eq!(files(3), ["Map.kt", "z/Map.kt", r"b\Map.kt"]);
+        assert_eq!(files(usize::MAX), ["Map.kt", "z/Map.kt", r"b\Map.kt", "a/Map.kt"]);
+    }
 
     #[test]
     fn file_search_keeps_stable_ties_and_library_fallback() {

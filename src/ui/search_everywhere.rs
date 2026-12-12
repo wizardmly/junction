@@ -24,7 +24,7 @@ use gpui_kit::{
 };
 
 use crate::index::lang::Lang;
-use crate::index::nav::{Target, fuzzy_score};
+use crate::index::nav::{Target, fuzzy_score, with_ignored_files};
 use crate::index::service::CodeIndex;
 use crate::index::text_search::{self, FileScope, TextMatch, TextQuery};
 use crate::theme::ActivePalette as _;
@@ -383,7 +383,7 @@ impl SearchEverywhere {
                 }
             };
             let lang_filter = this.update(cx, |this, _| this.hidden_langs.clone()).unwrap_or_default();
-            let lang_ok = |path: &str| lang_filter.is_empty() || !Lang::from_path(path).is_some_and(|l| lang_filter.contains(l.name()));
+            let lang_ok = move |path: &str| lang_filter.is_empty() || !Lang::from_path(path).is_some_and(|l| lang_filter.contains(l.name()));
             if let Some(task) = classes {
                 let found: Vec<_> = task.await.into_iter().filter(|m| lang_ok(&m.target.path)).take(limit).collect();
                 let paths: Vec<String> = found.iter().map(|m| m.target.path.clone()).collect();
@@ -403,28 +403,17 @@ impl SearchEverywhere {
                 push_group(&mut rows, SeTab::Classes, items);
             }
             if let Some(task) = files {
-                let mut found = task.await;
-                if let Some(ignored) = ignored {
+                let found = task.await;
+                let found = if let Some(ignored) = ignored {
                     let list = ignored.await;
                     this.update(cx, |this, _| this.ignored = Some(list.clone())).ok();
-                    let name2 = name.clone();
-                    let extra: Vec<(String, i32)> = cx
-                        .background_spawn(async move {
-                            list.iter()
-                                .filter_map(|p| {
-                                    let file = p.rsplit(['/', '\\']).next().unwrap_or(p);
-                                    fuzzy_score(&name2, file).map(|s| (p.clone(), s + 20))
-                                })
-                                .collect()
-                        })
-                        .await;
-                    found.extend(extra);
-                    found.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.len().cmp(&b.0.len())));
-                }
+                    let visible = lang_ok.clone();
+                    cx.background_spawn(async move { with_ignored_files(&found, &list, &name, limit, visible) }).await
+                } else {
+                    found.into_iter().filter(|(p, _)| lang_ok(p)).take(limit).collect()
+                };
                 let items = found
                     .into_iter()
-                    .filter(|(p, _)| lang_ok(p))
-                    .take(limit)
                     .map(|(path, _)| {
                         let file = path.rsplit(['/', '\\']).next().unwrap_or(&path).to_owned();
                         let full = shown(&path);
