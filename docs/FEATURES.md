@@ -798,6 +798,7 @@ IntelliJ 的 Code › Reformat Code（Ctrl+Alt+L，macOS ⌘⌥L），Kotlin / J
 
 | 功能 | 状态 |
 |---|---|
+| 编辑器 Reformat Code 保留文件行尾（2026-12-13） | ✅ 格式化时按 LF 计算，写回时保留 CRLF，替换范围不拆分换行符。未改动的混合行尾不再反复提示有变化。Windows 自动化覆盖选区、UTF-8 光标和撤销。 |
 | 范围：有选区时只格式化选中的行，否则整个文件；一次可撤销的编辑，光标留在原来的代码上；提示 IntelliJ 的 “Formatted N lines” / “No lines changed: content is already properly formatted” | ✅ |
 | 缩进：按所在括号重新缩进（单位取文件已有的缩进，2 空格文件保持 2 空格，否则 4 空格，Tab 文件用 Tab）；Kotlin 官方风格的参数、链式调用、`=` 后表达式、`?:`、`when` 分支的 `->` 续一级，`&&` / `\|\|` 续两级，同一语句里并列的续行对齐，嵌套续行再深一级；属性的 `get()` / `set()` 在属性下一级；类头 `:` 后的父类列表续一级而类体按类缩进；Java 续行 8、`case` 体在标签下一级、方法声明多行参数与第一个参数对齐（IntelliJ 的 ALIGN_MULTILINE_PARAMETERS），方法体按声明行缩进 | ✅ |
 | 空格：`,` 后加空格；`if` / `for` / `while` / `when` / `catch` / `switch` 后加空格；`{` 前加空格（`){`、`else{`、`foo{`，数组初始化 `]{` 除外），`}else` / `}catch`；赋值、`==` / `!=` / `===`、`&&` / `\|\|` 两侧单个空格；比较 `<` `>` `<=` `>=` 两侧加空格（只在两边是数字或小写名字时，避免误伤泛型 `List<Int>`）；Kotlin 冒号 `name: Type`、`fun f(): Int`，父类 / 构造函数委托 / `object :` / 类型参数上界 `<E : Any>` 冒号前加空格；多个空格合成一个，行尾空格去掉 | ✅ |

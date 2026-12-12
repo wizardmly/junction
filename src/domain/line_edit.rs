@@ -14,6 +14,70 @@ pub struct Edited {
     pub selection: Range<usize>,
 }
 
+/// Like IntelliJ's document, format with LF. The editor keeps the actual
+/// file bytes, so map the changed span back before applying the single edit.
+pub struct ReformatSeparators {
+    /// Offsets of CRLF breaks in the normalized text, pointing at the LF.
+    crlf: Vec<usize>,
+    use_crlf: bool,
+}
+
+impl ReformatSeparators {
+    pub fn normalize(text: String) -> (String, Self) {
+        let crlf: Vec<_> = text.match_indices("\r\n").enumerate().map(|(i, (at, _))| at - i).collect();
+        // Use the first separator for new lines, as the status bar does.
+        let use_crlf = crlf.first().is_some_and(|&at| text.find('\n') == Some(at + 1));
+        let text = if crlf.is_empty() { text } else { text.replace("\r\n", "\n") };
+        (text, Self { crlf, use_crlf })
+    }
+
+    /// Both inputs and the new caret use LF offsets. A boundary before
+    /// an LF maps before the entire CRLF, never between its two bytes.
+    pub fn edit(&self, old: &str, new: &str, caret: usize) -> (Range<usize>, String, usize) {
+        let mut start = old.bytes().zip(new.bytes()).take_while(|(a, b)| a == b).count();
+        let suffix = old.bytes().rev().zip(new.bytes().rev()).take(old.len().min(new.len()) - start).take_while(|(a, b)| a == b).count();
+        while !old.is_char_boundary(start) {
+            start -= 1;
+        }
+        let mut end = old.len() - suffix;
+        while !old.is_char_boundary(end) {
+            end += 1;
+        }
+        let new_end = new.len() - (old.len() - end);
+        let extra = |offset| self.crlf.partition_point(|&at| at < offset);
+        let range = start + extra(start)..end + extra(end);
+        let changed = &new[start..new_end];
+        if self.crlf.is_empty() {
+            return (range, changed.to_owned(), caret);
+        }
+        // Preserve each existing separator in a mixed file. Unchanged
+        // prefix and suffix stay byte-for-byte outside the edit.
+        let mut breaks = old[start..end].match_indices('\n');
+        let mut crlf_breaks = self.crlf[extra(start)..extra(end)].iter().copied().peekable();
+        let mut replacement = String::with_capacity(changed.len());
+        let mut extra_before_caret = extra(caret.min(start));
+        let mut at = start;
+        for part in changed.split_inclusive('\n') {
+            at += part.len();
+            if let Some(line) = part.strip_suffix('\n') {
+                let crlf = breaks.next().map_or(self.use_crlf, |(i, _)| crlf_breaks.next_if_eq(&(start + i)).is_some());
+                replacement.push_str(line);
+                if crlf {
+                    replacement.push('\r');
+                    extra_before_caret += usize::from(at <= caret);
+                }
+                replacement.push('\n');
+            } else {
+                replacement.push_str(part);
+            }
+        }
+        if caret > new_end {
+            extra_before_caret += extra(end + (caret - new_end)) - extra(end);
+        }
+        (range, replacement, caret + extra_before_caret)
+    }
+}
+
 pub fn line_start(text: &str, at: usize) -> usize {
     text[..at].rfind('\n').map_or(0, |i| i + 1)
 }
@@ -1212,6 +1276,54 @@ pub fn transpose(text: &str, selections: &[Range<usize>]) -> Option<(String, Vec
 
 #[cfg(test)]
 mod tests {
+    fn check_reformat_edit(old: &str, lf: &str, expected: &str) {
+        let (before, separators) = super::ReformatSeparators::normalize(old.to_owned());
+        for caret in lf.char_indices().map(|(at, _)| at).chain([lf.len()]) {
+            let (range, replacement, cursor) = separators.edit(&before, lf, caret);
+            for at in [range.start, range.end] {
+                assert!(!(old[..at].ends_with('\r') && old[at..].starts_with('\n')));
+            }
+            let mut result = old.to_owned();
+            result.replace_range(range.clone(), &replacement);
+            assert_eq!(result, expected);
+            assert_eq!(result[..cursor].replace("\r\n", "\n"), lf[..caret]);
+            assert!(!(result[..cursor].ends_with('\r') && result[cursor..].starts_with('\n')));
+            // Undo the one replacement and verify the original bytes.
+            result.replace_range(range.start..range.start + replacement.len(), &old[range]);
+            assert_eq!(result, old);
+        }
+        assert_eq!(super::ReformatSeparators::normalize(expected.to_owned()).0, lf);
+    }
+
+    #[test]
+    fn reformat_edit_preserves_separators_and_utf8_carets() {
+        check_reformat_edit("class A {\r\nint x=1;\r\n}\r\n", "class A {\n    int x = 1;\n}\n", "class A {\r\n    int x = 1;\r\n}\r\n");
+        check_reformat_edit("a\r\nb\r\nc", "a\nc", "a\r\nc");
+        check_reformat_edit("a\r\nb", "a\n\nb", "a\r\n\r\nb");
+        check_reformat_edit("a\nb\n", "a\nx\nb\n", "a\nx\nb\n");
+        check_reformat_edit("甲\r\né中\r\n末", "甲\nê文\n末", "甲\r\nê文\r\n末");
+        check_reformat_edit("é\r\n", "ĩ\n", "ĩ\r\n");
+    }
+
+    #[test]
+    fn reformat_edit_keeps_unselected_lines_and_mixed_endings() {
+        let demo = "public interface Foo extends Bar1,\n        Bar2,\n        Bar3,\n        Bar5 {\n}\r\n";
+        check_reformat_edit(demo, &demo.replace("\r\n", "\n"), demo);
+        check_reformat_edit("a\n  b\r\nc\n", "a\nb\nc\n", "a\nb\r\nc\n");
+        check_reformat_edit("a\r\nb\nc\r\nd", "a\nB\nC\nd", "a\r\nB\nC\r\nd");
+        check_reformat_edit("a\r\nb\nc", "a\nb\nz\nc", "a\r\nb\nz\r\nc");
+    }
+
+    #[test]
+    fn reformat_edit_of_a_selected_java_line_preserves_file_bytes() {
+        use crate::domain::{imports::ImportStyle, reformat::reformat};
+        let original = "class 示例 {\r\nint x=1;\r\nint y=2;\r\n}\r\n";
+        let (lf, _) = super::ReformatSeparators::normalize(original.to_owned());
+        let formatted = reformat(ImportStyle::Java, &lf, Some(1..2));
+        check_reformat_edit(original, &formatted, "class 示例 {\r\n    int x = 1;\r\nint y=2;\r\n}\r\n");
+        assert_eq!(reformat(ImportStyle::Java, &formatted, Some(1..2)), formatted);
+    }
+
     #[test]
     fn transposes_like_intellij() {
         use super::transpose;
