@@ -1860,6 +1860,18 @@ impl<M: InputModeKind> InputBaseState<M> {
         Some(indent)
     }
 
+    /// Junction: the indent of the line where the statement that `line`
+    /// (on `row`) finishes started, when that is a line above.
+    fn finished_statement_indent(&self, row: usize, line: &str) -> Option<String> {
+        let above: Vec<String> = (row.saturating_sub(50)..row)
+            .rev()
+            .map(|r| self.text.slice(self.text.line_start_offset(r)..self.text.line_end_offset(r)).to_string())
+            .filter(|l| !l.trim().is_empty())
+            .collect();
+        let start = &above[finished_statement_start(line, &above)?];
+        Some(start[..start.len() - start.trim_start_matches([' ', '\t']).len()].to_owned())
+    }
+
     /// Append one indent level, a tab or `tab_size` spaces.
     fn push_indent_unit(&self, indent: &mut String) {
         let tab = self.mode.tab_size();
@@ -1927,6 +1939,16 @@ impl<M: InputModeKind> InputBaseState<M> {
                     if line_after.trim().is_empty() && continues_statement(line_before.trim(), above.as_deref().map(str::trim)) {
                         current_indent.push_str(continuation);
                         return current_indent;
+                    }
+                    // A statement finished on a continuation line: back to
+                    // where it started (a level in after its `{`).
+                    if line_after.trim().is_empty() {
+                        if let Some(mut indent) = self.finished_statement_indent(row, line_before.trim()) {
+                            if line_before.trim_end().ends_with('{') {
+                                self.push_indent_unit(&mut indent);
+                            }
+                            return indent;
+                        }
                     }
                 }
                 if rules.opens_indent(line_before.trim_end()) {
@@ -2267,8 +2289,14 @@ impl<M: InputModeKind> InputBaseState<M> {
                     _ => {}
                 }
             }
+            let finished = self.code_continuation.as_ref().and_then(|_| self.finished_statement_indent(above, text.trim()));
             if let Some(markup) = markup {
                 target = markup;
+            } else if let Some(mut start) = finished {
+                if text.trim_end().ends_with('{') {
+                    start.push_str(&level);
+                }
+                target = start;
             } else if open > 0 || (rules.opens_indent(text.trim_end()) && code(start + text.trim_end().len())) {
                 target.push_str(&level);
             }
@@ -12996,41 +13024,56 @@ impl InputBaseState<crate::input::EditorMode> {
 /// statement going (the line is a continuation itself) or the line is
 /// one.
 fn continues_statement(line: &str, above: Option<&str>) -> bool {
-    /// A method, function or constructor declaration: `fun`, or a type
-    /// and a name before the parameters (not a call or `new`).
-    fn declares(line: &str) -> bool {
-        let head = line.split('(').next().unwrap_or("");
-        let words: Vec<&str> = head.split_whitespace().filter(|w| !w.starts_with('@')).collect();
-        words.contains(&"fun")
-            || !head.contains(['=', '.']) && words.len() >= 2 && !["return", "new", "throw", "else", "case", "assert", "yield", "if", "while", "for", "switch", "catch", "synchronized"].contains(&words[0])
+    let open = bracket_balance(line);
+    let leading = ['.', '+', '-', '*', '/', '%', '&', '|', '^', '?', ':'];
+    if line.starts_with(leading) && !line.starts_with("--") && !line.starts_with("++") || open < 0 {
+        return false;
     }
-    fn trigger(line: &str, open_parens: bool) -> bool {
-        if line.starts_with("import ") || line.starts_with("package ") || line.starts_with('@') && !line.contains('(') {
-            return false;
-        }
-        let before = |op: &str| line[..line.len() - op.len()].chars().next_back();
-        for op in ["&&", "||", "?:"] {
-            if line.ends_with(op) {
-                return true;
-            }
-        }
-        if line.ends_with("++") || line.ends_with("--") || line.ends_with("->") || line.ends_with("::") {
-            return false;
-        }
-        match line.chars().next_back() {
-            Some('(' | '[') => true,
-            // Parameters of a declaration line up with the first one
-            // (ALIGN_MULTILINE_PARAMETERS); arguments take the continuation.
-            Some(',') => open_parens && !declares(line),
-            Some('=') => !matches!(before("="), Some('=' | '!' | '<' | '>')),
-            // `String?` and `Array<*>` are types, `a.*` an import.
-            Some('?') => before("?").is_some_and(char::is_whitespace),
-            Some('+' | '-' | '*' | '/' | '%' | '&' | '|' | '^') => !matches!(before("+"), Some('.' | '(' | '<')),
-            Some('.') => !line.ends_with(".."),
-            _ => false,
-        }
+    goes_on(line, open > 0) && !above.is_some_and(|a| goes_on(a, true))
+}
+
+/// Junction: where the statement that `line` (trimmed) finishes started,
+/// as an index into `above` (the lines above it with text, trimmed of
+/// trailing space, nearest first), when it started on a line above: the
+/// line opening the parentheses `line` closes, and up past lines that
+/// left it going. Enter after it goes back to that line's indent, as
+/// IntelliJ's formatter. Only for a line ending with `;` or `{`, or one
+/// closing parentheses opened above.
+fn finished_statement_start(line: &str, above: &[String]) -> Option<usize> {
+    let mut open = bracket_balance(line);
+    if !(line.ends_with(';') || line.ends_with('{') || open < 0) || continues_statement(line, None) && !line.ends_with('{') {
+        return None;
     }
-    // Parentheses and brackets the line leaves open, outside strings.
+    let mut start = None;
+    let mut next = 0;
+    while open < 0 {
+        let l = above.get(next)?.trim();
+        open += bracket_balance(l);
+        start = Some(next);
+        next += 1;
+    }
+    // A block's body goes by the line opening its parentheses
+    // (`if (a &&` / `b) {`), but by its own line in a call chain.
+    if line.ends_with('{') {
+        return start;
+    }
+    // Up past lines leaving it going, and above a call chain's `.next()`.
+    let mut below = start.map_or(line, |i| above[i].trim());
+    while let Some(l) = above.get(next) {
+        let chained = below.starts_with('.') || below.starts_with("?.");
+        if !chained && !goes_on(l.trim(), true) {
+            break;
+        }
+        start = Some(next);
+        below = l.trim();
+        next += 1;
+    }
+    start
+}
+
+/// Parentheses and brackets `line` leaves open (negative when it closes
+/// more than it opens), outside strings.
+fn bracket_balance(line: &str) -> i32 {
     let mut open = 0i32;
     let mut quote = None;
     let mut chars = line.chars();
@@ -13046,10 +13089,44 @@ fn continues_statement(line: &str, above: Option<&str>) -> bool {
             _ => {}
         }
     }
-    let leading = ['.', '+', '-', '*', '/', '%', '&', '|', '^', '?', ':'];
-    if line.starts_with(leading) && !line.starts_with("--") && !line.starts_with("++") || open < 0 {
-        return false;
-    }
-    trigger(line, open > 0) && !above.is_some_and(|a| trigger(a, true))
+    open
 }
 
+/// A method, function or constructor declaration: `fun`, or a type and a
+/// name before the parameters (not a call or `new`).
+fn declares(line: &str) -> bool {
+    let head = line.split('(').next().unwrap_or("");
+    let words: Vec<&str> = head.split_whitespace().filter(|w| !w.starts_with('@')).collect();
+    words.contains(&"fun")
+        || !head.contains(['=', '.']) && words.len() >= 2 && !["return", "new", "throw", "else", "case", "assert", "yield", "if", "while", "for", "switch", "catch", "synchronized"].contains(&words[0])
+}
+
+/// Whether `line` (trimmed) ends leaving its statement going: a binary
+/// operator, `=`, `.`, `(` / `[`, or a comma (in parentheses, when
+/// `open_parens`, and not a declaration's).
+fn goes_on(line: &str, open_parens: bool) -> bool {
+    if line.starts_with("import ") || line.starts_with("package ") || line.starts_with('@') && !line.contains('(') || line.starts_with("//") {
+        return false;
+    }
+    let before = |op: &str| line[..line.len() - op.len()].chars().next_back();
+    for op in ["&&", "||", "?:"] {
+        if line.ends_with(op) {
+            return true;
+        }
+    }
+    if line.ends_with("++") || line.ends_with("--") || line.ends_with("->") || line.ends_with("::") {
+        return false;
+    }
+    match line.chars().next_back() {
+        Some('(' | '[') => true,
+        // Parameters of a declaration line up with the first one
+        // (ALIGN_MULTILINE_PARAMETERS); arguments take the continuation.
+        Some(',') => open_parens && !declares(line),
+        Some('=') => !matches!(before("="), Some('=' | '!' | '<' | '>')),
+        // `String?` and `Array<*>` are types, `a.*` an import.
+        Some('?') => before("?").is_some_and(char::is_whitespace),
+        Some('+' | '-' | '*' | '/' | '%' | '&' | '|' | '^') => !matches!(before("+"), Some('.' | '(' | '<')),
+        Some('.') => !line.ends_with(".."),
+        _ => false,
+    }
+}
