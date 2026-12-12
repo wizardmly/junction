@@ -333,23 +333,102 @@ struct LogKey {
 }
 
 impl LogKey {
+    fn root_key(source: &LogSource) -> (u16, PathBuf, String) {
+        let repository = &source.repository;
+        let tips = repository.run(["for-each-ref", "--format=%(objectname) %(refname)"]).unwrap_or_default();
+        let head = repository.run(["rev-parse", "-q", "--verify", "HEAD"]).unwrap_or_default();
+        // Switching between listed tips only changes the log if it follows HEAD.
+        let follows_head = source.filter.branches.iter().any(|b| b == "HEAD");
+        let listed = !head.trim().is_empty() && tips.contains(head.trim());
+        let tips = if follows_head || !listed { tips + &head } else { tips };
+        (source.root, repository.root().to_path_buf(), tips)
+    }
+
     fn load(sources: &[LogSource], filter: &LogFilter) -> Self {
-        let roots = sources
-            .iter()
-            .map(|source| {
-                let repository = &source.repository;
-                let tips = repository.run(["for-each-ref", "--format=%(objectname) %(refname)"]).unwrap_or_default();
-                let head = repository.run(["rev-parse", "-q", "--verify", "HEAD"]).unwrap_or_default();
-                // A checkout of a branch only moves HEAD among commits the log
-                // already lists: unless the log follows HEAD itself, that keeps it
-                // (rather than loading a large history again).
-                let follows_head = source.filter.branches.iter().any(|b| b == "HEAD");
-                let listed = !head.trim().is_empty() && tips.contains(head.trim());
-                let tips = if follows_head || !listed { tips + &head } else { tips };
-                (source.root, repository.root().to_path_buf(), tips)
+        let roots = if sources.len() <= 1 {
+            sources.iter().map(Self::root_key).collect()
+        } else {
+            // Bound concurrent git processes even in a large workspace.
+            // Join in input order so scheduling never invalidates the key.
+            std::thread::scope(|scope| {
+                let chunks = sources.chunks(sources.len().div_ceil(4));
+                let jobs: Vec<_> = chunks
+                    .map(|chunk| scope.spawn(move || chunk.iter().map(Self::root_key).collect::<Vec<_>>()))
+                    .collect();
+                jobs.into_iter().flat_map(|job| job.join().expect("log key worker")).collect()
             })
-            .collect();
+        };
         Self { roots, filter: filter.clone() }
+    }
+}
+
+#[cfg(test)]
+mod log_key_tests {
+    use super::*;
+
+    #[test]
+    fn root_order_and_head_filters_survive_parallel_refresh() {
+        let a = git::test_support::TestRepo::new("log-key-a");
+        let b = git::test_support::TestRepo::new("log-key-b");
+        a.git(&["branch", "previous"]);
+        a.commit("b.txt", "second", "second");
+        let filter = LogFilter::default();
+        let mut sources: Vec<_> = [9, 2, 5, 8, 4].into_iter().map(|root| LogSource {
+            root,
+            repository: if root == 2 { a.repo.clone() } else { b.repo.clone() },
+            filter: filter.clone(),
+        }).collect();
+        let key = LogKey::load(&sources, &filter);
+        assert_eq!(key.roots.iter().map(|r| r.0).collect::<Vec<_>>(), [9, 2, 5, 8, 4]);
+        a.git(&["checkout", "-q", "previous"]);
+        assert_eq!(key, LogKey::load(&sources, &filter));
+        sources[1].filter.branches.push("HEAD".into());
+        let follows = LogKey::load(&sources, &filter);
+        assert_ne!(key, follows);
+        a.git(&["checkout", "-q", "--detach", "main"]);
+        assert_ne!(follows, LogKey::load(&sources, &filter));
+        sources[1].filter.branches.clear();
+        let detached = a.commit("detached.txt", "third", "unlisted");
+        let key = LogKey::load(&sources, &filter);
+        assert!(key.roots[1].2.trim_end().ends_with(&detached));
+        a.git(&["checkout", "-q", "--orphan", "unborn"]);
+        let unborn = LogKey::load(&sources, &filter);
+        assert!(!unborn.roots[1].2.contains(&detached));
+        assert_eq!(unborn.roots[1], LogKey::load(&sources[1..2], &filter).roots[0]);
+        assert!(LogKey::load(&[], &filter).roots.is_empty());
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_log_key() {
+        let roots = std::env::var("JUNCTION_BENCH_ROOTS").expect("JUNCTION_BENCH_ROOTS");
+        let filter = LogFilter::default();
+        let sources: Vec<_> = roots.split(',').enumerate().map(|(ix, path)| LogSource {
+            root: ix as u16,
+            repository: Repository::discover(Path::new(path), GitConsole::default()).unwrap(),
+            filter: filter.clone(),
+        }).collect();
+        let mut samples = [Vec::new(), Vec::new()];
+        for i in 0..7 {
+            let mut previous = None;
+            for mode in [i % 2, 1 - i % 2] {
+                let start = std::time::Instant::now();
+                let roots = if mode == 0 {
+                    sources.iter().map(LogKey::root_key).collect::<Vec<_>>()
+                } else {
+                    LogKey::load(&sources, &filter).roots
+                };
+                samples[mode].push(start.elapsed());
+                if let Some(old) = previous {
+                    assert!(old == roots, "repository refs changed during benchmark");
+                }
+                previous = Some(roots);
+            }
+        }
+        for (mode, times) in samples.iter_mut().enumerate() {
+            times.sort_unstable();
+            println!("{} roots, {} median {:?}", sources.len(), ["serial", "bounded"][mode], times[times.len() / 2]);
+        }
     }
 }
 
