@@ -1,6 +1,7 @@
 //! Complete Current Statement (IntelliJ's Ctrl+Shift+Enter, ⇧⌘Enter on
 //! macOS) for Java and Kotlin, after IntelliJ's smart-enter fixers but on
-//! the caret's line: closes the line's open parentheses, brackets and
+//! the caret's statement, found from its lines rather than a syntax tree:
+//! closes the statement's open parentheses, brackets and
 //! string; adds Java's `;` and a switch label's `:`; gives `if` / `while` /
 //! `for` / `switch` / `when` / `catch` their parentheses and braces, `else`
 //! / `try` / `finally` / `init`, functions and classes a body, `do` a body
@@ -24,12 +25,40 @@ pub fn complete(style: ImportStyle, text: &str, caret: usize, unit: &str) -> Edi
     let kotlin = style == ImportStyle::Kotlin;
     let start = line_start(text, caret);
     let end = line_end(text, caret);
-    // A statement whose parentheses opened on a line above (`foo(a,` /
-    // `    b|`) is completed as a whole, as IntelliJ's fixers see it; one
-    // that goes on below (`    b|` / `);`) only gets a new line.
-    let open_at_end = text[start..end][..code_end(&text[start..end])].trim_end().ends_with(['(', '[', ',']);
+    // A statement over several lines is completed as a whole, as
+    // IntelliJ's fixers see it: from the line whose parentheses are still
+    // open at the caret's (`foo(a,` / `    b|`) down to where it ends
+    // (`foo(a,|` / `    b)`, `foo()|` / `    .bar()`). One whose end
+    // can't be told (a comment in it, a lambda's block) only gets a new
+    // line.
+    let open_at_end = ends_open(&text[start..end][..code_end(&text[start..end])]);
     let continues = open_at_end || text[end..].split('\n').skip(1).find(|l| !l.trim().is_empty()).is_some_and(continues_statement);
-    let start = if continues { start } else { statement_start(text, start).unwrap_or(start) };
+    let top = statement_start(text, start).unwrap_or(start);
+    if !continues {
+        return complete_range(kotlin, text, top, end, unit);
+    }
+    let Some(bottom) = statement_end(text, top, end) else {
+        let line = &text[start..end];
+        let indent = &line[..line.len() - line.trim_start().len()];
+        let ctx = Ctx { text, start, end, indent, unit, comment: String::new(), kotlin };
+        return ctx.new_line_after(line);
+    };
+    let whole = complete_range(kotlin, text, top, bottom, unit);
+    // With nothing to fix IntelliJ's Kotlin handler starts the new line
+    // at the caret, its Java one after the statement.
+    let (head, tail) = text.split_at(bottom);
+    let new_line = whole.text.len() >= text.len()
+        && whole.text.starts_with(head)
+        && whole.text.ends_with(tail)
+        && whole.text[bottom..whole.text.len() - tail.len()].trim().is_empty();
+    if kotlin && new_line {
+        return complete_range(kotlin, text, start, end, unit);
+    }
+    whole
+}
+
+/// Completes the statement on `text[start..end]`, whole lines.
+fn complete_range(kotlin: bool, text: &str, start: usize, end: usize, unit: &str) -> Edited {
     let line = &text[start..end];
     let indent = &line[..line.len() - line.trim_start().len()];
     let code_len = code_end(line);
@@ -417,6 +446,64 @@ fn statement_start(text: &str, line_start: usize) -> Option<usize> {
     found
 }
 
+/// The end of the statement that starts at `top` and goes on below the
+/// line ending at `end`: down through the lines inside its still open
+/// parentheses, after an operator or a comma, and the ones that carry it
+/// on (`.bar()`, `)`), to one that closes it. A blank line, a `}` line or
+/// the end of the text also ends it. `None` when that isn't clear: a
+/// comment before it ends, or a block (`{`, `;`, `}`) while a parenthesis
+/// is still open.
+fn statement_end(text: &str, top: usize, end: usize) -> Option<usize> {
+    let lines = &text[top..end];
+    if lines.split('\n').any(|l| code_end(l) < l.trim_end().len()) {
+        return None;
+    }
+    let mut open: i32 = lines.split('\n').map(|l| bracket_balance(l.trim())).sum();
+    let first = end;
+    let mut end = end;
+    // Nothing below (`if (|` at the end): the caret's line is the statement.
+    let ended = |end: usize| (end == first || !ends_open(&text[top..end])).then_some(end);
+    for _ in 0..50 {
+        if end >= text.len() {
+            return ended(end);
+        }
+        let next_end = text[end + 1..].find('\n').map_or(text.len(), |i| end + 1 + i);
+        let line = &text[end + 1..next_end];
+        let code = line.trim();
+        if code.is_empty() || code.starts_with('}') {
+            return ended(end);
+        }
+        if open <= 0 && !continues_statement(line) && !ends_open(&text[top..end]) {
+            return Some(end);
+        }
+        if code.starts_with(['@', '*']) || code.starts_with("//") || code.starts_with("/*") {
+            return None;
+        }
+        open += bracket_balance(&line[..code_end(line)]);
+        end = next_end;
+        let last = line[..code_end(line)].trim_end();
+        if last.ends_with([';', '{', '}']) {
+            return (open == 0).then_some(end);
+        }
+        if code_end(line) < line.trim_end().len() {
+            // A comment may only close the statement's last line.
+            return (open == 0 && !ends_open(last) && !text[end..].split('\n').nth(1).is_some_and(continues_statement)).then_some(end);
+        }
+    }
+    None
+}
+
+/// Whether code ending this way goes on: an open parenthesis or bracket,
+/// a comma, a `.`, or a binary operator (`&&`, `+`, `=`).
+fn ends_open(code: &str) -> bool {
+    let c = code.trim_end();
+    c.ends_with(['(', '[', ',', '.', '='])
+        || c.ends_with("&&")
+        || c.ends_with("||")
+        || c.ends_with('+') && !c.ends_with("++")
+        || c.ends_with('-') && !c.ends_with("--")
+}
+
 /// Opening minus closing parentheses and brackets, outside strings.
 fn bracket_balance(code: &str) -> i32 {
     let b = code.as_bytes();
@@ -638,7 +725,7 @@ mod tests {
         java("interface A {\n    void run(|\n}\n", "interface A {\n    void run();\n    |\n}\n");
         java("    case 1|\n", "    case 1:|\n");
         java("    do {\n    } while (x|\n", "    do {\n    } while (x);|\n");
-        java("    foo(a,\n        b|\n    );\n", "    foo(a,\n        b\n        |\n    );\n");
+        java("    foo(a,\n        b|\n    );\n", "    foo(a,\n        b\n    );\n    |\n");
         java("class Foo|\n", "class Foo {\n    |\n}\n");
         java("    @Override|\n", "    @Override\n    |\n");
     }
@@ -672,5 +759,37 @@ mod tests {
         kt("    val x = listOf(\n        1,\n        2|\n", "    val x = listOf(\n        1,\n        2)|\n");
         // A comment above keeps it to the caret's line.
         java("    foo(a, // x\n        b|\n", "    foo(a, // x\n        b;|\n");
+    }
+
+    #[test]
+    fn statements_going_on_below() {
+        // The caret on the first or a middle line: the statement is
+        // completed as a whole and the caret goes to its end.
+        java("    foo(a,|\n        b)\n", "    foo(a,\n        b);|\n");
+        java("    foo(a,|\n        b\n", "    foo(a,\n        b);|\n");
+        java("    foo(a,|\n        b\n\n    bar();\n", "    foo(a,\n        b);|\n\n    bar();\n");
+        java("    foo(a,|\n        b,\n        c)\n    bar();\n", "    foo(a,\n        b,\n        c);|\n    bar();\n");
+        java("    foo(a,\n        b,|\n        c)\n", "    foo(a,\n        b,\n        c);|\n");
+        java("    foo()|\n        .bar()\n", "    foo()\n        .bar();|\n");
+        java("    int x = a|\n        + b\n", "    int x = a\n        + b;|\n");
+        java("    int x = a +|\n        b\n    foo();\n", "    int x = a +\n        b;|\n    foo();\n");
+        java("    int x =|\n        compute()\n", "    int x =\n        compute();|\n");
+        java("    i++|\n    foo();\n", "    i++;|\n    foo();\n");
+        java("    if (a &&|\n        b\n", "    if (a &&\n        b) {\n        |\n    }\n");
+        java("    if (a &&|\n        b) {\n        foo();\n    }\n", "    if (a &&\n        b) {\n        |\n        foo();\n    }\n");
+        java("    void run(int a,|\n             int b)\n", "    void run(int a,\n             int b) {\n        |\n    }\n");
+        // Nothing to fix: a new line after the statement, not inside it.
+        java("    foo(a,\n        b|\n    );\n", "    foo(a,\n        b\n    );\n    |\n");
+        java("    foo(a,|\n        b);\n", "    foo(a,\n        b);\n    |\n");
+        // Kotlin starts it at the caret, as IntelliJ's handler does.
+        kt("    foo(a,|\n        b)\n", "    foo(a,\n    |\n        b)\n");
+        kt("    val x = foo()|\n        .bar()\n", "    val x = foo()\n    |\n        .bar()\n");
+        kt("    if (a &&|\n        b\n", "    if (a &&\n        b) {\n        |\n    }\n");
+        // Its end isn't clear: only a new line, as before.
+        java("    foo(a,|\n\n        b)\n", "    foo(a,\n    |\n\n        b)\n");
+        java("    if (a &&|\n        b,\n", "    if (a &&\n    |\n        b,\n");
+        java("    foo(a,|\n        bar();\n", "    foo(a,\n    |\n        bar();\n");
+        java("    foo(a, // x|\n        b)\n", "    foo(a, // x\n    |\n        b)\n");
+        java("    foo(a,|\n        () -> {\n            bar();\n        });\n", "    foo(a,\n    |\n        () -> {\n            bar();\n        });\n");
     }
 }
