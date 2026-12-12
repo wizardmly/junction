@@ -167,6 +167,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         // A tar.gz with an executable java and a stray file outside the root.
         let tgz = dir.join("a.tar.gz");
+        let launcher = if cfg!(windows) { "jdk-21/bin/java.exe" } else { "jdk-21/bin/java" };
         {
             let gz = flate2::write::GzEncoder::new(std::fs::File::create(&tgz).unwrap(), flate2::Compression::fast());
             let mut tar = tar::Builder::new(gz);
@@ -177,7 +178,7 @@ mod tests {
                 h.set_cksum();
                 tar.append_data(&mut h, path, body).unwrap();
             };
-            add("jdk-21/bin/java", 0o755, b"#!/bin/sh\n");
+            add(launcher, 0o755, b"#!/bin/sh\n");
             add("jdk-21/release", 0o644, b"JAVA_VERSION=\"21\"\n");
             add("README", 0o644, b"x");
             tar.into_inner().unwrap().finish().unwrap();
@@ -195,7 +196,7 @@ mod tests {
         {
             let mut zip = zip::ZipWriter::new(std::fs::File::create(&zip_path).unwrap());
             let options = zip::write::SimpleFileOptions::default().unix_permissions(0o755);
-            zip.start_file(if cfg!(windows) { "jdk-21/bin/java.exe" } else { "jdk-21/bin/java" }, options).unwrap();
+            zip.start_file(launcher, options).unwrap();
             zip.write_all(b"x").unwrap();
             zip.finish().unwrap();
         }
