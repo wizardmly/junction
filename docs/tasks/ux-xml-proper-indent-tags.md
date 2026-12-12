@@ -1,0 +1,19 @@
+---
+id: ux-xml-proper-indent-tags
+title: 空行按 End / 缩进里按 Backspace 时 XML 多行开始标签后的“该有的缩进”算对
+features: 编辑器 › 空行按 End、Unindent on Backspace
+status: claimed
+owner: Claude（项目线程）/ 替 Megan 干活
+branch: task/ux-xml-proper-indent-tags
+pr:
+claimed: 2026-12-12
+files: vendor/gpui-base/src/input/base/state.rs
+---
+
+## 要做什么
+
+“空行按 End 把光标放到缩进位置”和 Unindent on Backspace 用的“该有的缩进”（vendor `proper_indent`）只看上一行的缩进和括号，
+不认 XML 属性分多行写的开始标签：`<View` 换行 `    android:id="@+id/a" />` 下面的空行按 End 会缩 4 格（应该和 `<View` 对齐，0 格）；
+XML 续行缩进设成 8 时，`android:orientation="vertical">` 下面的子元素空行按 End 会缩 8 格（应该是 4）。Enter 已经按标签算对了（`markup_tag_indent`），这里照用。
+
+## 进度
