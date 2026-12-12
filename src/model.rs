@@ -361,15 +361,37 @@ struct LoadedLog {
     complete: bool,
 }
 
+#[cfg(test)]
+#[test]
+fn hash_filter_includes_commits_only_reachable_through_tags() {
+    let t = git::test_support::TestRepo::new("log-hash-filter");
+    t.git(&["checkout", "-qb", "temporary"]);
+    let hash = t.commit("tagged.txt", "only in tag", "修复 CAFEBABE");
+    t.git(&["tag", "keep"]);
+    t.git(&["checkout", "-q", "main"]);
+    t.git(&["branch", "-D", "temporary"]);
+    for text in [hash.to_ascii_uppercase(), "  cafebabe ".into()] {
+        let filter = LogFilter { text, ..Default::default() };
+        let source = LogSource { root: 0, repository: t.repo.clone(), filter };
+        let log = LoadedLog::load(&[source], true).unwrap();
+        assert!(log.complete);
+        assert!(log.commits.iter().any(|c| c.hash == hash));
+    }
+}
+
 impl LoadedLog {
     fn load(sources: &[LogSource], first_page: bool) -> Result<Self> {
         fn one(repository: &Repository, filter: &LogFilter, first_page: bool) -> Result<(Vec<Commit>, bool)> {
-            let commits = if first_page { git::log::load_first_page(repository, filter)? } else { Vec::new() };
-            // The first page leaves out tags; a short log is loaded whole right away.
-            if commits.len() < git::log::FIRST_PAGE {
-                return Ok((git::log::load_log(repository, filter, None)?, true));
+            // Hash searches already scan every commit. Read the full ref
+            // range once instead of scanning again to include tags.
+            if first_page && !filter.is_hash_search() {
+                let commits = git::log::load_first_page(repository, filter)?;
+                if commits.len() >= git::log::FIRST_PAGE {
+                    return Ok((commits, false));
+                }
             }
-            Ok((commits, false))
+            // The first page leaves out tags; a short log is loaded whole right away.
+            Ok((git::log::load_log(repository, filter, None)?, true))
         }
         let results: Vec<Result<(Vec<Commit>, bool)>> = std::thread::scope(|scope| {
             let jobs: Vec<_> =

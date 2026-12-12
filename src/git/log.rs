@@ -49,6 +49,13 @@ pub struct LogFilter {
     pub roots: Vec<std::path::PathBuf>,
 }
 
+impl LogFilter {
+    pub(crate) fn is_hash_search(&self) -> bool {
+        let text = self.text.trim();
+        text.len() >= 4 && text.bytes().all(|b| b.is_ascii_hexdigit())
+    }
+}
+
 const FIELD: char = '\u{1f}';
 const RECORD: char = '\u{1e}';
 
@@ -161,11 +168,11 @@ fn load(repository: &Repository, filter: &LogFilter, limit: Option<usize>, first
         args.push(format!("--until={until}"));
     }
     let text = filter.text.trim();
-    let hash_search = !text.is_empty() && text.len() >= 4 && text.chars().all(|c| c.is_ascii_hexdigit());
-    if let Some(limit) = limit.filter(|_| !hash_search) {
+    let needle = filter.is_hash_search().then(|| text.to_ascii_lowercase());
+    if let Some(limit) = limit.filter(|_| needle.is_none()) {
         args.push(format!("--max-count={limit}"));
     }
-    if !text.is_empty() && !hash_search {
+    if !text.is_empty() && needle.is_none() {
         args.push(format!("--grep={text}"));
         if !filter.regex {
             args.push("--fixed-strings".into());
@@ -201,7 +208,7 @@ fn load(repository: &Repository, filter: &LogFilter, limit: Option<usize>, first
         }
     }
 
-    let mut commits = repository.run_streaming(&args, |out| {
+    repository.run_streaming(&args, |out| {
         let mut commits = Vec::new();
         let mut record = Vec::new();
         let mut people = People::default();
@@ -214,19 +221,13 @@ fn load(repository: &Repository, filter: &LogFilter, limit: Option<usize>, first
             if record.last() == Some(&(RECORD as u8)) {
                 record.pop();
             }
-            if let Some(commit) = parse_record(&String::from_utf8_lossy(&record), &mut people) {
+            if let Some(commit) = parse_record(&String::from_utf8_lossy(&record), &mut people, needle.as_deref()) {
                 commits.push(commit);
             }
         }
         commits.shrink_to_fit();
         commits
-    })?;
-    if hash_search {
-        // A hex string may be a hash prefix or a word in a message; IntelliJ matches both.
-        let needle = text.to_ascii_lowercase();
-        commits.retain(|c| c.hash.starts_with(&needle) || c.subject.to_lowercase().contains(&needle));
-    }
-    Ok(commits)
+    })
 }
 
 fn objects_dir(repository: &Repository) -> Option<std::path::PathBuf> {
@@ -294,7 +295,7 @@ fn row_key(hash: &str) -> Option<u64> {
 
 pub(crate) fn parse_log(output: &str) -> Vec<Commit> {
     let mut people = People::default();
-    output.split(RECORD).filter_map(|r| parse_record(r, &mut people)).collect()
+    output.split(RECORD).filter_map(|r| parse_record(r, &mut people, None)).collect()
 }
 
 /// Author names and emails, each kept once.
@@ -312,19 +313,32 @@ impl People {
     }
 }
 
-fn parse_record(record: &str, people: &mut People) -> Option<Commit> {
+fn parse_record(record: &str, people: &mut People, needle: Option<&str>) -> Option<Commit> {
     let record = record.trim_end_matches('\n');
     if record.is_empty() {
         return None;
     }
     let mut fields = record.splitn(6, FIELD);
-    let hash = fields.next()?.to_owned();
-    let parents = fields.next()?.split_whitespace().map(str::to_owned).collect();
-    let author_name = people.get(fields.next()?);
-    let author_email = people.get(fields.next()?);
-    let author_time = fields.next()?.parse().unwrap_or(0);
-    let subject = fields.next().unwrap_or_default().to_owned();
-    Some(Commit { hash, parents, author_name, author_email, author_time, subject, root: 0 })
+    let hash = fields.next()?;
+    let parents = fields.next()?;
+    let name = fields.next()?;
+    let email = fields.next()?;
+    let time = fields.next()?;
+    let subject = fields.next().unwrap_or_default();
+    // A hex query can match a hash prefix or a word in the subject.
+    // Reject other rows before allocating strings or interning authors.
+    if needle.is_some_and(|q| !hash.starts_with(q) && !subject.to_lowercase().contains(q)) {
+        return None;
+    }
+    Some(Commit {
+        hash: hash.to_owned(),
+        parents: parents.split_whitespace().map(str::to_owned).collect(),
+        author_name: people.get(name),
+        author_email: people.get(email),
+        author_time: time.parse().unwrap_or(0),
+        subject: subject.to_owned(),
+        root: 0,
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -595,6 +609,23 @@ pub fn pull_request_message(repository: &Repository, range: &str) -> (String, St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hash_search_only_interns_authors_of_matching_hashes_or_subjects() {
+        let mut people = People::default();
+        let record = |hash: &str, subject: &str| format!("{hash}{FIELD}a b{FIELD}Jane{FIELD}j@x{FIELD}12{FIELD}{subject}\n");
+        let needle = Some("cafe");
+        assert!(parse_record(&record("00cafe", "unchanged"), &mut people, needle).is_none());
+        assert!(people.0.is_empty());
+        let hit = parse_record(&record("cafefeed", "other"), &mut people, needle).unwrap();
+        assert_eq!(hit.parents, ["a", "b"]);
+        let hit = parse_record(&record("deadbeef", "修复 CAFEBABE"), &mut people, needle).unwrap();
+        assert_eq!(hit.subject, "修复 CAFEBABE");
+        assert_eq!(people.0.len(), 2);
+        for (text, expected) in [("  CaFe ", true), ("1234", true), ("abc", false), ("x1234", false), ("你好", false)] {
+            assert_eq!(LogFilter { text: text.into(), ..Default::default() }.is_hash_search(), expected);
+        }
+    }
 
     #[test]
     fn parses_log_records() {
