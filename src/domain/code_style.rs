@@ -558,6 +558,13 @@ impl CodeStyle {
         })
     }
 
+    /// Whether Enter lines up a call's next argument (`foo(a,`) with the
+    /// first one: Java's Method call arguments › Align when multiline
+    /// (ALIGN_MULTILINE_PARAMETERS_IN_CALLS, off by default).
+    pub fn align_call_arguments(&self, path: &str) -> bool {
+        StyleLang::of_path(path) == Some(StyleLang::Java) && self.wrapping(StyleLang::Java).align_args
+    }
+
     /// The file's own indent when "Detect and use existing file indents
     /// for editing" is on and it differs from the configured one (IntelliJ
     /// marks only those detected). `.editorconfig` wins over detection, and
@@ -771,5 +778,16 @@ mod tests {
         indents.continuation = 8;
         style.set(StyleLang::Kotlin, indents);
         assert_eq!(style.parameter_layout("A.kt", spaces), Some((false, false, " ".repeat(8))));
+    }
+
+    #[test]
+    fn java_call_arguments_follow_align_when_multiline() {
+        let mut style = CodeStyle::default();
+        assert!(!style.align_call_arguments("A.java"));
+        let mut java = style.wrapping(StyleLang::Java);
+        java.align_args = true;
+        style.set_wrapping(StyleLang::Java, java);
+        assert!(style.align_call_arguments("A.java"));
+        assert!(!style.align_call_arguments("A.kt"));
     }
 }
