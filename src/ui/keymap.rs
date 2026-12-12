@@ -4,7 +4,7 @@
 //! Android Studio chooses it, and the user's copies, saved in
 //! `keymaps.conf`. Switching keymaps rebinds every listed action.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
 use gpui_kit::{App, DummyKeyboardMapper, Global, KeyBinding, KeyBindingContextPredicate, Keystroke, Unbind};
@@ -31,6 +31,25 @@ impl Entry {
     /// The key the user's keymaps save its shortcuts under.
     pub fn key(&self) -> &'static str {
         if self.ij.is_empty() { self.action } else { self.ij }
+    }
+
+    /// Labels that differ between the Keymap tree and Find Action.
+    pub fn search_name(&self) -> &'static str {
+        match self.key() {
+            "GotoClass" => "Go to Class…",
+            "GotoFile" => "Go to File…",
+            "GotoSymbol" => "Go to Symbol…",
+            "GotoLine" => "Go to Line:Column…",
+            "GotoImplementation" => "Go to Implementation(s)",
+            "GotoTypeDeclaration" => "Go to Type Declaration",
+            "GotoTest" => "Go to Test",
+            "GotoSuperMethod" => "Go to Super Method",
+            "SelectIn" => "Select in Project View",
+            "ShowErrorDescription" => "Show Error Description",
+            "Synchronize" => "Refresh",
+            "LocalHistory.ShowHistory" => "Local History: Show History",
+            _ => self.name,
+        }
     }
 }
 
@@ -551,6 +570,18 @@ pub fn first_shortcut(action: &str, cx: &App) -> Option<Option<String>> {
     Some(keymap.current.get(entry.action).and_then(|k| k.first()).map(|k| display(k)))
 }
 
+/// Resolve an exact abbreviation to the same names as Find Action's
+/// shortcut labels. Only actions available in the current context run.
+pub(super) fn names_for_abbreviation(settings: &km::KeymapSettings, query: &str) -> HashSet<String> {
+    let mut names = HashSet::new();
+    for action in settings.abbreviated_actions(query) {
+        for entry in ENTRIES.iter().filter(|entry| entry.key() == action) {
+            names.insert(entry.search_name().to_owned());
+        }
+    }
+    names
+}
+
 /// Find Action's shortcuts by the names it lists ("Go to Class…" for
 /// Navigate › Class…): the active keymap's first one, empty for none.
 pub fn labels_by_name(cx: &App) -> HashMap<String, String> {
@@ -558,8 +589,8 @@ pub fn labels_by_name(cx: &App) -> HashMap<String, String> {
     let Some(keymap) = cx.try_global::<Keymap>() else { return out };
     for entry in ENTRIES {
         let label = keymap.current.get(entry.action).and_then(|k| k.first()).map(|k| display(k)).unwrap_or_default();
-        if entry.group == "Main Menu/Navigate" {
-            out.insert(format!("Go to {}", entry.name), label.clone());
+        if entry.search_name() != entry.name {
+            out.insert(entry.search_name().to_owned(), label.clone());
         }
         out.entry(entry.name.to_owned()).or_insert(label);
     }
@@ -634,6 +665,17 @@ mod tests {
             assert_eq!(super::display("alt-f1"), "Alt+F1");
         }
         assert_eq!(super::normalize("shift-ctrl-n"), "ctrl-shift-n");
+    }
+
+    #[test]
+    fn abbreviation_resolves_navigation_and_regular_names() {
+        let mut settings = super::km::KeymapSettings::default();
+        settings.add_abbreviation("GotoClass", "jump");
+        settings.add_abbreviation("ReformatCode", "jump");
+        let names = super::names_for_abbreviation(&settings, "jump");
+        assert!(names.contains("Go to Class…"));
+        assert!(names.contains("Reformat Code"));
+        assert!(!names.contains("Go to File…"));
     }
 
     #[test]

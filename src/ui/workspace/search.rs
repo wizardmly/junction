@@ -342,6 +342,32 @@ impl Workspace {
         }
         let more = super::menu::find_action_entries(&out, weak, self.editor().cloned(), cx);
         out.extend(more);
+        // A registered action with an abbreviation can be missing from
+        // Find Action's built-in list, e.g. Toggle Bookmark.
+        if let Some(keymap) = cx.try_global::<crate::ui::keymap::Keymap>() {
+            for entry in crate::ui::keymap::ENTRIES {
+                if keymap.settings().abbreviations(entry.key()).is_empty() || out.iter().any(|a| a.name == entry.search_name()) {
+                    continue;
+                }
+                let editor = self.editor().cloned();
+                if editor.is_none() && !entry.action.starts_with("workspace::") {
+                    continue;
+                }
+                let Ok(action) = cx.build_action(entry.action, None) else { continue };
+                out.push(ActionEntry {
+                    name: entry.search_name().to_owned(),
+                    shortcut: labels.get(entry.name).cloned().unwrap_or_default(),
+                    group: entry.group.replace('/', " | "),
+                    synonyms: Vec::new(),
+                    run: Rc::new(move |window, cx| {
+                        if let Some(editor) = &editor {
+                            editor.update(cx, |editor, cx| editor.focus(window, cx));
+                        }
+                        window.dispatch_action(action.boxed_clone(), cx);
+                    }),
+                });
+            }
+        }
         out
     }
 

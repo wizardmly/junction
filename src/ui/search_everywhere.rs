@@ -213,6 +213,18 @@ fn action_score(query: &str, name: &str) -> Option<i32> {
     fuzzy_score(&query.replace(' ', ""), name)
 }
 
+fn matching_actions(actions: &[ActionEntry], query: &str, abbreviated: &HashSet<String>) -> Vec<(usize, i32)> {
+    let mut found: Vec<_> = actions.iter().enumerate().filter_map(|(i, a)| {
+        // An exact abbreviation wins even if the name also matches.
+        if abbreviated.contains(&a.name) {
+            return Some((i, i32::MAX));
+        }
+        std::iter::once(&a.name).chain(&a.synonyms).filter_map(|n| action_score(query, n)).max().map(|s| (i, s))
+    }).collect();
+    found.sort_by(|a, b| b.1.cmp(&a.1));
+    found
+}
+
 impl SearchEverywhere {
     pub fn new(index: Entity<CodeIndex>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Type / to see commands"));
@@ -360,9 +372,9 @@ impl SearchEverywhere {
             }
         });
         let actions: Vec<(usize, i32)> = if wants(SeTab::Actions) {
-            let mut found: Vec<(usize, i32)> = self.actions.iter().enumerate().filter_map(|(i, a)| std::iter::once(&a.name).chain(&a.synonyms).filter_map(|n| action_score(&query, n)).max().map(|s| (i, s))).collect();
-            found.sort_by(|a, b| b.1.cmp(&a.1));
-            found
+            let abbreviated = cx.try_global::<crate::ui::keymap::Keymap>()
+                .map(|km| crate::ui::keymap::names_for_abbreviation(km.settings(), &query)).unwrap_or_default();
+            matching_actions(&self.actions, &query, &abbreviated)
         } else {
             Vec::new()
         };
@@ -823,6 +835,22 @@ impl Render for SearchEverywhere {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_abbreviation_ranks_first_without_duplicating_actions() {
+        let action = |name: &str| ActionEntry {
+            name: name.into(), group: String::new(), shortcut: String::new(), synonyms: Vec::new(), run: Rc::new(|_, _| {}),
+        };
+        let actions = [action("Settings…"), action("Reformat Code"), action("Set Bookmark")];
+        let names = HashSet::from(["Reformat Code".into(), "Set Bookmark".into()]);
+        let found = matching_actions(&actions, "Set", &names);
+        assert_eq!(found.iter().map(|(i, _)| *i).collect::<Vec<_>>(), [1, 2, 0]);
+        let mut settings = crate::domain::keymap::KeymapSettings::parse("active=\nabbreviation.ReformatCode=fmtj\n");
+        let resolve = |s: &crate::domain::keymap::KeymapSettings| matching_actions(&actions, "fmtj", &crate::ui::keymap::names_for_abbreviation(s, "fmtj"));
+        assert_eq!(resolve(&settings), [(1, i32::MAX)]);
+        settings.remove_abbreviation("ReformatCode", "fmtj");
+        assert!(resolve(&settings).is_empty());
+    }
 
     #[test]
     fn positions_and_actions() {

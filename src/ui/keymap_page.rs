@@ -1,7 +1,7 @@
 //! Settings › Keymap, as IntelliJ's `KeymapPanel`: the keymap combo box with
 //! its gear menu (Duplicate, Rename, Restore Defaults, Delete), the action
 //! tree (Editor Actions, Main Menu, Tool Windows…), search by name or by
-//! shortcut, and Add Keyboard Shortcut / Remove / Reset on an action.
+//! shortcut, and editing shortcuts and abbreviations on an action.
 //! Changing a bundled keymap makes a copy first ("Windows copy"), as
 //! `KeymapSchemeManager.getMutableKeymap` does. Nothing takes effect before
 //! Apply / OK.
@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use gpui_kit::component::{
-    Disableable as _, Icon, Sizable as _,
+    Disableable as _, Icon, Sizable as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState},
@@ -276,6 +276,30 @@ impl KeymapPage {
         }
     }
 
+    fn add_abbreviation(&self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let input = cx.new(|cx| InputState::new(window, cx));
+        let focus = input.clone();
+        let page = cx.entity();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let (page, value) = (page.clone(), input.clone());
+            dialog
+                .title("Abbreviation")
+                .w(px(380.))
+                .child(div().text_sm().child("Enter new abbreviation:"))
+                .child(Input::new(&input))
+                .on_ok(move |_, _, cx| {
+                    let text = value.read(cx).value().to_string();
+                    page.update(cx, |this, cx| {
+                        let accepted = this.draft.add_abbreviation(ENTRIES[ix].key(), &text);
+                        cx.notify();
+                        accepted
+                    })
+                })
+                .footer(crate::ui::dialogs::footer("OK"))
+        });
+        crate::ui::dialogs::focus_input(&focus, window, cx);
+    }
+
     fn open_dialog(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.row = Some(ix);
         self.dialog = Some(ShortcutDialog { entry: ix, first: None, second: None, use_second: false, confirming: false });
@@ -341,7 +365,8 @@ impl KeymapPage {
 
     fn matches(&self, entry: &Entry, filter: &(String, Option<String>), cx: &App) -> bool {
         let (text, keys) = filter;
-        if !text.is_empty() && !entry.name.to_lowercase().contains(text.as_str()) {
+        if !text.is_empty() && !entry.name.to_lowercase().contains(text.as_str())
+            && !self.draft.abbreviations(entry.key()).iter().any(|a| a.to_lowercase().contains(text.as_str())) {
             return false;
         }
         match keys {
@@ -555,6 +580,7 @@ impl KeymapPage {
         let entity = cx.entity();
         let can_reset = self.can_reset(ix);
         let menu_keys = keys.clone();
+        let abbreviations = self.draft.abbreviations(entry.key()).to_vec();
         h_flex()
             .id(("keymap-action", ix))
             .h(px(24.))
@@ -570,6 +596,7 @@ impl KeymapPage {
             .children(keys.iter().map(|k| {
                 div().px_1().rounded(px(3.)).border_1().border_color(palette.border).text_xs().text_color(palette.text_secondary).child(keymap::display(k))
             }))
+            .children(abbreviations.iter().map(|name| div().text_xs().text_color(palette.text_secondary).child(name.clone())))
             .on_mouse_down(
                 gpui_kit::MouseButton::Right,
                 cx.listener(move |this, _, _, cx| {
@@ -587,12 +614,23 @@ impl KeymapPage {
             .context_menu(move |mut menu, _, _| {
                 let add = entity.clone();
                 menu = menu.item(PopupMenuItem::new("Add Keyboard Shortcut").on_click(move |_, window, cx| add.update(cx, |this, cx| this.open_dialog(ix, window, cx))));
-                if !menu_keys.is_empty() {
+                let add = entity.clone();
+                menu = menu.item(PopupMenuItem::new("Add Abbreviation").on_click(move |_, window, cx| add.update(cx, |this, cx| this.add_abbreviation(ix, window, cx))));
+                if !menu_keys.is_empty() || !abbreviations.is_empty() {
                     menu = menu.separator();
                 }
                 for k in menu_keys.iter() {
                     let (remove, k) = (entity.clone(), k.clone());
                     menu = menu.item(PopupMenuItem::new(format!("Remove {}", keymap::display(&k))).on_click(move |_, _, cx| remove.update(cx, |this, cx| this.remove_shortcut(ix, &k, cx))));
+                }
+                for name in &abbreviations {
+                    let (remove, name) = (entity.clone(), name.clone());
+                    menu = menu.item(PopupMenuItem::new(format!("Remove Abbreviation {name}")).on_click(move |_, _, cx| {
+                        remove.update(cx, |this, cx| {
+                            this.draft.remove_abbreviation(ENTRIES[ix].key(), &name);
+                            cx.notify();
+                        })
+                    }));
                 }
                 let reset = entity.clone();
                 menu.separator().item(PopupMenuItem::new("Reset Shortcuts").disabled(!can_reset).on_click(move |_, _, cx| reset.update(cx, |this, cx| this.reset_shortcuts(ix, cx))))
