@@ -396,6 +396,60 @@ impl LoadedLog {
     }
 }
 
+/// Multi-root refreshes already run one worker per root. For a single
+/// repository, overlap the independent status and hosting queries with refs.
+fn load_active_repo(repository: &Repository) -> Result<(RepositoryRefs, WorkingTreeStatus, Option<git::hosting::WebRepo>)> {
+    std::thread::scope(|scope| {
+        let status = scope.spawn(|| WorkingTreeStatus::load(repository));
+        let web = scope.spawn(|| git::hosting::web_repo(repository));
+        let refs = RepositoryRefs::load(repository)?;
+        Ok((refs, status.join().expect("status worker")?, web.join().expect("hosting worker")))
+    })
+}
+
+fn root_info(path: PathBuf, repository: &Repository, refs: &RepositoryRefs) -> RootInfo {
+    let branch = if path == repository.root() {
+        refs.current_branch.clone()
+    } else {
+        git::run_in(&git::executable(), &path, &GitConsole::default(), ["symbolic-ref", "--short", "-q", "HEAD"], None, &[])
+            .ok()
+            .map(|b| b.trim().to_owned())
+            .filter(|b| !b.is_empty())
+    };
+    RootInfo { path, branch }
+}
+
+#[cfg(test)]
+mod active_repo_tests {
+    use super::*;
+    use crate::git::test_support::TestRepo;
+
+    #[test]
+    fn refresh_keeps_status_remote_and_each_roots_own_branch() {
+        let t = TestRepo::new("refresh-active");
+        let other = TestRepo::new("refresh-other");
+        other.git(&["checkout", "-qb", "elsewhere"]);
+        t.git(&["remote", "add", "origin", "https://github.com/example/project.git"]);
+        std::fs::write(t.dir.join("added"), "new").unwrap();
+        t.git(&["add", "added"]);
+        let (refs, status, web) = load_active_repo(&t.repo).unwrap();
+        let info = |repo: &Repository| root_info(repo.root().to_owned(), &t.repo, &refs);
+        assert_eq!(info(&t.repo).branch.as_deref(), Some("main"));
+        assert_eq!(info(&other.repo).branch.as_deref(), Some("elsewhere"));
+        assert_eq!(status.staged(), vec![("added".into(), git::StatusKind::Added)]);
+        assert_eq!(web.unwrap().base, "https://github.com/example/project");
+
+        t.git(&["checkout", "--detach", "-q"]);
+        let (refs, _, _) = load_active_repo(&t.repo).unwrap();
+        assert!(refs.head_commit.is_some());
+        assert!(root_info(t.repo.root().to_owned(), &t.repo, &refs).branch.is_none());
+        t.git(&["checkout", "--orphan", "unborn", "-q"]);
+        let (refs, _, _) = load_active_repo(&t.repo).unwrap();
+        assert!(refs.head_commit.is_none());
+        assert_eq!(root_info(t.repo.root().to_owned(), &t.repo, &refs).branch.as_deref(), Some("unborn"));
+    }
+}
+
 struct Snapshot {
     roots: Vec<RootInfo>,
     root_states: Vec<RootState>,
@@ -1240,14 +1294,13 @@ impl RepoModel {
                     let (refs, status, submodules, web, state) = match &active {
                         Some(a) => ((*a.refs).clone(), (*a.status).clone(), a.submodules.clone(), a.web.clone(), a.state),
                         None => {
-                            let refs = RepositoryRefs::load(&repository)?;
-                            let status = WorkingTreeStatus::load(&repository)?;
+                            let (refs, status, web) = load_active_repo(&repository)?;
                             let submodules = if repository.root().join(".gitmodules").exists() {
                                 git::submodule::gitlink_paths(&repository).into_iter().collect()
                             } else {
                                 HashSet::new()
                             };
-                            (refs, status, submodules, git::hosting::web_repo(&repository), repository.state())
+                            (refs, status, submodules, web, repository.state())
                         }
                     };
                     // The log only changes with the refs (or the filter); a
@@ -1263,16 +1316,7 @@ impl RepoModel {
                         None
                     };
                     let roots = if root_states.is_empty() {
-                        paths
-                            .into_iter()
-                            .map(|path| {
-                                let branch = git::run_in(&git::executable(), &path, &GitConsole::default(), ["symbolic-ref", "--short", "-q", "HEAD"], None, &[])
-                                    .ok()
-                                    .map(|b| b.trim().to_owned())
-                                    .filter(|b| !b.is_empty());
-                                RootInfo { path, branch }
-                            })
-                            .collect()
+                        paths.into_iter().map(|path| root_info(path, &repository, &refs)).collect()
                     } else {
                         root_states.iter().map(|s| RootInfo { path: s.path.clone(), branch: s.refs.current_branch.clone() }).collect()
                     };
