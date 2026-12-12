@@ -114,7 +114,7 @@
 | Commit / Commit and Push… | M1 | ✅（Ctrl+Enter 提交，Ctrl+Alt+K 提交并推送（macOS ⌘⏎ / ⌥⌘K），提交成功后弹出 Push 对话框；Amend 时为 Amend Commit / Amend Commit and Push…；按钮像 IntelliJ 一样只在有未解决冲突或提交进行中时禁用，没勾选文件 / 信息为空时点 Commit 在信息框里提示 “Select files to commit” / “Specify commit message”（都缺时合成一句），改勾选、改信息或勾 Amend 时消失；提交失败时保留提交信息、Amend 和作者） |
 | 提交选项：作者、Sign-off、GPG 签名、运行 Git hooks、清理 | M3 | ✅（Author 输入框可输入空格） |
 | 提交前检查：Reformat、Optimize imports、Analyze code、Check TODO（IDE 特有，客户端只保留 hooks） | — | — |
-| 工具栏：Refresh、Rollback、Show Diff、Shelve、Stash、Update | M2 | ✅ |
+| 工具栏：Refresh、Rollback、Show Diff、Shelve、Stash、Update | M2 | ✅（2026-12-13：单仓库刷新并行读取引用、状态和托管站点，复用同一根的分支名。Windows GNU 本仓库，上述信息读取 500 → 299 ms，7 轮中位数） |
 | Diff 预览（选中文件即预览） | M2 | ✅（提交、回滚、stage 后刷新；“N of M” 和 Alt+←/→ 按变更树顺序；重命名文件与旧路径对比） |
 | 变更树速搜（直接输入定位文件，Esc 关闭） | M2 | ✅ |
 | 快捷键：Delete、Ctrl+Alt+Z、Alt+Shift+M、Ctrl+D、F4、Ctrl+Alt+A、Ctrl+Alt+H | M2 | ✅（Delete / Rollback / Move 作用于选中的文件或节点，不是已勾选的文件） |
