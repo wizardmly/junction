@@ -33,6 +33,7 @@ pub(crate) mod goto_error;
 pub(crate) mod method_nav;
 pub(crate) mod brace_match;
 pub(crate) mod scrolling;
+mod double_modifier;
 pub(crate) mod context_info;
 mod sticky_lines;
 mod error_stripe;
@@ -612,6 +613,8 @@ pub struct FileEditor {
     hierarchy: Rc<Vec<(u32, usize, crate::index::hierarchy::GutterMark)>>,
     hierarchy_task: Option<gpui_kit::Task<()>>,
     _subscriptions: Vec<Subscription>,
+    /// Double Ctrl, hold, ↑ / ↓: Clone Caret Above / Below.
+    double_modifier: double_modifier::Gesture,
     /// An image file, shown instead of the text (IntelliJ's image viewer).
     image: Option<ImageFile>,
     /// The image's zoom; `None` fits it to the window (shrinking only).
@@ -1084,7 +1087,9 @@ impl FileEditor {
             image,
             zoom: None,
             _subscriptions: subscriptions,
+            double_modifier: Default::default(),
         };
+        this._subscriptions.push(Self::watch_double_modifier(cx));
         this.update_markers(cx);
         let saved = this.saved.clone();
         this.apply_indent(&saved, cx);
@@ -3860,6 +3865,7 @@ impl Render for FileEditor {
         v_flex()
             .size_full()
             .key_context(CONTEXT)
+            .on_modifiers_changed(cx.listener(|this, e: &gpui_kit::ModifiersChangedEvent, window, _| this.double_modifier_changed(e.modifiers, window)))
             // Live templates take Tab, Shift+Tab, Enter and Escape first.
             .capture_action(cx.listener(|this, _: &gpui_kit::component::input::IndentInline, window, cx| {
                 if this.template_tab(true, window, cx) {
