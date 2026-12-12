@@ -1891,7 +1891,8 @@ fn reformat_pass(flavor: Flavor, text: &str, only: Option<Range<usize>>, indents
     // The project's code style is the file's: its indent unit (4 spaces
     // when it has none yet). Columns count units when it's a tab.
     let lines = scan(text, templates);
-    let unit = indents.unit.clone().unwrap_or_else(|| indent_unit(text, &lines, indents.fallback.as_deref()));
+    let align_extends = flavor == Flavor::Java && wrapping.is_some_and(|w| w.align_extends);
+    let unit = indents.unit.clone().unwrap_or_else(|| indent_unit(text, &lines, indents.fallback.as_deref(), align_extends));
     // Java aligns a multi-line `for (` header under its first part unless Align when multiline is off.
     let align_for = wrapping.is_none_or(|w| w.align_for);
     let align_resources = wrapping.is_none_or(|w| w.align_resources);
@@ -1902,7 +1903,6 @@ fn reformat_pass(flavor: Flavor, text: &str, only: Option<Range<usize>>, indents
     let align_binary = flavor == Flavor::Java && wrapping.is_some_and(|w| w.align_binary);
     let align_ternary = flavor == Flavor::Java && wrapping.is_some_and(|w| w.align_ternary);
     let align_throws = wrapping.is_some_and(|w| w.align_throws);
-    let align_extends = wrapping.is_some_and(|w| w.align_extends);
     let align_assignment = flavor == Flavor::Java && wrapping.is_some_and(|w| w.align_assignment);
     let align_chains = flavor == Flavor::Java && wrapping.is_some_and(|w| w.align_chains);
     let align_arrays = flavor == Flavor::Java && wrapping.is_some_and(|w| w.align_arrays);
@@ -4956,10 +4956,8 @@ fn chop_long_lines(lines: Vec<String>, choppable: Vec<bool>, wrapper: &Wrapper) 
         match choppable.then(|| always_break(&line, out.last().map(String::as_str)).or_else(|| chop(&line, wrapper)).filter(|parts| parts.len() > 1).or_else(|| forced_chop(&line, wrapper))).flatten().filter(|parts| parts.len() > 1) {
             Some(parts) => todo.extend(parts.into_iter().rev().map(|p| (p, true))),
             None => {
-                if java_lists && !line.trim().is_empty() {
-                    let code = line.split_once("//").map_or(line.as_str(), |(before, _)| before).trim();
-                    continuing = code.ends_with(',') && !code.contains('{')
-                        && (continuing || starts_supertype_list(code) || java_supertype_list(code));
+                if java_lists {
+                    continuing = continues_supertype_list(&line, continuing);
                 }
                 out.push(line);
             }
@@ -5462,6 +5460,14 @@ const SUPERTYPE_KEYWORDS: [&str; 3] = ["extends ", "implements ", "permits "];
 
 fn starts_supertype_list(code: &str) -> bool {
     SUPERTYPE_KEYWORDS.iter().any(|k| code.starts_with(k))
+}
+
+fn continues_supertype_list(line: &str, continuing: bool) -> bool {
+    let code = line.split_once("//").map_or(line, |(before, _)| before).trim();
+    if code.is_empty() {
+        return continuing;
+    }
+    code.ends_with(',') && !code.contains('{') && (continuing || starts_supertype_list(code) || java_supertype_list(code))
 }
 
 /// JavaFormatterUtil wraps a declaration's keywords (EXTENDS_KEYWORD_WRAP)
@@ -6326,11 +6332,21 @@ fn is_call_or_declaration(before: &str) -> bool {
 /// The file's indent unit: a tab, else 4 spaces unless the code's indents
 /// are mostly not multiples of 4 (a 2-space file); comments' ` * ` don't
 /// count.
-fn indent_unit(text: &str, lines: &[Line], fallback: Option<&str>) -> String {
+fn indent_unit(text: &str, lines: &[Line], fallback: Option<&str>, align_extends: bool) -> String {
     // Code lines only: not a string's or a comment's.
-    let code: Vec<&str> = text.split('\n').zip(lines).filter(|(_, l)| l.starts_in == Some(State::Code)).map(|(t, _)| t).collect();
+    let mut code: Vec<&str> = text.split('\n').zip(lines).filter(|(_, l)| l.starts_in == Some(State::Code)).map(|(t, _)| t).collect();
     if code.iter().any(|l| l.starts_with('\t')) {
         return "\t".into();
+    }
+    // A wrapped interface aligned at e.g. column 34 is not evidence
+    // of a two-space block indent on the next Reformat Code.
+    if align_extends {
+        let mut continuing = false;
+        code.retain(|line| {
+            let aligned = continuing;
+            continuing = continues_supertype_list(line, continuing);
+            !aligned
+        });
     }
     let indents: Vec<usize> = code
         .iter()
@@ -9414,6 +9430,9 @@ mod tests {
         let wildcard = "class A implements F<List<? extends Number>>, G {\n}\n";
         let aligned = Wrapping { align_extends: true, ..always };
         assert_eq!(java(aligned, 100, wildcard), "class A implements F<List<? extends Number>>,\n                   G {\n}\n");
+        let body = "class A extends Parent implements Runnable, AutoCloseable, Cloneable {\n    int x;\n}\n";
+        assert!(java(aligned, 80, body).ends_with("Cloneable {\n    int x;\n}\n"));
+        assert!(java(aligned, 80, &body.replace("    int", "  int")).ends_with("Cloneable {\n  int x;\n}\n"));
         let record = "record Pair(int x, int y) implements Comparable<Pair>, Serializable {\n}\n";
         assert_eq!(java(always, 100, record), "record Pair(int x, int y) implements Comparable<Pair>,\n        Serializable {\n}\n");
         let short = "class A implements One, Two {\n}\n";
