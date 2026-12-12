@@ -3,7 +3,8 @@
 //! the caret's line: closes the line's open parentheses, brackets and
 //! string; adds Java's `;` and a switch label's `:`; gives `if` / `while` /
 //! `for` / `switch` / `when` / `catch` their parentheses and braces, `else`
-//! / `try` / `finally` / `do` / `init`, functions and classes a body. When
+//! / `try` / `finally` / `init`, functions and classes a body, `do` a body
+//! and `while ()`. When
 //! it fixed something the caret goes to the end of the statement (or into
 //! the new block or empty condition); when there was nothing to fix it
 //! starts a new line after the statement, as IntelliJ does.
@@ -72,6 +73,16 @@ impl Ctx<'_> {
                 _ => self.bare_block(prefix, "else", after),
             };
         }
+        if word == "do" && prefix.is_empty() {
+            if let Some(done) = self.do_while(rest["do".len()..].trim_start()) {
+                return done;
+            }
+        }
+        if word == "while" && !prefix.is_empty() {
+            if let Some(done) = self.do_while_condition(rest["while".len()..].trim_start()) {
+                return done;
+            }
+        }
         let (conditions, blocks) = if self.kotlin { (CONDITIONS_KOTLIN, BLOCKS_KOTLIN) } else { (CONDITIONS_JAVA, BLOCKS_JAVA) };
         // `do { … } while (x` ends a statement rather than opening a block.
         if !(word == "while" && !prefix.is_empty()) && conditions.contains(&word) {
@@ -121,6 +132,59 @@ impl Ctx<'_> {
             return self.replace(&before, &after);
         }
         self.body(&header, tail)
+    }
+
+    /// `do`: a block and an empty `while ()` with the caret in it, as
+    /// IntelliJ's `DoWhileConditionFixer`; `do {` whose block closes
+    /// without a `while` gets one after its `}`, an empty one the caret.
+    /// `None` when the loop is whole: the caret goes into the block.
+    fn do_while(&self, after: &str) -> Option<Edited> {
+        let end = if self.kotlin { ")" } else { ");" };
+        match after {
+            "" => Some(self.replace(&format!("{}do {{{}\n{}}} while (", self.indent, self.comment, self.indent), end)),
+            "{" => match self.closing_brace() {
+                None => Some(self.replace(&format!("{}do {{{}\n{}}} while (", self.indent, self.comment, self.indent), end)),
+                Some(close) => {
+                    let line = &self.text[close.clone()];
+                    let tail = line.trim_start()[1..].trim();
+                    let tail = tail[..code_end(tail)].trim_end();
+                    let condition = tail.strip_prefix("while").map(str::trim_start);
+                    let empty = condition.is_some_and(|c| c.is_empty() || c.strip_prefix('(').and_then(|c| c.trim_start().strip_prefix(')')).is_some());
+                    if tail.is_empty() || empty {
+                        // `}` keeps what follows it after the new `while ()`.
+                        let rest = &line[line.len() - line.trim_start().len() + 1..];
+                        let rest = rest.trim_start();
+                        let rest = rest.strip_prefix("while").map_or(rest, |r| {
+                            let r = r.trim_start();
+                            let r = r.strip_prefix('(').map_or(r, |r| r.trim_start().strip_prefix(')').unwrap_or(r));
+                            r.trim_start().strip_prefix(';').unwrap_or(r)
+                        });
+                        let rest = if rest.trim().is_empty() { String::new() } else { format!(" {}", rest.trim()) };
+                        let before = format!("{}}} while (", self.indent);
+                        let mut text = String::with_capacity(self.text.len() + 16);
+                        text.push_str(&self.text[..close.start]);
+                        text.push_str(&before);
+                        text.push_str(end);
+                        text.push_str(&rest);
+                        text.push_str(&self.text[close.end..]);
+                        let caret = close.start + before.len();
+                        return Some(Edited { text, selection: caret..caret });
+                    }
+                    None
+                }
+            },
+            _ => None,
+        }
+    }
+
+    /// `} while` of a `do` loop: its parentheses, the caret in them.
+    fn do_while_condition(&self, after: &str) -> Option<Edited> {
+        let empty = after.is_empty() || after == "(" || after.strip_prefix('(').and_then(|c| c.trim_start().strip_prefix(')')).is_some_and(|r| r.trim().trim_end_matches(';').is_empty());
+        if !empty {
+            return None;
+        }
+        let end = if self.kotlin { ")" } else { ");" };
+        Some(self.replace(&format!("{}}} while (", self.indent), &format!("{end}{}", self.comment)))
     }
 
     /// `try {`, `else {`, `init {`.
@@ -232,8 +296,18 @@ impl Ctx<'_> {
     /// Whether the block opened at the end of the line is closed: the next
     /// line not deeper than this one is a `}` at the same indentation.
     fn brace_closed(&self) -> bool {
+        self.closing_brace().is_some()
+    }
+
+    /// The line (its byte range) closing the block opened at the end of
+    /// the line, as `brace_closed` finds it.
+    fn closing_brace(&self) -> Option<std::ops::Range<usize>> {
         let depth = self.indent.len();
+        let mut at = self.end;
         for l in self.text[self.end..].split('\n').skip(1) {
+            at += 1;
+            let range = at..at + l.len();
+            at += l.len();
             if l.trim().is_empty() {
                 continue;
             }
@@ -241,9 +315,9 @@ impl Ctx<'_> {
             if d > depth {
                 continue;
             }
-            return d == depth && l.trim_start().starts_with('}');
+            return (d == depth && l.trim_start().starts_with('}')).then_some(range);
         }
-        false
+        None
     }
 
     fn next_line(&self) -> Option<&str> {
@@ -567,6 +641,23 @@ mod tests {
         java("    foo(a,\n        b|\n    );\n", "    foo(a,\n        b\n        |\n    );\n");
         java("class Foo|\n", "class Foo {\n    |\n}\n");
         java("    @Override|\n", "    @Override\n    |\n");
+    }
+
+    #[test]
+    fn do_while_loops() {
+        java("    do|\n", "    do {\n    } while (|);\n");
+        java("    do |\n", "    do {\n    } while (|);\n");
+        java("    do| {\n        foo();\n    }\n", "    do {\n        foo();\n    } while (|);\n");
+        java("    do| {\n    } while ();\n", "    do {\n    } while (|);\n");
+        java("    do| {\n    } while (x);\n", "    do {\n        |\n    } while (x);\n");
+        java("    do {\n        foo();\n    } while|\n", "    do {\n        foo();\n    } while (|);\n");
+        java("    do {\n    } while (|\n", "    do {\n    } while (|);\n");
+        java("    do {\n    } while (x|\n", "    do {\n    } while (x);|\n");
+        kt("do|\n", "do {\n} while (|)\n");
+        kt("do| {\n    println(hi)\n}\n", "do {\n    println(hi)\n} while (|)\n");
+        kt("do| {\n} while ()\n", "do {\n} while (|)\n");
+        kt("do| {\n} while (true)\n", "do {\n    |\n} while (true)\n");
+        kt("do {\n    println(\"some\")\n} while|\n", "do {\n    println(\"some\")\n} while (|)\n");
     }
 
     #[test]
