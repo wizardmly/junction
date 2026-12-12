@@ -12672,6 +12672,42 @@ impl InputBaseState<crate::input::EditorMode> {
 
     /// Junction: replaces every selection (Select All Occurrences); the
     /// first range becomes the active one. An empty list does nothing.
+    /// Junction: every selection with its caret (at either end, or inside
+    /// after [`Self::set_selection_ranges_with_carets`]).
+    pub fn selections_with_carets(&self) -> Vec<(Range<usize>, usize)> {
+        self.selections.iter().map(|s| (s.start..s.end, s.cursor_offset())).collect()
+    }
+
+    /// Junction: [`Self::set_selection_ranges`] with each selection's caret
+    /// left at the given offset, as IntelliJ's Extend Selection changes
+    /// only each caret's selection. Selections that overlap merge, keeping
+    /// the caret at the merged range's end.
+    pub fn set_selection_ranges_with_carets(&mut self, ranges: Vec<(Range<usize>, usize)>, cx: &mut Context<Self>) {
+        if ranges.is_empty() || ranges.len() > 1 && !self.is_multi_line() {
+            return;
+        }
+        self.undo_manager.break_transaction_coalescing();
+        let mut all = Vec::with_capacity(ranges.len());
+        for (range, caret) in ranges {
+            let start = self.text.clip_offset(range.start, Bias::Left);
+            let end = self.text.clip_offset(range.end, Bias::Right).max(start);
+            let id = self.selections.generate_id();
+            let mut sel = CursorSelection::new(id, start, end);
+            if start < end && caret == start {
+                sel.reversed = true;
+            } else if start < caret && caret < end {
+                sel.inner_caret = Some((start, end, caret));
+            }
+            all.push(sel);
+        }
+        let caret = all[0].cursor_offset();
+        self.selections.replace_all(all);
+        self.selections.merge_overlapping();
+        self.selected_word_range = None;
+        self.scroll_to(caret, None, cx);
+        cx.notify();
+    }
+
     pub fn set_selection_ranges(&mut self, ranges: Vec<Range<usize>>, cx: &mut Context<Self>) {
         if ranges.is_empty() {
             return;
