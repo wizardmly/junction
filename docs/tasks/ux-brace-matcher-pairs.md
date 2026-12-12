@@ -5,7 +5,7 @@ features: 编辑器 › 括号配对高亮
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-brace-matcher-pairs
-pr:
+pr: 525
 claimed: 2026-12-12
 files: src/index/brace_match.rs, src/ui/file_editor/brace_match.rs, docs/FEATURES.md
 ---
