@@ -294,7 +294,7 @@ impl LogView {
                 let is_selected = selected == Some(ix) || extra[ix - range_start];
                 let is_head = heads.contains(commit.hash.as_str());
                 let mine = log.highlight_mine && me.as_deref().is_some_and(|me| *me == *commit.author_email);
-                let labels = refs.for_commit(&commit.hash);
+                let groups = refs.table_groups(&commit.hash);
                 let is_merge = commit.parents.len() > 1;
                 let on_head = reachable.as_ref().map(|r| r.get(ix).copied().unwrap_or(false));
                 // Merge commits and commits not merged into HEAD are greyed, as IntelliJ's highlighters do.
@@ -315,13 +315,12 @@ impl LogView {
                 // HEAD: a yellow label before the branches it is on, or its
                 // own "HEAD" label when detached, as in IntelliJ.
                 if is_head {
-                    ref_labels = if labels.iter().any(|l| l.kind != RefKind::Tag) {
+                    ref_labels = if groups.iter().flat_map(|g| &g.refs).any(|l| l.kind != RefKind::Tag) {
                         ref_labels.child(div().flex_shrink_0().mr_0p5().child(ref_label_icon(palette.ref_head)))
                     } else {
                         ref_labels.child(head_label(palette.text_secondary, &palette))
                     };
                 }
-                let groups = refs.table_groups(&commit.hash);
                 for group in groups.iter().take(shown) {
                     ref_labels = ref_labels.child(group_label(group, palette.text_secondary, &palette));
                 }
@@ -344,7 +343,7 @@ impl LogView {
                         .when(mine, |el| el.font_weight(FontWeight::SEMIBOLD))
                         .child(commit.subject.clone()),
                 );
-                if !log.refs_on_left && !labels.is_empty() {
+                if !log.refs_on_left && !groups.is_empty() {
                     subject = subject.child(div().flex_1()).child(ref_labels);
                 }
                 if let Some(count) = model.hidden_below(&commit.hash) {
