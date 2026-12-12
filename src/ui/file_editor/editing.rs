@@ -479,17 +479,14 @@ impl FileEditor {
         ranges
     }
 
-    /// Back to `ranges`; a single one keeps the caret where Extend
-    /// Selection started (IntelliJ only changes the selection).
+    /// Back to `ranges`, each caret left where Extend Selection started
+    /// (IntelliJ only changes each caret's selection).
     fn restore_selection(&mut self, ranges: Vec<Range<usize>>, cx: &mut Context<Self>) {
-        let caret = match (ranges.as_slice(), self.selection_carets.as_slice()) {
-            ([one], [caret]) if one.start <= *caret && *caret <= one.end => Some(*caret),
-            _ => None,
-        };
-        self.state.update(cx, |state, cx| match (ranges.as_slice(), caret) {
-            ([one], Some(caret)) => state.set_selected_range_with_caret(one.clone(), caret, cx),
-            ([one], None) => state.set_selected_range(one.clone(), cx),
-            _ => state.set_selection_ranges(ranges, cx),
+        let caret_in = |r: &Range<usize>| self.selection_carets.iter().copied().find(|c| r.start <= *c && *c <= r.end);
+        let with_carets: Vec<(Range<usize>, usize)> = ranges.iter().map(|r| (r.clone(), caret_in(r).unwrap_or(r.end))).collect();
+        self.state.update(cx, |state, cx| match with_carets.as_slice() {
+            [(one, caret)] => state.set_selected_range_with_caret(one.clone(), *caret, cx),
+            _ => state.set_selection_ranges_with_carets(with_carets, cx),
         });
         cx.notify();
     }
@@ -503,8 +500,9 @@ impl FileEditor {
             self.selection_steps.clear();
         }
         if self.selection_steps.is_empty() {
-            let cursor = self.state.read(cx).cursor();
-            self.selection_carets = current.iter().map(|r| if r.is_empty() || current.len() > 1 || !(r.start..=r.end).contains(&cursor) { r.end } else { cursor }).collect();
+            // Each selection's own caret.
+            let carets = self.state.read(cx).selections_with_carets();
+            self.selection_carets = current.iter().map(|r| carets.iter().find(|(s, _)| s == r).map_or(r.end, |(_, c)| *c)).collect();
         }
         let lang = crate::index::lang::Lang::from_path(&self.path);
         // Kotlin and Java follow IntelliJ's PSI and selectioners; the caret stays.
