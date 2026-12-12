@@ -282,6 +282,122 @@ pub struct JoinSyntax<'a> {
     /// Java's Force braces › 'if', 'for', 'while' set to Always: those
     /// blocks keep their braces.
     pub forced_braces: [bool; 3],
+    /// Kotlin: `val x: Int` + `x = 1` join into `val x: Int = 1`, strings
+    /// and one-statement blocks as in Java, and two statements get a `;`.
+    pub kotlin: bool,
+}
+
+/// The language-aware joins of the break between `left` (the end of the
+/// line starting at `from`) and the line `next_start..next_end`: what to
+/// replace, with what, and where the caret goes after.
+fn smart_join(text: &str, from: usize, left: usize, next_start: usize, next_end: usize, syntax: JoinSyntax) -> Option<(Range<usize>, String, usize)> {
+    let left_line = &text[from..left];
+    let next_line = &text[next_start..next_end];
+    let lead = left_line.len() - left_line.trim_start().len();
+    if syntax.kotlin {
+        if let Some(joined) = join_kotlin_property(left_line, next_line) {
+            return Some((from + lead..next_end, joined, from + lead));
+        }
+    }
+    if let Some((quote, next_quote)) = join_literals(left_line, next_line) {
+        return Some((from + quote..next_start + next_quote + 1, String::new(), from + quote));
+    }
+    if let Some((statement, close_end)) = unwrap_block(text, from, left, next_start, syntax) {
+        return Some((left - 1..close_end, statement, left - 1));
+    }
+    if syntax.java {
+        let joined = join_declaration(left_line, next_line)?;
+        let caret = from + lead + joined.len();
+        return Some((from + lead..next_end, joined, caret));
+    }
+    let indent = next_line.len() - next_line.trim_start().len();
+    kotlin_statements(text, from, left_line, next_line.trim_start()).then(|| (left..next_start + indent, "; ".to_owned(), left + 1))
+}
+
+/// Kotlin's `JoinDeclarationAndAssignmentHandler`: a property without an
+/// initializer (`val x: Int`) and the assignment to it on the next line
+/// (`x = 1`) as `val x: Int = 1`.
+fn join_kotlin_property(left: &str, next: &str) -> Option<String> {
+    let head = left.trim();
+    let words: Vec<&str> = head.split_whitespace().collect();
+    let at = words.iter().position(|w| *w == "val" || *w == "var")?;
+    let modifiers = ["private", "internal", "protected", "public", "override", "final", "open"];
+    if !words[..at].iter().all(|w| modifiers.contains(w)) || head.contains(['=', '{', '}']) || head.contains("//") || words.contains(&"by") {
+        return None;
+    }
+    let name = words.get(at + 1)?.split(':').next()?;
+    if name.is_empty() || !name.chars().all(|c| c.is_alphanumeric() || c == '_') {
+        return None;
+    }
+    let value = next.trim().strip_prefix(name)?.trim_start().strip_prefix('=')?;
+    if value.starts_with('=') || value.trim().is_empty() {
+        return None;
+    }
+    Some(format!("{head} = {}", value.trim()))
+}
+
+/// Kotlin's `JoinStatementsAddSemicolonHandler`: whether two statements
+/// meet at this break, so that joining them needs a `;` between: the
+/// first (`left_line`) ends complete, the second (`next`) starts a new
+/// statement, and they sit in a function body or lambda (a property
+/// declaration anywhere).
+fn kotlin_statements(text: &str, from: usize, left_line: &str, next: &str) -> bool {
+    let code = left_line.trim();
+    if code.is_empty() || next.is_empty() || has_line_comment(code, "//") || code.starts_with("/*") || code.starts_with('*') || code.starts_with('@') && !code.contains(' ') {
+        return false;
+    }
+    let open = code.ends_with(['{', '(', '[', ',', '=', '+', '-', '*', '/', '%', '&', '|', '.', '?', ':', '<', '>', '!', '}', ';']) || code.ends_with("->");
+    let mut balance = 0i32;
+    let mut quote = None;
+    let mut chars = code.chars();
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (Some(_), '\\') => {
+                chars.next();
+            }
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'') => quote = Some(c),
+            (None, '(' | '[') => balance += 1,
+            (None, ')' | ']') => balance -= 1,
+            _ => {}
+        }
+    }
+    if open || balance > 0 || quote.is_some() {
+        return false;
+    }
+    let first = next.chars().next().unwrap_or(' ');
+    let word = next.split(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap_or("");
+    if !(first.is_alphanumeric() || matches!(first, '_' | '"' | '\'' | '(' | '!' | '@' | '`')) || ["else", "catch", "finally", "get", "set", "by", "where", "as", "is", "in"].contains(&word) || next.starts_with("//") {
+        return false;
+    }
+    let property = code.split_whitespace().take_while(|w| *w != "=").any(|w| w == "val" || w == "var");
+    property || in_function_body(&text[..from])
+}
+
+/// Whether the text ending at a line start is inside a function body or
+/// lambda: the innermost `{` still open is not a class body, a `when`
+/// or the top level.
+fn in_function_body(before: &str) -> bool {
+    let mut depth = 0i32;
+    for line in before.lines().rev() {
+        let code = line.trim();
+        if code.starts_with("//") || code.starts_with('*') {
+            continue;
+        }
+        for c in code.chars().rev() {
+            match c {
+                '}' => depth += 1,
+                '{' if depth == 0 => {
+                    let words: Vec<&str> = code.split(|c: char| !(c.is_alphanumeric() || c == '_')).collect();
+                    return !["class", "object", "interface", "when"].iter().any(|w| words.contains(w)) || words.contains(&"fun");
+                }
+                '{' => depth -= 1,
+                _ => {}
+            }
+        }
+    }
+    false
 }
 
 /// Ctrl+Shift+J: the next line (or the selected lines) joined to the
@@ -314,39 +430,11 @@ pub fn join_lines_in(text: &str, sel: Range<usize>, syntax: JoinSyntax) -> Optio
         let left = out[..nl].trim_end_matches([' ', '\t']).len();
         let left_line = &out[line_start(&out, nl)..left];
         let next_end = line_end(&out, next_start);
-        if syntax.java {
-            let from = line_start(&out, nl);
-            if let Some((quote, next_quote)) = join_literals(left_line, &out[next_start..next_end]) {
-                let cut = from + quote..next_start + next_quote + 1;
-                let removed = cut.len();
-                out.replace_range(cut, "");
-                caret = from + quote;
-                end = end.saturating_sub(removed);
-                at = caret;
-                if sel.is_empty() {
-                    break;
-                }
-                continue;
-            }
-            if let Some((statement, close_end)) = unwrap_block(&out, from, left, next_start, syntax.forced_braces) {
-                let brace = left - 1;
-                let removed = close_end - brace - statement.len();
-                out.replace_range(brace..close_end, &statement);
-                caret = brace;
-                end = end.saturating_sub(removed);
-                at = caret;
-                if sel.is_empty() {
-                    break;
-                }
-                continue;
-            }
-            if let Some(joined) = join_declaration(left_line, &out[next_start..next_end]) {
-                let from = line_start(&out, nl);
-                let lead = left_line.len() - left_line.trim_start().len();
-                out.replace_range(from + lead..next_end, &joined);
-                caret = from + lead + joined.len();
-                let removed = next_end - (from + lead) - joined.len();
-                end = end.saturating_sub(removed);
+        if syntax.java || syntax.kotlin {
+            if let Some((range, with, new_caret)) = smart_join(&out, line_start(&out, nl), left, next_start, next_end, syntax) {
+                end = (end + with.len()).saturating_sub(range.len());
+                out.replace_range(range, &with);
+                caret = new_caret;
                 at = caret;
                 if sel.is_empty() {
                     break;
@@ -446,7 +534,7 @@ fn join_literals(left: &str, next: &str) -> Option<(usize, usize)> {
 /// (its line starting at `from`), one statement on the next line and `}`
 /// alone on the one after, as the statement and where the `}` line ends;
 /// `if` / `else`, `for` and `while`, unless their braces are forced.
-fn unwrap_block(text: &str, from: usize, left: usize, next_start: usize, forced: [bool; 3]) -> Option<(String, usize)> {
+fn unwrap_block(text: &str, from: usize, left: usize, next_start: usize, syntax: JoinSyntax) -> Option<(String, usize)> {
     let head = text[from..left].trim_start().strip_suffix('{')?.trim_end();
     let head = head.strip_prefix('}').map_or(head, str::trim_start);
     let keyword = head.split(|c: char| !c.is_alphanumeric()).next()?;
@@ -454,14 +542,19 @@ fn unwrap_block(text: &str, from: usize, left: usize, next_start: usize, forced:
         "if" | "else" => 0,
         "for" => 1,
         "while" => 2,
+        // Kotlin's `when` branch: `1 -> {`.
+        _ if syntax.kotlin && head.ends_with("->") => 0,
         _ => return None,
     };
-    if forced[kind] || keyword != "else" && !head.ends_with(')') {
+    if syntax.java && syntax.forced_braces[kind] || !matches!(keyword, "else") && !head.ends_with(')') && !head.ends_with("->") {
         return None;
     }
     let next_end = line_end(text, next_start);
     let statement = text[next_start..next_end].trim();
-    if !statement.ends_with(';') || statement.contains(['{', '}']) || statement.starts_with("//") || statement.contains("//") || next_end >= text.len() {
+    let ended = if syntax.kotlin { !statement.is_empty() && !statement.ends_with(';') } else { statement.ends_with(';') };
+    // Kotlin merges `if (a) {` / `if (b) …` into one `if`, which this doesn't.
+    let nested_if = syntax.kotlin && (statement.starts_with("if ") || statement.starts_with("if("));
+    if !ended || nested_if || statement.contains(['{', '}']) || statement.starts_with("//") || statement.contains("//") || next_end >= text.len() {
         return None;
     }
     let close_start = next_end + 1;
@@ -835,7 +928,7 @@ mod tests {
 
     #[test]
     fn joins_comments_and_declarations() {
-        let java = JoinSyntax { line_comment: Some("//"), stars: true, java: true, forced_braces: [false; 3] };
+        let java = JoinSyntax { line_comment: Some("//"), stars: true, java: true, forced_braces: [false; 3], kotlin: false };
         let join = |text: &str, at: usize| join_lines_in(text, at..at, java).unwrap();
         assert_eq!(join("    // a\n    // b\nx", 4), Edited { text: "    // a b\nx".into(), selection: 8..8 });
         assert_eq!(join("foo(); // a\n// b", 0).text, "foo(); // a b");
@@ -861,6 +954,22 @@ mod tests {
         assert_eq!(join("void f() {\n    foo();\n}", 0).text, "void f() { foo();\n}");
         let forced = JoinSyntax { forced_braces: [true, false, false], ..java };
         assert_eq!(join_lines_in("if (x) {\n    foo();\n}", 0..0, forced).unwrap().text, "if (x) { foo();\n}");
+        let kotlin = JoinSyntax { line_comment: Some("//"), stars: true, java: false, forced_braces: [false; 3], kotlin: true };
+        let kt = |text: &str, at: usize| join_lines_in(text, at..at, kotlin).unwrap();
+        assert_eq!(kt("    val x: Int\n    x = 1\ny", 6), Edited { text: "    val x: Int = 1\ny".into(), selection: 4..4 });
+        assert_eq!(kt("var s: String\ns = \"a\"", 0).text, "var s: String = \"a\"");
+        assert_eq!(kt("val x = 1\nx = 2", 0).text, "val x = 1; x = 2");
+        assert_eq!(kt("val s = \"a\" +\n    \"b\"", 0).text, "val s = \"ab\"");
+        assert_eq!(kt("    if (x) {\n        foo()\n    }\n", 4), Edited { text: "    if (x) foo()\n".into(), selection: 11..11 });
+        assert_eq!(kt("when (x) {\n    1 -> {\n        foo()\n    }\n}", 11).text, "when (x) {\n    1 -> foo()\n}");
+        assert_eq!(kt("if (a) {\n    if (b) foo()\n}", 0).text, "if (a) { if (b) foo()\n}");
+        assert_eq!(kt("fun f() {\n    foo()\n    bar()\n}", 10), Edited { text: "fun f() {\n    foo(); bar()\n}".into(), selection: 20..20 });
+        assert_eq!(kt("fun f() {\n    foo()\n        .bar()\n}", 10).text, "fun f() {\n    foo().bar()\n}");
+        assert_eq!(kt("fun f() {\n    foo(a,\n        b)\n}", 10).text, "fun f() {\n    foo(a, b)\n}");
+        assert_eq!(kt("class A {\n    fun a() = 1\n    fun b() = 2\n}", 10).text, "class A {\n    fun a() = 1 fun b() = 2\n}");
+        assert_eq!(kt("class A {\n    val a = 1\n    val b = 2\n}", 10).text, "class A {\n    val a = 1; val b = 2\n}");
+        assert_eq!(kt("fun f() {\n    foo() // x\n    bar()\n}", 10).text, "fun f() {\n    foo() // x bar()\n}");
+        assert_eq!(kt("fun f() {\n    if (a) foo()\n    else bar()\n}", 10).text, "fun f() {\n    if (a) foo() else bar()\n}");
         // Without the language: plain joins.
         assert_eq!(join_lines("// a\n// b", 0..0).unwrap().text, "// a // b");
     }

@@ -327,7 +327,7 @@ impl FileEditor {
         let (line_comment, block) = line_edit::comment_tokens(&self.extension());
         let force = crate::settings::Settings::get(cx).code_style.wrapping(crate::domain::code_style::StyleLang::Java).braces.force;
         let forced_braces = force.map(|f| f == crate::domain::reformat::Force::Always);
-        let syntax = line_edit::JoinSyntax { line_comment, stars: block.is_some_and(|(_, end)| end == "*/"), java: self.path.ends_with(".java"), forced_braces };
+        let syntax = line_edit::JoinSyntax { line_comment, stars: block.is_some_and(|(_, end)| end == "*/"), java: self.path.ends_with(".java"), forced_braces, kotlin: self.path.ends_with(".kt") || self.path.ends_with(".kts") };
         self.edit_each(true, |t, s| line_edit::join_lines_in(t, s, syntax), window, cx);
     }
 
