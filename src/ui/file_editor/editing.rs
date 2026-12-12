@@ -500,18 +500,19 @@ impl FileEditor {
             self.selection_carets = current.iter().map(|r| if r.is_empty() || current.len() > 1 || !(r.start..=r.end).contains(&cursor) { r.end } else { cursor }).collect();
         }
         let lang = crate::index::lang::Lang::from_path(&self.path);
-        // Kotlin follows IntelliJ's PSI and selectioners; the caret stays.
-        let kotlin = (lang == Some(crate::index::lang::Lang::Kotlin)).then(|| crate::index::symbols::parse(crate::index::lang::Lang::Kotlin, &text)).flatten();
+        // Kotlin and Java follow IntelliJ's PSI and selectioners; the caret stays.
+        use crate::index::lang::Lang;
+        let psi_lang = lang.filter(|l| matches!(l, Lang::Kotlin | Lang::Java));
+        let tree = psi_lang.and_then(|l| crate::index::symbols::parse(l, &text));
         let carets = self.selection_carets.clone();
         let grown: Vec<Range<usize>> = current
             .iter()
             .map(|r| {
-                let next = match &kotlin {
-                    Some(tree) => {
-                        let caret = carets.iter().copied().find(|c| r.start <= *c && *c <= r.end).unwrap_or(r.end);
-                        crate::index::kotlin_selection::extend(tree, &text, r.clone(), caret)
-                    }
-                    None => crate::index::selection::extend(lang, &text, r.clone()),
+                let caret = || carets.iter().copied().find(|c| r.start <= *c && *c <= r.end).unwrap_or(r.end);
+                let next = match (&tree, psi_lang) {
+                    (Some(tree), Some(Lang::Kotlin)) => crate::index::kotlin_selection::extend(tree, &text, r.clone(), caret()),
+                    (Some(tree), Some(Lang::Java)) => crate::index::java_selection::extend(tree, &text, r.clone(), caret()),
+                    _ => crate::index::selection::extend(lang, &text, r.clone()),
                 };
                 next.unwrap_or_else(|| r.clone())
             })
