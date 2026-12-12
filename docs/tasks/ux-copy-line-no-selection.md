@@ -5,7 +5,7 @@ features: 编辑器 › 剪贴板
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-copy-line-no-selection
-pr:
+pr: 549
 claimed: 2026-12-12
 files: vendor/gpui-base/src/input/base/state.rs
 ---
