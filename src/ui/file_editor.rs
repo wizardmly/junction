@@ -748,7 +748,7 @@ impl FileEditor {
     /// the status bar shows, as IntelliJ's indent options for the file:
     /// `.editorconfig`, the file's own indent, else Code Style's.
     fn apply_indent(&mut self, text: &str, cx: &mut Context<Self>) {
-        let (editorconfig, _) = crate::infra::editorconfig::style_for(self.repository.root(), &self.absolute_path());
+        let (editorconfig, max_line) = crate::infra::editorconfig::style_for(self.repository.root(), &self.absolute_path());
         let language = self.state.read(cx).language_name();
         let style = &crate::settings::Settings::get(cx).code_style;
         let configured = style.configured_indent(&language, &self.path, editorconfig.as_deref());
@@ -763,7 +763,15 @@ impl FileEditor {
         let (continuation, code_continuation) = (style.markup_continuation(&self.path, used), style.code_continuation(&self.path, used));
         let parameters = style.parameter_layout(&self.path, used);
         let align_arguments = style.align_call_arguments(&self.path);
+        // IntelliJ's default "Reformat on paste: Indent each line", for the
+        // languages Reformat Code knows.
+        let paste_hook = self.jvm_style().zip(crate::domain::code_style::StyleLang::of_path(&self.path)).map(|((_, import_style), lang)| {
+            let indents = style.indents(lang, editorconfig.clone(), max_line);
+            let hook: gpui_kit::component::input::PasteHook = std::rc::Rc::new(move |text, pasted| crate::domain::reformat::paste_indent_edits(import_style, &text.to_string(), pasted, &indents));
+            hook
+        });
         self.state.update(cx, |state, cx| {
+            state.set_paste_hook(paste_hook);
             state.set_tab_size(gpui_kit::component::input::TabSize { tab_size: used.size, hard_tabs: used.tab }, cx);
             state.set_markup_continuation(continuation);
             state.set_code_continuation(code_continuation);

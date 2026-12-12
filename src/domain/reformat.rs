@@ -1186,6 +1186,45 @@ pub fn reformat_indented(style: ImportStyle, text: &str, only: Option<Range<usiz
     reformat_with(if style == ImportStyle::Kotlin { Flavor::Kotlin } else { Flavor::Java }, text, only, indents)
 }
 
+/// IntelliJ's paste with "Reformat on paste: Indent each line" (the
+/// default; `DefaultTypingActionsExtension.indentEachLine`): the lines of
+/// `pasted` (the text already in `text`) get the indent Reformat Code gives
+/// them, nothing else changing. The first line only when the paste began
+/// at its start; a paste at a line start that ends with a line break
+/// leaves the line after it alone. Blank lines keep theirs.
+pub fn paste_indent_edits(style: ImportStyle, text: &str, pasted: Range<usize>, indents: &IndentStyle) -> Vec<(Range<usize>, String)> {
+    if pasted.end > text.len() || pasted.start >= pasted.end || !text[pasted.clone()].contains('\n') {
+        return Vec::new();
+    }
+    let line_of = |offset: usize| text[..offset].matches('\n').count();
+    let at_line_start = pasted.start == 0 || text.as_bytes()[pasted.start - 1] == b'\n';
+    let mut end = pasted.end;
+    if at_line_start && end > pasted.start + 1 && text.as_bytes()[end - 1] == b'\n' {
+        end -= 1;
+    }
+    let first = line_of(pasted.start) + usize::from(!at_line_start);
+    let last = line_of(end);
+    if first > last {
+        return Vec::new();
+    }
+    let formatted = reformat_indented(style, text, Some(first..last + 1), indents);
+    let (old, new): (Vec<&str>, Vec<&str>) = (text.split('\n').collect(), formatted.split('\n').collect());
+    if old.len() != new.len() {
+        return Vec::new();
+    }
+    let indent = |line: &str| line.len() - line.trim_start_matches([' ', '\t']).len();
+    let mut start = old[..first].iter().map(|l| l.len() + 1).sum::<usize>();
+    let mut edits = Vec::new();
+    for i in first..=last {
+        let (was, now) = (&old[i][..indent(old[i])], &new[i][..indent(new[i])]);
+        if !old[i].trim().is_empty() && was != now {
+            edits.push((start..start + was.len(), now.to_owned()));
+        }
+        start += old[i].len() + 1;
+    }
+    edits
+}
+
 /// A Gradle Groovy script (`build.gradle`, `settings.gradle`) reformatted
 /// with IntelliJ's Groovy defaults; `indents` as in `reformat_indented`.
 pub fn reformat_groovy(text: &str, only: Option<Range<usize>>, indents: &IndentStyle) -> String {
@@ -7951,6 +7990,26 @@ fn operator(chars: &[(usize, char)], k: usize, is_code: &dyn Fn(usize) -> bool) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paste_indents_each_line() {
+        let apply = |text: &str, pasted: std::ops::Range<usize>, style: ImportStyle| {
+            let mut out = text.to_owned();
+            for (range, indent) in paste_indent_edits(style, text, pasted, &IndentStyle::default()).into_iter().rev() {
+                out.replace_range(range, &indent);
+            }
+            out
+        };
+        // Pasted at an indented caret: the first line stays, the rest follow it.
+        let text = "class A {\n    void f() {\n        if (x) {\nfoo();\n}\n    }\n}";
+        assert_eq!(apply(text, 40..50, ImportStyle::Java), "class A {\n    void f() {\n        if (x) {\n            foo();\n        }\n    }\n}");
+        // Whole lines pasted at a line start, the line after them untouched.
+        let text = "fun f() {\nval a = 1\n        val b = 2\n    bar()\n}";
+        assert_eq!(apply(text, 10..38, ImportStyle::Kotlin), "fun f() {\n    val a = 1\n    val b = 2\n    bar()\n}");
+        assert_eq!(apply("fun f() {\nx()\n}", 10..14, ImportStyle::Kotlin), "fun f() {\n    x()\n}");
+        // One line: nothing to do.
+        assert!(paste_indent_edits(ImportStyle::Java, "class A {\nint x;\n}", 10..16, &IndentStyle::default()).is_empty());
+    }
 
     #[test]
     fn braces_range_and_unary_spaces() {
