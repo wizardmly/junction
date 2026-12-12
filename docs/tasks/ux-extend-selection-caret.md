@@ -5,7 +5,7 @@ features: 编辑器 › 基本编辑操作
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-extend-selection-caret
-pr:
+pr: 526
 claimed: 2026-12-12
 files: vendor/gpui-base/src/input/base/cursor.rs, vendor/gpui-base/src/input/base/state.rs, src/ui/file_editor/editing.rs, docs/FEATURES.md
 ---
