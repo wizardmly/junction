@@ -162,27 +162,67 @@ impl RepositoryRefs {
     /// a local branch and the remote branch it tracks on the same commit
     /// share one label, `origin & main`; the current branch's label first.
     pub fn table_groups(&self, hash: &str) -> Vec<RefGroup<'_>> {
-        let mut rest = self.for_commit(hash);
+        let rest = self.for_commit(hash);
+        let locals = rest.iter().take_while(|r| r.kind == RefKind::LocalBranch).count();
+        let remotes = rest[locals..].iter().take_while(|r| r.kind == RefKind::RemoteBranch).count();
+        if locals == 0 || remotes == 0 {
+            return rest.into_iter().map(|r| RefGroup { name: r.name.clone(), refs: vec![r] }).collect();
+        }
+        let mut used = vec![false; rest.len()];
         let mut tracked: Vec<RefGroup> = Vec::new();
-        for local in rest.iter().filter(|r| r.kind == RefKind::LocalBranch).copied().collect::<Vec<_>>() {
-            let remotes = || rest.iter().filter(|r| r.kind == RefKind::RemoteBranch);
-            // The upstream, else a remote's branch of the same name.
-            let remote = local.upstream.as_ref().and_then(|u| remotes().find(|r| &r.name == u)).or_else(|| {
-                remotes().find(|r| r.remote().is_some_and(|remote| r.name == format!("{remote}/{}", local.name) && (self.remotes.is_empty() || self.remotes.iter().any(|known| known == remote))))
-            });
-            if let Some(&remote) = remote {
-                tracked.push(RefGroup { name: format!("{} & {}", remote.remote().unwrap_or_default(), local.name), refs: vec![local, remote] });
-                rest.retain(|r| !std::ptr::eq(*r, local) && !std::ptr::eq(*r, remote));
+        let fallback = |i: usize| {
+            let r = rest[i];
+            let remote = r.remote()?;
+            if !self.remotes.is_empty() && !self.remotes.iter().any(|known| known == remote) {
+                return None;
+            }
+            r.name.strip_prefix(remote)?.strip_prefix('/')
+        };
+        let indexed = locals > 4 && remotes > 4;
+        let remote_rows = locals..locals + remotes;
+        // Different roots may supply identically named refs. Pop the
+        // earliest unused remote from either lookup, preserving row order.
+        let mut upstream: HashMap<&str, Vec<usize>> = HashMap::new();
+        let mut same_name: HashMap<&str, Vec<usize>> = HashMap::new();
+        if indexed {
+            for i in remote_rows.clone().rev() {
+                upstream.entry(&rest[i].name).or_default().push(i);
+                if let Some(name) = fallback(i) {
+                    same_name.entry(name).or_default().push(i);
+                }
             }
         }
-        let current = self.current_branch.as_deref();
-        let mut out: Vec<RefGroup> = Vec::new();
-        if let Some(ix) = rest.iter().position(|r| r.kind == RefKind::LocalBranch && Some(r.name.as_str()) == current) {
-            let branch = rest.remove(ix);
+        let take = |list: &mut Vec<usize>, used: &[bool]| {
+            while let Some(ix) = list.pop() {
+                if !used[ix] {
+                    return Some(ix);
+                }
+            }
+            None
+        };
+        for (i, &local) in rest[..locals].iter().enumerate() {
+            let remote = if indexed {
+                local.upstream.as_deref().and_then(|u| upstream.get_mut(u)).and_then(|v| take(v, &used))
+                    .or_else(|| same_name.get_mut(local.name.as_str()).and_then(|v| take(v, &used)))
+            } else {
+                let available = || remote_rows.clone().filter(|&j| !used[j]);
+                local.upstream.as_ref().and_then(|u| available().find(|&j| rest[j].name == *u))
+                    .or_else(|| available().find(|&j| fallback(j) == Some(local.name.as_str())))
+            };
+            if let Some(j) = remote {
+                let remote = rest[j];
+                tracked.push(RefGroup { name: format!("{} & {}", remote.remote().unwrap_or_default(), local.name), refs: vec![local, remote] });
+                used[i] = true;
+                used[j] = true;
+            }
+        }
+        let mut out = Vec::with_capacity(rest.len() - tracked.len());
+        let mut remaining = rest.into_iter().zip(used).filter_map(|(r, used)| (!used).then_some(r)).peekable();
+        if let Some(branch) = remaining.next_if(|r| r.kind == RefKind::LocalBranch && Some(&r.name) == self.current_branch.as_ref()) {
             out.push(RefGroup { name: branch.name.clone(), refs: vec![branch] });
         }
         out.extend(tracked);
-        out.extend(rest.into_iter().map(|r| RefGroup { name: r.name.clone(), refs: vec![r] }));
+        out.extend(remaining.map(|r| RefGroup { name: r.name.clone(), refs: vec![r] }));
         out
     }
 
@@ -343,6 +383,41 @@ mod tests {
         refs.remotes = vec!["origin".into(), "upstream".into()];
         let names: Vec<(String, usize)> = refs.table_groups("aaa").into_iter().map(|g| (g.name, g.refs.len())).collect();
         assert_eq!(names, [("solo".into(), 1), ("origin & main".into(), 2), ("upstream & topic".into(), 2), ("v1".into(), 1)]);
+    }
+
+    #[test]
+    fn table_groups_consume_each_remote_once_even_across_roots() {
+        let row = |name: &str, upstream: Option<&str>, remote: bool, serial: u32| RefName {
+            kind: if remote { RefKind::RemoteBranch } else { RefKind::LocalBranch },
+            name: name.to_owned(),
+            full_name: format!("refs/{}/{name}", if remote { "remotes" } else { "heads" }),
+            target: "tip".into(),
+            upstream: upstream.map(str::to_owned),
+            ahead: serial,
+            behind: 0,
+        };
+        let first = RepositoryRefs::new(None, Some("main".into()), vec![
+            row("main", Some("origin/topic"), false, 0),
+            row("topic", None, false, 0),
+            row("origin/topic", None, true, 1),
+            row("unlisted/topic", None, true, 2),
+        ]);
+        for extra in [0, 8] {
+            let mut other = vec![row("origin/topic", None, true, 3)];
+            for i in 0..extra {
+                other.push(row(&format!("b{i}"), None, false, 0));
+                other.push(row(&format!("origin/b{i}"), None, true, 0));
+            }
+            let mut refs = RepositoryRefs::merged(&first, &[&RepositoryRefs::new(None, None, other)]);
+            refs.remotes.push("origin".into());
+            let groups = refs.table_groups("tip");
+            assert_eq!(groups.len(), extra + 3);
+            assert_eq!(groups[0].name, "origin & main");
+            assert_eq!(groups[0].refs[1].ahead, 1);
+            let topic = groups.iter().find(|g| g.name == "origin & topic").unwrap();
+            assert_eq!(topic.refs[1].ahead, 3);
+            assert_eq!(groups.last().unwrap().name, "unlisted/topic");
+        }
     }
 
     #[test]
