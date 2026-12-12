@@ -6,8 +6,8 @@
 //! Start / End (Ctrl+[ / Ctrl+]). The matching is
 //! `index::brace_match`, and `index::xml_brace` in XML files.
 
-use gpui_kit::component::input::{RangeDecoration, RangeDecorationCollection, RangeDecorationStyle};
-use gpui_kit::{AppContext as _, Context, Hsla, KeyBinding, Task, Window, actions};
+use gpui_kit::component::input::{RangeDecoration, RangeDecorationCollection, RangeDecorationStyle, TextDecoration, TextDecorationCollection};
+use gpui_kit::{AppContext as _, Context, FontWeight, HighlightStyle, Hsla, KeyBinding, Task, Window, actions};
 
 use std::ops::Range;
 
@@ -46,19 +46,21 @@ impl Braces {
         }
     }
 
-    fn highlight(self, text: &str, offset: usize) -> Option<(Range<usize>, Range<usize>)> {
+    /// The braces to highlight and whether each has its pair.
+    fn highlight(self, text: &str, offset: usize) -> Vec<(Range<usize>, bool)> {
+        let pair = |found: Option<(Range<usize>, Range<usize>)>| found.into_iter().flat_map(|(a, b)| [(a, true), (b, true)]).collect();
         match self {
-            Self::Code(lang) => Code::new(text, lang).highlight(offset).map(|(a, b)| (a..a + 1, b..b + 1)),
-            Self::Xml => XmlBraces::new(text).highlight(text, offset),
+            Self::Code(lang) => Code::new(text, lang).highlight(offset),
+            Self::Xml => pair(XmlBraces::new(text).highlight(text, offset)),
             Self::Html => {
                 // In a script, JavaScript's braces first (IntelliJ's
                 // HtmlBraceMatcher hands embedded code to its language).
                 let braces = XmlBraces::html(text);
-                let script = braces.script_at(offset).and_then(|r| {
-                    let (a, b) = Code::new(&text[r.clone()], Lang::JavaScript).highlight(offset - r.start)?;
-                    Some((r.start + a..r.start + a + 1, r.start + b..r.start + b + 1))
-                });
-                script.or_else(|| braces.highlight(text, offset))
+                let script: Vec<(Range<usize>, bool)> = braces
+                    .script_at(offset)
+                    .map(|r| Code::new(&text[r.clone()], Lang::JavaScript).highlight(offset - r.start).into_iter().map(|(b, m)| (r.start + b.start..r.start + b.end, m)).collect())
+                    .unwrap_or_default();
+                if script.is_empty() { pair(braces.highlight(text, offset)) } else { script }
             }
         }
     }
@@ -99,6 +101,8 @@ pub(super) struct BraceHighlight {
     /// The text's length and the caret the highlighting is for.
     key: (usize, usize),
     shown: Option<RangeDecorationCollection>,
+    /// Bold (MATCHED in the dark scheme) and red (UNMATCHED) text.
+    styled: Option<TextDecorationCollection>,
     task: Option<Task<()>>,
 }
 
@@ -113,7 +117,7 @@ impl FileEditor {
         }
         self.braces.key = key;
         if key.0 > MAX_TEXT {
-            self.show_braces(key, None, cx);
+            self.show_braces(key, Vec::new(), cx);
             return;
         }
         let text = state.text().to_string();
@@ -124,19 +128,33 @@ impl FileEditor {
         }));
     }
 
-    fn show_braces(&mut self, key: (usize, usize), found: Option<(Range<usize>, Range<usize>)>, cx: &mut Context<Self>) {
+    fn show_braces(&mut self, key: (usize, usize), found: Vec<(Range<usize>, bool)>, cx: &mut Context<Self>) {
         if self.braces.key != key {
             return;
         }
-        let color = matched_brace(cx);
+        let look = BraceLook::of(cx);
         let decorations: Vec<RangeDecoration> = found
-            .into_iter()
-            .flat_map(|(a, b)| [a, b])
-            .map(|range| RangeDecoration::new(range).with_style(RangeDecorationStyle::Fill).with_color(color))
+            .iter()
+            .filter_map(|(range, matched)| {
+                let fill = if *matched { look.matched_fill } else { look.unmatched_fill }?;
+                Some(RangeDecoration::new(range.clone()).with_style(RangeDecorationStyle::Fill).with_color(fill))
+            })
+            .collect();
+        let styled: Vec<TextDecoration> = found
+            .iter()
+            .filter_map(|(range, matched)| {
+                let style = if *matched { look.matched_text } else { look.unmatched_text }?;
+                Some(TextDecoration::new(range.clone(), style))
+            })
             .collect();
         match &self.braces.shown {
             Some(shown) => shown.set(decorations, cx),
             None if !decorations.is_empty() => self.braces.shown = Some(self.state.update(cx, |e, cx| e.create_range_decorations_collection(decorations, cx))),
+            None => {}
+        }
+        match &self.braces.styled {
+            Some(shown) => shown.set(styled, cx),
+            None if !styled.is_empty() => self.braces.styled = Some(self.state.update(cx, |e, cx| e.create_decorations_collection(styled, cx))),
             None => {}
         }
     }
@@ -174,10 +192,32 @@ impl FileEditor {
     }
 }
 
-/// The new UI's MATCHED_BRACE_ATTRIBUTES background.
-fn matched_brace(cx: &gpui_kit::App) -> Hsla {
-    use crate::theme::ActivePalette as _;
-    gpui_kit::rgb(if cx.palette().dark { 0x43454a } else { 0x93d9d9 }).into()
+/// The new UI schemes' MATCHED_BRACE_ATTRIBUTES and
+/// UNMATCHED_BRACE_ATTRIBUTES: dark (expUI_darkScheme) a #43454A
+/// background in bold and #F75464 text, light (expUI_lightScheme, its
+/// parent Default) a #93D9D9 and a #FFDCDC background.
+struct BraceLook {
+    matched_fill: Option<Hsla>,
+    matched_text: Option<HighlightStyle>,
+    unmatched_fill: Option<Hsla>,
+    unmatched_text: Option<HighlightStyle>,
+}
+
+impl BraceLook {
+    fn of(cx: &gpui_kit::App) -> Self {
+        use crate::theme::ActivePalette as _;
+        let rgb = |c: u32| -> Hsla { gpui_kit::rgb(c).into() };
+        if cx.palette().dark {
+            Self {
+                matched_fill: Some(rgb(0x43454a)),
+                matched_text: Some(HighlightStyle { font_weight: Some(FontWeight::BOLD), ..Default::default() }),
+                unmatched_fill: None,
+                unmatched_text: Some(HighlightStyle { color: Some(rgb(0xf75464)), ..Default::default() }),
+            }
+        } else {
+            Self { matched_fill: Some(rgb(0x93d9d9)), matched_text: None, unmatched_fill: Some(rgb(0xffdcdc)), unmatched_text: None }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -188,9 +228,14 @@ mod tests {
     fn highlighted(path: &str, text: &str) -> String {
         let caret = text.find('|').unwrap();
         let text = text.replacen('|', "", 1);
-        let Some((a, b)) = Braces::of(path).unwrap().highlight(&text, caret) else { return text };
-        let (a, b) = if a.start < b.start { (a, b) } else { (b, a) };
-        format!("{}«{}»{}«{}»{}", &text[..a.start], &text[a.clone()], &text[a.end..b.start], &text[b.clone()], &text[b.end..])
+        let mut found = Braces::of(path).unwrap().highlight(&text, caret);
+        found.sort_by_key(|(r, _)| std::cmp::Reverse(r.start));
+        let mut out = text.clone();
+        for (r, _) in found {
+            out.insert_str(r.end, "»");
+            out.insert_str(r.start, "«");
+        }
+        out
     }
 
     #[test]
