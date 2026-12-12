@@ -466,40 +466,72 @@ pub fn read_text(path: &Path) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
-/// Searches `files` (relative to `root`) in order, in parallel. Stops after
-/// `limit` lines or when `cancel` is set.
-pub fn search(root: &Path, files: &[String], query: &TextQuery, re: &Regex, limit: usize, cancel: &AtomicBool) -> SearchResult {
+/// Both previews and Replace All scan in parallel but consume matches
+/// in the original file order.
+fn scan_files<T: Send>(
+    root: &Path,
+    files: &[String],
+    query: &TextQuery,
+    stop: impl Fn() -> bool + Sync,
+    scan: impl Fn(&str, &str) -> Option<T> + Sync,
+) -> Vec<(usize, T)> {
     let mask = query.mask.as_deref().filter(|m| !m.trim().is_empty()).map(FileMask::new);
-    let files: Vec<&String> = files.iter().filter(|f| mask.as_ref().is_none_or(|m| m.matches(f))).collect();
     let next = AtomicUsize::new(0);
-    let found_lines = AtomicUsize::new(0);
-    let per_file: Mutex<Vec<(usize, Vec<TextMatch>, usize)>> = Mutex::new(Vec::new());
-    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(16);
+    let per_file = Mutex::new(Vec::new());
+    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(16).min(files.len());
     std::thread::scope(|s| {
         for _ in 0..threads {
             s.spawn(|| {
-                loop {
-                    if cancel.load(Ordering::Relaxed) || found_lines.load(Ordering::Relaxed) > limit {
-                        return;
-                    }
+                while !stop() {
                     let ix = next.fetch_add(1, Ordering::Relaxed);
                     let Some(rel) = files.get(ix) else { return };
-                    let Some(text) = read_text(&root.join(rel)) else { continue };
-                    let found = occurrences(rel, &text, re, query.context);
-                    if found.is_empty() {
+                    if mask.as_ref().is_some_and(|m| !m.matches(rel)) {
                         continue;
                     }
-                    let rows = line_matches(rel, &text, &found);
-                    found_lines.fetch_add(rows.len(), Ordering::Relaxed);
-                    per_file.lock().unwrap().push((ix, rows, found.len()));
+                    let Some(text) = read_text(&root.join(rel)) else { continue };
+                    if let Some(result) = scan(rel, &text) {
+                        per_file.lock().unwrap().push((ix, result));
+                    }
                 }
             });
         }
     });
     let mut per_file = per_file.into_inner().unwrap();
-    per_file.sort_by_key(|(ix, _, _)| *ix);
+    per_file.sort_unstable_by_key(|(ix, _)| *ix);
+    per_file
+}
+
+/// Replace All only needs the file list, not a preview per matched line.
+pub fn matching_files(root: &Path, files: &[String], query: &TextQuery, re: &Regex) -> Vec<String> {
+    let matches = scan_files(root, files, query, || false, |path, text| {
+        let found = if query.context == SearchContext::Anywhere {
+            re.find_iter(text).any(|m| !m.is_empty())
+        } else {
+            occurrences(path, text, re, query.context).into_iter().next().is_some()
+        };
+        found.then_some(())
+    });
+    let mut paths: Vec<String> = matches.into_iter().map(|(i, ())| files[i].clone()).collect();
+    paths.dedup();
+    paths
+}
+
+/// Searches `files` (relative to `root`) in order, in parallel. Stops after
+/// `limit` lines or when `cancel` is set.
+pub fn search(root: &Path, files: &[String], query: &TextQuery, re: &Regex, limit: usize, cancel: &AtomicBool) -> SearchResult {
+    let found_lines = AtomicUsize::new(0);
+    let stop = || cancel.load(Ordering::Relaxed) || found_lines.load(Ordering::Relaxed) > limit;
+    let per_file = scan_files(root, files, query, stop, |rel, text| {
+        let found = occurrences(rel, text, re, query.context);
+        if found.is_empty() {
+            return None;
+        }
+        let rows = line_matches(rel, text, &found);
+        found_lines.fetch_add(rows.len(), Ordering::Relaxed);
+        Some((rows, found.len()))
+    });
     let mut result = SearchResult::default();
-    for (_, rows, count) in per_file {
+    for (_, (rows, count)) in per_file {
         if result.matches.len() >= limit {
             result.truncated = true;
             break;
@@ -655,6 +687,32 @@ mod tests {
         let re = compile(&plain).unwrap();
         let (out, n) = replace("a.txt", "a.b axb a.b", &plain, &re, "$0", Some(&[8]));
         assert_eq!((out.as_str(), n), ("a.b axb $0", 1));
+    }
+
+    #[test]
+    fn replacement_paths_match_full_search_without_previews() {
+        let dir = std::env::temp_dir().join(format!("junction-replace-paths-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (path, text) in [("z.kt", "foo\nfoo\n"), ("a.kt", "// foo"), ("x.rs", "foo"), ("b.kt", "\"foo\""), ("empty.kt", ""), ("bin.kt", "foo\0")] {
+            std::fs::write(dir.join(path), text).unwrap();
+        }
+        let files = ["z.kt", "z.kt", "missing.kt", "x.rs", "a.kt", "bin.kt", "b.kt", "empty.kt"].map(String::from);
+        let query = TextQuery { mask: Some("*.kt".into()), ..q("foo") };
+        let paths = |query: TextQuery| {
+            let re = compile(&query).unwrap();
+            let result = search(&dir, &files, &query, &re, usize::MAX, &AtomicBool::new(false));
+            let mut expected: Vec<_> = result.matches.into_iter().map(|m| m.path).collect();
+            expected.dedup();
+            let actual = matching_files(&dir, &files, &query, &re);
+            assert_eq!(actual, expected);
+            actual
+        };
+        assert_eq!(paths(query.clone()), ["z.kt", "a.kt", "b.kt"]);
+        assert_eq!(paths(TextQuery { context: SearchContext::InComments, ..query.clone() }), ["a.kt"]);
+        assert_eq!(paths(TextQuery { context: SearchContext::InStringLiterals, ..query.clone() }), ["b.kt"]);
+        assert!(paths(TextQuery { regex: true, text: "^".into(), ..query.clone() }).is_empty());
+        assert_eq!(paths(TextQuery { regex: true, text: "foo|^".into(), ..query }), ["z.kt", "a.kt", "b.kt"]);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

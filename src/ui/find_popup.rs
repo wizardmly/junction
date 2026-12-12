@@ -547,11 +547,8 @@ impl FindPopup {
 pub fn replace_everywhere(root: &std::path::Path, request: &FindRequest) -> Option<Vec<String>> {
     let replacement = request.replacement.clone()?;
     let re = text_search::compile(&request.query).ok()?;
-    let cancel = AtomicBool::new(false);
     let files = request.scope.select(|| crate::index::store::list_files(root));
-    let result = text_search::search(root, &files, &request.query, &re, usize::MAX, &cancel);
-    let mut paths: Vec<String> = result.matches.iter().map(|m| m.path.clone()).collect();
-    paths.dedup();
+    let paths = text_search::matching_files(root, &files, &request.query, &re);
     let mut changed = Vec::new();
     for rel in paths {
         let path = root.join(&rel);
