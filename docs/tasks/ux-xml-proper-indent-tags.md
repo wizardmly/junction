@@ -5,7 +5,7 @@ features: 编辑器 › 空行按 End、Unindent on Backspace
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-xml-proper-indent-tags
-pr:
+pr: 533
 claimed: 2026-12-12
 files: vendor/gpui-base/src/input/base/state.rs
 ---
