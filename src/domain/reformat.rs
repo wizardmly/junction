@@ -758,7 +758,7 @@ pub struct Wrapping {
     pub call_args: Wrap,
     pub params: Wrap,
     pub chain: Wrap,
-    /// Kotlin's supertype list (Java's isn't wrapped).
+    /// Kotlin's supertypes or Java's extends, implements and permits lists.
     pub extends: Wrap,
     /// Assignments, initializers and Kotlin's expression bodies.
     pub assignment: Wrap,
@@ -2063,7 +2063,7 @@ fn reformat_pass(flavor: Flavor, text: &str, only: Option<Range<usize>>, indents
             } else if flavor == Flavor::Java && code_start.starts_with("= ") {
                 // Assignment sign on next line: `= value`.
                 Reason::Assign
-            } else if flavor == Flavor::Java && ["throws ", "implements ", "extends "].iter().any(|k| code_start.starts_with(k)) {
+            } else if flavor == Flavor::Java && (code_start.starts_with("throws ") || starts_supertype_list(code_start)) {
                 // Throws keyword / Extends keyword on next line: the header goes on.
                 Reason::Header
             } else if kotlin && (["get(", "get() ", "set(", "private set", "protected set", "internal set"].iter().any(|a| code_start.starts_with(a)) || code_start == "get()") {
@@ -4853,12 +4853,12 @@ pub const RIGHT_MARGIN: usize = 120;
 fn chop_long_lines(lines: Vec<String>, choppable: Vec<bool>, wrapper: &Wrapper) -> Vec<String> {
     let mut out = Vec::with_capacity(lines.len());
     let mut todo: Vec<(String, bool)> = lines.into_iter().zip(choppable).rev().collect();
-    // Java's Wrap always for Extends keyword, 'assert', Assignment, Binary
+    // Java's Wrap always for 'assert', Assignment, Binary
     // expressions and Ternary operation: a line that fits breaks there too
     // (after the spacing, so `a+b` counts), the pieces again.
     let always = if wrapper.kotlin { None } else { always_operations(&wrapper.w.ops) };
     let w = &wrapper.w;
-    let java_always = !wrapper.kotlin && (always.is_some() || [w.extends_keyword, w.assert_wrap, w.assignment].contains(&Wrap::WrapAlways));
+    let java_always = !wrapper.kotlin && (always.is_some() || [w.assert_wrap, w.assignment].contains(&Wrap::WrapAlways));
     // Kotlin's Function call arguments / Function declaration parameters
     // Wrap always: every list with two or more items chopped, as if past
     // the margin (with only those lists' options on).
@@ -4899,18 +4899,31 @@ fn chop_long_lines(lines: Vec<String>, choppable: Vec<bool>, wrapper: &Wrapper) 
         let info = scan(line, false).into_iter().next()?;
         let is_code = |i: usize| info.code.get(i).copied().unwrap_or(false);
         let cont = wrapper.cont.as_str();
-        let extends = (w.extends_keyword == Wrap::WrapAlways).then(|| extends_keyword_break(line, &info, cont, usize::MAX, Wrap::WrapAlways)).flatten();
-        extends
-            .or_else(|| (w.assert_wrap == Wrap::WrapAlways).then(|| assert_break(line, &is_code, cont, w.assert_colon_next)).flatten())
+        (w.assert_wrap == Wrap::WrapAlways).then(|| assert_break(line, &is_code, cont, w.assert_colon_next)).flatten()
             // Not a line that already starts with the value's `=`.
             .or_else(|| (w.assignment == Wrap::WrapAlways).then(|| assignment_break(line, &info, cont, usize::MAX, w.assign_sign_next)).flatten().filter(|parts| always_assigns(&parts[0], line, false)))
             .or_else(|| always.as_ref().and_then(|ops| operation_break(line, &info, cont, usize::MAX, ops)))
     };
+    let java_lists = !wrapper.kotlin && (w.extends_keyword != Wrap::DoNotWrap || w.extends != Wrap::DoNotWrap);
+    let mut continuing = false;
     while let Some((line, choppable)) = todo.pop() {
+        if java_lists && choppable {
+            if let Some(parts) = java_supertype_break(&line, wrapper, continuing) {
+                todo.extend(parts.into_iter().rev().map(|p| (p, true)));
+                continue;
+            }
+        }
         // A chop that changes nothing would come back forever.
         match choppable.then(|| always_break(&line, out.last().map(String::as_str)).or_else(|| chop(&line, wrapper)).filter(|parts| parts.len() > 1).or_else(|| forced_chop(&line, wrapper))).flatten().filter(|parts| parts.len() > 1) {
             Some(parts) => todo.extend(parts.into_iter().rev().map(|p| (p, true))),
-            None => out.push(line),
+            None => {
+                if java_lists && !line.trim().is_empty() {
+                    let code = line.split_once("//").map_or(line.as_str(), |(before, _)| before).trim();
+                    continuing = code.ends_with(',') && !code.contains('{')
+                        && (continuing || starts_supertype_list(code) || java_supertype_list(code));
+                }
+                out.push(line);
+            }
         }
     }
     out
@@ -4953,9 +4966,6 @@ fn chop(line: &str, wr: &Wrapper) -> Option<Vec<String>> {
     }
     if !wr.kotlin {
         if let Some(parts) = case_list_break(line, &info, margin, wr.w.switch_wrap) {
-            return Some(parts);
-        }
-        if let Some(parts) = extends_keyword_break(line, &info, &wr.cont, margin, wr.w.extends_keyword) {
             return Some(parts);
         }
     }
@@ -5409,23 +5419,34 @@ fn case_list_break(line: &str, info: &Line, margin: usize, mode: Wrap) -> Option
     (parts.len() > 1).then_some(parts)
 }
 
-/// Java's Extends keyword (EXTENDS_KEYWORD_WRAP): a class header's
-/// `extends` / `implements` / `permits` (outside its type parameters) on
-/// a new line a continuation indent in. Wrap if long breaks before the
-/// last keyword the header before it fits up to; Chop down if long
-/// before each. A line that starts with one of the keywords
-/// (a header already broken) goes on breaking at its next.
-fn extends_keyword_break(line: &str, info: &Line, cont: &str, margin: usize, mode: Wrap) -> Option<Vec<String>> {
-    if mode == Wrap::DoNotWrap {
+const SUPERTYPE_KEYWORDS: [&str; 3] = ["extends ", "implements ", "permits "];
+
+fn starts_supertype_list(code: &str) -> bool {
+    SUPERTYPE_KEYWORDS.iter().any(|k| code.starts_with(k))
+}
+
+/// JavaFormatterUtil wraps a declaration's keywords (EXTENDS_KEYWORD_WRAP)
+/// separately from its references (EXTENDS_LIST_WRAP, wrapFirstElement=false).
+/// Split at the keywords first, then lay out each resulting list.
+fn java_supertype_break(line: &str, wr: &Wrapper, continuing: bool) -> Option<Vec<String>> {
+    let keyword = wr.w.extends_keyword;
+    let list = wr.w.extends;
+    if !continuing && !SUPERTYPE_KEYWORDS.iter().any(|k| line.contains(k)) {
         return None;
     }
-    const KEYWORDS: [&str; 3] = ["extends ", "implements ", "permits "];
+    let long = width(line) > wr.margin;
+    if !long && keyword != Wrap::WrapAlways && list != Wrap::WrapAlways {
+        return None;
+    }
+    let info = scan(line, false).into_iter().next()?;
     let lead = line.len() - line.trim_start().len();
     let code = &line[lead..];
-    let continued = KEYWORDS.iter().any(|k| code.starts_with(k));
+    let continued = continuing || starts_supertype_list(code);
     let mut header = continued;
     let (mut depth, mut angle) = (0usize, 0usize);
     let mut at = Vec::new();
+    let mut commas = Vec::new();
+    let mut end = line.len();
     let mut word_start = true;
     for (i, c) in line.char_indices().skip_while(|(i, _)| *i < lead) {
         if !info.code.get(i).copied().unwrap_or(false) {
@@ -5433,16 +5454,20 @@ fn extends_keyword_break(line: &str, info: &Line, cont: &str, margin: usize, mod
             continue;
         }
         match c {
-            '{' if depth == 0 && angle == 0 => break,
+            '{' | ';' if depth == 0 && angle == 0 => {
+                end = i;
+                break;
+            }
             '(' | '[' | '{' => depth += 1,
             ')' | ']' | '}' => depth = depth.saturating_sub(1),
             '<' if depth == 0 => angle += 1,
-            '>' if depth == 0 => angle = angle.saturating_sub(1),
+            '>' if depth == 0 => angle = angle.checked_sub(1)?,
+            ',' if depth == 0 && angle == 0 && (continued || !at.is_empty()) => commas.push(i),
             _ if word_start && depth == 0 && angle == 0 => {
                 let rest = &line[i..];
                 if ["class ", "interface ", "enum ", "record "].iter().any(|k| rest.starts_with(k)) {
                     header = true;
-                } else if header && i > lead && KEYWORDS.iter().any(|k| rest.starts_with(k)) {
+                } else if header && i > lead && starts_supertype_list(rest) {
                     at.push(i);
                 }
             }
@@ -5450,22 +5475,51 @@ fn extends_keyword_break(line: &str, info: &Line, cont: &str, margin: usize, mod
         }
         word_start = !(c.is_alphanumeric() || c == '_' || c == '$' || c == '@');
     }
-    if !header || at.is_empty() {
+    if !header || angle != 0 || depth != 0 {
         return None;
     }
-    let indent = if continued { line[..lead].to_owned() } else { format!("{}{cont}", &line[..lead]) };
-    let cuts: Vec<usize> = if mode == Wrap::WrapIfLong {
-        // The last keyword the header before it fits up to.
-        vec![*at.iter().rev().find(|&&k| width(line[..k].trim_end()) <= margin).unwrap_or(&at[0])]
-    } else {
-        at
-    };
-    let mut parts = vec![line[..cuts[0]].trim_end().to_owned()];
-    for (n, &cut) in cuts.iter().enumerate() {
-        let next = cuts.get(n + 1).copied().unwrap_or(line.len());
-        parts.push(format!("{indent}{}", line[cut..next].trim_end()));
+    let mut indent = if continued { line[..lead].to_owned() } else { format!("{}{}", &line[..lead], wr.cont) };
+    if !at.is_empty() && (keyword == Wrap::WrapAlways || long && keyword != Wrap::DoNotWrap) {
+        if keyword == Wrap::WrapIfLong {
+            let cut = at.iter().rev().find(|&&k| width(line[..k].trim_end()) <= wr.margin).copied().unwrap_or(at[0]);
+            at = vec![cut];
+        }
+        let mut parts = vec![line[..at[0]].trim_end().to_owned()];
+        for (n, &cut) in at.iter().enumerate() {
+            let next = at.get(n + 1).copied().unwrap_or(line.len());
+            parts.push(format!("{indent}{}", line[cut..next].trim_end()));
+        }
+        return Some(parts);
     }
-    Some(parts)
+    if list == Wrap::DoNotWrap || commas.is_empty() || (list != Wrap::WrapAlways && !long) {
+        return None;
+    }
+    if wr.w.align_extends && !wr.tabs && !continuing {
+        if let Some((column, _)) = header_list_start(&line[..commas[0]]) {
+            indent = " ".repeat(column);
+        }
+    }
+    // A trailing comma before a comment or a pre-existing line break
+    // has no next reference on this line.
+    let after_last = commas.last()? + 1;
+    if !line[after_last..end].char_indices().any(|(i, c)| !c.is_whitespace() && info.code[after_last + i]) {
+        commas.pop();
+    }
+    let mut current = line[..commas.first()? + 1].to_owned();
+    let mut parts = Vec::new();
+    for (n, &comma) in commas.iter().enumerate() {
+        let next = commas.get(n + 1).map_or(line.len(), |i| i + 1);
+        let item = line[comma + 1..next].trim_start();
+        if list != Wrap::WrapIfLong || width(&current) + 1 + width(item) > wr.margin {
+            parts.push(current);
+            current = format!("{indent}{item}");
+        } else {
+            current.push(' ');
+            current.push_str(item);
+        }
+    }
+    parts.push(current);
+    (parts.len() > 1).then_some(parts)
 }
 
 fn throws_at(line: &str, info: &Line) -> Option<usize> {
@@ -5624,7 +5678,13 @@ fn supertype_break(line: &str, info: &Line, unit: &str, margin: usize, always: b
 /// A Java method header's `throws A,` or a class header's `implements A,`
 /// going on to the next line.
 fn java_header_list(code: &str) -> bool {
-    code.ends_with(',') && (code.contains(") throws ") || matches!(declaration_words(code).as_slice(), ["class" | "interface" | "enum" | "record", ..]) && (code.contains(" implements ") || code.contains(" extends ")))
+    code.ends_with(',') && (code.contains(") throws ") || java_supertype_list(code))
+}
+
+fn java_supertype_list(code: &str) -> bool {
+    matches!(declaration_words(code).as_slice(), ["class" | "interface" | "enum" | "record", ..])
+        && (code.contains(" implements ") || code.contains(" extends ") || code.contains(" permits "))
+        && header_list_start(code).is_some_and(|(_, throws)| !throws)
 }
 
 fn supertypes_wrapped(code: &str) -> bool {
@@ -6279,21 +6339,27 @@ fn declaration_paren(line: &str) -> Option<usize> {
     Some(line[..open + 1].chars().count())
 }
 
-/// Where a Java header's last `throws` / `extends` / `implements` list
-/// starts on a laid-out line, in columns, and whether it's `throws`'.
+/// The first type after the last list keyword, in columns, and whether
+/// it's a throws list. A wildcard bound inside a type isn't a new list.
 fn header_list_start(line: &str) -> Option<(usize, bool)> {
     let info = scan(line, false).into_iter().next()?;
-    let mut best: Option<(usize, bool)> = None;
-    for keyword in ["throws", "extends", "implements"] {
-        let mut from = 0;
-        while let Some(found) = line[from..].find(keyword) {
-            let at = from + found;
-            let end = at + keyword.len();
-            let word = (at == 0 || !line[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_')) && line[end..].starts_with(' ');
-            if word && info.code.get(at).copied().unwrap_or(false) && best.is_none_or(|(b, _)| at > b) {
-                best = Some((at, keyword == "throws"));
+    let mut best = None;
+    let mut angle = 0usize;
+    for (at, c) in line.char_indices() {
+        if !info.code[at] {
+            continue;
+        }
+        match c {
+            '<' => angle += 1,
+            '>' => angle = angle.saturating_sub(1),
+            _ if angle == 0 && (at == 0 || line[..at].ends_with(char::is_whitespace)) => {
+                let rest = &line[at..];
+                let throws = rest.starts_with("throws ");
+                if throws || starts_supertype_list(rest) {
+                    best = Some((at, throws));
+                }
             }
-            from = end;
+            _ => {}
         }
     }
     let (at, throws) = best?;
@@ -9252,6 +9318,51 @@ mod tests {
         assert_eq!(java(Wrapping::JAVA, &o), o);
         let off = Wrapping { case_new_line: false, ..Wrapping::JAVA };
         assert_eq!(java(off, t), t);
+    }
+
+    #[test]
+    fn wraps_java_extends_and_implements_lists() {
+        let java = |w: Wrapping, margin, text: &str| {
+            let style = IndentStyle { right_margin: Some(margin), wrapping: Some(w), ..Default::default() };
+            let out = reformat_indented(ImportStyle::Java, text, None, &style);
+            assert_eq!(reformat_indented(ImportStyle::Java, &out, None, &style), out, "stable");
+            out
+        };
+        let normal = Wrapping { extends: Wrap::WrapIfLong, ..Wrapping::JAVA };
+        let chop = Wrapping { extends: Wrap::ChopIfLong, ..Wrapping::JAVA };
+        let always = Wrapping { extends: Wrap::WrapAlways, ..Wrapping::JAVA };
+        let list = "public interface Foo extends Bar1, Bar2, Bar3, Bar5 {\n}\n";
+        let split = "public interface Foo extends Bar1,\n        Bar2,\n        Bar3,\n        Bar5 {\n}\n";
+        assert_eq!(java(Wrapping::JAVA, 40, list), list);
+        assert_eq!(java(normal, 40, list), "public interface Foo extends Bar1, Bar2,\n        Bar3, Bar5 {\n}\n");
+        assert_eq!(java(chop, 40, list), split);
+        assert_eq!(java(chop, 80, list), list);
+        assert_eq!(java(always, 80, list), split);
+        let generic = "class Box<T extends Comparable<T>, U> implements Map<T, U>, List<T>, AutoCloseable {\n}\n";
+        assert_eq!(java(always, 100, generic), "class Box<T extends Comparable<T>, U> implements Map<T, U>,\n        List<T>,\n        AutoCloseable {\n}\n");
+        let keywords = Wrapping { extends_keyword: Wrap::WrapAlways, ..always };
+        let t = "class A extends B implements C, D {\n    int x;\n}\n";
+        assert_eq!(java(keywords, 100, t), "class A\n        extends B\n        implements C,\n        D {\n    int x;\n}\n");
+        assert_eq!(java(Wrapping { align_extends: true, ..keywords }, 100, t), "class A\n        extends B\n        implements C,\n                   D {\n    int x;\n}\n");
+        let sealed = "sealed interface S permits One, Two, Three {\n}\n";
+        assert_eq!(java(always, 100, sealed), "sealed interface S permits One,\n        Two,\n        Three {\n}\n");
+        let broken = "class A implements One,\n        Two, Three {\n}\n";
+        assert_eq!(java(always, 100, broken), "class A implements One,\n        Two,\n        Three {\n}\n");
+        let comment = "class A implements One, /* a, b */ Two, Three {\n}\n";
+        assert_eq!(java(always, 100, comment), "class A implements One,\n        /* a, b */ Two,\n        Three {\n}\n");
+        let bounds = "class Box<T extends Map<K, V>, U extends Number> {\n    String s = \"implements Foo, Bar\";\n}\n";
+        assert_eq!(java(always, 30, bounds), bounds);
+        let wildcard = "class A implements F<List<? extends Number>>, G {\n}\n";
+        let aligned = Wrapping { align_extends: true, ..always };
+        assert_eq!(java(aligned, 100, wildcard), "class A implements F<List<? extends Number>>,\n                   G {\n}\n");
+        let record = "record Pair(int x, int y) implements Comparable<Pair>, Serializable {\n}\n";
+        assert_eq!(java(always, 100, record), "record Pair(int x, int y) implements Comparable<Pair>,\n        Serializable {\n}\n");
+        let short = "class A implements One, Two {\n}\n";
+        assert_eq!(java(normal, 80, short), short);
+        let comment_only = "class A implements One, // first, still first\n        Two, Three {\n}\n";
+        assert_eq!(java(always, 100, comment_only), "class A implements One, // first, still first\n        Two,\n        Three {\n}\n");
+        let style = IndentStyle { wrapping: Some(always), ..Default::default() };
+        assert_eq!(reformat_indented(ImportStyle::Java, list, Some(1..2), &style), list);
     }
 
     #[test]

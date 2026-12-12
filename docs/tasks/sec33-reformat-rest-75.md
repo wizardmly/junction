@@ -2,10 +2,10 @@
 id: sec33-reformat-rest-75
 title: Reformat：Java 的 Extends / implements list 换行
 features: 第 33 节
-status: claimed
+status: done
 owner: Codex / Jake
 branch: task/sec33-reformat-rest-75
-pr:
+pr: 556
 claimed: 2026-12-13
 files: src/domain/reformat.rs, src/ui/settings_dialog.rs
 ---
@@ -19,3 +19,6 @@ Settings › Code Style › Java › Wrapping and Braces 目前跳过了 Extends
 ## 进度
 
 - 2026-12-13：从第 74 批拆出。Java 已有 Extends keyword 和对齐选项，列表换行目前仅 Kotlin 接入。
+- 2026-12-13：对照 IntelliJ 的 JavaFormatterUtil、ExtendsListBlock 和 ExtendsListWrapping 三组样例。Java 页复用 Wrapping::extends 的原有配置位。java_supertype_break 先处理关键字，再在顶层逗号后拆分列表。第一项仍跟关键字，后续项可按首项对齐。覆盖 extends、implements、permits、泛型上界、通配符、record、注释、已有换行、选区和二次格式化。未新增依赖或配置位。
+- 2026-12-13：Windows 本地构建通过，独立格式化模块 128 项测试通过。[设置截图](../screenshots/java-extends-list.jpg)。Wrap always 保存并重新打开后，LF 示例 Foo 的四个父接口经 Ctrl+Alt+L 排为四行，后三行缩进 8 个空格，第二次提示 No lines changed。混合行尾的重复提示另记 [sec33-reformat-crlf](sec33-reformat-crlf.md)。
+- 2026-12-13：按 HANDOFF.md 第 6.4 节，在 Signal-Android a012ce59ad3838d4fa90c0e899cf4c59774abb6f 最大的 60 个 Kotlin 文件及 60 个含 @param 的 Java 文件跑 corpus。默认结果与第 74 批逐字节相同。与默认相比，Wrap if long 改动 2 个文件（+4/-2），Chop down if long 改动 2 个（+6/-2），Wrap always 改动 3 个（+8/-3）。四组各 120 个文件二次格式化均为 0 行变化。
