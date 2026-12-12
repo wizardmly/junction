@@ -203,6 +203,18 @@ impl Selections {
         }
     }
 
+    /// Junction: adds a selection as the active one.
+    pub(super) fn add_primary(&mut self, selection: CursorSelection) {
+        self.selections.insert(0, selection);
+    }
+
+    /// Junction: removes the selection at `index`, keeping at least one.
+    pub(super) fn remove(&mut self, index: usize) {
+        if self.selections.len() > 1 && index < self.selections.len() {
+            self.selections.remove(index);
+        }
+    }
+
     /// Removes every selection except the active one (index 0).
     pub(super) fn remove_all_but_active(&mut self) {
         self.selections.truncate(1);

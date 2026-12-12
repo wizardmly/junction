@@ -444,6 +444,9 @@ pub struct InputBaseState<M: InputModeKind> {
     pub(super) selecting: bool,
     /// Anchor point of an in-progress columnar (block) selection.
     pub(super) column_select_start: Option<ColumnarPoint>,
+    /// Junction: the selections a Ctrl+Alt+Shift drag's block is added to
+    /// (IntelliJ's `EditorAddRectangularSelectionOnMouseDrag`).
+    pub(super) column_add_base: Option<Vec<CursorSelection>>,
     /// Junction: IntelliJ's Column Selection Mode (Alt+Shift+Insert): a drag
     /// and Shift+arrows select a block.
     pub(super) column_mode: bool,
@@ -847,6 +850,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             last_bounds: None,
             last_selected_range: None,
             column_select_start: None,
+            column_add_base: None,
             column_mode: false,
             column_keys: None,
             typed_hook: None,
@@ -3141,6 +3145,33 @@ impl<M: InputModeKind> InputBaseState<M> {
     ///
     /// Rejected when `offset` lands inside an existing selection or exactly on
     /// an existing cursor.
+    /// Junction: IntelliJ's Add or Remove Caret (Alt+Shift+click): the
+    /// caret at `offset` goes unless it's the only one; otherwise a caret
+    /// is added there as the primary one. Whether one was added.
+    pub(super) fn toggle_cursor_at(&mut self, offset: usize, cx: &mut Context<Self>) -> bool {
+        if !self.is_multi_line() {
+            return false;
+        }
+        let at = self.selections.iter().position(|s| s.cursor_offset() == offset);
+        if let Some(i) = at {
+            if self.selections.len() > 1 {
+                self.undo_manager.break_transaction_coalescing();
+                self.selections.remove(i);
+                cx.notify();
+            }
+            return false;
+        }
+        self.undo_manager.break_transaction_coalescing();
+        let id = self.selections.generate_id();
+        let mut selection = CursorSelection::new(id, offset, offset);
+        selection.column_anchor = self.preferred_column_for(offset);
+        self.selections.add_primary(selection);
+        self.selections.merge_overlapping();
+        cx.notify();
+        true
+    }
+
+    #[cfg(test)]
     pub(super) fn add_cursor_at(&mut self, offset: usize, cx: &mut Context<Self>) {
         if !self.is_multi_line() {
             return;
@@ -3242,7 +3273,13 @@ impl<M: InputModeKind> InputBaseState<M> {
             new_selections.insert(0, head);
         }
 
+        if let Some(base) = &self.column_add_base {
+            new_selections.extend(base.iter().copied());
+        }
         self.selections.replace_all(new_selections);
+        if self.column_add_base.is_some() {
+            self.selections.merge_overlapping();
+        }
         cx.notify();
     }
 
@@ -3387,20 +3424,29 @@ impl<M: InputModeKind> InputBaseState<M> {
                 self.build_columnar_selection(anchor, ColumnarPoint::new(offset, columns_past_line_end), cx);
                 return;
             }
-            if event.modifiers.alt
-                && (event.modifiers.shift || (cfg!(target_os = "linux") && event.modifiers.control))
-            {
-                // Alt+Shift starts a block; Linux also accepts Ghostty's Ctrl+Alt.
-                // Mark selecting so the drag handler extends the block.
+            if event.modifiers.alt && event.modifiers.shift {
+                // Junction: IntelliJ's default keymap. Alt+Shift+click adds a
+                // caret there, or removes the one there (EditorAddOrRemoveCaret);
+                // a drag after adding selects from the new caret, with Ctrl a
+                // block added to the other carets
+                // (EditorAddRectangularSelectionOnMouseDrag). A drag after
+                // removing does nothing, as EditorImpl.
+                let base = event.modifiers.control.then(|| self.selections.iter().copied().collect::<Vec<_>>());
+                if self.toggle_cursor_at(offset, cx) {
+                    self.selecting = true;
+                    self.column_add_base = base;
+                    self.column_select_start = event.modifiers.control.then(|| ColumnarPoint::new(offset, columns_past_line_end));
+                } else {
+                    self.selecting = false;
+                }
+                return;
+            } else if event.modifiers.alt {
+                // Alt+drag selects a block (EditorCreateRectangularSelectionOnMouseDrag);
+                // a click alone places the caret. Linux also accepts
+                // Ghostty's Ctrl+Alt.
                 self.column_select_start = Some(ColumnarPoint::new(offset, columns_past_line_end));
                 self.selecting = true;
                 self.move_to_with_affinity(offset, None, line_end_affinity, cx);
-                return;
-            } else if event.modifiers.alt {
-                self.add_cursor_at(offset, cx);
-                // Keep click-to-add behavior, but use this press as the block
-                // anchor if the user continues dragging with the left button.
-                self.column_select_start = Some(ColumnarPoint::new(offset, columns_past_line_end));
                 return;
             }
         }
@@ -3429,6 +3475,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.selecting = false;
         self.selected_word_range = None;
         self.column_select_start = None;
+        self.column_add_base = None;
         self.auto_scroll.stop();
     }
 
