@@ -1410,7 +1410,7 @@ impl RepoModel {
         }
         let refs = &self.refs;
         let (commits, hidden) =
-            git::log::collapse_linear(&self.all_commits, |h| !refs.for_commit(h).is_empty(), &self.expanded_runs);
+            git::log::collapse_linear(&self.all_commits, |h| refs.has_refs(h), &self.expanded_runs);
         self.graph = Arc::new(GraphLayout::build(&commits));
         self.rows = Arc::new(git::log::CommitRows::build(&commits));
         self.commits = Arc::new(commits);
