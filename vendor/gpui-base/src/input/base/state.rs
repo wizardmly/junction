@@ -347,6 +347,11 @@ pub struct TypedEdit {
 /// Junction: asked with the text, the caret and the character typed there.
 pub type TypedHook = Rc<dyn Fn(&Rope, usize, &str) -> Option<TypedEdit>>;
 
+/// Junction: after a multi-line paste with one caret, the edits that fix
+/// the pasted lines' indents, given the text and the pasted range;
+/// applied in the paste's undo step (IntelliJ's "Reformat on paste").
+pub type PasteHook = Rc<dyn Fn(&Rope, Range<usize>) -> Vec<(Range<usize>, String)>>;
+
 /// A mouse position resolved for a columnar (block) selection.
 ///
 /// A position past the end of a short row has no glyph to land on, so `offset` clips to
@@ -468,6 +473,8 @@ pub struct InputBaseState<M: InputModeKind> {
     /// Junction: whether a call's arguments line up with the first one
     /// (Java's ALIGN_MULTILINE_PARAMETERS_IN_CALLS).
     pub(super) align_arguments: bool,
+    /// Junction: see [`PasteHook`].
+    pub(super) paste_hook: Option<PasteHook>,
     /// Junction: IntelliJ's Column Selection Mode (Alt+Shift+Insert): a drag
     /// and Shift+arrows select a block.
     pub(super) column_mode: bool,
@@ -878,6 +885,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             align_parameters: [false; 2],
             parameter_indent: None,
             align_arguments: false,
+            paste_hook: None,
             column_mode: false,
             column_keys: None,
             typed_hook: None,
@@ -3309,6 +3317,11 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.align_arguments = align;
     }
 
+    /// Junction: see [`PasteHook`]; `None` pastes the text as it is.
+    pub fn set_paste_hook(&mut self, hook: Option<PasteHook>) {
+        self.paste_hook = hook;
+    }
+
     /// Junction: the word (double click) or line (triple click) at the
     /// caret an Alt+Shift+click just added; the other carets stay.
     fn select_at_new_caret(&mut self, offset: usize, click_count: usize, cx: &mut Context<Self>) {
@@ -4030,9 +4043,42 @@ impl<M: InputModeKind> InputBaseState<M> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(mut new_text) = clipboard.text().filter(|text| !text.is_empty()) else {
+        let Some(new_text) = clipboard.text().filter(|text| !text.is_empty()) else {
             return;
         };
+        let hook = self
+            .paste_hook
+            .clone()
+            .filter(|_| self.is_code_editor() && self.selections.is_single() && new_text.contains('\n'));
+        let Some(hook) = hook else {
+            self.paste_text(new_text, window, cx);
+            return;
+        };
+        // Junction: the paste and its indent fix are one undo step.
+        self.undo_manager.begin_transaction();
+        if let Some(pasted) = self.paste_text(new_text, window, cx) {
+            let edits = hook(&self.text, pasted);
+            if !edits.is_empty() {
+                let caret = self.cursor();
+                let shift: isize = edits
+                    .iter()
+                    .filter(|(range, _)| range.start < caret)
+                    .map(|(range, text)| text.len() as isize - range.len() as isize)
+                    .sum();
+                self.undo_manager.set_pending_intent(EditIntent::Atomic);
+                self.replace_text_in_ranges(&edits, window, cx);
+                let caret = (caret as isize + shift).max(0) as usize;
+                let id = self.selections.generate_id();
+                self.selections.replace_all(vec![CursorSelection::new(id, caret, caret)]);
+                self.scroll_to(self.cursor(), None, cx);
+            }
+        }
+        self.undo_manager.commit_transaction();
+    }
+
+    /// The paste itself, as `Paste` does it; the pasted range when there
+    /// was one caret.
+    fn paste_text(&mut self, mut new_text: String, window: &mut Window, cx: &mut Context<Self>) -> Option<Range<usize>> {
         // A paste is one atomic edit, never part of a typing run.
         self.undo_manager.set_pending_intent(EditIntent::Atomic);
 
@@ -4040,7 +4086,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             new_text = new_text.replace('\n', "");
             self.replace_text_in_range_silent(None, &new_text, window, cx);
             self.scroll_to(self.cursor(), None, cx);
-            return;
+            return None;
         }
 
         // Junction: lines copied with nothing selected go in above each
@@ -4065,7 +4111,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             self.selections.replace_all(moved);
             self.selections.merge_overlapping();
             self.scroll_to(self.cursor(), None, cx);
-            return;
+            return (starts.len() == 1).then(|| starts[0]..starts[0] + new_text.len());
         }
 
         // Distribute one clipboard line per selection when the counts match.
@@ -4084,10 +4130,14 @@ impl<M: InputModeKind> InputBaseState<M> {
                 .map(|(sel, line)| (sel.start..sel.end, line))
                 .collect();
             self.replace_text_in_ranges(&edits, window, cx);
-        } else {
-            self.replace_text_in_range_silent(None, &new_text, window, cx);
+            self.scroll_to(self.cursor(), None, cx);
+            return None;
         }
+        let single = self.selections.is_single();
+        let start = self.selections.iter().map(|sel| sel.start.min(sel.end)).min().unwrap_or(0);
+        self.replace_text_in_range_silent(None, &new_text, window, cx);
         self.scroll_to(self.cursor(), None, cx);
+        (single && self.cursor() >= start).then(|| start..self.cursor())
     }
 
     /// The intent of a batch the caller did not label: inserting text at
