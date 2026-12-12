@@ -173,15 +173,39 @@ pub fn rollback(repository: &Repository, paths: &[String]) -> Result<()> {
     rollback_with(repository, paths, true)
 }
 
+/// Only confirm exact blob names. Missing paths, gitlinks and failed
+/// batches still go through the original check before any local removal.
+fn head_blobs(repository: &Repository, head: &str, paths: &[String]) -> std::collections::HashSet<String> {
+    let mut blobs = std::collections::HashSet::new();
+    if paths.len() < 2 {
+        return blobs;
+    }
+    // Keep path arguments short enough for typical Windows command lines.
+    for batch in paths.chunks(128) {
+        let mut args = vec!["--literal-pathspecs", "ls-tree", "-z", "--full-tree", head, "--"];
+        args.extend(batch.iter().map(String::as_str));
+        let Ok(output) = repository.run(args) else { continue };
+        for record in output.split('\0') {
+            let Some((info, path)) = record.split_once('\t') else { continue };
+            if info.split(' ').nth(1) == Some("blob") {
+                blobs.insert(path.to_owned());
+            }
+        }
+    }
+    blobs
+}
+
 /// The Rollback Changes dialog: files HEAD doesn't have are unstaged, and
 /// deleted only with "Delete local copies of added files".
 pub fn rollback_with(repository: &Repository, paths: &[String], delete_added: bool) -> Result<()> {
     let head = head(repository);
+    let paths = super::status::with_rename_sources(repository, paths);
+    let blobs = head.as_ref().map(|h| head_blobs(repository, h, &paths)).unwrap_or_default();
     let mut tracked = Vec::new();
-    for path in &super::status::with_rename_sources(repository, paths) {
+    for path in &paths {
         let in_head = head
             .as_ref()
-            .is_some_and(|h| repository.run(["cat-file", "-e", &format!("{h}:{path}")]).is_ok());
+            .is_some_and(|h| blobs.contains(path) || repository.run(["cat-file", "-e", &format!("{h}:{path}")]).is_ok());
         if in_head {
             tracked.push(path.clone());
         } else {
@@ -567,6 +591,34 @@ mod tests {
         assert_eq!(porcelain(&repository), "");
         let stat = repository.run(["show", "-M", "--name-status", "--format=", "HEAD"]).unwrap();
         assert!(stat.starts_with("R100\ta.txt\tb.txt"), "{stat}");
+    }
+
+    #[test]
+    fn rollback_batches_tracked_files_and_preserves_unselected_changes() {
+        let (dir, repository) = repo();
+        let nested = "src/中文 file.txt";
+        std::fs::create_dir(dir.0.join("src")).unwrap();
+        std::fs::write(dir.0.join(nested), "nested").unwrap();
+        std::fs::write(dir.0.join("other"), "before").unwrap();
+        repository.run(["add", "."]).unwrap();
+        repository.run(["commit", "-qm", "nested"]).unwrap();
+        let paths = ["a.txt", nested, "added"].map(String::from);
+        let hash = head(&repository).unwrap();
+        assert_eq!(head_blobs(&repository, &hash, &paths), ["a.txt".to_owned(), nested.to_owned()].into());
+        assert!(head_blobs(&repository, "invalid-revision", &paths).is_empty());
+
+        std::fs::write(dir.0.join("a.txt"), "changed").unwrap();
+        std::fs::remove_file(dir.0.join(nested)).unwrap();
+        std::fs::write(dir.0.join("added"), "new").unwrap();
+        std::fs::write(dir.0.join("other"), "keep").unwrap();
+        repository.run(["add", "-A"]).unwrap();
+        rollback_with(&repository, &paths, false).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.0.join(nested)).unwrap(), "nested");
+        assert_eq!(std::fs::read_to_string(dir.0.join("added")).unwrap(), "new");
+        assert_eq!(porcelain(&repository), "M  other\n?? added\n");
+        rollback_with(&repository, &paths, true).unwrap();
+        assert!(!dir.0.join("added").exists());
+        assert_eq!(porcelain(&repository), "M  other\n");
     }
 
     #[test]
