@@ -148,6 +148,18 @@ impl Default for LanguageConfig {
     }
 }
 
+/// Junction: where Enter in a start tag spanning lines puts the new line,
+/// relative to the tag's own line (see `markup_enter_anchor`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TagIndent {
+    /// Lined up with the tag: after `/>` or an HTML void element.
+    Align,
+    /// A level deeper: a child, after the tag's `>`.
+    Child,
+    /// A continuation indent deeper: another attribute, inside the tag.
+    Attribute,
+}
+
 impl LanguageConfig {
     pub fn brackets(mut self, pairs: impl IntoIterator<Item = BracketPair>) -> Self {
         self.brackets = pairs.into_iter().collect();
@@ -221,7 +233,7 @@ impl LanguageConfig {
     /// level deeper, and after `/>` (or an HTML void element) it lines up
     /// with the tag. Returns the offset of the tag's `<` in `before` and
     /// whether to go one level deeper; `None` leaves Enter to the line rules.
-    pub(crate) fn markup_enter_anchor(&self, before: &str) -> Option<(usize, bool)> {
+    pub(crate) fn markup_enter_anchor(&self, before: &str) -> Option<(usize, TagIndent)> {
         if !self.indentation_rules.as_ref().is_some_and(|r| r.split_on_enter) {
             return None;
         }
@@ -243,14 +255,14 @@ impl LanguageConfig {
             None
         });
         let Some(gt) = gt else {
-            return Some((lt, true));
+            return Some((lt, TagIndent::Attribute));
         };
         // Content after the tag, or a tag on one line: the line rules apply.
         if !tag[gt + 1..].trim().is_empty() || !tag[..gt].contains('\n') {
             return None;
         }
         let flat = tag[..=gt].split_whitespace().collect::<Vec<_>>().join(" ");
-        Some((lt, self.opens_indent(&flat)))
+        Some((lt, if self.opens_indent(&flat) { TagIndent::Child } else { TagIndent::Align }))
     }
 
     pub(crate) fn closes_indent(&self, text: &str) -> bool {
@@ -290,10 +302,10 @@ mod tests {
         assert!(!html.splits_on_enter("<p><br>", "</p>"));
         assert!(!LanguageConfig::default().splits_on_enter("<a>", "</a>"));
         // A start tag spanning lines anchors Enter to the tag's `<`.
-        assert_eq!(xml.markup_enter_anchor("x\n  <a"), Some((4, true)));
-        assert_eq!(xml.markup_enter_anchor("<a\n b=\"1\">"), Some((0, true)));
-        assert_eq!(xml.markup_enter_anchor("<a\n b=\"1\"/>"), Some((0, false)));
-        assert_eq!(html.markup_enter_anchor("<br\n class=\"x\">"), Some((0, false)));
+        assert_eq!(xml.markup_enter_anchor("x\n  <a"), Some((4, TagIndent::Attribute)));
+        assert_eq!(xml.markup_enter_anchor("<a\n b=\"1\">"), Some((0, TagIndent::Child)));
+        assert_eq!(xml.markup_enter_anchor("<a\n b=\"1\"/>"), Some((0, TagIndent::Align)));
+        assert_eq!(html.markup_enter_anchor("<br\n class=\"x\">"), Some((0, TagIndent::Align)));
         assert_eq!(xml.markup_enter_anchor("<a b=\"1\">"), None);
         assert_eq!(xml.markup_enter_anchor("<a\n b=\"1\">t"), None);
         assert_eq!(xml.markup_enter_anchor("</a"), None);

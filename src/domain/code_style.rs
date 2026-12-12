@@ -516,6 +516,18 @@ impl CodeStyle {
         }
     }
 
+    /// What Enter adds for another attribute of an XML start tag spanning
+    /// lines: XML's Continuation indent, as IntelliJ's formatter; with
+    /// tabs, as many tabs as the continuation has indents
+    /// (`IndentOptionsAdjusterImpl`). `None` for other files.
+    pub fn markup_continuation(&self, path: &str, used: EditingIndent) -> Option<String> {
+        if StyleLang::of_path(path) != Some(StyleLang::Xml) {
+            return None;
+        }
+        let style = self.get(StyleLang::Xml);
+        Some(if used.tab { "\t".repeat(style.continuation / style.indent.max(1)) } else { " ".repeat(style.continuation) })
+    }
+
     /// The file's own indent when "Detect and use existing file indents
     /// for editing" is on and it differs from the configured one (IntelliJ
     /// marks only those detected). `.editorconfig` wins over detection, and
@@ -682,5 +694,19 @@ mod tests {
         assert_eq!(reindent(two, from, to), "fun main() {\n    val a = 1\n    if (a > 0) {\n        b()\n    }\n}\n");
         assert_eq!(reindent("/**\n * a\n */\n  x\n   y", from, to), "/**\n * a\n */\n    x\n     y");
         assert_eq!(reindent("a\n\tb\n", EditingIndent { tab: true, size: 4 }, to), "a\n    b\n");
+    }
+
+    #[test]
+    fn xml_attributes_take_the_continuation_indent() {
+        let mut style = CodeStyle::default();
+        let spaces = EditingIndent { tab: false, size: 4 };
+        assert_eq!(style.markup_continuation("res/layout/a.xml", spaces).as_deref(), Some("    "));
+        style.set(StyleLang::Xml, LangStyle { use_tab: false, indent: 4, continuation: 8 });
+        assert_eq!(style.markup_continuation("a.xml", spaces).as_deref(), Some("        "));
+        // A detected 2-space indent keeps the continuation; tabs count indents.
+        assert_eq!(style.markup_continuation("a.xml", EditingIndent { tab: false, size: 2 }).as_deref(), Some("        "));
+        assert_eq!(style.markup_continuation("a.xml", EditingIndent { tab: true, size: 4 }).as_deref(), Some("\t\t"));
+        assert_eq!(style.markup_continuation("a.html", spaces), None);
+        assert_eq!(style.markup_continuation("A.kt", spaces), None);
     }
 }

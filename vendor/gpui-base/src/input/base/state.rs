@@ -451,6 +451,10 @@ pub struct InputBaseState<M: InputModeKind> {
     /// double / triple click selects a word / line for that caret alone
     /// (IntelliJ's `myLastPressCreatedCaret`).
     pub(super) last_press_created_caret: bool,
+    /// Junction: the continuation indent Enter adds for another attribute
+    /// of a start tag spanning lines (Code Style's Continuation indent);
+    /// `None` adds one indent level.
+    pub(super) markup_continuation: Option<String>,
     /// Junction: IntelliJ's Column Selection Mode (Alt+Shift+Insert): a drag
     /// and Shift+arrows select a block.
     pub(super) column_mode: bool,
@@ -856,6 +860,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             column_select_start: None,
             column_add_base: None,
             last_press_created_caret: false,
+            markup_continuation: None,
             column_mode: false,
             column_keys: None,
             typed_hook: None,
@@ -1823,7 +1828,7 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// Junction: for Enter at `offset` in markup, inside or right after a
     /// start tag that spans lines, the indent of the tag's line and whether
     /// the new line goes one level deeper (see `markup_enter_anchor`).
-    fn markup_tag_indent(&self, rules: &crate::input::LanguageConfig, offset: usize) -> Option<(String, bool)> {
+    fn markup_tag_indent(&self, rules: &crate::input::LanguageConfig, offset: usize) -> Option<(String, crate::input::language_config::TagIndent)> {
         if !rules.indentation_rules.as_ref().is_some_and(|r| r.split_on_enter) {
             return None;
         }
@@ -1893,9 +1898,12 @@ impl<M: InputModeKind> InputBaseState<M> {
                     .chars()
                     .collect();
                 // Junction: a start tag whose attributes span lines.
-                if let Some((mut indent, deeper)) = self.markup_tag_indent(&rules, offset) {
-                    if deeper {
-                        self.push_indent_unit(&mut indent);
+                if let Some((mut indent, kind)) = self.markup_tag_indent(&rules, offset) {
+                    use crate::input::language_config::TagIndent;
+                    match (kind, &self.markup_continuation) {
+                        (TagIndent::Align, _) => {}
+                        (TagIndent::Attribute, Some(continuation)) => indent.push_str(continuation),
+                        (TagIndent::Child | TagIndent::Attribute, _) => self.push_indent_unit(&mut indent),
                     }
                     return indent;
                 }
@@ -2786,7 +2794,7 @@ impl<M: InputModeKind> InputBaseState<M> {
                             // Junction: `>|</a>` ending a start tag that spans
                             // lines splits around the tag's own indent.
                             let tag_indent = if self.text_after_matches(off, "</") && self.text_before_matches(off, ">") {
-                                self.markup_tag_indent(&rules, off).filter(|(_, deeper)| *deeper).map(|(indent, _)| indent)
+                                self.markup_tag_indent(&rules, off).filter(|(_, kind)| *kind != crate::input::language_config::TagIndent::Align).map(|(indent, _)| indent)
                             } else {
                                 None
                             };
@@ -3174,6 +3182,12 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.selections.merge_overlapping();
         cx.notify();
         true
+    }
+
+    /// Junction: the continuation indent Enter adds for another attribute
+    /// of a start tag spanning lines; `None` adds one indent level.
+    pub fn set_markup_continuation(&mut self, indent: Option<String>) {
+        self.markup_continuation = indent;
     }
 
     /// Junction: the word (double click) or line (triple click) at the
