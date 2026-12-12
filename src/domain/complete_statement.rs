@@ -103,12 +103,25 @@ impl Ctx<'_> {
             };
         }
         if word == "do" && prefix.is_empty() {
-            if let Some(done) = self.do_while(rest["do".len()..].trim_start()) {
+            let after = rest["do".len()..].trim_start();
+            if let Some(done) = self.kotlin.then(|| self.kotlin_do(after)).flatten() {
+                return done;
+            }
+            if let Some(done) = self.do_while(after) {
                 return done;
             }
         }
         if word == "while" && !prefix.is_empty() {
-            if let Some(done) = self.do_while_condition(rest["while".len()..].trim_start()) {
+            let after = rest["while".len()..].trim_start();
+            if let Some(done) = self.do_while_condition(after) {
+                return done;
+            }
+            if let Some(done) = self.kotlin.then(|| self.into_do_block(after)).flatten() {
+                return done;
+            }
+        }
+        if word == "while" && prefix.is_empty() && self.kotlin {
+            if let Some(done) = self.braceless_do_while(rest["while".len()..].trim_start()) {
                 return done;
             }
         }
@@ -204,6 +217,113 @@ impl Ctx<'_> {
             },
             _ => None,
         }
+    }
+
+    /// Kotlin's `do while (x)` with no block, and `do` over a body
+    /// without braces on the next line (`do` / `    foo()` / `while (x)`):
+    /// the loop with its block, as IntelliJ's `KotlinDoWhileFixer`.
+    fn kotlin_do(&self, after: &str) -> Option<Edited> {
+        if first_word(after) == "while" {
+            let cond = paren_condition(after["while".len()..].trim_start())?;
+            return Some(self.do_block(self.start, self.end, None, &cond));
+        }
+        if !after.is_empty() {
+            return None;
+        }
+        let body = self.line_after(self.end)?;
+        let code = self.text[body.clone()].trim();
+        let opens = code.starts_with(['}', '{', '/', '*', '@']) || first_word(code) == "while" || code.ends_with('{') || ends_open(code);
+        if code.is_empty() || opens || code_end(code) < code.len() {
+            return None;
+        }
+        let looped = self.line_after(body.end).and_then(|w| self.while_line(w));
+        match looped {
+            Some((end, cond)) => Some(self.do_block(self.start, end, Some(body), &cond)),
+            None => Some(self.do_block(self.start, body.end, Some(body), "")),
+        }
+    }
+
+    /// The caret on the `while (x)` of a `do` whose body has no braces.
+    fn braceless_do_while(&self, after: &str) -> Option<Edited> {
+        let cond = paren_condition(after)?;
+        let body = self.line_before(self.start)?;
+        let do_line = self.line_before(body.start)?;
+        let dl = &self.text[do_line.clone()];
+        let same = dl.len() - dl.trim_start().len() == self.indent.len();
+        if dl.trim() != "do" || !same || self.text[body.clone()].trim().is_empty() {
+            return None;
+        }
+        Some(self.do_block(do_line.start, self.end, Some(body), &cond))
+    }
+
+    /// `do {`, the caret on a new first line in it (or in an empty
+    /// condition), `body` moved into it, and `} while (cond)`, replacing
+    /// `text[from..to]`.
+    fn do_block(&self, from: usize, to: usize, body: Option<std::ops::Range<usize>>, cond: &str) -> Edited {
+        let (indent, unit) = (self.indent, self.unit);
+        let body = body.map(|b| format!("\n{indent}{unit}{}", self.text[b].trim())).unwrap_or_default();
+        let (before, after) = if cond.is_empty() {
+            (format!("{indent}do {{{body}\n{indent}}} while ("), ")".to_owned())
+        } else {
+            (format!("{indent}do {{\n{indent}{unit}"), format!("{body}\n{indent}}} while ({cond})"))
+        };
+        let mut text = String::with_capacity(self.text.len() + before.len() + after.len());
+        text.push_str(&self.text[..from]);
+        text.push_str(&before);
+        text.push_str(&after);
+        text.push_str(&self.text[to..]);
+        let caret = from + before.len();
+        Edited { text, selection: caret..caret }
+    }
+
+    /// `} while (x)` of a Kotlin `do` loop whose condition is written:
+    /// the caret goes to a new first line in its block, as IntelliJ does.
+    fn into_do_block(&self, after: &str) -> Option<Edited> {
+        let inside = after.strip_prefix('(')?;
+        let close = matching_paren(inside)?;
+        if inside[..close].trim().is_empty() || !inside[close + 1..].trim().is_empty() {
+            return None;
+        }
+        let mut at = self.start;
+        while let Some(line) = self.line_before(at) {
+            let l = &self.text[line.clone()];
+            let depth = l.len() - l.trim_start().len();
+            at = line.start;
+            if l.trim().is_empty() || depth > self.indent.len() {
+                continue;
+            }
+            let code = l[..code_end(l)].trim();
+            if depth < self.indent.len() || first_word(code) != "do" || !code.ends_with('{') {
+                return None;
+            }
+            let before = format!("\n{}{}", self.indent, self.unit);
+            let mut text = self.text.to_owned();
+            text.insert_str(line.end, &before);
+            let caret = line.end + before.len();
+            return Some(Edited { text, selection: caret..caret });
+        }
+        None
+    }
+
+    /// The line after the one ending at `end`, without its newline.
+    fn line_after(&self, end: usize) -> Option<std::ops::Range<usize>> {
+        let from = end + 1;
+        (from <= self.text.len() && self.text[end..].starts_with('\n')).then(|| from..self.text[from..].find('\n').map_or(self.text.len(), |i| from + i))
+    }
+
+    /// The line before the one starting at `start`, without its newline.
+    fn line_before(&self, start: usize) -> Option<std::ops::Range<usize>> {
+        (start > 0).then(|| self.text[..start - 1].rfind('\n').map_or(0, |i| i + 1)..start - 1)
+    }
+
+    /// The condition of a `while (x)` line at the statement's indent.
+    fn while_line(&self, line: std::ops::Range<usize>) -> Option<(usize, String)> {
+        let l = &self.text[line.clone()];
+        let code = l.trim();
+        if l.len() - l.trim_start().len() != self.indent.len() || first_word(code) != "while" {
+            return None;
+        }
+        Some((line.end, paren_condition(code["while".len()..].trim_start())?))
     }
 
     /// `} while` of a `do` loop: its parentheses, the caret in them.
@@ -504,6 +624,19 @@ fn ends_open(code: &str) -> bool {
         || c.ends_with('-') && !c.ends_with("--")
 }
 
+/// What's in `(x)` (or an unclosed `(x`); empty for nothing or `()`.
+/// `None` when something other than a condition follows.
+fn paren_condition(after: &str) -> Option<String> {
+    if after.is_empty() {
+        return Some(String::new());
+    }
+    let inside = after.strip_prefix('(')?;
+    match matching_paren(inside) {
+        Some(close) => inside[close + 1..].trim().is_empty().then(|| inside[..close].trim().to_owned()),
+        None => Some(inside.trim().to_owned()),
+    }
+}
+
 /// Opening minus closing parentheses and brackets, outside strings.
 fn bracket_balance(code: &str) -> i32 {
     let b = code.as_bytes();
@@ -791,5 +924,29 @@ mod tests {
         java("    foo(a,|\n        bar();\n", "    foo(a,\n    |\n        bar();\n");
         java("    foo(a, // x|\n        b)\n", "    foo(a, // x\n    |\n        b)\n");
         java("    foo(a,|\n        () -> {\n            bar();\n        });\n", "    foo(a,\n    |\n        () -> {\n            bar();\n        });\n");
+    }
+
+    #[test]
+    fn kotlin_do_while_forms() {
+        // After IntelliJ's K2SmartEnterTest.testDoWhile*.
+        kt("do {\n} |while (true)\n", "do {\n    |\n} while (true)\n");
+        kt("do {\n} while (|true)\n", "do {\n    |\n} while (true)\n");
+        kt("do while|\n", "do {\n} while (|)\n");
+        kt("do while (true|)\n", "do {\n    |\n} while (true)\n");
+        kt("do|\nprintln(\"some\")\n", "do {\n    println(\"some\")\n} while (|)\n");
+        kt("do |\nprintln(\"some\")\n", "do {\n    println(\"some\")\n} while (|)\n");
+        kt("do println(\"some\") while (true|)\nprintln(\"hi\")\n", "do println(\"some\") while (true)\n|\nprintln(\"hi\")\n");
+        kt("do |println(\"some\") while (true)\nprintln(\"hi\")\n", "do println(\"some\") while (true)\n|\nprintln(\"hi\")\n");
+        kt("do\n    println()|\nwhile (true)\n", "do\n    println()\n    |\nwhile (true)\n");
+        kt("do|\n    println()\nwhile (true)\n", "do {\n    |\n    println()\n} while (true)\n");
+        kt("do\n    println()\nwhile |(true)\n", "do {\n    |\n    println()\n} while (true)\n");
+        kt("    do {\n        foo()\n    } while (x|)\n", "    do {\n        |\n        foo()\n    } while (x)\n");
+        // IntelliJ moves into the block here and leaves `(true` open; the
+        // parenthesis is closed instead.
+        kt("do {\n    println(\"some\")\n} while (true|\n", "do {\n    println(\"some\")\n} while (true)|\n");
+        // A block on the next line, the end of the enclosing one: as before.
+        kt("do|\n}\n", "do {\n} while (|)\n}\n");
+        // Java keeps its `} while (x);` handling.
+        java("    do {\n    } while (x|\n", "    do {\n    } while (x);|\n");
     }
 }
