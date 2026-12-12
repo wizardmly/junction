@@ -100,13 +100,32 @@ fn kind_of(code: char) -> StatusKind {
 /// committed, unstaged, shelved or rolled back as one change (IntelliJ
 /// shows it as a single "before → after" entry).
 pub fn with_rename_sources(repository: &Repository, paths: &[String]) -> Vec<String> {
+    let Ok(status) = WorkingTreeStatus::load(repository) else { return paths.to_vec() };
+    expand_rename_sources(paths, &status.entries)
+}
+
+fn expand_rename_sources(paths: &[String], entries: &[StatusEntry]) -> Vec<String> {
+    use std::collections::HashSet;
+
     let mut out = paths.to_vec();
-    let Ok(status) = WorkingTreeStatus::load(repository) else { return out };
-    for entry in &status.entries {
-        if let Some(old) = &entry.old_path {
-            if paths.contains(&entry.path) && !out.contains(old) {
+    let renames = entries.iter().filter_map(|entry| Some((&entry.path, entry.old_path.as_ref()?)));
+    // Small selections and sparse renames cost less to scan than to hash.
+    const SCAN_LIMIT: usize = 16;
+    if paths.len() <= SCAN_LIMIT || renames.clone().nth(SCAN_LIMIT).is_none() {
+        for (new, old) in renames {
+            if paths.contains(new) && !out.contains(old) {
                 out.push(old.clone());
             }
+        }
+        return out;
+    }
+    // Only the original selection can trigger a rename. Sources appended
+    // below must not select other entries in a rename chain.
+    let selected: HashSet<_> = paths.iter().collect();
+    let mut added = HashSet::new();
+    for (new, old) in renames {
+        if selected.contains(new) && !selected.contains(old) && added.insert(old) {
+            out.push(old.clone());
         }
     }
     out
@@ -414,6 +433,23 @@ pub fn create_branch(repository: &Repository, name: &str, start_point: &str, che
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rename_sources_follow_status_order_without_chaining_or_duplicates() {
+        for extra in [0, 32] {
+            let mut entries = parse_porcelain("R  a\0c\0R  b\0d\0R  c\0e\0R  y\0a\0C  z\0c\0");
+            let mut paths = ["z", "y", "b", "b", "a"].map(String::from).to_vec();
+            let mut sources = vec!["c".to_owned(), "d".to_owned()];
+            for i in 0..extra {
+                entries.extend(parse_porcelain(&format!("R  new{i}\0old{i}\0")));
+                paths.push(format!("new{i}"));
+                sources.push(format!("old{i}"));
+            }
+            let mut expected = paths.clone();
+            expected.extend(sources);
+            assert_eq!(expand_rename_sources(&paths, &entries), expected);
+        }
+    }
 
     #[test]
     fn splits_staged_and_unstaged() {
