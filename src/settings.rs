@@ -340,6 +340,8 @@ pub struct DiffSettings {
     pub smart_end: bool,
     /// Smart Keys: Unindent on Backspace.
     pub unindent_on_backspace: BackspaceUnindent,
+    /// Smart Keys: Reformat on paste.
+    pub reformat_on_paste: crate::domain::reformat::PasteReformat,
     /// Smart Keys › HTML/CSS: Insert closing tag on tag completion (`>`)
     /// and Auto-close tag on typing '</'.
     pub xml_closing_tag: bool,
@@ -399,6 +401,7 @@ impl Default for DiffSettings {
             insert_pair_brace: true,
             smart_end: true,
             unindent_on_backspace: BackspaceUnindent::default(),
+            reformat_on_paste: crate::domain::reformat::PasteReformat::default(),
             xml_closing_tag: true,
             xml_auto_close_tag: true,
             sticky_lines: true,
@@ -827,6 +830,11 @@ impl Settings {
                         settings.diff.highlighting = level;
                     }
                 }
+                "diff_reformat_on_paste" => {
+                    if let Some(mode) = crate::domain::reformat::PasteReformat::ALL.into_iter().find(|m| m.key() == value) {
+                        settings.diff.reformat_on_paste = mode;
+                    }
+                }
                 "diff_unindent_on_backspace" => {
                     if let Some(mode) = BackspaceUnindent::ALL.into_iter().find(|m| m.key() == value) {
                         settings.diff.unindent_on_backspace = mode;
@@ -943,6 +951,7 @@ impl Settings {
         text.push_str(&format!("diff_highlighting_level={}\n", self.diff.highlighting.key()));
         text.push_str(&format!("diff_breadcrumbs={}\n", self.diff.breadcrumbs.key()));
         text.push_str(&format!("diff_unindent_on_backspace={}\n", self.diff.unindent_on_backspace.key()));
+        text.push_str(&format!("diff_reformat_on_paste={}\n", self.diff.reformat_on_paste.key()));
         let [a, d, h] = self.log.columns;
         text.push_str(&format!("log_columns={a},{d},{h}\n"));
         let mut project = self.project.clone();

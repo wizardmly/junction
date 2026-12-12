@@ -1190,6 +1190,169 @@ pub fn reformat_indented(style: ImportStyle, text: &str, only: Option<Range<usiz
     reformat_with(if style == ImportStyle::Kotlin { Flavor::Kotlin } else { Flavor::Java }, text, only, indents)
 }
 
+/// Smart Keys' "Reformat on paste:" (IntelliJ's
+/// `CodeInsightSettings.REFORMAT_ON_PASTE`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PasteReformat {
+    None,
+    IndentBlock,
+    #[default]
+    IndentEachLine,
+    ReformatBlock,
+}
+
+impl PasteReformat {
+    pub const ALL: [PasteReformat; 4] = [PasteReformat::None, PasteReformat::IndentBlock, PasteReformat::IndentEachLine, PasteReformat::ReformatBlock];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            PasteReformat::None => "None",
+            PasteReformat::IndentBlock => "Indent block",
+            PasteReformat::IndentEachLine => "Indent each line",
+            PasteReformat::ReformatBlock => "Reformat block",
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            PasteReformat::None => "none",
+            PasteReformat::IndentBlock => "indent_block",
+            PasteReformat::IndentEachLine => "indent_each_line",
+            PasteReformat::ReformatBlock => "reformat_block",
+        }
+    }
+}
+
+/// The edits a paste of `pasted` (already in `text`) gets under `mode`,
+/// as IntelliJ's `DefaultTypingActionsExtension.doFormat`.
+pub fn paste_edits(mode: PasteReformat, style: ImportStyle, text: &str, pasted: Range<usize>, indents: &IndentStyle) -> Vec<(Range<usize>, String)> {
+    if pasted.end > text.len() || pasted.start >= pasted.end || !text[pasted.clone()].contains('\n') {
+        return Vec::new();
+    }
+    match mode {
+        PasteReformat::None => Vec::new(),
+        PasteReformat::IndentEachLine => paste_indent_edits(style, text, pasted, indents),
+        PasteReformat::IndentBlock => paste_block_edits(style, text, pasted, indents),
+        PasteReformat::ReformatBlock => {
+            // Each line indented first, then the lines reformatted.
+            let edits = paste_indent_edits(style, text, pasted.clone(), indents);
+            let mut indented = text.to_owned();
+            for (range, with) in edits.iter().rev() {
+                indented.replace_range(range.clone(), with);
+            }
+            let moved = |at: usize| (at as isize + edits.iter().filter(|(r, _)| r.start < at).map(|(r, w)| w.len() as isize - r.len() as isize).sum::<isize>()) as usize;
+            let (start, mut end) = (moved(pasted.start), moved(pasted.end));
+            if end > start + 1 && indented.as_bytes()[end - 1] == b'\n' {
+                end -= 1;
+            }
+            let line_of = |offset: usize| indented[..offset].matches('\n').count();
+            let formatted = reformat_indented(style, &indented, Some(line_of(start)..line_of(end) + 1), indents);
+            let prefix = text.bytes().zip(formatted.bytes()).take_while(|(a, b)| a == b).count();
+            let suffix = text.bytes().rev().zip(formatted.bytes().rev()).take_while(|(a, b)| a == b).count().min(text.len().min(formatted.len()) - prefix);
+            if prefix == text.len() && prefix == formatted.len() {
+                return Vec::new();
+            }
+            let (mut from, mut old_end) = (prefix, text.len() - suffix);
+            while !text.is_char_boundary(from) || !formatted.is_char_boundary(from) {
+                from -= 1;
+            }
+            while !text.is_char_boundary(old_end) {
+                old_end += 1;
+            }
+            let new_end = formatted.len() - (text.len() - old_end);
+            vec![(from..old_end, formatted[from..new_end].to_owned())]
+        }
+    }
+}
+
+/// "Indent block" (IntelliJ's `indentBlockWithFormatter`): the pasted
+/// block moves as a whole, its lines keeping their indents relative to
+/// its first one, which gets its proper indent when the paste starts a
+/// line; pasted after text, the line's own indent goes before each
+/// further line. A paste ending with a line break gives the rest of the
+/// line the first line's original indent.
+fn paste_block_edits(style: ImportStyle, text: &str, pasted: Range<usize>, indents: &IndentStyle) -> Vec<(Range<usize>, String)> {
+    let b = text.as_bytes();
+    let line_of = |offset: usize| text[..offset].matches('\n').count();
+    let line_start = |offset: usize| text[..offset].rfind('\n').map_or(0, |i| i + 1);
+    let skip_ws = |mut at: usize, newlines: bool| {
+        while at < b.len() && (b[at] == b' ' || b[at] == b'\t' || newlines && b[at] == b'\n') {
+            at += 1;
+        }
+        at
+    };
+    let starts: Vec<usize> = std::iter::once(0).chain(text.match_indices('\n').map(|(i, _)| i + 1)).collect();
+    let first_line = line_of(pasted.start);
+    let first_line_start = starts[first_line];
+    let mut edits = Vec::new();
+    let save_last = text[pasted.clone()].trim_end_matches([' ', '\t']).ends_with('\n');
+    let last_line = if save_last {
+        let last = line_of(pasted.end) - 1;
+        let start = starts[last + 1];
+        let ws_end = skip_ws(start, false).min(pasted.end).max(start);
+        let keep = &text[first_line_start..pasted.start.min(skip_ws(first_line_start, false))];
+        if ws_end > start || !keep.is_empty() {
+            edits.push((start..ws_end, keep.to_owned()));
+        }
+        last
+    } else {
+        line_of(pasted.end)
+    };
+    let indent_lines = |edits: &mut Vec<(Range<usize>, String)>, from: usize, with: &str| {
+        if !with.is_empty() {
+            for line in from..=last_line {
+                edits.push((starts[line]..starts[line], with.to_owned()));
+            }
+        }
+    };
+    // Pasted after text on its first line.
+    if !text[line_start(pasted.start)..pasted.start].trim().is_empty() {
+        let own = &text[first_line_start..skip_ws(first_line_start, false)];
+        indent_lines(&mut edits, first_line + 1, own);
+        return edits;
+    }
+    let anchor = skip_ws(pasted.start, true);
+    if anchor >= pasted.end {
+        return edits;
+    }
+    let anchor_line = line_of(anchor);
+    let anchor_start = starts[anchor_line];
+    let formatted = reformat_indented(style, text, Some(anchor_line..anchor_line + 1), indents);
+    let proper_line = formatted.split('\n').nth(anchor_line).unwrap_or("");
+    let proper = proper_line[..proper_line.len() - proper_line.trim_start_matches([' ', '\t']).len()].to_owned();
+    if text[anchor_start..anchor] != proper {
+        edits.push((anchor_start..anchor, proper.clone()));
+    }
+    // The block starts with code: its other lines are relative to column 0.
+    if anchor_line == first_line && anchor == pasted.start {
+        indent_lines(&mut edits, first_line + 1, &proper);
+        return edits;
+    }
+    let diff = proper.len() as isize - (anchor - anchor_start) as isize;
+    let before = (pasted.start - first_line_start) as isize;
+    if diff > 0 {
+        indent_lines(&mut edits, anchor_line + 1, &proper[..diff as usize]);
+    } else if diff < 0 {
+        if anchor_line == first_line && -diff == before {
+            return edits;
+        }
+        if anchor_line != first_line || -diff > before {
+            let remove = if anchor_line == first_line { -diff - before } else { -diff } as usize;
+            for line in anchor_line + 1..=last_line {
+                let n = (skip_ws(starts[line], false) - starts[line]).min(remove);
+                if n > 0 {
+                    edits.push((starts[line]..starts[line] + n, String::new()));
+                }
+            }
+        } else {
+            let keep = ((before + diff).max(0) as usize).min(proper.len());
+            indent_lines(&mut edits, anchor_line + 1, &proper[..keep]);
+        }
+    }
+    edits.sort_by_key(|(r, _)| r.start);
+    edits
+}
+
 /// IntelliJ's paste with "Reformat on paste: Indent each line" (the
 /// default; `DefaultTypingActionsExtension.indentEachLine`): the lines of
 /// `pasted` (the text already in `text`) get the indent Reformat Code gives
@@ -8170,6 +8333,31 @@ fn operator(chars: &[(usize, char)], k: usize, is_code: &dyn Fn(usize) -> bool) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paste_block_and_reformat() {
+        let apply = |mode: PasteReformat, text: &str, pasted: std::ops::Range<usize>| {
+            let mut out = text.to_owned();
+            let mut edits = paste_edits(mode, ImportStyle::Java, text, pasted, &IndentStyle::default());
+            edits.sort_by_key(|(r, _)| r.start);
+            for (range, with) in edits.into_iter().rev() {
+                out.replace_range(range, &with);
+            }
+            out
+        };
+        // Pasted at a line start: the block moves to the first line's indent,
+        // the second keeping its extra level; the rest of the line keeps its indent.
+        let text = "class A {\n    void f() {\nif (x) {\n    foo();\n}\n    }\n}";
+        assert_eq!(apply(PasteReformat::IndentBlock, text, 25..47), "class A {\n    void f() {\n        if (x) {\n            foo();\n        }\n    }\n}");
+        // Pasted after text: the line's indent goes before the other lines.
+        let text = "class A {\n    void f() {\n        int x = a(\nb);\n    }\n}";
+        assert_eq!(apply(PasteReformat::IndentBlock, text, 43..46), "class A {\n    void f() {\n        int x = a(\n        b);\n    }\n}");
+        // None leaves it; Reformat block also fixes the spacing.
+        let text = "class A {\n    void f() {\nint y=1;\nint z=2;\n    }\n}";
+        assert_eq!(apply(PasteReformat::None, text, 25..42), text);
+        assert_eq!(apply(PasteReformat::ReformatBlock, text, 25..42), "class A {\n    void f() {\n        int y = 1;\n        int z = 2;\n    }\n}");
+        assert_eq!(apply(PasteReformat::IndentEachLine, text, 25..42), "class A {\n    void f() {\n        int y=1;\n        int z=2;\n    }\n}");
+    }
 
     #[test]
     fn paste_indents_each_line() {

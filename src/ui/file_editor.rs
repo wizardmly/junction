@@ -765,9 +765,10 @@ impl FileEditor {
         let align_arguments = style.align_call_arguments(&self.path);
         // IntelliJ's default "Reformat on paste: Indent each line", for the
         // languages Reformat Code knows.
-        let paste_hook = self.jvm_style().zip(crate::domain::code_style::StyleLang::of_path(&self.path)).map(|((_, import_style), lang)| {
+        let paste_mode = crate::settings::Settings::get(cx).diff.reformat_on_paste;
+        let paste_hook = self.jvm_style().zip(crate::domain::code_style::StyleLang::of_path(&self.path)).filter(|_| paste_mode != crate::domain::reformat::PasteReformat::None).map(|((_, import_style), lang)| {
             let indents = style.indents(lang, editorconfig.clone(), max_line);
-            let hook: gpui_kit::component::input::PasteHook = std::rc::Rc::new(move |text, pasted| crate::domain::reformat::paste_indent_edits(import_style, &text.to_string(), pasted, &indents));
+            let hook: gpui_kit::component::input::PasteHook = std::rc::Rc::new(move |text, pasted| crate::domain::reformat::paste_edits(paste_mode, import_style, &text.to_string(), pasted, &indents));
             hook
         });
         self.state.update(cx, |state, cx| {
@@ -939,6 +940,10 @@ impl FileEditor {
             let view = crate::settings::Settings::get(cx).diff.clone();
             if view == shown {
                 return;
+            }
+            if view.reformat_on_paste != shown.reformat_on_paste {
+                let text = this.state.read(cx).value().to_string();
+                this.apply_indent(&text, cx);
             }
             if view.sticky_lines != shown.sticky_lines || view.sticky_lines_off != shown.sticky_lines_off {
                 this.update_sticky_lines(false, cx);
