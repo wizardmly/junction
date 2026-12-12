@@ -259,15 +259,9 @@ pub fn grouped_file_tree(
         if by_directory {
             // Directories below a module start at the module folder.
             let mut root = DirNode::default();
-            for path in paths {
-                let rel = path.strip_prefix(prefix).map(|r| r.trim_start_matches('/')).unwrap_or(&path).to_owned();
-                let mut node = &mut root;
-                let mut parts: Vec<&str> = rel.split('/').collect();
-                parts.pop();
-                for part in parts {
-                    node = node.dirs.entry(part.to_owned()).or_default();
-                }
-                node.files.push(path);
+            for path in &paths {
+                let rel = path.strip_prefix(prefix).map(|r| r.trim_start_matches('/')).unwrap_or(path);
+                root.insert(path, rel);
             }
             build_items(&root, prefix, scope, expanded)
         } else {
@@ -318,9 +312,22 @@ pub fn grouped_file_tree(
 }
 
 #[derive(Default)]
-struct DirNode {
-    dirs: BTreeMap<String, DirNode>,
-    files: Vec<String>,
+struct DirNode<'a> {
+    dirs: BTreeMap<&'a str, DirNode<'a>>,
+    files: Vec<&'a str>,
+}
+
+impl<'a> DirNode<'a> {
+    // Borrow path components until the final tree items own their IDs and labels.
+    fn insert(&mut self, path: &'a str, relative: &'a str) {
+        let mut node = self;
+        let mut parts = relative.split('/');
+        parts.next_back();
+        for part in parts {
+            node = node.dirs.entry(part).or_default();
+        }
+        node.files.push(path);
+    }
 }
 
 /// Builds a directory-grouped tree of `paths`, compacting chains of single-
@@ -345,23 +352,18 @@ pub fn flat_file_list(paths: impl IntoIterator<Item = String>, scope: &str) -> V
 
 /// `file_tree` with directories collapsed (whole-repository trees).
 pub fn file_tree_with(paths: impl IntoIterator<Item = String>, scope: &str, expanded: bool) -> Vec<TreeItem> {
+    let paths: Vec<_> = paths.into_iter().collect();
     let mut root = DirNode::default();
-    for path in paths {
-        let mut node = &mut root;
-        let mut parts: Vec<&str> = path.split('/').collect();
-        parts.pop();
-        for part in parts {
-            node = node.dirs.entry(part.to_owned()).or_default();
-        }
-        node.files.push(path);
+    for path in &paths {
+        root.insert(path, path);
     }
     build_items(&root, "", scope, expanded)
 }
 
-fn build_items(node: &DirNode, prefix: &str, scope: &str, expanded: bool) -> Vec<TreeItem> {
-    let mut items = Vec::new();
-    for (name, child) in &node.dirs {
-        let mut label = name.clone();
+fn build_items(node: &DirNode<'_>, prefix: &str, scope: &str, expanded: bool) -> Vec<TreeItem> {
+    let mut items = Vec::with_capacity(node.dirs.len() + node.files.len());
+    for (&name, child) in &node.dirs {
+        let mut label = name.to_owned();
         let mut path = join(prefix, name);
         let mut child = child;
         while child.files.is_empty() && child.dirs.len() == 1 {
@@ -376,7 +378,7 @@ fn build_items(node: &DirNode, prefix: &str, scope: &str, expanded: bool) -> Vec
                 .children(build_items(child, &path, scope, expanded)),
         );
     }
-    for file in &node.files {
+    for &file in &node.files {
         let name = file.rsplit(['/', '\\']).next().unwrap_or(file);
         items.push(TreeItem::new(format!("{scope}{FILE_PREFIX}{file}"), name.to_owned()));
     }
@@ -405,6 +407,27 @@ pub fn count_files(items: &[TreeItem], counts: &mut std::collections::HashMap<Sh
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grouped_tree_keeps_full_ids_and_input_order_below_nested_roots() {
+        let paths = ["mod/lib/src/包/B.kt", "mod/lib/src/包/A.kt", "mod/src/main.kt", "README.md"].map(String::from);
+        let roots = [("".into(), "Root".into()), ("mod".into(), "Module".into()), ("mod/lib".into(), "Library".into())];
+        let tree = grouped_file_tree(paths.to_vec(), "c:", false, true, None, Some(&roots));
+        assert_eq!(tree.len(), 3);
+        assert_eq!(tree[0].children[0].id.as_ref(), "c:f:README.md");
+        assert_eq!(tree[1].children[0].id.as_ref(), "c:d:mod/src");
+        assert_eq!(tree[2].id.as_ref(), "c:r:mod/lib");
+        let dir = &tree[2].children[0];
+        assert_eq!(dir.label.as_ref(), "src/包");
+        assert!(!dir.is_expanded());
+        assert_eq!(dir.children[0].id.as_ref(), "c:f:mod/lib/src/包/B.kt");
+        assert_eq!(dir.children[1].id.as_ref(), "c:f:mod/lib/src/包/A.kt");
+        let module = |_: &str| "mod/lib".to_owned();
+        let grouped = grouped_file_tree(paths[..2].to_vec(), "", true, true, Some(("Root", &module)), None);
+        assert_eq!(grouped[0].id.as_ref(), "m:mod/lib");
+        assert_eq!(grouped[0].children[0].id.as_ref(), "d:mod/lib/src/包");
+        assert!(grouped[0].children[0].is_expanded());
+    }
 
     #[test]
     fn compacts_single_child_directories() {
