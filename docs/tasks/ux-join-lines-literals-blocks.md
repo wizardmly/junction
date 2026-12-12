@@ -5,7 +5,7 @@ features: 编辑器 › Join Lines
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-join-lines-literals-blocks
-pr:
+pr: 542
 claimed: 2026-12-12
 files: src/domain/line_edit.rs, src/ui/file_editor/editing.rs
 ---
