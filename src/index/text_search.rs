@@ -382,26 +382,27 @@ fn region_at(regions: &[(Range<usize>, Region)], offset: usize) -> Option<Region
 }
 
 /// Occurrences of `re` in `text` that pass the query's context filter.
-pub fn occurrences(path: &str, text: &str, re: &Regex, context: SearchContext) -> Vec<Range<usize>> {
+pub fn occurrences<'a>(path: &str, text: &'a str, re: &'a Regex, context: SearchContext) -> impl Iterator<Item = Range<usize>> + 'a {
     let regions = if context == SearchContext::Anywhere { Vec::new() } else { regions(path, text) };
     re.find_iter(text)
         .filter(|m| !m.is_empty())
-        .filter(|m| context == SearchContext::Anywhere || context.accepts(region_at(&regions, m.start())))
+        .filter(move |m| context == SearchContext::Anywhere || context.accepts(region_at(&regions, m.start())))
         .map(|m| m.range())
-        .collect()
 }
 
 const MAX_SHOWN: usize = 240;
 
-/// Groups occurrences into one row per line.
-pub fn line_matches(path: &str, text: &str, found: &[Range<usize>]) -> Vec<TextMatch> {
+/// Build previews only for the first requested lines, but count every
+/// occurrence in the file, including those outside the visible window.
+fn line_matches(path: &str, text: &str, found: impl Iterator<Item = Range<usize>>, max_lines: usize) -> (Vec<TextMatch>, usize) {
     let mut out: Vec<TextMatch> = Vec::new();
+    let mut found = found.peekable();
+    let mut count = 0;
     let mut line = 0u32;
     let mut line_start = 0usize;
     let mut scanned = 0usize;
-    let mut i = 0;
-    while i < found.len() {
-        let first = found[i].clone();
+    while out.len() < max_lines {
+        let Some(first) = found.peek().cloned() else { break };
         for (k, b) in text.as_bytes()[scanned..first.start].iter().enumerate() {
             if *b == b'\n' {
                 line += 1;
@@ -409,27 +410,28 @@ pub fn line_matches(path: &str, text: &str, found: &[Range<usize>]) -> Vec<TextM
             }
         }
         scanned = first.start;
-        let mut line_end = text[line_start..].find('\n').map(|p| line_start + p).unwrap_or(text.len());
+        let newline = text[first.start..].find('\n').map(|p| first.start + p).unwrap_or(text.len());
+        let mut line_end = newline;
         if line_end > line_start && text.as_bytes()[line_end - 1] == b'\r' {
             line_end -= 1;
         }
         let full = &text[line_start..line_end];
-        let at = first.start - line_start;
+        let at = first.start.min(line_end) - line_start;
         let (from, to) = shown_window(full, at);
         let mut ranges = Vec::new();
-        // Every occurrence starting on this line.
-        while i < found.len() && found[i].start <= line_end {
-            let s = found[i].start - line_start;
-            let e = found[i].end.min(line_end).max(found[i].start) - line_start;
+        // Consume matches on the newline too, even when CRLF is hidden.
+        while let Some(range) = found.next_if(|r| r.start <= newline) {
+            count += 1;
+            let s = range.start - line_start;
+            let e = range.end.min(line_end).max(range.start) - line_start;
             if s >= from && s < to.max(from + 1) {
                 ranges.push(s - from..e.min(to) - from);
             }
-            i += 1;
         }
         let col = full[..at].encode_utf16().count() as u32;
         out.push(TextMatch { path: path.to_owned(), line, col, text: full[from..to].to_owned(), ranges, offset: first });
     }
-    out
+    (out, count + found.count())
 }
 
 /// The part of a line to show: leading whitespace trimmed and at most
@@ -504,12 +506,7 @@ fn scan_files<T: Send>(
 /// Replace All only needs the file list, not a preview per matched line.
 pub fn matching_files(root: &Path, files: &[String], query: &TextQuery, re: &Regex) -> Vec<String> {
     let matches = scan_files(root, files, query, || false, |path, text| {
-        let found = if query.context == SearchContext::Anywhere {
-            re.find_iter(text).any(|m| !m.is_empty())
-        } else {
-            occurrences(path, text, re, query.context).into_iter().next().is_some()
-        };
-        found.then_some(())
+        occurrences(path, text, re, query.context).next().map(|_| ())
     });
     let mut paths: Vec<String> = matches.into_iter().map(|(i, ())| files[i].clone()).collect();
     paths.dedup();
@@ -523,12 +520,14 @@ pub fn search(root: &Path, files: &[String], query: &TextQuery, re: &Regex, limi
     let stop = || cancel.load(Ordering::Relaxed) || found_lines.load(Ordering::Relaxed) > limit;
     let per_file = scan_files(root, files, query, stop, |rel, text| {
         let found = occurrences(rel, text, re, query.context);
-        if found.is_empty() {
+        // Workers can finish out of order, so keep the full limit plus one
+        // row per file to distinguish an exact fit from truncation.
+        let (rows, count) = line_matches(rel, text, found, limit.saturating_add(1));
+        if rows.is_empty() {
             return None;
         }
-        let rows = line_matches(rel, text, &found);
         found_lines.fetch_add(rows.len(), Ordering::Relaxed);
-        Some((rows, found.len()))
+        Some((rows, count))
     });
     let mut result = SearchResult::default();
     for (_, (rows, count)) in per_file {
@@ -617,11 +616,11 @@ mod tests {
     fn plain_case_and_words() {
         let text = "Foo foo food\nfoo_bar FOO";
         let re = compile(&q("foo")).unwrap();
-        assert_eq!(occurrences("a.txt", text, &re, SearchContext::Anywhere).len(), 5);
+        assert_eq!(occurrences("a.txt", text, &re, SearchContext::Anywhere).count(), 5);
         let re = compile(&TextQuery { case_sensitive: true, ..q("foo") }).unwrap();
-        assert_eq!(occurrences("a.txt", text, &re, SearchContext::Anywhere).len(), 3);
+        assert_eq!(occurrences("a.txt", text, &re, SearchContext::Anywhere).count(), 3);
         let re = compile(&TextQuery { whole_words: true, ..q("foo") }).unwrap();
-        assert_eq!(occurrences("a.txt", text, &re, SearchContext::Anywhere).len(), 3);
+        assert_eq!(occurrences("a.txt", text, &re, SearchContext::Anywhere).count(), 3);
         let re = compile(&q("a.b")).unwrap();
         assert!(re.is_match("a.b") && !re.is_match("axb"));
         assert!(compile(&TextQuery { regex: true, ..q("(") }).is_err());
@@ -632,7 +631,8 @@ mod tests {
         let text = "  let a = foo(foo);\nbar\nfoo";
         let re = compile(&q("foo")).unwrap();
         let found = occurrences("a.rs", text, &re, SearchContext::Anywhere);
-        let rows = line_matches("a.rs", text, &found);
+        let (rows, count) = line_matches("a.rs", text, found, usize::MAX);
+        assert_eq!(count, 3);
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].text, "let a = foo(foo);");
         assert_eq!(rows[0].ranges, vec![8..11, 12..15]);
@@ -641,10 +641,54 @@ mod tests {
     }
 
     #[test]
+    fn preview_limit_counts_hidden_occurrences_and_keeps_utf16_columns() {
+        let text = "🦀 foo foo\r\n// foo foo\r\nfoo\n";
+        let re = compile(&q("foo")).unwrap();
+        let rows = |context, limit| line_matches("a.rs", text, occurrences("a.rs", text, &re, context), limit);
+        let (one, count) = rows(SearchContext::Anywhere, 1);
+        assert_eq!((one.len(), count), (1, 5));
+        assert_eq!((one[0].col, one[0].text.as_str()), (3, "🦀 foo foo"));
+        assert_eq!(one[0].ranges, [5..8, 9..12]);
+        let (code, count) = rows(SearchContext::ExceptComments, 1);
+        assert_eq!((code, count), (one, 3));
+        assert_eq!(rows(SearchContext::Anywhere, 0), (vec![], 5));
+    }
+
+    #[test]
+    fn newline_matches_advance_past_crlf() {
+        let text = "x\r\n\r\ny\n";
+        let re = Regex::new(r"\n").unwrap();
+        let (rows, count) = line_matches("a.txt", text, occurrences("a.txt", text, &re, SearchContext::Anywhere), usize::MAX);
+        assert_eq!(count, 3);
+        assert_eq!(rows.iter().map(|m| (m.line, m.col, m.offset.start)).collect::<Vec<_>>(), [(0, 1, 2), (1, 0, 4), (2, 1, 6)]);
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_dense_text_search() {
+        let text = "    foo(foo) // foo\n".repeat(100_000);
+        let re = compile(&q("foo")).unwrap();
+        for limit in [7usize, 1000, 20_000, usize::MAX] {
+            let mut samples = Vec::new();
+            for _ in 0..9 {
+                let start = std::time::Instant::now();
+                let found = occurrences("dense.kt", &text, &re, SearchContext::Anywhere);
+                let (rows, count) = line_matches("dense.kt", &text, found, limit.saturating_add(1));
+                assert_eq!(count, 300_000);
+                assert_eq!(rows.len(), 100_000.min(limit.saturating_add(1)));
+                drop(rows);
+                samples.push(start.elapsed());
+            }
+            samples.sort_unstable();
+            println!("limit {limit}: median {:?}", samples[samples.len() / 2]);
+        }
+    }
+
+    #[test]
     fn comments_and_strings() {
         let text = "val x = \"foo\" // foo\n/* foo */ foo('f')";
         let re = compile(&q("foo")).unwrap();
-        let count = |c| occurrences("a.kt", text, &re, c).len();
+        let count = |c| occurrences("a.kt", text, &re, c).count();
         assert_eq!(count(SearchContext::Anywhere), 4);
         assert_eq!(count(SearchContext::InComments), 2);
         assert_eq!(count(SearchContext::InStringLiterals), 1);
@@ -652,9 +696,9 @@ mod tests {
         assert_eq!(count(SearchContext::ExceptComments), 2);
         // Rust lifetimes are not char literals.
         let rs = "fn f<'a>(x: &'a str) { foo }";
-        assert_eq!(occurrences("a.rs", rs, &re, SearchContext::ExceptStringLiterals).len(), 1);
+        assert_eq!(occurrences("a.rs", rs, &re, SearchContext::ExceptStringLiterals).count(), 1);
         let py = "# foo\nx = 'foo'\nfoo";
-        assert_eq!(occurrences("a.py", py, &re, SearchContext::ExceptCommentsAndStringLiterals).len(), 1);
+        assert_eq!(occurrences("a.py", py, &re, SearchContext::ExceptCommentsAndStringLiterals).count(), 1);
     }
 
     #[test]
@@ -733,6 +777,13 @@ mod tests {
         assert_eq!(search(&dir, &files, &masked, &re, 100, &cancel).matches.len(), 1);
         let r = search(&dir, &files, &query, &re, 2, &cancel);
         assert!(r.truncated && r.matches.len() == 2);
+        let single = &files[1..2];
+        let r = search(&dir, single, &query, &re, 1, &cancel);
+        assert_eq!((r.files, r.occurrences, r.matches.len(), r.truncated), (1, 2, 1, true));
+        let r = search(&dir, single, &query, &re, 2, &cancel);
+        assert_eq!((r.files, r.occurrences, r.matches.len(), r.truncated), (1, 2, 2, false));
+        let r = search(&dir, single, &query, &re, 0, &cancel);
+        assert!(r.truncated && r.matches.is_empty());
         std::fs::remove_dir_all(&dir).ok();
     }
 }
