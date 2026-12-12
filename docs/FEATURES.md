@@ -1292,6 +1292,7 @@ Linux 实测（Xvfb，`pi2` Kotlin 工程，2026-10-29）：`fun repeatIt(times:
 | 操作 | 键 | 状态 |
 |---|---|---|
 | Duplicate Line or Selection：没选中时复制当前行到下方（光标跟到新行），选中时在后面复制一份并选中它。2026-12-12 照 IntelliJ 的 `DuplicateAction` / `EditorUtil.calcSurroundingRange`：“当前行”是屏幕上的那一行，光标在折叠起来的代码上（`void f() {...}`）时整段折叠的代码一起复制，副本不折叠，光标跟到副本上（以前只复制折叠起点那一行）。Linux Xvfb 实测 | Ctrl+D / ⌘D | ✅ |
+| Copy / Cut 没有选区时复制整行（2026-12-12，照 IntelliJ 的 `CopyAction.prepareSelectionToCopy`、`CutAction`）：代码编辑器里没有选中文字时，Ctrl+C / Ctrl+X 复制（剪切）光标所在的整行，带换行（屏幕行：光标在折叠的代码上时整段一起；多个光标各取一行）；没有选区时粘贴这样复制的文字，照 IntelliJ 默认的 “Paste a line copied with no selection: Entire line above the caret” 插到光标所在行的上方，光标留在原来那行。以前没有选区时 Ctrl+C / Ctrl+X 什么都不做。之后再复制选中的文字就按普通粘贴。和 IntelliJ 不同：只认在 Junction 里刚整行复制的那段文字，从别的程序复制的同样文字按普通粘贴；没有 Advanced Settings 里的另外两种粘贴方式。Linux Xvfb 实测 | Ctrl+C / Ctrl+X / Ctrl+V | ✅ |
 | Comment with Line Comment：选中的各行（或当前行）在第一列加 `//`（Python、YAML、properties 用 `#`，SQL 用 `--`；XML 每行包成 `<!-- … -->`），全部已注释时去掉；没选中时光标移到下一行 | Ctrl+/ / ⌘/ | ✅ |
 | Comment with Block Comment：选区包成 `/* … */`（XML `<!-- … -->`），已是块注释时去掉；没选中时插入空注释、光标在中间 | Ctrl+Shift+/ / ⌥⌘/ | ✅ |
 | Move Line Up / Down：选中的行（或当前行）和上 / 下一行交换，选区跟着走 | Alt+Shift+↑/↓ | ✅ |
