@@ -37,7 +37,7 @@ impl CommitView {
         if known.is_empty() {
             return;
         }
-        self.included = known.into_iter().collect();
+        self.included = Rc::new(known.into_iter().collect());
         self.focus_message(window, cx);
         cx.notify();
     }
