@@ -218,7 +218,8 @@ mod tests {
         std::fs::create_dir_all(home.join(".jdks/broken")).unwrap();
         let project = root.join("project");
         std::fs::create_dir_all(project.join(".gradle")).unwrap();
-        std::fs::write(project.join(".gradle/config.properties"), format!("java.home={}\n", home.join(".jdks/temurin-17").display())).unwrap();
+        let local = home.join(".jdks/temurin-17").to_string_lossy().replace('\\', "\\\\");
+        std::fs::write(project.join(".gradle/config.properties"), format!("java.home={local}\n")).unwrap();
         let env = Env { os: Os::Linux, home: Some(home.clone()), java_home: Some(home.join("java-home")), path: vec![home.join("java-home/bin")], program_files: vec![], local_app_data: None };
         let found = discover(&env, Some(&project));
         let got: Vec<(JdkSource, Option<&str>)> = found.iter().map(|j| (j.source, j.version.as_deref())).collect();
