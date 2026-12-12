@@ -846,7 +846,7 @@ mod tests {
         let found = matching_actions(&actions, "Set", &names);
         assert_eq!(found.iter().map(|(i, _)| *i).collect::<Vec<_>>(), [1, 2, 0]);
         let mut settings = crate::domain::keymap::KeymapSettings::parse("active=\nabbreviation.ReformatCode=fmtj\n");
-        let resolve = |s| matching_actions(&actions, "fmtj", &crate::ui::keymap::names_for_abbreviation(s, "fmtj"));
+        let resolve = |s: &crate::domain::keymap::KeymapSettings| matching_actions(&actions, "fmtj", &crate::ui::keymap::names_for_abbreviation(s, "fmtj"));
         assert_eq!(resolve(&settings), [(1, i32::MAX)]);
         settings.remove_abbreviation("ReformatCode", "fmtj");
         assert!(resolve(&settings).is_empty());
