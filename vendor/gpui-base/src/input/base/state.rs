@@ -4246,6 +4246,33 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.display_map.is_buffer_line_hidden(line)
     }
 
+    /// Junction: the text of the visual line holding `offset`, from its
+    /// first line's start to its last line's end, as IntelliJ's
+    /// `EditorUtil.calcSurroundingRange`: a collapsed fold that starts or
+    /// ends on it brings all its lines, a fold hiding whole lines below it
+    /// brings those.
+    pub fn visual_line_range(&self, offset: usize) -> Range<usize> {
+        let line = self.text.offset_to_point(offset.min(self.text.len())).row;
+        let (mut first, mut last) = (line, line);
+        loop {
+            let before = (first, last);
+            for fold in self.display_map.folded_ranges() {
+                if self.display_map.collapsed_fold_at(fold.start_line).is_some() {
+                    if fold.start_line <= last && fold.end_line >= first {
+                        first = first.min(fold.start_line);
+                        last = last.max(fold.end_line);
+                    }
+                } else if (first..=last).contains(&fold.start_line) && fold.end_line > fold.start_line + 1 {
+                    last = last.max(fold.end_line - 1);
+                }
+            }
+            if before == (first, last) {
+                break;
+            }
+        }
+        self.text.line_start_offset(first)..self.text.line_end_offset(last)
+    }
+
     /// Current scroll offset of the editor viewport.
     pub fn scroll_offset(&self) -> gpui::Point<gpui::Pixels> {
         self.scroll_handle.offset()

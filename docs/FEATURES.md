@@ -1291,7 +1291,7 @@ Linux 实测（Xvfb，`pi2` Kotlin 工程，2026-10-29）：`fun repeatIt(times:
 
 | 操作 | 键 | 状态 |
 |---|---|---|
-| Duplicate Line or Selection：没选中时复制当前行到下方（光标跟到新行），选中时在后面复制一份并选中它 | Ctrl+D / ⌘D | ✅ |
+| Duplicate Line or Selection：没选中时复制当前行到下方（光标跟到新行），选中时在后面复制一份并选中它。2026-12-12 照 IntelliJ 的 `DuplicateAction` / `EditorUtil.calcSurroundingRange`：“当前行”是屏幕上的那一行，光标在折叠起来的代码上（`void f() {...}`）时整段折叠的代码一起复制，副本不折叠，光标跟到副本上（以前只复制折叠起点那一行）。Linux Xvfb 实测 | Ctrl+D / ⌘D | ✅ |
 | Comment with Line Comment：选中的各行（或当前行）在第一列加 `//`（Python、YAML、properties 用 `#`，SQL 用 `--`；XML 每行包成 `<!-- … -->`），全部已注释时去掉；没选中时光标移到下一行 | Ctrl+/ / ⌘/ | ✅ |
 | Comment with Block Comment：选区包成 `/* … */`（XML `<!-- … -->`），已是块注释时去掉；没选中时插入空注释、光标在中间 | Ctrl+Shift+/ / ⌥⌘/ | ✅ |
 | Move Line Up / Down：选中的行（或当前行）和上 / 下一行交换，选区跟着走 | Alt+Shift+↑/↓ | ✅ |

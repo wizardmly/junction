@@ -111,8 +111,13 @@ fn each_in(text: &str, selections: &[Range<usize>], ascending: bool, per_line: b
 /// Ctrl+D: the caret's line copied below it (the caret goes along), or
 /// the selection copied after itself and selected.
 pub fn duplicate(text: &str, sel: Range<usize>) -> Edited {
+    duplicate_lines(text, sel.clone(), lines_of(text, &sel))
+}
+
+/// [`duplicate`] where the caret's line is `lines` (line start to line
+/// end), a visual line that a collapsed fold makes longer than one.
+pub fn duplicate_lines(text: &str, sel: Range<usize>, lines: Range<usize>) -> Edited {
     if sel.is_empty() {
-        let lines = lines_of(text, &sel);
         let copy = format!("\n{}", &text[lines.clone()]);
         let mut out = text.to_owned();
         out.insert_str(lines.end, &copy);
@@ -1320,6 +1325,9 @@ mod tests {
         assert_eq!(duplicate("a\nbc\nd", 3..3), Edited { text: "a\nbc\nbc\nd".into(), selection: 6..6 });
         assert_eq!(duplicate("abc", 1..2), Edited { text: "abbc".into(), selection: 2..3 });
         assert_eq!(duplicate("x", 1..1).text, "x\nx");
+        // A folded `f() {...}` as one visual line: all of it, the caret along.
+        assert_eq!(duplicate_lines("a\nf() {\n  x\n}\nb", 4..4, 2..13), Edited { text: "a\nf() {\n  x\n}\nf() {\n  x\n}\nb".into(), selection: 16..16 });
+        assert_eq!(duplicate_lines("f() {\n  x\n}", 11..11, 0..11).text, "f() {\n  x\n}\nf() {\n  x\n}");
     }
 
     #[test]
