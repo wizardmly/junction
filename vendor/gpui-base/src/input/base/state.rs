@@ -458,9 +458,13 @@ pub struct InputBaseState<M: InputModeKind> {
     /// Junction: the continuation indent Enter adds after a line that
     /// leaves its statement unfinished (Java / Kotlin); `None` adds none.
     pub(super) code_continuation: Option<String>,
-    /// Junction: a declaration's parameters line up with the first one
-    /// (Java's ALIGN_MULTILINE_PARAMETERS) rather than a level in.
-    pub(super) align_parameters: bool,
+    /// Junction: whether a declaration's parameters, and a record header's
+    /// components, line up with the first one (ALIGN_MULTILINE_PARAMETERS /
+    /// ALIGN_MULTILINE_RECORDS).
+    pub(super) align_parameters: [bool; 2],
+    /// Junction: what Enter adds after a declaration's parameter when they
+    /// don't line up; `None` adds a level.
+    pub(super) parameter_indent: Option<String>,
     /// Junction: IntelliJ's Column Selection Mode (Alt+Shift+Insert): a drag
     /// and Shift+arrows select a block.
     pub(super) column_mode: bool,
@@ -868,7 +872,8 @@ impl<M: InputModeKind> InputBaseState<M> {
             last_press_created_caret: false,
             markup_continuation: None,
             code_continuation: None,
-            align_parameters: false,
+            align_parameters: [false; 2],
+            parameter_indent: None,
             column_mode: false,
             column_keys: None,
             typed_hook: None,
@@ -1945,12 +1950,16 @@ impl<M: InputModeKind> InputBaseState<M> {
                     // (Java's ALIGN_MULTILINE_PARAMETERS), else a level in.
                     if line_after.trim().is_empty() && !above.as_deref().is_some_and(|a| goes_on(a.trim(), true)) {
                         if let Some(column) = parameter_column(line_before.trim_end()) {
-                            if self.align_parameters {
+                            let record = line_before.split('(').next().is_some_and(|head| head.split_whitespace().any(|w| w == "record"));
+                            if self.align_parameters[usize::from(record)] {
                                 let leading = &line_before[..line_before.len() - line_before.trim_start_matches([' ', '\t']).len()];
                                 let width = line_before[leading.len()..column].chars().count();
                                 return format!("{leading}{}", " ".repeat(width));
                             }
-                            self.push_indent_unit(&mut current_indent);
+                            match &self.parameter_indent {
+                                Some(indent) => current_indent.push_str(indent),
+                                None => self.push_indent_unit(&mut current_indent),
+                            }
                             return current_indent;
                         }
                     }
@@ -3280,10 +3289,12 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.code_continuation = indent;
     }
 
-    /// Junction: whether a declaration's parameters line up with the
-    /// first one (Java) or go a level in (Kotlin).
-    pub fn set_align_parameters(&mut self, align: bool) {
-        self.align_parameters = align;
+    /// Junction: whether a declaration's parameters (`align`) and a record
+    /// header's components (`align_records`) line up with the first one,
+    /// and what Enter adds after one when they don't (`None`: a level).
+    pub fn set_parameter_layout(&mut self, align: bool, align_records: bool, unaligned: Option<String>) {
+        self.align_parameters = [align, align_records];
+        self.parameter_indent = unaligned;
     }
 
     /// Junction: the word (double click) or line (triple click) at the

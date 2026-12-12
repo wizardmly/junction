@@ -538,6 +538,26 @@ impl CodeStyle {
         Some(if used.tab { "\t".repeat(style.continuation / style.indent.max(1)) } else { " ".repeat(style.continuation) })
     }
 
+    /// How Enter lays out a declaration's next parameter (`void g(int a,`)
+    /// in a Java or Kotlin file, as IntelliJ's formatter: whether the
+    /// parameters and a record's components line up with the first one
+    /// (Wrapping and Braces › Align when multiline, on by default in both
+    /// languages), and what goes in when they don't: Java's continuation
+    /// indent, Kotlin's indent (its continuation with Use continuation
+    /// indent on). `None` for other files.
+    pub fn parameter_layout(&self, path: &str, used: EditingIndent) -> Option<(bool, bool, String)> {
+        let lang = StyleLang::of_path(path).filter(|l| matches!(l, StyleLang::Java | StyleLang::Kotlin))?;
+        let wrapping = self.wrapping(lang);
+        let continuation = self.code_continuation(path, used)?;
+        Some(match lang {
+            StyleLang::Kotlin => {
+                let unit = if used.tab { "\t".to_owned() } else { " ".repeat(used.size) };
+                (wrapping.align_params, wrapping.align_params, if wrapping.kotlin_cont[0] { continuation } else { unit })
+            }
+            _ => (wrapping.align_params, wrapping.align_records, continuation),
+        })
+    }
+
     /// The file's own indent when "Detect and use existing file indents
     /// for editing" is on and it differs from the configured one (IntelliJ
     /// marks only those detected). `.editorconfig` wins over detection, and
@@ -730,5 +750,26 @@ mod tests {
         assert_eq!(style.code_continuation("A.java", EditingIndent { tab: true, size: 4 }).as_deref(), Some("\t\t"));
         assert_eq!(style.code_continuation("a.xml", spaces), None);
         assert_eq!(style.code_continuation("a.js", spaces), None);
+    }
+
+    #[test]
+    fn declaration_parameters_follow_align_when_multiline() {
+        let mut style = CodeStyle::default();
+        let spaces = EditingIndent { tab: false, size: 4 };
+        assert_eq!(style.parameter_layout("A.java", spaces), Some((true, true, " ".repeat(8))));
+        assert_eq!(style.parameter_layout("A.kt", spaces), Some((true, true, " ".repeat(4))));
+        assert_eq!(style.parameter_layout("a.xml", spaces), None);
+        let mut java = style.wrapping(StyleLang::Java);
+        java.align_params = false;
+        style.set_wrapping(StyleLang::Java, java);
+        assert_eq!(style.parameter_layout("A.java", spaces), Some((false, true, " ".repeat(8))));
+        let mut kotlin = style.wrapping(StyleLang::Kotlin);
+        kotlin.align_params = false;
+        kotlin.kotlin_cont[0] = true;
+        style.set_wrapping(StyleLang::Kotlin, kotlin);
+        let mut indents = style.get(StyleLang::Kotlin);
+        indents.continuation = 8;
+        style.set(StyleLang::Kotlin, indents);
+        assert_eq!(style.parameter_layout("A.kt", spaces), Some((false, false, " ".repeat(8))));
     }
 }

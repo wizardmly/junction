@@ -761,13 +761,13 @@ impl FileEditor {
         self.format.indent = used.label();
         self.format.indent_source = IndentSource { used, configured, detected: detected.is_some(), rejected, detection_on: style.detect_indents };
         let (continuation, code_continuation) = (style.markup_continuation(&self.path, used), style.code_continuation(&self.path, used));
-        // IntelliJ's ALIGN_MULTILINE_PARAMETERS: on for Java, off in Kotlin's style guide.
-        let path_is_java = self.path.ends_with(".java");
+        let parameters = style.parameter_layout(&self.path, used);
         self.state.update(cx, |state, cx| {
             state.set_tab_size(gpui_kit::component::input::TabSize { tab_size: used.size, hard_tabs: used.tab }, cx);
             state.set_markup_continuation(continuation);
             state.set_code_continuation(code_continuation);
-            state.set_align_parameters(path_is_java);
+            let (align, align_records, unaligned) = parameters.map_or((false, false, None), |(a, r, u)| (a, r, Some(u)));
+            state.set_parameter_layout(align, align_records, unaligned);
         });
     }
 
