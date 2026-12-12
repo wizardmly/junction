@@ -7,16 +7,47 @@ use std::ops::Range;
 
 use super::lang::Lang;
 
-/// The text with what isn't code marked.
+/// Which pair a brace token belongs to (IntelliJ's `BracePair`s:
+/// `JavaBraceMatcher`, `KotlinPairMatcher`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Kind {
+    Paren,
+    Bracket,
+    Curly,
+    /// Kotlin's `${` … `}` in a string template.
+    Template,
+    /// `<` … `>`: Java's and Kotlin's LT / GT tokens.
+    Angle,
+}
+
+/// A brace token: where, how long, which pair, and whether it opens.
+#[derive(Clone, Copy, Debug)]
+struct Brace {
+    at: usize,
+    len: usize,
+    kind: Kind,
+    open: bool,
+}
+
+impl Brace {
+    fn range(&self) -> Range<usize> {
+        self.at..self.at + self.len
+    }
+}
+
+/// The text with what isn't code marked, and its brace tokens.
 pub struct Code<'a> {
     text: &'a [u8],
     /// Comments and string literals, in order.
     skip: Vec<Range<usize>>,
+    braces: Vec<Brace>,
 }
 
 impl<'a> Code<'a> {
     pub fn new(text: &'a str, lang: Lang) -> Self {
-        Self { text: text.as_bytes(), skip: super::nav::comments_and_strings(text, lang) }
+        let mut code = Self { text: text.as_bytes(), skip: super::nav::comments_and_strings(text, lang), braces: Vec::new() };
+        code.braces = code.lex(lang);
+        code
     }
 
     fn is_code(&self, at: usize) -> bool {
@@ -24,138 +55,226 @@ impl<'a> Code<'a> {
         !self.skip.get(i).is_some_and(|r| r.start <= at)
     }
 
-    fn opener(&self, at: usize) -> Option<u8> {
-        let close = match self.text.get(at)? {
-            b'(' => b')',
-            b'[' => b']',
-            b'{' => b'}',
-            _ => return None,
-        };
-        self.is_code(at).then_some(close)
+    /// The brace tokens, as the languages' lexers cut them: `<=` `>=`
+    /// `->` `<<` `>>=` `..<` aren't LT / GT.
+    fn lex(&self, lang: Lang) -> Vec<Brace> {
+        let b = self.text;
+        let angles = matches!(lang, Lang::Java | Lang::Kotlin);
+        let at = |i: usize| b.get(i).copied().unwrap_or(0);
+        let mut out = Vec::new();
+        let mut holes = Vec::new();
+        if lang == Lang::Kotlin {
+            // A template entry's `${` ends a non-code run; its `}` starts one.
+            let mut depth = 0usize;
+            let mut prev: Option<&Range<usize>> = None;
+            for r in &self.skip {
+                // Not the text after a `$name` entry.
+                let after_name = prev.is_some_and(|p| p.end > p.start && b[p.end - 1] == b'$' && b[p.end..r.start].iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_'));
+                if at(r.start) == b'}' && depth > 0 && !after_name {
+                    holes.push(Brace { at: r.start, len: 1, kind: Kind::Template, open: false });
+                    depth -= 1;
+                }
+                if matches!(at(r.start), b'"' | b'}') && r.end >= r.start + 2 && &b[r.end - 2..r.end] == b"${" {
+                    holes.push(Brace { at: r.end - 2, len: 2, kind: Kind::Template, open: true });
+                    depth += 1;
+                }
+                prev = Some(r);
+            }
+        }
+        let mut holes = holes.into_iter().peekable();
+        let mut i = 0;
+        let mut run = 0;
+        while i < b.len() {
+            while holes.peek().is_some_and(|h| h.at <= i) {
+                out.push(holes.next().unwrap());
+            }
+            // Jump over comments and strings.
+            while run < self.skip.len() && self.skip[run].end <= i {
+                run += 1;
+            }
+            if let Some(r) = self.skip.get(run).filter(|r| r.start <= i) {
+                i = r.end;
+                continue;
+            }
+            let (kind, open) = match b[i] {
+                b'(' => (Kind::Paren, true),
+                b')' => (Kind::Paren, false),
+                b'[' => (Kind::Bracket, true),
+                b']' => (Kind::Bracket, false),
+                b'{' => (Kind::Curly, true),
+                b'}' => (Kind::Curly, false),
+                b'<' if angles && at(i + 1) != b'=' && at(i + 1) != b'<' && (i == 0 || at(i - 1) != b'<') && !(i >= 2 && &b[i - 2..i] == b"..") => (Kind::Angle, true),
+                b'>' if angles && at(i + 1) != b'=' && !(at(i + 1) == b'>' && at(i + 2) == b'=') && !(at(i + 1) == b'>' && at(i + 2) == b'>' && at(i + 3) == b'=') && (i == 0 || at(i - 1) != b'-') => (Kind::Angle, false),
+                _ => {
+                    i += 1;
+                    continue;
+                }
+            };
+            out.push(Brace { at: i, len: 1, kind, open });
+            i += 1;
+        }
+        out.extend(holes);
+        out
     }
 
-    fn closer(&self, at: usize) -> Option<u8> {
-        let open = match self.text.get(at)? {
-            b')' => b'(',
-            b']' => b'[',
-            b'}' => b'{',
-            _ => return None,
-        };
-        self.is_code(at).then_some(open)
+    /// The brace token covering `offset`.
+    fn token_at(&self, offset: usize) -> Option<usize> {
+        let i = self.braces.partition_point(|t| t.at + t.len <= offset);
+        self.braces.get(i).filter(|t| t.at <= offset).map(|_| i)
     }
 
-    /// The brace pairing with the one at `at`.
+    /// `BraceMatchingUtil.MatchBraceContext.doBraceMatch` (non-strict):
+    /// every kind of brace on one stack; a closing brace of another kind
+    /// is skipped unless its pair is on the stack, which is then popped
+    /// down to it. Where the search stopped (`None` at the file's end) and
+    /// whether that is the pair.
+    fn match_brace(&self, t: usize) -> (Option<usize>, bool) {
+        let forward = self.braces[t].open;
+        let mut stack = vec![self.braces[t].kind];
+        let mut i = t;
+        loop {
+            if forward {
+                i += 1;
+                if i >= self.braces.len() {
+                    return (None, false);
+                }
+            } else if i == 0 {
+                return (None, false);
+            } else {
+                i -= 1;
+            }
+            let tok = self.braces[i];
+            if tok.open == forward {
+                stack.push(tok.kind);
+                continue;
+            }
+            let Some(mut top) = stack.pop() else { return (Some(i), false) };
+            if stack.contains(&tok.kind) {
+                while top != tok.kind {
+                    let Some(next) = stack.pop() else { break };
+                    top = next;
+                }
+            } else if top != tok.kind {
+                // A stray closing brace of another kind.
+                stack.push(top);
+                continue;
+            }
+            if top != tok.kind {
+                return (Some(i), false);
+            }
+            if stack.is_empty() {
+                return (Some(i), true);
+            }
+        }
+    }
+
+    /// The brace pairing with the one starting at `at`.
     pub fn pair_of(&self, at: usize) -> Option<usize> {
-        if let Some(close) = self.opener(at) {
-            let open = self.text[at];
-            let mut depth = 0usize;
-            for i in at + 1..self.text.len() {
-                let c = self.text[i];
-                if (c == open || c == close) && self.is_code(i) {
-                    if c == open {
-                        depth += 1;
-                    } else if depth == 0 {
-                        return Some(i);
-                    } else {
-                        depth -= 1;
-                    }
-                }
-            }
-            None
-        } else if let Some(open) = self.closer(at) {
-            let close = self.text[at];
-            let mut depth = 0usize;
-            for i in (0..at).rev() {
-                let c = self.text[i];
-                if (c == open || c == close) && self.is_code(i) {
-                    if c == close {
-                        depth += 1;
-                    } else if depth == 0 {
-                        return Some(i);
-                    } else {
-                        depth -= 1;
-                    }
-                }
-            }
-            None
-        } else {
-            None
+        let t = self.token_at(at).filter(|&t| self.braces[t].at == at)?;
+        match self.match_brace(t) {
+            (Some(p), true) => Some(self.braces[p].at),
+            _ => None,
         }
     }
 
-    /// computeHighlightingAndNavigationContext with a line caret at
-    /// `offset`: the brace meant and where navigation goes (after a
-    /// closing pair, before an opening one). Tried in IntelliJ's order:
-    /// right brace before the caret, left brace after it, left brace
-    /// before it, right brace after it.
-    pub fn context(&self, offset: usize) -> Option<(usize, usize)> {
-        let before = offset.checked_sub(1);
-        if let Some(b) = before.filter(|&b| self.closer(b).is_some()) {
-            if let Some(pair) = self.pair_of(b) {
-                return Some((b, pair));
+    /// `computeHighlightingAndNavigationContext` with a line caret at
+    /// `offset`: the brace token meant, where navigation goes (after a
+    /// closing pair, before an opening one), and whether the caret is
+    /// after or inside the brace. Tried in IntelliJ's order: right brace
+    /// before the caret, left brace at it, left brace before it, right
+    /// brace at it; only braces that have their pair.
+    fn context(&self, offset: usize) -> Option<(usize, usize, bool)> {
+        let here = self.token_at(offset);
+        let inside = here.is_some_and(|t| self.braces[t].at < offset);
+        let before = if offset > 0 && !inside { self.token_at(offset - 1) } else { None };
+        let pair = |t: usize| match self.match_brace(t) {
+            (Some(p), true) => Some(self.braces[p]),
+            _ => None,
+        };
+        let open = |t: &usize| self.braces[*t].open;
+        if let Some(t) = before.filter(|t| !open(t)) {
+            if let Some(p) = pair(t) {
+                return Some((t, p.at, true));
             }
         }
-        if self.opener(offset).is_some() {
-            if let Some(pair) = self.pair_of(offset) {
-                return Some((offset, pair + 1));
+        if let Some(t) = here.filter(open) {
+            if let Some(p) = pair(t) {
+                return Some((t, p.at + p.len, inside));
             }
         }
-        if let Some(b) = before.filter(|&b| self.opener(b).is_some()) {
-            if let Some(pair) = self.pair_of(b) {
-                return Some((b, pair + 1));
+        if let Some(t) = before.filter(open) {
+            if let Some(p) = pair(t) {
+                return Some((t, p.at + p.len, true));
             }
         }
-        if self.closer(offset).is_some() {
-            if let Some(pair) = self.pair_of(offset) {
-                return Some((offset, pair));
+        if let Some(t) = here.filter(|t| !open(t)) {
+            if let Some(p) = pair(t) {
+                return Some((t, p.at, inside));
             }
         }
         None
     }
 
-    /// The two braces to highlight for the caret at `offset`, as
-    /// BraceHighlightingHandler.updateBraces: next to the caret, or past
-    /// spaces and tabs before it, or after it when it isn't at a line end.
-    pub fn highlight(&self, offset: usize) -> Option<(usize, usize)> {
-        let pair = |(at, _): (usize, usize)| Some((at, self.pair_of(at)?));
-        if let Some(found) = self.context(offset) {
-            return pair(found);
+    /// The braces to highlight for the caret at `offset` and whether each
+    /// is matched, as BraceHighlightingHandler.updateBraces: next to the
+    /// caret, or past spaces and tabs before it, or after it when it isn't
+    /// at a line end.
+    pub fn highlight(&self, offset: usize) -> Vec<(Range<usize>, bool)> {
+        if let Some((t, _, after)) = self.context(offset) {
+            return self.do_highlight(t, after);
         }
         if offset == 0 || offset >= self.text.len() {
-            return None;
+            return Vec::new();
         }
         let blank = |c: &u8| *c == b' ' || *c == b'\t';
         let back = offset - self.text[..offset].iter().rev().take_while(|c| blank(c)).count();
         if (1..offset).contains(&back) {
-            if let Some(found) = self.context(back) {
-                return pair(found);
+            if let Some((t, _, _)) = self.context(back) {
+                return self.do_highlight(t, true);
             }
         }
         if self.text[offset] != b'\n' {
             let ahead = offset + self.text[offset..].iter().take_while(|c| blank(c)).count();
             if ahead > offset {
-                return self.context(ahead).and_then(pair);
+                if let Some((t, _, _)) = self.context(ahead) {
+                    return self.do_highlight(t, true);
+                }
             }
         }
-        None
+        Vec::new()
+    }
+
+    /// `doHighlight`: the brace and where its search stopped; at a left
+    /// brace right after a right one (`)(`), that one too.
+    fn do_highlight(&self, t: usize, adjusted: bool) -> Vec<(Range<usize>, bool)> {
+        let mut out = self.highlight_brace(t);
+        let at = self.braces[t].at;
+        if self.braces[t].open && !adjusted && at > 0 {
+            if let Some(r) = self.token_at(at - 1).filter(|&r| !self.braces[r].open) {
+                out.extend(self.highlight_brace(r));
+            }
+        }
+        out
+    }
+
+    fn highlight_brace(&self, t: usize) -> Vec<(Range<usize>, bool)> {
+        let (stop, matched) = self.match_brace(t);
+        std::iter::once(t).chain(stop).map(|i| (self.braces[i].range(), matched)).collect()
     }
 
     /// Move Caret to Matching Brace (MatchBraceAction): across the brace
     /// pair at the caret, else to the nearest unclosed opening brace before
     /// it (counting the brace at the caret, as IntelliJ's lexer iterator).
     pub fn navigation_target(&self, offset: usize) -> Option<usize> {
-        if let Some((_, to)) = self.context(offset) {
+        if let Some((_, to, _)) = self.context(offset) {
             return Some(to);
         }
+        let last = self.braces.partition_point(|t| t.at <= offset);
         let mut unopened = 0i32;
-        for i in (0..=offset.min(self.text.len().saturating_sub(1))).rev() {
-            if self.closer(i).is_some() {
-                unopened += 1;
-            } else if self.opener(i).is_some() {
-                unopened -= 1;
-            }
+        for t in self.braces[..last].iter().rev() {
+            unopened += if t.open { -1 } else { 1 };
             if unopened < 0 {
-                return Some(i);
+                return Some(t.at);
             }
         }
         None
@@ -215,14 +334,25 @@ impl<'a> Code<'a> {
 mod tests {
     use super::*;
 
-    /// `|` marks the caret; returns the highlighted braces as `[`…`]` marks.
-    fn highlighted(text: &str) -> String {
+    /// `|` marks the caret; returns the highlighted braces as `«`…`»`
+    /// marks (`‹`…`›` when unmatched).
+    fn highlighted_in(lang: Lang, text: &str) -> String {
         let caret = text.find('|').unwrap();
         let text = text.replacen('|', "", 1);
-        let code = Code::new(&text, Lang::Kotlin);
-        let Some((a, b)) = code.highlight(caret) else { return text };
-        let (a, b) = (a.min(b), a.max(b));
-        format!("{}«{}»{}«{}»{}", &text[..a], &text[a..a + 1], &text[a + 1..b], &text[b..b + 1], &text[b + 1..])
+        let code = Code::new(&text, lang);
+        let mut found = code.highlight(caret);
+        found.sort_by_key(|(r, _)| std::cmp::Reverse(r.start));
+        let mut out = text.clone();
+        for (r, matched) in found {
+            let (l, rr) = if matched { ("«", "»") } else { ("‹", "›") };
+            out.insert_str(r.end, rr);
+            out.insert_str(r.start, l);
+        }
+        out
+    }
+
+    fn highlighted(text: &str) -> String {
+        highlighted_in(Lang::Kotlin, text)
     }
 
     #[test]
@@ -251,6 +381,43 @@ mod tests {
         assert_eq!(highlighted("else |  {\n}"), "else   «{»\n«}»");
         // At a line's end only backwards.
         assert_eq!(highlighted("a |\n{}"), "a \n{}");
+    }
+
+    #[test]
+    fn angle_brackets_pair_in_java_and_kotlin() {
+        assert_eq!(highlighted("val m: Map<String, List<Int>|> = x"), "val m: Map<String, List«<»Int«>»> = x");
+        assert_eq!(highlighted("val m: Map<String, List<Int>>| = x"), "val m: Map«<»String, List<Int>«>» = x");
+        assert_eq!(highlighted_in(Lang::Java, "List<String>| xs;"), "List«<»String«>» xs;");
+        // `<=` `>=` `->` aren't braces.
+        assert_eq!(highlighted("if (a <= b|) {}"), "if «(»a <= b«)» {}");
+        assert_eq!(highlighted("{ x -> y }|"), "«{» x -> y «}»");
+        assert_eq!(highlighted_in(Lang::Java, "x >>= 1; f(a|)"), "x >>= 1; f«(»a«)»");
+        // Only Java and Kotlin have them.
+        assert_eq!(highlighted_in(Lang::Rust, "Vec<u8>|"), "Vec<u8>");
+    }
+
+    #[test]
+    fn kotlin_string_templates_pair() {
+        assert_eq!(highlighted("val s = \"a ${f(x)}| b\""), "val s = \"a «${»f(x)«}» b\"");
+        assert_eq!(highlighted("val s = \"a |${x} b\""), "val s = \"a «${»x«}» b\"");
+        // A `}` after `$name` is text.
+        assert_eq!(highlighted("val s = \"$a}|\""), "val s = \"$a}\"");
+        let text = "val s = \"${x}\"";
+        let code = Code::new(text, Lang::Kotlin);
+        assert_eq!(code.navigation_target(text.find('$').unwrap()), Some(text.find('}').unwrap() + 1));
+    }
+
+    #[test]
+    fn mixed_braces_share_one_stack() {
+        // A stray `]` is skipped; a `}` whose `{` is open pops past `(`.
+        assert_eq!(highlighted("f(a]|)"), "f«(»a]«)»");
+        assert_eq!(highlighted("{ f(|}"), "«{» f(«}»");
+        assert_eq!(highlighted("{ f( }|"), "«{» f( «}»");
+        // An unmatched brace alone isn't highlighted: only matched ones
+        // make a context.
+        assert_eq!(highlighted("f(|{ ]"), "f({ ]");
+        // `)(` with the `)` unmatched: it shows as unmatched.
+        assert_eq!(highlighted("a)|(b)"), "a‹)›«(»b«)»");
     }
 
     #[test]
