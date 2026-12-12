@@ -760,10 +760,11 @@ impl FileEditor {
         let used = detected.unwrap_or(configured);
         self.format.indent = used.label();
         self.format.indent_source = IndentSource { used, configured, detected: detected.is_some(), rejected, detection_on: style.detect_indents };
-        let continuation = style.markup_continuation(&self.path, used);
+        let (continuation, code_continuation) = (style.markup_continuation(&self.path, used), style.code_continuation(&self.path, used));
         self.state.update(cx, |state, cx| {
             state.set_tab_size(gpui_kit::component::input::TabSize { tab_size: used.size, hard_tabs: used.tab }, cx);
             state.set_markup_continuation(continuation);
+            state.set_code_continuation(code_continuation);
         });
     }
 

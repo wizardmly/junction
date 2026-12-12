@@ -528,6 +528,16 @@ impl CodeStyle {
         Some(if used.tab { "\t".repeat(style.continuation / style.indent.max(1)) } else { " ".repeat(style.continuation) })
     }
 
+    /// What Enter adds after a Java or Kotlin line that leaves its
+    /// statement going (`foo(1,`, `int x =`, `a &&`): the language's
+    /// Continuation indent, counted as `markup_continuation`. `None` for
+    /// other files.
+    pub fn code_continuation(&self, path: &str, used: EditingIndent) -> Option<String> {
+        let lang = StyleLang::of_path(path).filter(|l| matches!(l, StyleLang::Java | StyleLang::Kotlin))?;
+        let style = self.get(lang);
+        Some(if used.tab { "\t".repeat(style.continuation / style.indent.max(1)) } else { " ".repeat(style.continuation) })
+    }
+
     /// The file's own indent when "Detect and use existing file indents
     /// for editing" is on and it differs from the configured one (IntelliJ
     /// marks only those detected). `.editorconfig` wins over detection, and
@@ -708,5 +718,17 @@ mod tests {
         assert_eq!(style.markup_continuation("a.xml", EditingIndent { tab: true, size: 4 }).as_deref(), Some("\t\t"));
         assert_eq!(style.markup_continuation("a.html", spaces), None);
         assert_eq!(style.markup_continuation("A.kt", spaces), None);
+    }
+
+    #[test]
+    fn java_and_kotlin_statements_take_the_continuation_indent() {
+        let style = CodeStyle::default();
+        let spaces = EditingIndent { tab: false, size: 4 };
+        assert_eq!(style.code_continuation("A.java", spaces).as_deref(), Some("        "));
+        assert_eq!(style.code_continuation("A.kt", spaces).as_deref(), Some("    "));
+        assert_eq!(style.code_continuation("build.gradle.kts", spaces).as_deref(), Some("    "));
+        assert_eq!(style.code_continuation("A.java", EditingIndent { tab: true, size: 4 }).as_deref(), Some("\t\t"));
+        assert_eq!(style.code_continuation("a.xml", spaces), None);
+        assert_eq!(style.code_continuation("a.js", spaces), None);
     }
 }

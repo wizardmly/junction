@@ -455,6 +455,9 @@ pub struct InputBaseState<M: InputModeKind> {
     /// of a start tag spanning lines (Code Style's Continuation indent);
     /// `None` adds one indent level.
     pub(super) markup_continuation: Option<String>,
+    /// Junction: the continuation indent Enter adds after a line that
+    /// leaves its statement unfinished (Java / Kotlin); `None` adds none.
+    pub(super) code_continuation: Option<String>,
     /// Junction: IntelliJ's Column Selection Mode (Alt+Shift+Insert): a drag
     /// and Shift+arrows select a block.
     pub(super) column_mode: bool,
@@ -861,6 +864,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             column_add_base: None,
             last_press_created_caret: false,
             markup_continuation: None,
+            code_continuation: None,
             column_mode: false,
             column_keys: None,
             typed_hook: None,
@@ -1914,6 +1918,16 @@ impl<M: InputModeKind> InputBaseState<M> {
                 // Junction: a start tag whose attributes span lines.
                 if let Some(indent) = self.markup_enter_indent(&rules, offset) {
                     return indent;
+                }
+                // Junction: a statement going on, as IntelliJ's formatter.
+                if let Some(continuation) = &self.code_continuation {
+                    let line_after = self.text.slice(offset..next_line_start_pos).to_string();
+                    let row = self.text.offset_to_point(current_line_start_pos).row;
+                    let above = (0..row).rev().map(|r| self.text.slice(self.text.line_start_offset(r)..self.text.line_end_offset(r)).to_string()).find(|l| !l.trim().is_empty());
+                    if line_after.trim().is_empty() && continues_statement(line_before.trim(), above.as_deref().map(str::trim)) {
+                        current_indent.push_str(continuation);
+                        return current_indent;
+                    }
                 }
                 if rules.opens_indent(line_before.trim_end()) {
                     let tab = self.mode.tab_size();
@@ -3200,6 +3214,12 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// of a start tag spanning lines; `None` adds one indent level.
     pub fn set_markup_continuation(&mut self, indent: Option<String>) {
         self.markup_continuation = indent;
+    }
+
+    /// Junction: the continuation indent Enter adds after a line that
+    /// leaves its statement unfinished; `None` adds none.
+    pub fn set_code_continuation(&mut self, indent: Option<String>) {
+        self.code_continuation = indent;
     }
 
     /// Junction: the word (double click) or line (triple click) at the
@@ -12967,3 +12987,69 @@ impl InputBaseState<crate::input::EditorMode> {
         cx.notify();
     }
 }
+
+/// Junction: whether Enter after `line` (its code, trimmed) goes on with
+/// the statement it starts, so the new line takes a continuation indent
+/// as IntelliJ's Java and Kotlin formatters give it: after a binary
+/// operator, `=`, `.`, an opening parenthesis or bracket, or a comma in
+/// parentheses opened on the line. Not when `above` already left the
+/// statement going (the line is a continuation itself) or the line is
+/// one.
+fn continues_statement(line: &str, above: Option<&str>) -> bool {
+    /// A method, function or constructor declaration: `fun`, or a type
+    /// and a name before the parameters (not a call or `new`).
+    fn declares(line: &str) -> bool {
+        let head = line.split('(').next().unwrap_or("");
+        let words: Vec<&str> = head.split_whitespace().filter(|w| !w.starts_with('@')).collect();
+        words.contains(&"fun")
+            || !head.contains(['=', '.']) && words.len() >= 2 && !["return", "new", "throw", "else", "case", "assert", "yield", "if", "while", "for", "switch", "catch", "synchronized"].contains(&words[0])
+    }
+    fn trigger(line: &str, open_parens: bool) -> bool {
+        if line.starts_with("import ") || line.starts_with("package ") || line.starts_with('@') && !line.contains('(') {
+            return false;
+        }
+        let before = |op: &str| line[..line.len() - op.len()].chars().next_back();
+        for op in ["&&", "||", "?:"] {
+            if line.ends_with(op) {
+                return true;
+            }
+        }
+        if line.ends_with("++") || line.ends_with("--") || line.ends_with("->") || line.ends_with("::") {
+            return false;
+        }
+        match line.chars().next_back() {
+            Some('(' | '[') => true,
+            // Parameters of a declaration line up with the first one
+            // (ALIGN_MULTILINE_PARAMETERS); arguments take the continuation.
+            Some(',') => open_parens && !declares(line),
+            Some('=') => !matches!(before("="), Some('=' | '!' | '<' | '>')),
+            // `String?` and `Array<*>` are types, `a.*` an import.
+            Some('?') => before("?").is_some_and(char::is_whitespace),
+            Some('+' | '-' | '*' | '/' | '%' | '&' | '|' | '^') => !matches!(before("+"), Some('.' | '(' | '<')),
+            Some('.') => !line.ends_with(".."),
+            _ => false,
+        }
+    }
+    // Parentheses and brackets the line leaves open, outside strings.
+    let mut open = 0i32;
+    let mut quote = None;
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (Some(_), '\\') => {
+                chars.next();
+            }
+            (Some(q), c) if c == q => quote = None,
+            (None, '"' | '\'') => quote = Some(c),
+            (None, '(' | '[') => open += 1,
+            (None, ')' | ']') => open -= 1,
+            _ => {}
+        }
+    }
+    let leading = ['.', '+', '-', '*', '/', '%', '&', '|', '^', '?', ':'];
+    if line.starts_with(leading) && !line.starts_with("--") && !line.starts_with("++") || open < 0 {
+        return false;
+    }
+    trigger(line, open > 0) && !above.is_some_and(|a| trigger(a, true))
+}
+
