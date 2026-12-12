@@ -302,6 +302,9 @@ fn smart_join(text: &str, from: usize, left: usize, next_start: usize, next_end:
     if let Some((quote, next_quote)) = join_literals(left_line, next_line) {
         return Some((from + quote..next_start + next_quote + 1, String::new(), from + quote));
     }
+    if let Some(done) = expression_body(text, from, left, next_start, syntax) {
+        return Some(done);
+    }
     if let Some((statement, close_end)) = unwrap_block(text, from, left, next_start, syntax) {
         return Some((left - 1..close_end, statement, left - 1));
     }
@@ -528,6 +531,57 @@ fn join_literals(left: &str, next: &str) -> Option<(usize, usize)> {
         return None;
     }
     Some((code.len() - 1, rest_at))
+}
+
+/// A block of one statement that becomes an expression: Kotlin's
+/// `fun f(): Int {` / `return 1` / `}` as `fun f(): Int = 1`
+/// (`isConvertableToExpressionBody`), Java's `x -> {` / `return y;` / `}`
+/// as `x -> y` (`LambdaUtil.extractSingleExpressionFromBody`), whatever
+/// follows its `}` kept. The `{` ends at `left` on the line from `from`.
+fn expression_body(text: &str, from: usize, left: usize, next_start: usize, syntax: JoinSyntax) -> Option<(Range<usize>, String, usize)> {
+    let head = text[from..left].trim_start().strip_suffix('{')?.trim_end();
+    let next_end = line_end(text, next_start);
+    if next_end >= text.len() {
+        return None;
+    }
+    let statement = text[next_start..next_end].trim();
+    if statement.contains(['{', '}']) || statement.contains("//") {
+        return None;
+    }
+    let close_start = next_end + 1;
+    let close_line = &text[close_start..line_end(text, close_start)];
+    let brace = close_start + close_line.len() - close_line.trim_start().len();
+    if !text[brace..].starts_with('}') {
+        return None;
+    }
+    let returned = statement.strip_prefix("return ").map(str::trim);
+    if syntax.kotlin {
+        let words: Vec<&str> = head.split('(').next()?.split_whitespace().collect();
+        let value = returned.filter(|v| !v.is_empty())?;
+        if !words.contains(&"fun") || close_line.trim() != "}" || !(head.ends_with(')') || head.contains("):")) {
+            return None;
+        }
+        return Some((left - 1..brace + 1, format!("= {value}"), left + 1));
+    }
+    if !syntax.java || !head.ends_with("->") {
+        return None;
+    }
+    let expression = match returned {
+        Some(value) => value.strip_suffix(';')?.trim_end(),
+        None => {
+            // A call standing alone (`foo(x);`, `a.b(c);`).
+            let call = statement.strip_suffix(';')?;
+            let callee = call.split('(').next()?;
+            if !call.ends_with(')') || callee.is_empty() || callee.contains([' ', '=']) || ["if", "for", "while", "switch", "synchronized", "throw", "return"].contains(&callee) {
+                return None;
+            }
+            call
+        }
+    };
+    if expression.is_empty() {
+        return None;
+    }
+    Some((left - 1..brace + 1, expression.to_owned(), left - 1))
 }
 
 /// Java's `BlockJoinLinesHandler`: `if (x) {` ending at `left` in `text`
@@ -970,6 +1024,13 @@ mod tests {
         assert_eq!(kt("class A {\n    val a = 1\n    val b = 2\n}", 10).text, "class A {\n    val a = 1; val b = 2\n}");
         assert_eq!(kt("fun f() {\n    foo() // x\n    bar()\n}", 10).text, "fun f() {\n    foo() // x bar()\n}");
         assert_eq!(kt("fun f() {\n    if (a) foo()\n    else bar()\n}", 10).text, "fun f() {\n    if (a) foo() else bar()\n}");
+        assert_eq!(kt("    fun f(): Int {\n        return 1\n    }\n", 4), Edited { text: "    fun f(): Int = 1\n".into(), selection: 19..19 });
+        assert_eq!(kt("fun f(a: Int) {\n    return a + 1\n}", 0).text, "fun f(a: Int) = a + 1");
+        assert_eq!(kt("fun f() {\n    return\n}", 0).text, "fun f() { return\n}");
+        assert_eq!(kt("fun f() {\n    foo()\n}", 0).text, "fun f() { foo()\n}");
+        assert_eq!(join("list.map(x -> {\n    return x + 1;\n});", 0), Edited { text: "list.map(x -> x + 1);".into(), selection: 14..14 });
+        assert_eq!(join("run(() -> {\n    foo(1);\n}, b);", 0).text, "run(() -> foo(1), b);");
+        assert_eq!(join("run(() -> {\n    int y = 1;\n});", 0).text, "run(() -> { int y = 1;\n});");
         // Without the language: plain joins.
         assert_eq!(join_lines("// a\n// b", 0..0).unwrap().text, "// a // b");
     }
