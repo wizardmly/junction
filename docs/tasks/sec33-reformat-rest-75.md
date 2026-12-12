@@ -2,11 +2,11 @@
 id: sec33-reformat-rest-75
 title: Reformat：Java 的 Extends / implements list 换行
 features: 第 33 节
-status: open
-owner:
-branch:
+status: claimed
+owner: Codex / Jake
+branch: task/sec33-reformat-rest-75
 pr:
-claimed:
+claimed: 2026-12-13
 files: src/domain/reformat.rs, src/ui/settings_dialog.rs
 ---
 
