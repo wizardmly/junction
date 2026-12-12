@@ -2,11 +2,11 @@
 id: ux-keymap-android-defaults
 title: 核对 Android Studio 自有动作和工具窗口默认按键
 features: [Keymap 页]
-status: open
-owner:
-branch:
+status: claimed
+owner: Codex / Jake
+branch: task/ux-keymap-android-defaults
 pr:
-claimed:
+claimed: 2026-12-13
 files: [src/domain/keymap.rs, src/ui/keymap.rs]
 ---
 
