@@ -668,58 +668,68 @@ pub fn collapse_linear(
     has_refs: impl Fn(&str) -> bool,
     expanded: &std::collections::HashSet<String>,
 ) -> (Vec<Commit>, std::collections::HashMap<String, usize>) {
-    use std::collections::{HashMap, HashSet};
+    use std::collections::HashMap;
     let index: HashMap<&str, usize> = commits.iter().enumerate().map(|(ix, c)| (c.hash.as_str(), ix)).collect();
-    let mut children: HashMap<&str, usize> = HashMap::new();
-    for commit in commits {
-        for parent in &commit.parents {
-            *children.entry(parent.as_str()).or_default() += 1;
-        }
-    }
-    let interior = |ix: usize| {
-        let c = &commits[ix];
-        c.parents.len() == 1
-            && children.get(c.hash.as_str()) == Some(&1)
-            && !has_refs(&c.hash)
-            && index.contains_key(c.parents[0].as_str())
-    };
-    let mut hidden_set: HashSet<usize> = HashSet::new();
-    let mut hidden_count: HashMap<String, usize> = HashMap::new();
-    let mut rewritten: HashMap<usize, Vec<String>> = HashMap::new();
+    // Resolve edges once. The exact child count stops mattering above one.
+    let mut children = vec![0u8; commits.len()];
+    let mut next = vec![None; commits.len()];
     for (ix, commit) in commits.iter().enumerate() {
-        if interior(ix) || expanded.contains(&commit.hash) {
-            continue;
-        }
-        let mut parents = commit.parents.clone();
-        for parent in parents.iter_mut() {
-            let mut chain = Vec::new();
-            let mut cursor = index.get(parent.as_str()).copied();
-            while let Some(p) = cursor.filter(|&p| interior(p)) {
-                chain.push(p);
-                cursor = index.get(commits[p].parents[0].as_str()).copied();
-            }
-            // A single commit isn't worth a fold.
-            if chain.len() >= 2 {
-                if let Some(end) = cursor {
-                    *parent = commits[end].hash.clone();
-                    *hidden_count.entry(commit.hash.clone()).or_default() += chain.len();
-                    hidden_set.extend(chain);
+        for parent in &commit.parents {
+            if let Some(&p) = index.get(parent.as_str()) {
+                children[p] = children[p].saturating_add(1);
+                if commit.parents.len() == 1 {
+                    next[ix] = Some(p);
                 }
             }
         }
-        if parents != commit.parents {
-            rewritten.insert(ix, parents);
+    }
+    // Only interior rows lead to the next row of a foldable run.
+    for (ix, parent) in next.iter_mut().enumerate() {
+        if parent.is_some() && (children[ix] != 1 || has_refs(&commits[ix].hash)) {
+            *parent = None;
         }
     }
-    let visible = commits
-        .iter()
-        .enumerate()
-        .filter(|(ix, _)| !hidden_set.contains(ix))
-        .map(|(ix, c)| match rewritten.get(&ix) {
-            Some(parents) => Commit { parents: parents.clone(), ..c.clone() },
-            None => c.clone(),
-        })
-        .collect();
+    let mut hidden = vec![false; commits.len()];
+    let mut hidden_count = HashMap::new();
+    let mut redirects = Vec::new();
+    for (ix, commit) in commits.iter().enumerate() {
+        if next[ix].is_some() || expanded.contains(&commit.hash) {
+            continue;
+        }
+        let mut count = 0;
+        for (slot, parent) in commit.parents.iter().enumerate() {
+            let Some(&start) = index.get(parent.as_str()) else { continue };
+            // A single commit isn't worth a fold.
+            if next[start].and_then(|p| next[p]).is_none() {
+                continue;
+            }
+            let mut end = start;
+            while let Some(p) = next[end] {
+                hidden[end] = true;
+                count += 1;
+                end = p;
+            }
+            redirects.push((ix, slot, end));
+        }
+        if count > 0 {
+            *hidden_count.entry(commit.hash.clone()).or_insert(0) += count;
+        }
+    }
+    drop((index, children, next));
+    // A parent need not follow its child in date order. Emit rows only
+    // after all folds are known, applying the redirects in discovery order.
+    let mut redirects = redirects.into_iter().peekable();
+    let mut visible = Vec::with_capacity(commits.len() - hidden_count.values().sum::<usize>());
+    for (ix, commit) in commits.iter().enumerate() {
+        if hidden[ix] {
+            continue;
+        }
+        let mut row = commit.clone();
+        while let Some((_, slot, end)) = redirects.next_if(|&(from, _, _)| from == ix) {
+            row.parents[slot].clone_from(&commits[end].hash);
+        }
+        visible.push(row);
+    }
     (visible, hidden_count)
 }
 
@@ -748,6 +758,53 @@ mod collapse_tests {
         let order: Vec<(&str, u16)> = merged.iter().map(|c| (c.hash.as_str(), c.root)).collect();
         // a1 is older than b2 by time but stays after a2, its root's order.
         assert_eq!(order, vec![("a3", 0), ("b2", 1), ("a2", 0), ("a1", 0), ("b1", 1)]);
+    }
+
+    #[test]
+    fn folds_each_parent_in_place_even_when_the_base_appears_first() {
+        let commits = vec![
+            commit("base", &[]),
+            commit("a2", &["base"]),
+            commit("merge", &["a1", "outside", "b1"]),
+            commit("b1", &["b2"]),
+            commit("a1", &["a2"]),
+            commit("b2", &["base"]),
+        ];
+        let (visible, hidden) = collapse_linear(&commits, |_| false, &Default::default());
+        assert_eq!(visible, [commit("base", &[]), commit("merge", &["base", "outside", "base"])]);
+        assert_eq!(hidden["merge"], 4);
+        // A label splits one run, leaving just a single commit above it.
+        let (visible, hidden) = collapse_linear(&commits, |h| h == "a2", &Default::default());
+        assert_eq!(visible[2], commit("merge", &["a1", "outside", "base"]));
+        assert_eq!(hidden["merge"], 2);
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_collapse_linear() {
+        let hashes: Vec<_> = (0..100_000u64).map(|i| format!("{:016x}{i:024x}", i.wrapping_mul(0xfe2384a10e50fbd7))).collect();
+        for stride in [0, 50] {
+            let commits: Vec<_> = hashes.iter().enumerate().map(|(i, hash)| {
+                let mut c = commit(hash, &[]);
+                if let Some(parent) = hashes.get(i + 1) {
+                    c.parents.push(parent.clone());
+                }
+                if stride > 0 && i % stride == 0 {
+                    c.parents.push(hashes[i + stride / 2].clone());
+                }
+                c
+            }).collect();
+            let refs: std::collections::HashSet<_> = hashes.iter().step_by(137).filter(|_| stride > 0).map(String::as_str).collect();
+            let mut samples = Vec::new();
+            for _ in 0..7 {
+                let start = std::time::Instant::now();
+                let (visible, hidden) = collapse_linear(&commits, |h| refs.contains(h), &Default::default());
+                samples.push(start.elapsed());
+                assert_eq!(visible.len() + hidden.values().sum::<usize>(), commits.len());
+            }
+            samples.sort_unstable();
+            println!("100k commits, merge stride {stride}: median {:?}", samples[samples.len() / 2]);
+        }
     }
 
     #[test]

@@ -144,6 +144,11 @@ impl RepositoryRefs {
         self.refs.get(ix).unwrap_or_else(|| &self.shadowed[ix - self.refs.len()])
     }
 
+    /// Folding only needs to know whether a row carries any labels.
+    pub fn has_refs(&self, hash: &str) -> bool {
+        self.by_commit.contains_key(hash)
+    }
+
     /// Refs pointing at `hash`, ordered the way IntelliJ labels a row:
     /// HEAD, the current branch, other local branches, remote branches, tags.
     pub fn for_commit(&self, hash: &str) -> Vec<&RefName> {
