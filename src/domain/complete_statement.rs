@@ -23,6 +23,12 @@ pub fn complete(style: ImportStyle, text: &str, caret: usize, unit: &str) -> Edi
     let kotlin = style == ImportStyle::Kotlin;
     let start = line_start(text, caret);
     let end = line_end(text, caret);
+    // A statement whose parentheses opened on a line above (`foo(a,` /
+    // `    b|`) is completed as a whole, as IntelliJ's fixers see it; one
+    // that goes on below (`    b|` / `);`) only gets a new line.
+    let open_at_end = text[start..end][..code_end(&text[start..end])].trim_end().ends_with(['(', '[', ',']);
+    let continues = open_at_end || text[end..].split('\n').skip(1).find(|l| !l.trim().is_empty()).is_some_and(continues_statement);
+    let start = if continues { start } else { statement_start(text, start).unwrap_or(start) };
     let line = &text[start..end];
     let indent = &line[..line.len() - line.trim_start().len()];
     let code_len = code_end(line);
@@ -178,10 +184,7 @@ impl Ctx<'_> {
         if code.ends_with('{') {
             return self.open_brace(code);
         }
-        let continues = self.next_line().is_some_and(|l| {
-            let l = l.trim_start();
-            l.starts_with([')', ']', '.', '?', ':', '+', '-', '*', '/', '|', '&']) || l.starts_with("->")
-        });
+        let continues = self.next_line().is_some_and(continues_statement);
         let open_at_end = code.ends_with(['(', '[', ',']);
         if continues || open_at_end {
             return self.new_line_after(&self.text[self.start..self.end]);
@@ -307,6 +310,55 @@ impl Ctx<'_> {
         let before = format!("{line}\n{}{}", self.indent, if deeper { self.unit } else { "" });
         self.replace(&before, "")
     }
+}
+
+/// A line that carries on the statement above it.
+fn continues_statement(line: &str) -> bool {
+    let l = line.trim_start();
+    l.starts_with([')', ']', '.', '?', ':', '+', '-', '*', '/', '|', '&']) || l.starts_with("->")
+}
+
+/// The start of the line above `line_start` whose `(` or `[` is still
+/// open at it, the outermost one; looking up through lines that don't
+/// end a statement or a block (`;`, `{`, `}`) or hold a `//` comment.
+fn statement_start(text: &str, line_start: usize) -> Option<usize> {
+    let (mut open, mut most, mut found) = (0i32, 0i32, None);
+    let mut end = line_start;
+    for _ in 0..50 {
+        if end == 0 {
+            break;
+        }
+        let start = text[..end - 1].rfind('\n').map_or(0, |i| i + 1);
+        let line = &text[start..end - 1];
+        let code = line.trim();
+        if code.is_empty() || code_end(line) < line.trim_end().len() || code.ends_with([';', '{', '}']) || code.starts_with(['@', '*']) {
+            break;
+        }
+        open += bracket_balance(code);
+        if open > most {
+            (most, found) = (open, Some(start));
+        }
+        end = start;
+    }
+    found
+}
+
+/// Opening minus closing parentheses and brackets, outside strings.
+fn bracket_balance(code: &str) -> i32 {
+    let b = code.as_bytes();
+    let (mut balance, mut quote, mut i) = (0, None, 0);
+    while i < b.len() {
+        match (quote, b[i]) {
+            (Some(_), b'\\') => i += 1,
+            (Some(q), c) if c == q => quote = None,
+            (None, b'"' | b'\'') => quote = Some(b[i]),
+            (None, b'(' | b'[') => balance += 1,
+            (None, b')' | b']') => balance -= 1,
+            _ => {}
+        }
+        i += 1;
+    }
+    balance
 }
 
 fn first_word(s: &str) -> &str {
@@ -515,5 +567,19 @@ mod tests {
         java("    foo(a,\n        b|\n    );\n", "    foo(a,\n        b\n        |\n    );\n");
         java("class Foo|\n", "class Foo {\n    |\n}\n");
         java("    @Override|\n", "    @Override\n    |\n");
+    }
+
+    #[test]
+    fn statements_over_several_lines() {
+        java("    foo(a,\n        b|\n", "    foo(a,\n        b);|\n");
+        java("    int x = max(a,\n            min(b,\n                c|\n", "    int x = max(a,\n            min(b,\n                c));|\n");
+        java("    if (a &&\n        b|\n", "    if (a &&\n        b) {\n        |\n    }\n");
+        java("    if (a &&\n        b) {|\n", "    if (a &&\n        b) {\n        |\n    }\n");
+        java("    void run(int a,\n             int b|\n", "    void run(int a,\n             int b) {\n        |\n    }\n");
+        java("    foo();\n    bar(1|\n", "    foo();\n    bar(1);|\n");
+        kt("    foo(a,\n        b|\n", "    foo(a,\n        b)|\n");
+        kt("    val x = listOf(\n        1,\n        2|\n", "    val x = listOf(\n        1,\n        2)|\n");
+        // A comment above keeps it to the caret's line.
+        java("    foo(a, // x\n        b|\n", "    foo(a, // x\n        b;|\n");
     }
 }
