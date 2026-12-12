@@ -1842,6 +1842,20 @@ impl<M: InputModeKind> InputBaseState<M> {
         Some((indent, deeper))
     }
 
+    /// Junction: the new line's indent for Enter at `offset` inside or
+    /// right after a start tag spanning lines: lined up with the tag, a
+    /// level deeper for a child, a continuation indent for an attribute.
+    fn markup_enter_indent(&self, rules: &crate::input::LanguageConfig, offset: usize) -> Option<String> {
+        use crate::input::language_config::TagIndent;
+        let (mut indent, kind) = self.markup_tag_indent(rules, offset)?;
+        match (kind, &self.markup_continuation) {
+            (TagIndent::Align, _) => {}
+            (TagIndent::Attribute, Some(continuation)) => indent.push_str(continuation),
+            (TagIndent::Child | TagIndent::Attribute, _) => self.push_indent_unit(&mut indent),
+        }
+        Some(indent)
+    }
+
     /// Append one indent level, a tab or `tab_size` spaces.
     fn push_indent_unit(&self, indent: &mut String) {
         let tab = self.mode.tab_size();
@@ -1898,13 +1912,7 @@ impl<M: InputModeKind> InputBaseState<M> {
                     .chars()
                     .collect();
                 // Junction: a start tag whose attributes span lines.
-                if let Some((mut indent, kind)) = self.markup_tag_indent(&rules, offset) {
-                    use crate::input::language_config::TagIndent;
-                    match (kind, &self.markup_continuation) {
-                        (TagIndent::Align, _) => {}
-                        (TagIndent::Attribute, Some(continuation)) => indent.push_str(continuation),
-                        (TagIndent::Child | TagIndent::Attribute, _) => self.push_indent_unit(&mut indent),
-                    }
+                if let Some(indent) = self.markup_enter_indent(&rules, offset) {
                     return indent;
                 }
                 if rules.opens_indent(line_before.trim_end()) {
@@ -2228,6 +2236,8 @@ impl<M: InputModeKind> InputBaseState<M> {
             let (start, end) = (self.text.line_start_offset(above), self.text.line_end_offset(above));
             let text = self.text.slice(start..end).to_string();
             target = leading(&text);
+            // Junction: after a start tag's attribute line, as Enter there.
+            let markup = self.markup_enter_indent(&rules, end);
             // A call chain's `.next()` lines get a continuation indent.
             let chained = |line: &str| line.trim_start().starts_with('.') || line.trim_start().starts_with("?.");
             if chained(&rest) && !chained(&text) {
@@ -2243,7 +2253,9 @@ impl<M: InputModeKind> InputBaseState<M> {
                     _ => {}
                 }
             }
-            if open > 0 || (rules.opens_indent(text.trim_end()) && code(start + text.trim_end().len())) {
+            if let Some(markup) = markup {
+                target = markup;
+            } else if open > 0 || (rules.opens_indent(text.trim_end()) && code(start + text.trim_end().len())) {
                 target.push_str(&level);
             }
         }
