@@ -748,7 +748,7 @@ impl FileEditor {
     /// the status bar shows, as IntelliJ's indent options for the file:
     /// `.editorconfig`, the file's own indent, else Code Style's.
     fn apply_indent(&mut self, text: &str, cx: &mut Context<Self>) {
-        let (editorconfig, _) = crate::infra::editorconfig::style_for(self.repository.root(), &self.absolute_path());
+        let (editorconfig, max_line) = crate::infra::editorconfig::style_for(self.repository.root(), &self.absolute_path());
         let language = self.state.read(cx).language_name();
         let style = &crate::settings::Settings::get(cx).code_style;
         let configured = style.configured_indent(&language, &self.path, editorconfig.as_deref());
@@ -763,7 +763,15 @@ impl FileEditor {
         let (continuation, code_continuation) = (style.markup_continuation(&self.path, used), style.code_continuation(&self.path, used));
         let parameters = style.parameter_layout(&self.path, used);
         let align_arguments = style.align_call_arguments(&self.path);
+        // IntelliJ's default "Reformat on paste: Indent each line", for the
+        // languages Reformat Code knows.
+        let paste_hook = self.jvm_style().zip(crate::domain::code_style::StyleLang::of_path(&self.path)).map(|((_, import_style), lang)| {
+            let indents = style.indents(lang, editorconfig.clone(), max_line);
+            let hook: gpui_kit::component::input::PasteHook = std::rc::Rc::new(move |text, pasted| crate::domain::reformat::paste_indent_edits(import_style, &text.to_string(), pasted, &indents));
+            hook
+        });
         self.state.update(cx, |state, cx| {
+            state.set_paste_hook(paste_hook);
             state.set_tab_size(gpui_kit::component::input::TabSize { tab_size: used.size, hard_tabs: used.tab }, cx);
             state.set_markup_continuation(continuation);
             state.set_code_continuation(code_continuation);
@@ -1596,6 +1604,10 @@ impl FileEditor {
         };
         ranges.sort_by_key(|r| std::cmp::Reverse(r.start));
         let whole = options.scope == ReformatScope::WholeFile || (options.scope == ReformatScope::Selected && ranges.is_empty());
+        // Read the original byte offsets before normalizing the document.
+        let caret_line = line_of(cursor);
+        let line_start = text[..cursor].rfind('\n').map_or(0, |i| i + 1);
+        let (text, separators) = crate::domain::line_edit::ReformatSeparators::normalize(text);
         // Rearrange code: Java's members in the default arrangement, before
         // the reformat; with a scope, the members its lines touch.
         let rearranged = (options.rearrange && self.path.ends_with(".java"))
@@ -1669,8 +1681,6 @@ impl FileEditor {
         // Only blank lines go away: the n-th non-blank line is the same one.
         let old_lines: Vec<&str> = text.split('\n').collect();
         let new_lines: Vec<&str> = new.split('\n').collect();
-        let caret_line = line_of(cursor);
-        let line_start = text[..cursor].rfind('\n').map_or(0, |i| i + 1);
         let old_line = old_lines.get(caret_line).copied().unwrap_or("");
         let into_text = (cursor - line_start).saturating_sub(old_line.len() - old_line.trim_start().len());
         // Removed imports above the caret are lines fewer before it.
@@ -1694,20 +1704,9 @@ impl FileEditor {
             }
             count + old_lines.len().abs_diff(formatted_lines.len())
         };
-        // One edit: the changed span.
-        let prefix = text.bytes().zip(new.bytes()).take_while(|(a, b)| a == b).count();
-        let suffix = text.bytes().rev().zip(new.bytes().rev()).take_while(|(a, b)| a == b).count().min(text.len().min(new.len()) - prefix);
-        let (mut start, mut old_end) = (prefix, text.len() - suffix);
-        while !text.is_char_boundary(start) || !new.is_char_boundary(start) {
-            start -= 1;
-        }
-        while !text.is_char_boundary(old_end) {
-            old_end += 1;
-        }
-        let new_end = new.len() - (text.len() - old_end);
-        let replacement = new[start..new_end].to_owned();
+        let (range, replacement, caret) = separators.edit(&text, &new, caret);
         self.state.update(cx, |state, cx| {
-            state.set_selected_range(start..old_end, cx);
+            state.set_selected_range(range, cx);
             state.replace(replacement, window, cx);
             state.set_selected_range(caret..caret, cx);
         });
