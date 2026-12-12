@@ -5,7 +5,7 @@ features: 编辑器 › XML / HTML 按标签层级缩进
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-xml-continuation-indent
-pr:
+pr: 532
 claimed: 2026-12-12
 files: vendor/gpui-base/src/input/editor/language_config.rs, vendor/gpui-base/src/input/base/state.rs, src/domain/code_style.rs, src/ui/file_editor.rs
 ---
