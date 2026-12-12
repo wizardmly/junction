@@ -5,7 +5,7 @@ features: 编辑器 › 多光标
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-double-ctrl-clone-caret
-pr:
+pr: 529
 claimed: 2026-12-12
 files: src/ui/file_editor/double_modifier.rs, src/ui/file_editor.rs
 ---
