@@ -63,9 +63,12 @@ impl LogView {
                         add(change, &old, &newest.hash, &mut ranges, &mut merged);
                     }
                 } else {
+                    let mut batch = crate::git::log::batch_changes(repo, commits).into_iter().flatten();
                     for commit in commits {
                         let old = if commit.parents.is_empty() { EMPTY_TREE.to_owned() } else { format!("{}^", commit.hash) };
-                        let Ok(changes) = crate::git::diff::changed_files(repo, &old, Some(&commit.hash)) else { continue };
+                        let changes = batch.next().unwrap_or_else(|| {
+                            crate::git::diff::changed_files(repo, &old, Some(&commit.hash)).unwrap_or_default()
+                        });
                         for change in changes {
                             add(change, &old, &commit.hash, &mut ranges, &mut merged);
                         }
