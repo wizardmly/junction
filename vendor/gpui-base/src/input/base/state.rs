@@ -4093,6 +4093,25 @@ impl<M: InputModeKind> InputBaseState<M> {
         cx.notify();
     }
 
+    /// Junction: select `range` with the caret left at `caret` (at either
+    /// end or inside), as IntelliJ's Extend / Shrink Selection only change
+    /// the selection. The view follows the caret, not the range's end.
+    /// Shift+arrows then extend from the range's start, as IntelliJ's
+    /// `getLeadSelectionOffset` for a caret inside the selection.
+    pub fn set_selected_range_with_caret(&mut self, range: Range<usize>, caret: usize, cx: &mut Context<Self>) {
+        self.set_selected_range(range, cx);
+        let sel = self.active_selection_mut();
+        let (start, end) = (sel.start, sel.end);
+        if start < end && caret == start {
+            sel.reversed = true;
+        } else if start < caret && caret < end {
+            sel.inner_caret = Some((start, end, caret));
+        }
+        self.update_preferred_column();
+        self.scroll_to(self.cursor(), None, cx);
+        cx.notify();
+    }
+
     pub fn set_selected_range(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
         let range = self.normalize_token_range(range);
         let end_bias = if range.start == range.end {
