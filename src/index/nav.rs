@@ -1251,6 +1251,12 @@ impl Fuzzy {
         if q.is_empty() {
             return Some(0);
         }
+        if q.len() > candidate.len() {
+            return None;
+        }
+        if candidate.len() <= SHORT && candidate.is_ascii() {
+            return score_ascii(q, candidate.as_bytes());
+        }
         if !self.may_match(candidate) {
             return None;
         }
@@ -1258,26 +1264,60 @@ impl Fuzzy {
     }
 }
 
-fn score_prepared(q: &[char], candidate: &str) -> Option<i32> {
-    // Most names are short ASCII: score them without allocating.
-    const SHORT: usize = 128;
-    if candidate.is_ascii() && candidate.len() <= SHORT && q.len() <= SHORT && q.iter().all(char::is_ascii) {
-        let bytes = candidate.as_bytes();
-        let mut lower = [0u8; SHORT];
-        let mut starts = [false; SHORT];
-        let mut query = [0u8; SHORT];
-        for (i, &c) in bytes.iter().enumerate() {
-            lower[i] = c.to_ascii_lowercase();
-            starts[i] = i == 0
-                || (c.is_ascii_uppercase() && !bytes[i - 1].is_ascii_uppercase())
-                || (c.is_ascii_alphanumeric() && !bytes[i - 1].is_ascii_alphanumeric())
-                || (c.is_ascii_digit() != bytes[i - 1].is_ascii_digit() && c.is_ascii_alphanumeric());
+const SHORT: usize = 128;
+const WORD_START: i32 = 10;
+const SUBSTRING: i32 = 4;
+const ALIGNED: i32 = 3;
+const PREFIX: i32 = 15;
+
+fn ascii_word_start(bytes: &[u8], i: usize) -> bool {
+    let c = bytes[i];
+    i == 0
+        || (c.is_ascii_uppercase() && !bytes[i - 1].is_ascii_uppercase())
+        || (c.is_ascii_alphanumeric() && !bytes[i - 1].is_ascii_alphanumeric())
+        || (c.is_ascii_digit() != bytes[i - 1].is_ascii_digit() && c.is_ascii_alphanumeric())
+}
+
+/// Reject short ASCII names by scanning bytes before preparing word starts.
+fn score_ascii(q: &[char], bytes: &[u8]) -> Option<i32> {
+    // A single character can only be a prefix, a later word start,
+    // or a plain substring. No need to build the arrays or walk runs.
+    if let &[c] = q {
+        let want = u8::try_from(c).ok()?;
+        let penalty = (bytes.len() as i32 - 1) / 4;
+        let mut score = None;
+        for (i, &b) in bytes.iter().enumerate() {
+            if b.to_ascii_lowercase() != want {
+                continue;
+            }
+            if i == 0 {
+                return Some(WORD_START + ALIGNED + PREFIX - penalty);
+            }
+            if ascii_word_start(bytes, i) {
+                return Some(WORD_START - penalty);
+            }
+            score = Some(SUBSTRING - penalty);
         }
-        for (i, c) in q.iter().enumerate() {
-            query[i] = *c as u8;
-        }
-        return combine(&query[..q.len()], &lower[..bytes.len()], &starts[..bytes.len()]);
+        return score;
     }
+    let mut rest = bytes;
+    let mut query = [0u8; SHORT];
+    for (i, &c) in q.iter().enumerate() {
+        let want = u8::try_from(c).ok()?;
+        let pos = rest.iter().position(|b| b.to_ascii_lowercase() == want)?;
+        rest = &rest[pos + 1..];
+        query[i] = want;
+    }
+    let mut lower = [0u8; SHORT];
+    let mut starts = [false; SHORT];
+    for (i, &c) in bytes.iter().enumerate() {
+        lower[i] = c.to_ascii_lowercase();
+        starts[i] = ascii_word_start(bytes, i);
+    }
+    combine(&query[..q.len()], &lower[..bytes.len()], &starts[..bytes.len()])
+}
+
+fn score_prepared(q: &[char], candidate: &str) -> Option<i32> {
     let chars: Vec<char> = candidate.chars().collect();
     let lower: Vec<char> = chars.iter().map(|c| c.to_lowercase().next().unwrap_or(*c)).collect();
     let starts: Vec<bool> = (0..chars.len())
@@ -1316,7 +1356,7 @@ fn combine<T: PartialEq>(q: &[T], lower: &[T], starts: &[bool]) -> Option<i32> {
             // (`AppState`'s `te` on `NiaAppStateTest`'s `Test`), earns no
             // start bonus: the unbroken match ranks first, as in IntelliJ.
             let broke_run = !contiguous && prev.is_some_and(|p| lower.get(p + 1) == Some(&q[qi]));
-            let here = if contiguous { 6 } else if broke_run { 2 } else { 10 } + if i == qi { 3 } else { 0 };
+            let here = if contiguous { 6 } else if broke_run { 2 } else { WORD_START } + if i == qi { ALIGNED } else { 0 };
             if let Some(rest) = walk(q, qi + 1, lower, starts, i + 1, Some(i), budget) {
                 let total = here + rest;
                 if best.is_none_or(|b| total > b) {
@@ -1328,14 +1368,13 @@ fn combine<T: PartialEq>(q: &[T], lower: &[T], starts: &[bool]) -> Option<i32> {
     }
     let mut budget = 2000;
     let hump = walk(q, 0, lower, starts, 0, None, &mut budget);
-    let substring = lower.windows(q.len()).any(|w| w == q).then(|| q.len() as i32 * 4);
-    let score = match (hump, substring) {
-        (Some(h), Some(s)) => h.max(s),
-        (Some(h), None) => h,
-        (None, Some(s)) => s,
-        (None, None) => return None,
+    let substring = q.len() as i32 * SUBSTRING;
+    let score = match hump {
+        Some(h) if h >= substring => h,
+        _ if lower.windows(q.len()).any(|w| w == q) => substring,
+        _ => hump?,
     };
-    let prefix = if lower.starts_with(q) { 15 } else { 0 };
+    let prefix = if lower.starts_with(q) { PREFIX } else { 0 };
     Some(score + prefix - (lower.len() as i32 - q.len() as i32).max(0) / 4)
 }
 
@@ -1362,6 +1401,25 @@ fn usage_ranges_in_rows() {
     assert_eq!(usage_range("val s = \"😀\" + foo", "val s = \"😀\" + foo", 15, "foo"), Some(17..20));
     // The file changed since.
     assert_eq!(usage_range("  other()", "foo()", 2, "foo"), None);
+}
+
+#[cfg(test)]
+#[test]
+fn ascii_scores_agree_with_character_scoring() {
+    let names = [
+        String::new(), "A".into(), "fooBar".into(), "fAB_aB-2a.4".into(),
+        "NiaAppStateTest".into(), "src/kotlin/MainActivity.kt".into(),
+        "a".repeat(SHORT - 1) + "B", "a".repeat(SHORT) + "B",
+    ];
+    for raw in ["a", "B", "2", "4", "/", "x", "aa", "ab", "aB2", "Bar", "NAS", "AppState", "  M * a  ", "K", "İ", "汉字"] {
+        let fuzzy = Fuzzy::new(raw);
+        for name in &names {
+            assert_eq!(fuzzy.score(name), score_prepared(&fuzzy.q, name), "{raw:?} against {name:?}");
+        }
+    }
+    assert_eq!(fuzzy_score("*", "fooBar"), Some(0));
+    assert_eq!(fuzzy_score("k", "K"), fuzzy_score("k", "K"));
+    assert_eq!(fuzzy_score("É", "éclair"), fuzzy_score("E", "eclair"));
 }
 
 #[cfg(test)]
@@ -1527,39 +1585,72 @@ pub fn inherited_members(index: &ProjectIndex, path: &str) -> Vec<(u32, SymbolMa
 /// Go to File, best first; library files with `libraries`, or when no
 /// project file matches.
 pub fn search_files(index: &ProjectIndex, query: &str, libraries: bool, limit: usize) -> Vec<(String, i32)> {
+    use std::cmp::Reverse;
+    use std::collections::BinaryHeap;
+
     let query = query.trim();
-    if query.is_empty() {
+    if query.is_empty() || limit == 0 {
         return Vec::new();
     }
     // A query with a slash matches against the whole path, otherwise the name.
     let fuzzy = Fuzzy::new(query);
-    let mut out: Vec<(String, i32)> = index
-        .all_files
-        .iter()
-        .filter_map(|path| {
+    let full_path = query.contains('/');
+    let mut project = index.all_files.iter().filter_map(|path| {
+        let score = if full_path {
+            fuzzy.score(path)?
+        } else {
             let name = path.rsplit('/').next().unwrap_or(path);
-            let score = if query.contains('/') { fuzzy.score(path)? } else { fuzzy.score(name).map(|s| s + 20).or_else(|| fuzzy.score(path))? };
-            Some((path.clone(), score))
-        })
-        .collect();
-    // Library files, after the project's.
-    let libraries = libraries || out.is_empty();
-    for library in index.external.libraries.iter().filter(|_| libraries) {
-        for path in &library.files {
-            let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
-            if let Some(score) = fuzzy.score(name) {
-                out.push((path.clone(), score + 20 - 40));
-            }
+            fuzzy.score(name).map(|s| s + 20).or_else(|| fuzzy.score(path))?
+        };
+        Some((path, score))
+    }).peekable();
+    let libraries = libraries || project.peek().is_none();
+    let external = index.external.libraries.iter().filter(|_| libraries).flat_map(|lib| &lib.files).filter_map(|path| {
+        let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+        fuzzy.score(name).map(|s| (path, s + 20 - 40))
+    });
+
+    // The worst retained match is at the root. Include input order so
+    // equal scores and lengths keep their order even across the cutoff.
+    let mut best = BinaryHeap::new();
+    for (order, (path, score)) in project.chain(external).enumerate() {
+        let entry = (Reverse(score), path.len(), order, path);
+        if best.len() < limit {
+            best.push(entry);
+        } else if entry < *best.peek().unwrap() {
+            *best.peek_mut().unwrap() = entry;
         }
     }
-    out.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.len().cmp(&b.0.len())));
-    out.truncate(limit);
-    out
+    best.into_sorted_vec().into_iter().map(|(Reverse(score), _, _, path)| (path.clone(), score)).collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_search_keeps_stable_ties_and_library_fallback() {
+        let mut index = ProjectIndex::default();
+        index.all_files = ["deep/Map.kt", "z/Map.kt", "a/Map.kt", "Map.kt", "Map/Other.kt"].map(String::from).into();
+        std::sync::Arc::get_mut(&mut index.external).unwrap().libraries.push(crate::index::libraries::LibraryInfo {
+            name: "test".into(),
+            group: "test",
+            root: Default::default(),
+            root_label: None,
+            location: None,
+            files: vec![r"C:\lib\Map.kt".into(), "/lib/Only.kt".into()],
+            aar: None,
+        });
+        let files = |q, libs, k| search_files(&index, q, libs, k).into_iter().map(|(p, _)| p).collect::<Vec<_>>();
+        // A shorter path arrives late. Of the two equal-length paths,
+        // the first encountered must win, even in reverse lexical order.
+        assert_eq!(files("Map", false, 2), ["Map.kt", "z/Map.kt"]);
+        assert_eq!(files("Map", false, usize::MAX), ["Map.kt", "z/Map.kt", "a/Map.kt", "deep/Map.kt", "Map/Other.kt"]);
+        assert_eq!(files("Map/O", false, 1), ["Map/Other.kt"]);
+        assert_eq!(files("Only", false, 1), ["/lib/Only.kt"]);
+        assert_eq!(files("Map", true, 6).last().unwrap(), r"C:\lib\Map.kt");
+        assert!(files("Map", true, 0).is_empty());
+    }
 
     #[test]
     fn matches_qualified_names() {
