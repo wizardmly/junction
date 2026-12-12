@@ -324,7 +324,9 @@ impl FileEditor {
     }
 
     pub(super) fn join_lines(&mut self, _: &JoinLines, window: &mut Window, cx: &mut Context<Self>) {
-        self.edit_each(true, line_edit::join_lines, window, cx);
+        let (line_comment, block) = line_edit::comment_tokens(&self.extension());
+        let syntax = line_edit::JoinSyntax { line_comment, stars: block.is_some_and(|(_, end)| end == "*/"), java: self.path.ends_with(".java") };
+        self.edit_each(true, |t, s| line_edit::join_lines_in(t, s, syntax), window, cx);
     }
 
     /// Start New Line (Shift+Enter): Enter at the end of every caret's line,
