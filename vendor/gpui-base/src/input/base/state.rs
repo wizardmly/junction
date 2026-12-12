@@ -458,6 +458,9 @@ pub struct InputBaseState<M: InputModeKind> {
     /// Junction: the continuation indent Enter adds after a line that
     /// leaves its statement unfinished (Java / Kotlin); `None` adds none.
     pub(super) code_continuation: Option<String>,
+    /// Junction: a declaration's parameters line up with the first one
+    /// (Java's ALIGN_MULTILINE_PARAMETERS) rather than a level in.
+    pub(super) align_parameters: bool,
     /// Junction: IntelliJ's Column Selection Mode (Alt+Shift+Insert): a drag
     /// and Shift+arrows select a block.
     pub(super) column_mode: bool,
@@ -865,6 +868,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             last_press_created_caret: false,
             markup_continuation: None,
             code_continuation: None,
+            align_parameters: false,
             column_mode: false,
             column_keys: None,
             typed_hook: None,
@@ -1936,6 +1940,19 @@ impl<M: InputModeKind> InputBaseState<M> {
                     let line_after = self.text.slice(offset..next_line_start_pos).to_string();
                     let row = self.text.offset_to_point(current_line_start_pos).row;
                     let above = (0..row).rev().map(|r| self.text.slice(self.text.line_start_offset(r)..self.text.line_end_offset(r)).to_string()).find(|l| !l.trim().is_empty());
+                    // A declaration's next parameter: lined up with the first
+                    // (Java's ALIGN_MULTILINE_PARAMETERS), else a level in.
+                    if line_after.trim().is_empty() && !above.as_deref().is_some_and(|a| goes_on(a.trim(), true)) {
+                        if let Some(column) = parameter_column(line_before.trim_end()) {
+                            if self.align_parameters {
+                                let leading = &line_before[..line_before.len() - line_before.trim_start_matches([' ', '\t']).len()];
+                                let width = line_before[leading.len()..column].chars().count();
+                                return format!("{leading}{}", " ".repeat(width));
+                            }
+                            self.push_indent_unit(&mut current_indent);
+                            return current_indent;
+                        }
+                    }
                     if line_after.trim().is_empty() && continues_statement(line_before.trim(), above.as_deref().map(str::trim)) {
                         current_indent.push_str(continuation);
                         return current_indent;
@@ -2167,7 +2184,11 @@ impl<M: InputModeKind> InputBaseState<M> {
         let moved = self.text.slice(start + lead..end).to_string();
         let moved = moved.trim_end_matches([' ', '\t']);
         let line = self.text.slice(line_start..line_end).to_string();
-        let indent = &line[..line.len() - line.trim_start_matches([' ', '\t']).len()];
+        let own = &line[..line.len() - line.trim_start_matches([' ', '\t']).len()];
+        // Junction: a `{` ending a header that spans lines (`void g(int a,`
+        // / `int b) {`) opens its block at the header's first line.
+        let started = self.code_continuation.as_ref().and_then(|_| self.finished_statement_indent(row, before.trim()));
+        let indent = started.as_deref().unwrap_or(own);
         let tab = self.mode.tab_size();
         let level = if tab.hard_tabs { "\t".to_owned() } else { " ".repeat(tab.tab_size.max(1)) };
         let smart = self.mode.is_smart_indent();
@@ -2880,6 +2901,14 @@ impl<M: InputModeKind> InputBaseState<M> {
                                 }
                                 if let Some(tag_indent) = tag_indent {
                                     indent = tag_indent;
+                                } else if self.code_continuation.is_some() {
+                                    // Junction: `{|}` ending a header that
+                                    // spans lines splits at its first line.
+                                    let before = self.text.slice(line_start..off).to_string();
+                                    let row = self.text.offset_to_point(line_start).row;
+                                    if let Some(started) = self.finished_statement_indent(row, before.trim()) {
+                                        indent = started;
+                                    }
                                 }
                                 // Extra level only with smart indent enabled.
                                 let mut inner = indent.clone();
@@ -3248,6 +3277,12 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// leaves its statement unfinished; `None` adds none.
     pub fn set_code_continuation(&mut self, indent: Option<String>) {
         self.code_continuation = indent;
+    }
+
+    /// Junction: whether a declaration's parameters line up with the
+    /// first one (Java) or go a level in (Kotlin).
+    pub fn set_align_parameters(&mut self, align: bool) {
+        self.align_parameters = align;
     }
 
     /// Junction: the word (double click) or line (triple click) at the
@@ -13069,6 +13104,36 @@ fn finished_statement_start(line: &str, above: &[String]) -> Option<usize> {
         next += 1;
     }
     start
+}
+
+/// Junction: where the first parameter after a declaration's still open
+/// `(` starts on `line` (ending with `,`), as a byte offset into it.
+fn parameter_column(line: &str) -> Option<usize> {
+    let code = line.trim_start();
+    if !code.ends_with(',') || !declares(code) {
+        return None;
+    }
+    // The last `(` the line leaves open, outside strings.
+    let mut opens = Vec::new();
+    let mut quote = None;
+    let mut chars = line.char_indices();
+    while let Some((i, c)) = chars.next() {
+        match (quote, c) {
+            (Some(_), '\\') => {
+                chars.next();
+            }
+            (Some(q), c) if c == q => quote = None,
+            (None, '"' | '\'') => quote = Some(c),
+            (None, '(') => opens.push(i),
+            (None, ')') => {
+                opens.pop();
+            }
+            _ => {}
+        }
+    }
+    let open = *opens.last()?;
+    let after = &line[open + 1..];
+    Some(open + 1 + after.len() - after.trim_start().len())
 }
 
 /// Parentheses and brackets `line` leaves open (negative when it closes
