@@ -153,6 +153,30 @@ fn bench_symbol_search() {
     }
 }
 
+/// A repeatable mix of broad, narrow, path and no-match file queries.
+#[test]
+#[ignore]
+fn bench_file_search() {
+    let mut index = index::store::ProjectIndex::default();
+    let names = ["MainActivity", "SettingsView", "NetworkModel", "HomeScreen", "DetailsFragment", "Player", "Cache", "Reader", "AppModule", "Utils"];
+    index.all_files = (0..100_000)
+        .map(|i| format!("module{}/src/main/kotlin/com/example/feature{}/{}{i}.kt", i / 1000, i % 100, names[i % names.len()]))
+        .collect();
+    for q in ["*", "a", "kt", "ma", "app", "main/k", "xyz"] {
+        let search = || index::nav::search_files(&index, q, false, 200);
+        let expected = search();
+        let mut samples = Vec::new();
+        for _ in 0..9 {
+            let start = Instant::now();
+            let results = search();
+            samples.push(start.elapsed());
+            assert_eq!(results, expected);
+        }
+        samples.sort_unstable();
+        println!("{q:8} {:3} files, median {:?}", expected.len(), samples[samples.len() / 2]);
+    }
+}
+
 /// Steps of switching a file in the diff viewer (run in this repository).
 #[test]
 #[ignore]
