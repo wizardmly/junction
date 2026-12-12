@@ -515,23 +515,35 @@ pub fn search(root: &Path, files: &[String], query: &TextQuery, re: &Regex, limi
     result
 }
 
-/// Replaces the query's occurrences in `text`. `only` limits it to these
-/// byte offsets of occurrence starts (Replace Selected). Returns the new
-/// text and how many were replaced.
-pub fn replace(path: &str, text: &str, query: &TextQuery, re: &Regex, replacement: &str, only: Option<&[usize]>) -> (String, usize) {
+/// Replace Selected uses the line where a match starts, even if it spans
+/// multiple lines. Occurrences arrive in order, so scan each byte once.
+pub fn replace_lines(path: &str, text: &str, query: &TextQuery, re: &Regex, replacement: &str, selected: impl Fn(u32) -> bool) -> (String, usize) {
+    let mut scanned = 0;
+    let mut line = 0;
+    replace(path, text, query, re, replacement, |start| {
+        line += text.as_bytes()[scanned..start].iter().filter(|&&b| b == b'\n').count() as u32;
+        scanned = start;
+        selected(line)
+    })
+}
+
+/// Replaces occurrences accepted by their starting byte offset.
+/// Returns the new text and how many were replaced.
+pub fn replace(path: &str, text: &str, query: &TextQuery, re: &Regex, replacement: &str, mut accept: impl FnMut(usize) -> bool) -> (String, usize) {
     let found = occurrences(path, text, re, query.context);
+    let template = query.regex.then(|| java_replacement(replacement));
     let mut out = String::with_capacity(text.len());
     let mut last = 0;
     let mut count = 0;
     for range in found {
-        if only.is_some_and(|o| !o.contains(&range.start)) {
+        if !accept(range.start) {
             continue;
         }
         out.push_str(&text[last..range.start]);
-        if query.regex {
+        if let Some(template) = &template {
             let caps = re.captures_at(text, range.start);
             match caps.filter(|c| c.get(0).map(|m| m.range()) == Some(range.clone())) {
-                Some(caps) => caps.expand(&java_replacement(replacement), &mut out),
+                Some(caps) => caps.expand(template, &mut out),
                 None => out.push_str(replacement),
             }
         } else {
@@ -649,12 +661,47 @@ mod tests {
     fn replaces_with_groups() {
         let query = TextQuery { regex: true, ..q(r"(\w+)=(\d+)") };
         let re = compile(&query).unwrap();
-        let (out, n) = replace("a.txt", "a=1 b=2", &query, &re, "$2$1x", None);
+        let (out, n) = replace("a.txt", "a=1 b=2", &query, &re, "$2$1x", |_| true);
         assert_eq!((out.as_str(), n), ("1ax 2bx", 2));
         let plain = q("a.b");
         let re = compile(&plain).unwrap();
-        let (out, n) = replace("a.txt", "a.b axb a.b", &plain, &re, "$0", Some(&[8]));
+        let (out, n) = replace("a.txt", "a.b axb a.b", &plain, &re, "$0", |start| start == 8);
         assert_eq!((out.as_str(), n), ("a.b axb $0", 1));
+    }
+
+    #[test]
+    fn selected_lines_use_original_match_starts() {
+        let text = "🦀 a=1 a=2\r\n// a=3\nskip\na=4 a=5\nlast a=6";
+        let query = TextQuery { regex: true, context: SearchContext::ExceptComments, ..q(r"a=(\d)") };
+        let re = compile(&query).unwrap();
+        let (out, count) = replace_lines("a.rs", text, &query, &re, r"b=$1\n", |line| matches!(line, 0 | 1 | 3));
+        assert_eq!(count, 4);
+        assert_eq!(out, "🦀 b=1\n b=2\n\r\n// a=3\nskip\nb=4\n b=5\n\nlast a=6");
+        assert_eq!(replace_lines("a.rs", text, &query, &re, "", |_| false), (text.to_owned(), 0));
+
+        let query = TextQuery { regex: true, ..q(r"foo\r?\nbar") };
+        let re = compile(&query).unwrap();
+        let text = "foo\r\nbar\nfoo\nbar";
+        assert_eq!(replace_lines("a.txt", text, &query, &re, "x", |line| line == 2), ("foo\r\nbar\nx".into(), 1));
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_replace_selected() {
+        let text = "    foo(foo) // foo\n".repeat(5000);
+        let query = q("foo");
+        let re = compile(&query).unwrap();
+        let lines: std::collections::HashSet<u32> = (1..5000).step_by(2).collect();
+        let mut samples = Vec::new();
+        for _ in 0..7 {
+            let start = std::time::Instant::now();
+            let (out, count) = replace_lines("a.kt", &text, &query, &re, "bar", |line| lines.contains(&line));
+            samples.push(start.elapsed());
+            assert_eq!(count, 7500);
+            assert_eq!(out, "    foo(foo) // foo\n    bar(bar) // bar\n".repeat(2500));
+        }
+        samples.sort_unstable();
+        println!("replace 2500 of 5000 lines: median {:?}", samples[samples.len() / 2]);
     }
 
     #[test]
