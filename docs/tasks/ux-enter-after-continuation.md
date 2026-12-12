@@ -5,7 +5,7 @@ features: 编辑器 › 编辑器的缩进单位
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-enter-after-continuation
-pr:
+pr: 535
 claimed: 2026-12-12
 files: vendor/gpui-base/src/input/base/state.rs
 ---
