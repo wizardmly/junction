@@ -117,6 +117,32 @@ const UNSTAGED_SCOPE: &str = "w:";
 const CONFLICTS_SCOPE: &str = "m:";
 const IGNORED_SCOPE: &str = "i:";
 
+/// Descendants of each group or directory are contiguous in tree order.
+/// Keep each file occurrence once, including files in both staging groups.
+#[derive(Default)]
+struct CommitPaths {
+    order: Vec<String>,
+    ranges: HashMap<SharedString, std::ops::Range<usize>>,
+}
+
+impl CommitPaths {
+    fn append(&mut self, items: &[TreeItem]) {
+        for item in items {
+            if let Some((_, path)) = CommitView::path_of(&item.id) {
+                self.order.push(path.to_owned());
+            } else {
+                let start = self.order.len();
+                self.append(&item.children);
+                self.ranges.insert(item.id.clone(), start..self.order.len());
+            }
+        }
+    }
+
+    fn under(&self, id: &str) -> Option<&[String]> {
+        self.ranges.get(id).map(|range| &self.order[range.clone()])
+    }
+}
+
 pub struct CommitView {
     model: Entity<RepoModel>,
     tree: Entity<TreeState>,
@@ -126,7 +152,7 @@ pub struct CommitView {
     staging: bool,
     /// Expand All / Collapse All: how the next rebuild lays out the tree.
     expand_all: bool,
-    included: HashSet<String>,
+    included: Rc<HashSet<String>>,
     /// The changed paths of the last refresh, so new changes start included
     /// and unchecked ones stay unchecked across refreshes. A path leaves it
     /// when its change goes away (committed, rolled back), so a later change
@@ -135,10 +161,9 @@ pub struct CommitView {
     kinds: HashMap<String, StatusKind>,
     /// The workspace's handler for menu actions (Git submenu, Delete, …).
     file_actions: Option<crate::ui::file_menus::FileActions>,
-    counts: HashMap<SharedString, usize>,
     /// Per tree node: the files under it (for folder checkboxes), and each
     /// file node's status; worked out when the tree changes, not per frame.
-    node_paths: Rc<HashMap<SharedString, Vec<String>>>,
+    node_paths: Rc<CommitPaths>,
     node_kinds: Rc<HashMap<String, StatusKind>>,
     amend: bool,
     /// Amend loaded the last commit's message over this one: (typed, loaded).
@@ -164,8 +189,6 @@ pub struct CommitView {
     changelists: Changelists,
     /// Group By › Module: each changed file's module folder.
     modules: HashMap<String, String>,
-    /// The files in tree order, so the diff's "N of M" and Alt+Left/Right follow the tree.
-    file_order: Vec<String>,
     /// HEAD at the last refresh; a new commit refreshes the diff preview.
     head: Option<String>,
     /// Group By › Repository: each root's branch and Log color index, by its path prefix.
@@ -243,11 +266,10 @@ impl CommitView {
             groups: Vec::new(),
             staging: false,
             expand_all: true,
-            included: HashSet::new(),
+            included: Rc::default(),
             known: HashSet::new(),
             kinds: HashMap::new(),
             file_actions: None,
-            counts: HashMap::new(),
             node_paths: Rc::default(),
             node_kinds: Rc::default(),
             amend: false,
@@ -263,7 +285,6 @@ impl CommitView {
             gpg_sign: None,
             changelists: Changelists::default(),
             modules: HashMap::new(),
-            file_order: Vec::new(),
             head: None,
             repo_branches: HashMap::new(),
             _subscriptions: subscriptions,
@@ -304,12 +325,13 @@ impl CommitView {
         // IntelliJ includes tracked changes by default and leaves unversioned files out.
         let changed: HashSet<String> = status.changes().map(|e| e.path.clone()).collect();
         self.known.retain(|path| changed.contains(path));
+        let included = Rc::make_mut(&mut self.included);
         for path in &changed {
             if self.known.insert(path.clone()) {
-                self.included.insert(path.clone());
+                included.insert(path.clone());
             }
         }
-        self.included.retain(|path| self.kinds.contains_key(path));
+        included.retain(|path| self.kinds.contains_key(path));
         if self.changes_error && self.has_changes() {
             self.changes_error = false;
         }
@@ -434,37 +456,12 @@ impl CommitView {
                     ))
             })
             .collect();
-        self.counts.clear();
-        common::count_files(&items, &mut self.counts);
-        fn files_under(items: &[TreeItem], out: &mut HashMap<SharedString, Vec<String>>) -> Vec<String> {
-            let mut all = Vec::new();
-            for item in items {
-                if let Some((_, path)) = CommitView::path_of(&item.id) {
-                    all.push(path.to_owned());
-                } else {
-                    let below = files_under(&item.children, out);
-                    all.extend(below.iter().cloned());
-                    out.insert(item.id.clone(), below);
-                }
-            }
-            all
-        }
-        let mut node_paths = HashMap::new();
-        files_under(&items, &mut node_paths);
+        let mut node_paths = CommitPaths::default();
+        node_paths.append(&items);
         self.node_paths = Rc::new(node_paths);
         self.node_kinds = Rc::new(
             self.groups.iter().flat_map(|g| g.files.iter().map(move |(p, k)| (format!("{}{}{}", g.scope, FILE_PREFIX, p), *k))).collect(),
         );
-        fn collect_files(items: &[TreeItem], out: &mut Vec<String>) {
-            for item in items {
-                if let Some((_, path)) = CommitView::path_of(&item.id) {
-                    out.push(path.to_owned());
-                }
-                collect_files(&item.children, out);
-            }
-        }
-        self.file_order.clear();
-        collect_files(&items, &mut self.file_order);
         // Keep the selection across refreshes (set_items clears it).
         let previous = self.last_selection.clone();
         self.tree.update(cx, |tree, cx| {
@@ -484,7 +481,7 @@ impl CommitView {
 
     /// The changed files in the order the tree lists them.
     pub fn file_order(&self) -> &[String] {
-        &self.file_order
+        &self.node_paths.order
     }
 
     fn group_of(&self, id: &str) -> Option<&Group> {
@@ -629,8 +626,8 @@ impl CommitView {
             return vec![path.to_owned()];
         }
         // A repository node: its root's files in the group.
-        if let Some(paths) = self.node_paths.get(id).filter(|_| id.contains(common::REPO_PREFIX)) {
-            return paths.clone();
+        if let Some(paths) = self.node_paths.under(id).filter(|_| id.contains(common::REPO_PREFIX)) {
+            return paths.to_vec();
         }
         let Some(group) = self.group_of(id) else { return Vec::new() };
         let rest = id.strip_prefix(group.scope.as_str());
@@ -674,11 +671,13 @@ impl CommitView {
     }
 
     fn toggle(&mut self, id: &str, value: bool, cx: &mut Context<Self>) {
-        for path in self.paths_under(id) {
+        let paths = self.paths_under(id);
+        let included = Rc::make_mut(&mut self.included);
+        for path in paths {
             if value {
-                self.included.insert(path);
+                included.insert(path);
             } else {
-                self.included.remove(&path);
+                included.remove(&path);
             }
         }
         self.message_error = false;
@@ -1333,7 +1332,6 @@ impl CommitView {
         let staging = self.staging;
         let by_directory = Settings::get(cx).commit_group_by_directory;
         let included = self.included.clone();
-        let counts = self.counts.clone();
         let entity = cx.entity();
 
         // Per node: the paths under it (for group/dir checkboxes), its color,
@@ -1376,10 +1374,10 @@ impl CommitView {
                 let item = entry.item();
                 let id = item.id.clone();
                 let file = CommitView::path_of(&id).map(|(_, p)| p.to_owned());
+                let paths = paths_by_node.under(&id).unwrap_or_default();
                 let (checked, partial) = match &file {
                     Some(path) => (included.contains(path), false),
                     None => {
-                        let paths = paths_by_node.get(&id).map(Vec::as_slice).unwrap_or_default();
                         let n = paths.iter().filter(|p| included.contains(*p)).count();
                         (n > 0 && n == paths.len(), n > 0 && n < paths.len())
                     }
@@ -1394,7 +1392,7 @@ impl CommitView {
                 let toggle_id = id.clone();
                 let stage_entity = entity.clone();
                 let stage_id = id.clone();
-                let n = counts.get(&id).copied().unwrap_or(0);
+                let n = paths.len();
                 let (menu_entity, menu_id, menu_file) = (entity.clone(), id.clone(), file.clone());
                 // A repository node shows its branch next to its name.
                 let repo_branch = id
@@ -1668,6 +1666,33 @@ impl CommitView {
                     .child(self.render_options(cx)),
             )
     }
+}
+
+#[cfg(test)]
+#[test]
+fn commit_paths_preserve_nested_order_and_staging_duplicates() {
+    let items = [
+        TreeItem::new("grp:staged", "Staged").children([
+            TreeItem::new("s:r:app", "app").child(
+                TreeItem::new("s:d:app/src", "src").children([
+                    TreeItem::new("s:f:app/src/b", "b"),
+                    TreeItem::new("s:f:app/src/a", "a"),
+                ]),
+            ),
+            TreeItem::new("s:f:root", "root"),
+        ]),
+        TreeItem::new("grp:unstaged", "Unstaged").child(TreeItem::new("w:f:app/src/a", "a")),
+        TreeItem::new("grp:unversioned", "Unversioned"),
+    ];
+    let mut paths = CommitPaths::default();
+    paths.append(&items);
+    assert_eq!(paths.order, ["app/src/b", "app/src/a", "root", "app/src/a"]);
+    assert_eq!(paths.under("grp:staged").unwrap(), &paths.order[..3]);
+    assert_eq!(paths.under("s:r:app").unwrap(), &paths.order[..2]);
+    assert_eq!(paths.under("s:d:app/src").unwrap(), &paths.order[..2]);
+    assert_eq!(paths.under("grp:unstaged").unwrap(), &paths.order[3..]);
+    assert!(paths.under("grp:unversioned").unwrap().is_empty());
+    assert!(paths.under("s:f:root").is_none());
 }
 
 impl Render for CommitView {
