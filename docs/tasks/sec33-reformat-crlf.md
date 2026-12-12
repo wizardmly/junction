@@ -2,11 +2,11 @@
 id: sec33-reformat-crlf
 title: Reformat Code 保留 Windows 行尾，避免反复报告同一行变化
 features: 第 33 节
-status: open
-owner:
-branch:
+status: claimed
+owner: Codex / Jake
+branch: task/sec33-reformat-crlf
 pr:
-claimed:
+claimed: 2026-12-13
 files: src/ui/file_editor.rs, src/domain/line_edit.rs
 ---
 
