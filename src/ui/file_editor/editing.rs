@@ -479,9 +479,16 @@ impl FileEditor {
         ranges
     }
 
+    /// Back to `ranges`; a single one keeps the caret where Extend
+    /// Selection started (IntelliJ only changes the selection).
     fn restore_selection(&mut self, ranges: Vec<Range<usize>>, cx: &mut Context<Self>) {
-        self.state.update(cx, |state, cx| match ranges.as_slice() {
-            [one] => state.set_selected_range(one.clone(), cx),
+        let caret = match (ranges.as_slice(), self.selection_carets.as_slice()) {
+            ([one], [caret]) if one.start <= *caret && *caret <= one.end => Some(*caret),
+            _ => None,
+        };
+        self.state.update(cx, |state, cx| match (ranges.as_slice(), caret) {
+            ([one], Some(caret)) => state.set_selected_range_with_caret(one.clone(), caret, cx),
+            ([one], None) => state.set_selected_range(one.clone(), cx),
             _ => state.set_selection_ranges(ranges, cx),
         });
         cx.notify();

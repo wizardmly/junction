@@ -63,6 +63,10 @@ pub(super) struct CursorSelection {
     pub(super) end: usize,
     pub(super) reversed: bool,
     pub(super) column_anchor: Option<(Pixels, usize)>,
+    /// Junction: a caret inside the selection, for the selection
+    /// `(start, end)` it was set with (IntelliJ's Extend Selection leaves
+    /// the caret where it was). Any change to the range drops it.
+    pub(super) inner_caret: Option<(usize, usize, usize)>,
 }
 
 impl CursorSelection {
@@ -73,6 +77,7 @@ impl CursorSelection {
             end,
             reversed: false,
             column_anchor: None,
+            inner_caret: None,
         }
     }
 
@@ -94,6 +99,11 @@ impl CursorSelection {
     }
 
     pub(super) fn cursor_offset(&self) -> usize {
+        if let Some((start, end, caret)) = self.inner_caret {
+            if start == self.start && end == self.end && start < caret && caret < end {
+                return caret;
+            }
+        }
         if self.reversed { self.start } else { self.end }
     }
 
@@ -102,6 +112,7 @@ impl CursorSelection {
         self.end = offset;
         self.reversed = false;
         self.column_anchor = column_anchor;
+        self.inner_caret = None;
     }
 
     pub(super) fn is_collapsed(&self) -> bool {
