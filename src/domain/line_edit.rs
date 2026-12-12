@@ -302,6 +302,9 @@ fn smart_join(text: &str, from: usize, left: usize, next_start: usize, next_end:
     if let Some((quote, next_quote)) = join_literals(left_line, next_line) {
         return Some((from + quote..next_start + next_quote + 1, String::new(), from + quote));
     }
+    if let Some(done) = nested_if(text, from, left, next_start, syntax.kotlin) {
+        return Some(done);
+    }
     if let Some(done) = expression_body(text, from, left, next_start, syntax) {
         return Some(done);
     }
@@ -531,6 +534,155 @@ fn join_literals(left: &str, next: &str) -> Option<(usize, usize)> {
         return None;
     }
     Some((code.len() - 1, rest_at))
+}
+
+/// `if (cond)` at the start of `code`: the condition and what follows its
+/// `)`.
+fn if_header(code: &str) -> Option<(&str, &str)> {
+    let open = code.strip_prefix("if")?.trim_start();
+    let inner = open.strip_prefix('(')?;
+    let start = code.len() - inner.len();
+    let mut depth = 1;
+    let mut quote = None;
+    let mut chars = inner.char_indices();
+    while let Some((i, c)) = chars.next() {
+        match (quote, c) {
+            (Some(_), '\\') => {
+                chars.next();
+            }
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'') => quote = Some(c),
+            (None, '(') => depth += 1,
+            (None, ')') => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some((inner[..i].trim(), &code[start + i + 1..]));
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// A condition as an operand of `&&`: in parentheses when it holds an
+/// operator binding looser (`||`; Java's `?:` and assignments).
+fn and_operand(cond: &str, kotlin: bool) -> String {
+    let mut depth = 0;
+    let mut quote = None;
+    let mut loose = false;
+    let bytes = cond.as_bytes();
+    let mut chars = cond.char_indices();
+    while let Some((i, c)) = chars.next() {
+        match (quote, c) {
+            (Some(_), '\\') => {
+                chars.next();
+            }
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'') => quote = Some(c),
+            (None, '(' | '[') => depth += 1,
+            (None, ')' | ']') => depth -= 1,
+            (None, '|') if depth == 0 && bytes.get(i + 1) == Some(&b'|') => loose = true,
+            (None, '?') if depth == 0 && !kotlin => loose = true,
+            (None, '=') if depth == 0 && !kotlin => {
+                let before = if i > 0 { bytes[i - 1] } else { b' ' };
+                let after = bytes.get(i + 1).copied().unwrap_or(b' ');
+                if !matches!(before, b'=' | b'!' | b'<' | b'>') && after != b'=' {
+                    loose = true;
+                }
+            }
+            _ => {}
+        }
+    }
+    if loose { format!("({cond})") } else { cond.to_owned() }
+}
+
+/// Java's `NestedIfJoinLinesHandler`, Kotlin's `mergeNestedIf`: an `if`
+/// (its line from `from` to `left`) whose body is only an `if` without
+/// `else`, itself without `else`, as one `if` of both conditions joined
+/// with `&&`; the inner body moves out a level, the outer `}` goes.
+fn nested_if(text: &str, from: usize, left: usize, next_start: usize, kotlin: bool) -> Option<(Range<usize>, String, usize)> {
+    let left_line = &text[from..left];
+    let lead = &left_line[..left_line.len() - left_line.trim_start().len()];
+    let code = left_line.trim_start();
+    let prefix_len = if code.starts_with('}') { code.find("if")? } else { 0 };
+    let (prefix, outer) = code.split_at(prefix_len);
+    if !prefix.is_empty() && prefix.split_whitespace().collect::<Vec<_>>() != ["}", "else"] {
+        return None;
+    }
+    let (outer_cond, outer_rest) = if_header(outer)?;
+    let braced = match outer_rest.trim() {
+        "{" => true,
+        "" => false,
+        _ => return None,
+    };
+    let next_end = line_end(text, next_start);
+    let next_line = &text[next_start..next_end];
+    let inner_lead = &next_line[..next_line.len() - next_line.trim_start().len()];
+    let (inner_cond, inner_rest) = if_header(next_line.trim_start())?;
+    if outer_cond.is_empty() || inner_cond.is_empty() || !inner_lead.starts_with(lead) || inner_lead.len() == lead.len() {
+        return None;
+    }
+    // Where the inner `if` ends: its `}` or its one line.
+    let mut inner_end = next_end;
+    match inner_rest.trim() {
+        "{" => loop {
+            if inner_end >= text.len() {
+                return None;
+            }
+            let start = inner_end + 1;
+            inner_end = line_end(text, start);
+            let line = &text[start..inner_end];
+            if line.trim().is_empty() {
+                continue;
+            }
+            let indent = line.len() - line.trim_start().len();
+            if indent < inner_lead.len() {
+                return None;
+            }
+            if indent == inner_lead.len() && line.trim_start().starts_with('}') {
+                if line.trim() != "}" {
+                    return None;
+                }
+                break;
+            }
+        },
+        "" => return None,
+        rest if rest.contains(['{', '}']) || rest.starts_with("else") => return None,
+        _ => {}
+    }
+    let mut end = inner_end;
+    let mut after = inner_end;
+    if braced {
+        if end >= text.len() {
+            return None;
+        }
+        let close = line_end(text, end + 1);
+        if text[end + 1..close].trim() != "}" || &text[end + 1..end + 1 + lead.len().min(close - end - 1)] != lead {
+            return None;
+        }
+        end = close;
+        after = close;
+    }
+    // Neither has an `else`.
+    if text[after..].split('\n').skip(1).find(|l| !l.trim().is_empty()).is_some_and(|l| l.trim_start().starts_with("else")) {
+        return None;
+    }
+    let first = format!("{lead}{prefix}if ({} && {}){inner_rest}", and_operand(outer_cond, kotlin), and_operand(inner_cond, kotlin));
+    let caret = from + lead.len() + prefix.len() + "if (".len() + and_operand(outer_cond, kotlin).len() + 2;
+    let mut joined = first;
+    if next_end < inner_end {
+        // The inner body moves out by the inner `if`'s extra indent.
+        let level = inner_lead.len() - lead.len();
+        for line in text[next_end + 1..inner_end].split('\n') {
+            joined.push('\n');
+            let shift = line.len() - line.trim_start().len();
+            joined.push_str(&line[shift.min(level)..]);
+        }
+    }
+    Some((from..end, joined, caret))
 }
 
 /// A block of one statement that becomes an expression: Kotlin's
@@ -1016,7 +1168,7 @@ mod tests {
         assert_eq!(kt("val s = \"a\" +\n    \"b\"", 0).text, "val s = \"ab\"");
         assert_eq!(kt("    if (x) {\n        foo()\n    }\n", 4), Edited { text: "    if (x) foo()\n".into(), selection: 11..11 });
         assert_eq!(kt("when (x) {\n    1 -> {\n        foo()\n    }\n}", 11).text, "when (x) {\n    1 -> foo()\n}");
-        assert_eq!(kt("if (a) {\n    if (b) foo()\n}", 0).text, "if (a) { if (b) foo()\n}");
+        assert_eq!(kt("if (a) {\n    if (b) foo()\n}", 0).text, "if (a && b) foo()");
         assert_eq!(kt("fun f() {\n    foo()\n    bar()\n}", 10), Edited { text: "fun f() {\n    foo(); bar()\n}".into(), selection: 20..20 });
         assert_eq!(kt("fun f() {\n    foo()\n        .bar()\n}", 10).text, "fun f() {\n    foo().bar()\n}");
         assert_eq!(kt("fun f() {\n    foo(a,\n        b)\n}", 10).text, "fun f() {\n    foo(a, b)\n}");
@@ -1031,6 +1183,19 @@ mod tests {
         assert_eq!(join("list.map(x -> {\n    return x + 1;\n});", 0), Edited { text: "list.map(x -> x + 1);".into(), selection: 14..14 });
         assert_eq!(join("run(() -> {\n    foo(1);\n}, b);", 0).text, "run(() -> foo(1), b);");
         assert_eq!(join("run(() -> {\n    int y = 1;\n});", 0).text, "run(() -> { int y = 1;\n});");
+        assert_eq!(
+            join("    if (a) {\n        if (b) {\n            foo();\n        }\n    }\n", 4),
+            Edited { text: "    if (a && b) {\n        foo();\n    }\n".into(), selection: 11..11 }
+        );
+        assert_eq!(join("if (a) {\n    if (b) foo();\n}", 0).text, "if (a && b) foo();");
+        assert_eq!(join("if (a || c) {\n    if (b) foo();\n}", 0).text, "if ((a || c) && b) foo();");
+        assert_eq!(join("if (a)\n    if (x == 1) foo();", 0).text, "if (a && x == 1) foo();");
+        assert_eq!(join("} else if (a) {\n    if (b) foo();\n}", 0).text, "} else if (a && b) foo();");
+        assert_eq!(join("if (a) {\n    if (b) foo();\n} else {\n}", 0).text, "if (a) { if (b) foo();\n} else {\n}");
+        assert_eq!(join("if (a) {\n    if (b) foo();\n    bar();\n}", 0).text, "if (a) { if (b) foo();\n    bar();\n}");
+        assert_eq!(join("if (a) {\n    if (b) {\n        foo();\n    } else {\n    }\n}", 0).text, "if (a) { if (b) {\n        foo();\n    } else {\n    }\n}");
+        assert_eq!(kt("if (a) {\n    if (b) {\n        foo()\n    }\n}", 0).text, "if (a && b) {\n    foo()\n}");
+        assert_eq!(kt("if (a) {\n    if (b) foo()\n}\nelse bar()", 0).text, "if (a) { if (b) foo()\n}\nelse bar()");
         // Without the language: plain joins.
         assert_eq!(join_lines("// a\n// b", 0..0).unwrap().text, "// a // b");
     }
