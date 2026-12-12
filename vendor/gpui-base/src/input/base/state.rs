@@ -3891,22 +3891,78 @@ impl<M: InputModeKind> InputBaseState<M> {
             .collect()
     }
 
+    /// Junction: with no text selected, what IntelliJ's Copy and Cut take
+    /// (`CopyAction.prepareSelectionToCopy`): each caret's whole visual line
+    /// with its line break, overlapping ones merged; `None` when there is a
+    /// selection or this isn't a code editor.
+    fn line_copy_ranges(&self) -> Option<Vec<Range<usize>>> {
+        if self.masked || !self.is_code_editor() || !self.is_multi_line() || self.selections.iter().any(|sel| !sel.is_empty()) {
+            return None;
+        }
+        let len = self.text.len();
+        let mut ranges: Vec<Range<usize>> = self
+            .selections
+            .iter()
+            .map(|sel| {
+                let line = self.visual_line_range(sel.start);
+                line.start..(line.end + 1).min(len)
+            })
+            .collect();
+        ranges.sort_by_key(|r| r.start);
+        let mut merged: Vec<Range<usize>> = Vec::with_capacity(ranges.len());
+        for range in ranges {
+            match merged.last_mut() {
+                Some(last) if range.start <= last.end => last.end = last.end.max(range.end),
+                _ => merged.push(range),
+            }
+        }
+        Some(merged)
+    }
+
+    /// Junction: the clipboard text for [`Self::line_copy_ranges`], ending
+    /// with a line break even on the last line, remembered so a paste of it
+    /// goes in above the caret's line.
+    fn copy_lines(&self, ranges: &[Range<usize>], cx: &mut Context<Self>) {
+        let mut text: String = ranges.iter().map(|r| self.text.slice(r.clone()).to_string()).collect();
+        if !text.ends_with('\n') {
+            text.push('\n');
+        }
+        *LINE_COPY.lock().unwrap_or_else(|e| e.into_inner()) = Some(text.clone());
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+    }
+
     pub(super) fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ranges) = self.line_copy_ranges() {
+            return self.copy_lines(&ranges, cx);
+        }
         if !self.is_copyable() {
             return;
         }
 
         let texts = self.selected_texts();
+        *LINE_COPY.lock().unwrap_or_else(|e| e.into_inner()) = None;
 
         cx.write_to_clipboard(ClipboardItem::new_string(texts.join("\n")));
     }
 
     pub(super) fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ranges) = self.line_copy_ranges() {
+            if !self.is_editable() {
+                self.reject_readonly_edit(cx);
+                return;
+            }
+            self.copy_lines(&ranges, cx);
+            let edits: Vec<(Range<usize>, String)> = ranges.into_iter().map(|r| (r, String::new())).collect();
+            self.undo_manager.set_pending_intent(EditIntent::Atomic);
+            self.replace_text_in_ranges(&edits, window, cx);
+            return;
+        }
         if !self.is_copyable() {
             return;
         }
 
         let texts = self.selected_texts();
+        *LINE_COPY.lock().unwrap_or_else(|e| e.into_inner()) = None;
 
         cx.write_to_clipboard(ClipboardItem::new_string(texts.join("\n")));
 
@@ -3983,6 +4039,31 @@ impl<M: InputModeKind> InputBaseState<M> {
         if !self.is_multi_line() {
             new_text = new_text.replace('\n', "");
             self.replace_text_in_range_silent(None, &new_text, window, cx);
+            self.scroll_to(self.cursor(), None, cx);
+            return;
+        }
+
+        // Junction: lines copied with nothing selected go in above each
+        // caret's line, the carets staying put on theirs, as IntelliJ's
+        // default "Paste a line copied with no selection: entire line
+        // above the caret".
+        let line_copy = LINE_COPY.lock().unwrap_or_else(|e| e.into_inner()).as_deref() == Some(new_text.as_str());
+        if line_copy && self.is_code_editor() && self.selections.iter().all(|sel| sel.is_empty()) {
+            let carets: Vec<usize> = self.selections.iter().map(|sel| sel.start).collect();
+            let mut starts: Vec<usize> = carets.iter().map(|&c| self.visual_line_range(c).start).collect();
+            starts.sort_unstable();
+            starts.dedup();
+            let edits: Vec<(Range<usize>, String)> = starts.iter().map(|&at| (at..at, new_text.clone())).collect();
+            self.replace_text_in_ranges(&edits, window, cx);
+            let moved: Vec<CursorSelection> = carets
+                .iter()
+                .map(|&c| {
+                    let at = c + starts.iter().filter(|&&at| at <= c).count() * new_text.len();
+                    CursorSelection::new(self.selections.generate_id(), at, at)
+                })
+                .collect();
+            self.selections.replace_all(moved);
+            self.selections.merge_overlapping();
             self.scroll_to(self.cursor(), None, cx);
             return;
         }
@@ -6145,6 +6226,10 @@ pub(super) fn surround_selection_text(selected: &str, typed: &str) -> Option<Str
     }
     Some(format!("{c}{inner}{}", matching(c)))
 }
+
+/// Junction: the text last copied by Copy or Cut with nothing selected
+/// (whole lines), so pasting that same text goes in above the caret's line.
+static LINE_COPY: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 #[cfg(test)]
 mod tests {
