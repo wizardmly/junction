@@ -268,9 +268,29 @@ pub fn move_lines(text: &str, sel: Range<usize>, up: bool) -> Option<Edited> {
     Some(Edited { text: out, selection: sel.start + shift..sel.end + shift })
 }
 
+/// What Join Lines knows of the file's language, for IntelliJ's
+/// `CommentJoinLinesHandler` and Java's `DeclarationJoinLinesHandler`.
+#[derive(Clone, Copy, Default)]
+pub struct JoinSyntax<'a> {
+    /// The line comment prefix (`//`, `#`).
+    pub line_comment: Option<&'a str>,
+    /// Block comments end with `*/`, their lines starting with `*`.
+    pub stars: bool,
+    /// Java: `int x;` + `x = 1;` join into `int x = 1;`.
+    pub java: bool,
+}
+
 /// Ctrl+Shift+J: the next line (or the selected lines) joined to the
 /// caret's with a single space, its indent removed; the caret at the join.
+#[cfg(test)]
 pub fn join_lines(text: &str, sel: Range<usize>) -> Option<Edited> {
+    join_lines_in(text, sel, JoinSyntax::default())
+}
+
+/// `join_lines`, where two line comments become one (the second's prefix
+/// dropped), a block comment's next line loses its leading `*`, and in
+/// Java a declaration takes the assignment below it as its initializer.
+pub fn join_lines_in(text: &str, sel: Range<usize>, syntax: JoinSyntax) -> Option<Edited> {
     let lines = lines_of(text, &sel);
     let mut out = text.to_owned();
     let mut end = if sel.is_empty() || !text[lines.clone()].contains('\n') { lines.end } else { line_start(text, lines.end).saturating_sub(1) };
@@ -286,10 +306,38 @@ pub fn join_lines(text: &str, sel: Range<usize>) -> Option<Edited> {
             break;
         }
         let next_start = nl + 1;
-        let indent = out[next_start..].len() - out[next_start..].trim_start_matches([' ', '\t']).len();
+        let mut indent = out[next_start..].len() - out[next_start..].trim_start_matches([' ', '\t']).len();
         let left = out[..nl].trim_end_matches([' ', '\t']).len();
+        let left_line = &out[line_start(&out, nl)..left];
+        let next_end = line_end(&out, next_start);
+        if syntax.java {
+            if let Some(joined) = join_declaration(left_line, &out[next_start..next_end]) {
+                let from = line_start(&out, nl);
+                let lead = left_line.len() - left_line.trim_start().len();
+                out.replace_range(from + lead..next_end, &joined);
+                caret = from + lead + joined.len();
+                let removed = next_end - (from + lead) - joined.len();
+                end = end.saturating_sub(removed);
+                at = caret;
+                if sel.is_empty() {
+                    break;
+                }
+                continue;
+            }
+        }
+        let mut comment = false;
+        let next = &out[next_start + indent..next_end];
+        let left_code = left_line.trim_start();
+        if syntax.stars && next.starts_with('*') && !next.starts_with("*/") && (left_code.starts_with("/*") || left_code.starts_with('*')) && !left_code.ends_with("*/") {
+            // ` * like this` inside a block comment.
+            indent += 1 + next[1..].len() - next[1..].trim_start_matches([' ', '\t']).len();
+            comment = true;
+        } else if let Some(prefix) = syntax.line_comment.filter(|p| next.starts_with(p) && has_line_comment(left_line, p) && !left_code.ends_with("*/")) {
+            indent += prefix.len() + next[prefix.len()..].len() - next[prefix.len()..].trim_start_matches([' ', '\t']).len();
+            comment = true;
+        }
         let next_is_empty = out[next_start + indent..].starts_with('\n') || next_start + indent == out.len();
-        let joiner = if next_is_empty || out[..left].ends_with(['(', '[']) || out[next_start + indent..].starts_with([')', ']', '.', ',']) { "" } else { " " };
+        let joiner = if next_is_empty || !comment && (out[..left].ends_with(['(', '[']) || out[next_start + indent..].starts_with([')', ']', '.', ','])) { "" } else { " " };
         out.replace_range(left..next_start + indent, joiner);
         caret = left;
         let removed = next_start + indent - left - joiner.len();
@@ -300,6 +348,65 @@ pub fn join_lines(text: &str, sel: Range<usize>) -> Option<Edited> {
         }
     }
     Some(Edited { text: out, selection: caret..caret })
+}
+
+/// Whether `line` holds a line comment starting with `prefix`, outside
+/// string and character literals.
+fn has_line_comment(line: &str, prefix: &str) -> bool {
+    let mut quote = None;
+    let mut chars = line.char_indices();
+    while let Some((i, c)) = chars.next() {
+        match (quote, c) {
+            (Some(_), '\\') => {
+                chars.next();
+            }
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'') => quote = Some(c),
+            (None, _) if line[i..].starts_with(prefix) => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Java's `DeclarationJoinLinesHandler`: a local declaration without an
+/// initializer (`int x;`, `final Map<K, V> m;`) and the assignment to it
+/// on the next line (`x = 1;`) as one declaration, `None` when they are
+/// not that (the value naming the variable, `==`, more than one name).
+fn join_declaration(left: &str, next: &str) -> Option<String> {
+    let head = left.trim().strip_suffix(';')?.trim_end();
+    let mut depth = 0i32;
+    for c in head.chars() {
+        match c {
+            '<' => depth += 1,
+            '>' => depth -= 1,
+            ',' if depth == 0 => return None,
+            '=' | '(' | ')' | '{' | '}' | '"' | '/' => return None,
+            _ => {}
+        }
+    }
+    let words: Vec<&str> = head.split_whitespace().collect();
+    let name = *words.last()?;
+    let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    if words.len() < 2 || !name.chars().all(is_word) || name.starts_with(|c: char| c.is_ascii_digit()) || ["return", "throw", "package", "import", "case", "yield", "break", "continue", "assert", "new"].contains(&words[0]) {
+        return None;
+    }
+    let value = next.trim().strip_prefix(name)?.trim_start().strip_prefix('=')?;
+    if value.starts_with('=') {
+        return None;
+    }
+    let value = value.trim_start();
+    if !value.ends_with(';') || value.len() < 2 || value.contains("//") {
+        return None;
+    }
+    let names_it = value.match_indices(name).any(|(i, _)| {
+        !value[..i].ends_with(is_word) && !value[..i].ends_with('.') && !value[i + name.len()..].starts_with(is_word)
+    });
+    if names_it {
+        return None;
+    }
+    Some(format!("{head} = {value}"))
 }
 
 /// The end of every line `sel` covers, IntelliJ's
@@ -622,6 +729,27 @@ mod tests {
         assert_eq!(join_lines("val a =\n    1 + 2\nx", 2..2).unwrap(), Edited { text: "val a = 1 + 2\nx".into(), selection: 7..7 });
         assert_eq!(join_lines("foo(\n  a\n)", 0..0).unwrap().text, "foo(a\n)");
         assert!(join_lines("last", 1..1).is_none());
+    }
+
+    #[test]
+    fn joins_comments_and_declarations() {
+        let java = JoinSyntax { line_comment: Some("//"), stars: true, java: true };
+        let join = |text: &str, at: usize| join_lines_in(text, at..at, java).unwrap();
+        assert_eq!(join("    // a\n    // b\nx", 4), Edited { text: "    // a b\nx".into(), selection: 8..8 });
+        assert_eq!(join("foo(); // a\n// b", 0).text, "foo(); // a b");
+        assert_eq!(join("/**\n * a\n */", 0).text, "/** a\n */");
+        assert_eq!(join("/** a\n * b */", 0).text, "/** a b */");
+        assert_eq!(join("/* a\n */", 0).text, "/* a */");
+        // A `//` in a string is not a comment.
+        assert_eq!(join("s = \"//\";\n// b", 0).text, "s = \"//\"; // b");
+        assert_eq!(join("    int x;\n    x = 1;\ny", 6), Edited { text: "    int x = 1;\ny".into(), selection: 14..14 });
+        assert_eq!(join("final Map<K, V> m;\nm = new HashMap<>();", 0).text, "final Map<K, V> m = new HashMap<>();");
+        assert_eq!(join("int x;\nx = x + 1;", 0).text, "int x; x = x + 1;");
+        assert_eq!(join("int x;\nx == 1;", 0).text, "int x; x == 1;");
+        assert_eq!(join("int x, y;\nx = 1;", 0).text, "int x, y; x = 1;");
+        assert_eq!(join("return x;\nx = 1;", 0).text, "return x; x = 1;");
+        // Without the language: plain joins.
+        assert_eq!(join_lines("// a\n// b", 0..0).unwrap().text, "// a // b");
     }
 
     #[test]
