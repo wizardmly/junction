@@ -5,7 +5,7 @@ features: 编辑器 Enter（注释）
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-enter-doc-comment-stub
-pr:
+pr: 588
 claimed: 2026-12-13
 files: vendor/gpui-base/src/input/base/state.rs, docs/FEATURES.md
 ---
