@@ -1223,19 +1223,13 @@ impl RepoModel {
         self._reload_task = Some(cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
-                    let (unregistered, invalid) = match project_root.as_deref() {
-                        Some(project) if known_roots.is_empty() => (git::roots::unregistered(project), git::roots::invalid(project)),
-                        _ => (Vec::new(), Vec::new()),
+                    let (mut paths, unregistered, invalid) = match project_root.as_deref() {
+                        Some(project) if known_roots.is_empty() => git::roots::for_reload(project),
+                        _ => (known_roots, Vec::new(), Vec::new()),
                     };
-                    let paths = if known_roots.is_empty() {
-                        let mut paths = project_root.as_deref().map(git::roots::detect).unwrap_or_default();
-                        if paths.is_empty() {
-                            paths.push(repository.root().to_path_buf());
-                        }
-                        paths
-                    } else {
-                        known_roots
-                    };
+                    if paths.is_empty() {
+                        paths.push(repository.root().to_path_buf());
+                    }
                     // Several roots (or a folder of them): all of them load,
                     // the active one among them.
                     let (root_states, untrusted) =

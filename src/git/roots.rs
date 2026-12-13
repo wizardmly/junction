@@ -46,8 +46,8 @@ pub(crate) fn mappings_file(project: &Path) -> Option<PathBuf> {
     }
 }
 
-pub fn load_mappings(project: &Path) -> Mappings {
-    let text = mappings_file(project).and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
+fn load_mappings(file: Option<&Path>) -> Mappings {
+    let text = file.and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
     let mut mappings = Mappings::default();
     for line in text.lines() {
         if let Some(p) = line.strip_prefix('+') {
@@ -61,8 +61,8 @@ pub fn load_mappings(project: &Path) -> Mappings {
     mappings
 }
 
-pub fn save_mappings(project: &Path, mappings: &Mappings) -> Result<()> {
-    let path = mappings_file(project).ok_or_else(|| anyhow::anyhow!("No folder to keep the mappings in"))?;
+fn save_mappings(file: Option<&Path>, mappings: &Mappings) -> Result<()> {
+    let path = file.ok_or_else(|| anyhow::anyhow!("No folder to keep the mappings in"))?;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -81,7 +81,7 @@ pub fn save_mappings(project: &Path, mappings: &Mappings) -> Result<()> {
 }
 
 /// Nested repositories under `root` (not `root` itself), shallowest first.
-pub fn scan_nested(root: &Path) -> Vec<PathBuf> {
+fn scan_nested(root: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
     let mut queue = vec![(root.to_path_buf(), 0usize)];
     while let Some((dir, depth)) = queue.pop() {
@@ -102,62 +102,87 @@ pub fn scan_nested(root: &Path) -> Vec<PathBuf> {
             }
         }
     }
-    found.sort_by_key(|p| (p.components().count(), p.clone()));
+    found.sort_by(|a, b| a.components().count().cmp(&b.components().count()).then_with(|| a.cmp(b)));
     found
 }
 
-/// Every root of the project: the project's own repository first (unless
-/// the project is a folder that only holds repositories), then the nested
-/// ones automatic detection finds (unless removed), then mapped ones.
-/// Mapped folders that aren't repositories are left out (see `invalid`).
-pub fn detect(project: &Path) -> Vec<PathBuf> {
-    let root = project.to_path_buf();
-    let mappings = load_mappings(project);
-    let mut roots = if root.join(".git").exists() { vec![root.clone()] } else { Vec::new() };
-    if mappings.auto {
-        for p in scan_nested(&root) {
-            if !mappings.removed.iter().any(|r| root.join(r) == p) && !roots.contains(&p) {
-                roots.push(p);
+impl Mappings {
+    /// Project first, then automatically detected roots, then explicit mappings.
+    fn resolve(&self, project: &Path, nested: &[PathBuf]) -> (Vec<PathBuf>, Vec<PathBuf>) {
+        let mut roots = Vec::new();
+        let mut invalid = Vec::new();
+        if project.join(".git").exists() {
+            roots.push(project.to_path_buf());
+        }
+        if self.auto {
+            for path in nested {
+                if !self.removed.iter().any(|r| project.join(r) == *path) {
+                    roots.push(path.clone());
+                }
             }
         }
-    }
-    for added in &mappings.added {
-        let p = if added.is_absolute() { added.clone() } else { root.join(added) };
-        if p.join(".git").exists() && !roots.contains(&p) {
-            roots.push(p);
+        for added in &self.added {
+            let path = if added.is_absolute() { added.clone() } else { project.join(added) };
+            if !path.join(".git").exists() {
+                invalid.push(path);
+            } else if !roots.contains(&path) {
+                roots.push(path);
+            }
         }
+        (roots, invalid)
     }
-    roots
+
+    fn detected(&self, project: &Path) -> Vec<PathBuf> {
+        let nested = if self.auto { scan_nested(project) } else { Vec::new() };
+        self.resolve(project, &nested).0
+    }
 }
 
-/// Mapped folders that aren't Git repositories (any more): IntelliJ's
-/// "VCS root configuration problems" balloon.
-pub fn invalid(project: &Path) -> Vec<PathBuf> {
-    load_mappings(project)
-        .added
-        .iter()
-        .map(|p| if p.is_absolute() { p.clone() } else { project.join(p) })
-        .filter(|p| !p.join(".git").exists())
-        .collect()
+/// Callers that only need registered roots can skip walking the project
+/// when automatic detection is off.
+pub fn detect(project: &Path) -> Vec<PathBuf> {
+    load_mappings(mappings_file(project).as_deref()).detected(project)
 }
 
-/// Repositories under the project that are neither registered nor ignored:
-/// IntelliJ's "Unregistered VCS roots detected" balloon offers to add them.
-pub fn unregistered(project: &Path) -> Vec<PathBuf> {
-    let mappings = load_mappings(project);
+/// One mapping lookup and directory walk per scan. The settings dialog and
+/// index include ignored repositories among the unmapped roots.
+pub struct Scan {
+    pub file: Option<PathBuf>,
+    pub mappings: Mappings,
+    pub roots: Vec<PathBuf>,
+    pub invalid: Vec<PathBuf>,
+    pub unmapped: Vec<PathBuf>,
+}
+
+pub fn scan(project: &Path) -> Scan {
+    let file = mappings_file(project);
+    let mappings = load_mappings(file.as_deref());
+    let mut nested = scan_nested(project);
+    let (roots, invalid) = mappings.resolve(project, &nested);
+    let registered: std::collections::HashSet<_> = roots.iter().collect();
+    nested.retain(|p| !registered.contains(p));
+    Scan { file, mappings, roots, invalid, unmapped: nested }
+}
+
+/// Only offer new repositories when automatic detection is off. Ignored
+/// roots stay available in Settings without triggering another balloon.
+pub fn for_reload(project: &Path) -> (Vec<PathBuf>, Vec<PathBuf>, Vec<PathBuf>) {
+    let Scan { roots, invalid, mut unmapped, mappings, .. } = scan(project);
     if mappings.auto {
-        return Vec::new();
+        unmapped.clear();
+    } else {
+        unmapped.retain(|p| !mappings.removed.iter().any(|r| project.join(r) == *p));
     }
-    let known = |p: &Path| mappings.added.iter().chain(&mappings.removed).any(|r| project.join(r) == p);
-    scan_nested(project).into_iter().filter(|p| !known(p)).collect()
+    (roots, unmapped, invalid)
 }
 
 /// Turns "Enable automatic mapping detection" on or off.
 pub fn set_auto(project: &Path, auto: bool) -> Result<()> {
     // Turning detection off keeps the roots it found, as explicit mappings
     // (IntelliJ's mappings stay; only new repositories are no longer added).
-    let detected = if auto { Vec::new() } else { detect(project) };
-    let mut mappings = load_mappings(project);
+    let file = mappings_file(project);
+    let mut mappings = load_mappings(file.as_deref());
+    let detected = if auto { Vec::new() } else { mappings.detected(project) };
     for root in detected.into_iter().filter(|r| r != project) {
         let relative = root.strip_prefix(project).map(PathBuf::from).unwrap_or(root);
         if !mappings.added.contains(&relative) {
@@ -165,19 +190,20 @@ pub fn set_auto(project: &Path, auto: bool) -> Result<()> {
         }
     }
     mappings.auto = auto;
-    save_mappings(project, &mappings)
+    save_mappings(file.as_deref(), &mappings)
 }
 
 /// Registers roots (Add Roots), or stops offering them (Ignore).
 pub fn register(project: &Path, roots: &[PathBuf], add: bool) -> Result<()> {
-    let mut mappings = load_mappings(project);
+    let file = mappings_file(project);
+    let mut mappings = load_mappings(file.as_deref());
     for root in roots {
         let relative = root.strip_prefix(project).map(PathBuf::from).unwrap_or_else(|_| root.clone());
         mappings.added.retain(|p| *p != relative);
         mappings.removed.retain(|p| *p != relative);
         if add { mappings.added.push(relative) } else { mappings.removed.push(relative) }
     }
-    save_mappings(project, &mappings)
+    save_mappings(file.as_deref(), &mappings)
 }
 
 /// The short label IntelliJ shows for a root: its path relative to the
@@ -206,25 +232,40 @@ mod tests {
         assert_eq!(nested, vec![dir.join("libs/a"), dir.join("libs/b")]);
 
         let repo = Repository::discover(&dir, crate::git::GitConsole::default()).unwrap();
-        save_mappings(repo.root(), &Mappings { added: vec![PathBuf::from("deep/one/two/three"), PathBuf::from("gone")], removed: vec![PathBuf::from("libs/b")], auto: true }).unwrap();
+        let file = mappings_file(repo.root());
+        let mappings = Mappings { added: vec![PathBuf::from("deep/one/two/three"), PathBuf::from("gone")], removed: vec![PathBuf::from("libs/b")], auto: true };
+        save_mappings(file.as_deref(), &mappings).unwrap();
         // Automatic detection: nested repositories are roots unless removed.
-        assert_eq!(detect(repo.root()), vec![repo.root().to_path_buf(), repo.root().join("libs/a"), repo.root().join("deep/one/two/three")]);
-        assert!(unregistered(repo.root()).is_empty());
-        assert_eq!(invalid(repo.root()), vec![repo.root().join("gone")]);
+        let (paths, offered, invalid) = for_reload(repo.root());
+        assert_eq!(paths, vec![repo.root().to_path_buf(), repo.root().join("libs/a"), repo.root().join("deep/one/two/three")]);
+        assert!(offered.is_empty());
+        assert_eq!(invalid, vec![repo.root().join("gone")]);
+        let settings = scan(repo.root());
+        assert_eq!(settings.roots, paths);
+        assert_eq!(settings.invalid, invalid);
+        assert_eq!(settings.unmapped, vec![repo.root().join("libs/b")]);
+        assert!(settings.mappings.auto);
         // Off: the roots found so far stay mapped; new ones are offered and
         // used once registered.
         set_auto(repo.root(), false).unwrap();
         assert_eq!(detect(repo.root()), vec![repo.root().to_path_buf(), repo.root().join("deep/one/two/three"), repo.root().join("libs/a")]);
-        assert!(unregistered(repo.root()).is_empty());
+        assert!(for_reload(repo.root()).1.is_empty());
         let c = repo.root().join("libs/c");
         std::fs::create_dir_all(&c).unwrap();
         std::process::Command::new("git").args(["init", "-q"]).current_dir(&c).output().unwrap();
-        assert_eq!(unregistered(repo.root()), vec![c.clone()]);
+        let settings = scan(repo.root());
+        assert!(!settings.mappings.auto);
+        assert_eq!(settings.unmapped, vec![repo.root().join("libs/b"), c.clone()]);
+        let (paths, offered, invalid) = for_reload(repo.root());
+        assert_eq!(paths, settings.roots);
+        assert_eq!(offered, vec![c.clone()]);
+        assert_eq!(invalid, vec![repo.root().join("gone")]);
         register(repo.root(), &[c.clone()], true).unwrap();
         let roots = detect(repo.root());
         assert_eq!(roots, vec![repo.root().to_path_buf(), repo.root().join("deep/one/two/three"), repo.root().join("libs/a"), c]);
-        assert!(unregistered(repo.root()).is_empty());
+        assert!(for_reload(repo.root()).1.is_empty());
         assert_eq!(label(repo.root(), &roots[2]), "libs/a");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -240,7 +281,8 @@ mod tests {
         assert_eq!(detect(&dir), vec![dir.join("app"), dir.join("lib"), dir.join("docs/site")]);
         register(&dir, &[dir.join("lib")], false).unwrap();
         assert_eq!(detect(&dir), vec![dir.join("app"), dir.join("docs/site")]);
-        assert!(unregistered(&dir).is_empty());
+        assert!(for_reload(&dir).1.is_empty());
+        assert_eq!(scan(&dir).unmapped, vec![dir.join("lib")]);
         let _ = std::fs::remove_file(mappings_file(&dir).unwrap());
         assert_eq!(label(&dir, &dir.join("docs/site")), "docs/site");
         let _ = std::fs::remove_dir_all(&dir);
