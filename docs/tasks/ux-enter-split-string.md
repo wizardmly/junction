@@ -5,7 +5,7 @@ features: 编辑器 Enter（字符串）
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-enter-split-string
-pr:
+pr: 589
 claimed: 2026-12-13
 files: vendor/gpui-base/src/input/base/state.rs, docs/FEATURES.md
 ---
