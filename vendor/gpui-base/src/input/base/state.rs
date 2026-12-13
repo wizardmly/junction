@@ -2283,28 +2283,65 @@ impl<M: InputModeKind> InputBaseState<M> {
             // blank doesn't go on with a `*`.
             // Code after it on the line goes below the new comment (javaDoc
             // before3).
-            if on_opener_line && !rest.starts_with("*/") && matches!(before.trim(), "/**" | "/*") {
+            if on_opener_line && !rest.contains("*/") && matches!(before.trim(), "/**" | "/*") {
                 let lines = self.text.lines_len();
-                let mut closed = false;
+                let mut below = None;
                 for next in row + 1..lines.min(row + 200) {
-                    let text = self.text.slice(self.text.line_start_offset(next)..self.text.line_end_offset(next)).to_string();
+                    let start = self.text.line_start_offset(next);
+                    let text = self.text.slice(start..self.text.line_end_offset(next)).to_string();
                     if !text.trim().is_empty() {
-                        closed = text.trim_start().starts_with('*');
+                        below = Some((start, text));
                         break;
                     }
                 }
+                let closed = below.as_ref().is_some_and(|(_, text)| text.trim_start().starts_with('*'));
                 if !closed {
+                    // What the comment documents: the code after it on this
+                    // line, else the next line that isn't blank.
+                    let owner = if rest.is_empty() { below.as_ref().map(|&(start, _)| start) } else { Some(caret + gap) };
+                    // A `/**` alone on its line takes the indent of the line
+                    // it documents, as reformatting does (javaDoc before2).
+                    let indent = match &below {
+                        Some((_, text)) if doc && rest.is_empty() && !text.trim_start().starts_with('}') => {
+                            text.chars().take_while(|c| matches!(c, ' ' | '\t')).collect()
+                        }
+                        _ => indent.clone(),
+                    };
+                    let stub = match owner {
+                        Some(owner) if doc && language == "java" => {
+                            let end = self.text.line_end_offset(self.text.offset_to_point(owner).row.saturating_add(30).min(lines.saturating_sub(1)));
+                            java_doc_stub(&self.text.slice(owner..end.max(owner)).to_string())
+                        }
+                        _ => Vec::new(),
+                    };
+                    let tags: String = stub.iter().map(|tag| format!("\n{indent} * {tag}")).collect();
                     let mut replacement = if kotlin && !doc {
                         format!("\n{indent}\n{indent} */")
                     } else {
-                        format!("\n{indent} * \n{indent} */")
+                        format!("\n{indent} * {tags}\n{indent} */")
                     };
-                    let middle = caret + 1 + replacement[1..].find('\n').unwrap_or(0);
-                    if !rest.is_empty() {
-                        replacement.push_str(&format!("\n{indent}"));
-                        return Some((caret..caret + gap, replacement, middle));
+                    if rest.is_empty() {
+                        let opener = format!("{indent}{}", before.trim());
+                        let middle = line_start + opener.len() + 1 + replacement[1..].find('\n').unwrap_or(0);
+                        return Some((line_start..line_end, format!("{opener}{replacement}"), middle));
                     }
-                    return Some((caret..line_end, replacement, middle));
+                    let middle = caret + 1 + replacement[1..].find('\n').unwrap_or(0);
+                    replacement.push_str(&format!("\n{indent}"));
+                    return Some((caret..caret + gap, replacement, middle));
+                }
+            }
+            // A KDoc on one line: its `*/` goes on a line of its own, and at
+            // the start of its text the text moves under a ` * `
+            // (KotlinEnterHandler.prepareKDocEndOnSeparateLine).
+            if kotlin && doc && on_opener_line {
+                if let Some(close) = after.find("*/").map(|at| caret + at) {
+                    let lead = self.text.slice(line_start..open).to_string();
+                    let li: String = lead.chars().take_while(|c| matches!(c, ' ' | '\t')).collect();
+                    let start = (line_start + before.trim_end_matches([' ', '\t']).len()).max(open + 3);
+                    let text = self.text.slice(caret..close).to_string();
+                    let head = format!("\n{li} * ");
+                    let replacement = format!("{head}{}\n{li} ", text.trim());
+                    return Some((start..close, replacement, start + head.len()));
                 }
             }
             if context(caret) != SyntaxContext::Comment {
@@ -10982,9 +11019,70 @@ mod tests {
         press(cx, "java", "class Test {\n  /*|\n}", "class Test {\n  /*\n   * |\n   */\n}");
         press(cx, "java", "/**|\n * x\n */", "/**\n * |\n * x\n */");
         press(cx, "java", "/**|void f();\n", "/**\n * |\n */\nvoid f();\n");
+        // Javadoc stubs (enterAction/javaDoc), the `/**` taking the indent
+        // of what it documents.
+        press(
+            cx,
+            "java",
+            "class Test {\n/**|\n    public void foo(int param);\n}",
+            "class Test {\n    /**\n     * |\n     * @param param\n     */\n    public void foo(int param);\n}",
+        );
+        press(
+            cx,
+            "java",
+            "class Test {\n/**|public void foo(int param);\n}",
+            "class Test {\n/**\n * |\n * @param param\n */\npublic void foo(int param);\n}",
+        );
+        press(cx, "java", "/**|\nclass Test<T> {}", "/**\n * |\n * @param <T>\n */\nclass Test<T> {}");
+        press(
+            cx,
+            "java",
+            "class Test {\n  /**|\n  <T> void foo (T t){}\n}",
+            "class Test {\n  /**\n   * |\n   * @param t\n   * @param <T>\n   */\n  <T> void foo (T t){}\n}",
+        );
+        press(
+            cx,
+            "java",
+            "/**   |\nint f(String s) throws IOException {",
+            "/**\n * |\n * @param s\n * @return\n * @throws IOException\n */\nint f(String s) throws IOException {",
+        );
+        // None in Kotlin, nor for a comment that closes on its line.
+        press(cx, "kotlin", "/**|\nfun f(a: Int) = 0", "/**\n * |\n */\nfun f(a: Int) = 0");
+        press(cx, "java", "/** |Doc */\nvoid f();", "/** \n * |Doc */\nvoid f();");
+        // A KDoc on one line (SingleLineKDoc*).
+        press(cx, "kotlin", "/** |Test comment */\nfun testFun() {}", "/**\n * |Test comment\n */\nfun testFun() {}");
+        press(
+            cx,
+            "kotlin",
+            "class Test {\n    /** |Test comment */\n    fun testFun() {}\n}",
+            "class Test {\n    /**\n     * |Test comment\n     */\n    fun testFun() {}\n}",
+        );
+        press(cx, "kotlin", "class Foo { /** |Doc */ fun foo() {} }", "class Foo { /**\n * |Doc\n */ fun foo() {} }");
+        press(cx, "kotlin", "class Foo { /**|Doc*/ fun foo() {} }", "class Foo { /**\n * |Doc\n */ fun foo() {} }");
+        press(cx, "kotlin", "/** |Test comment*/\nfun testFun() {}", "/**\n * |Test comment\n */\nfun testFun() {}");
+        press(cx, "kotlin", "/** Test| comment */", "/** Test\n * |comment\n */");
+        press(cx, "kotlin", "/** A */ fun a() {}|/** B */ fun b() {}", "/** A */ fun a() {}\n|/** B */ fun b() {}");
         // Not in a comment, or another language.
         press(cx, "java", "s = \"// a|b\";", "s = \"// a\n|b\";");
         press(cx, "sql", "-- a /* b|c", "-- a /* b\n|c");
+    }
+
+    #[test]
+    fn test_java_doc_stub() {
+        let stub = |code: &str| super::java_doc_stub(code);
+        assert_eq!(stub("public void foo(int param);"), ["@param param"]);
+        assert_eq!(
+            stub("@Override\n  public <K, V extends Comparable<V>> Map<K, V> get(@NonNull K key, final V[] values,\n      int... rest) throws IOException, X {"),
+            ["@param key", "@param values", "@param rest", "@param <K>", "@param <V>", "@return", "@throws IOException", "@throws X"]
+        );
+        assert_eq!(stub("public Test(int a) {"), ["@param a"]);
+        assert_eq!(stub("void run() {"), Vec::<String>::new());
+        assert_eq!(stub("record Point(int x, @Nullable Integer y) {}"), ["@param x", "@param y"]);
+        assert_eq!(stub("public class Test<T extends Number, U> {"), ["@param <T>", "@param <U>"]);
+        assert_eq!(stub("private int count = 0;"), Vec::<String>::new());
+        assert_eq!(stub("void record() {"), Vec::<String>::new());
+        assert_eq!(stub("@interface Foo {"), Vec::<String>::new());
+        assert_eq!(stub("String[] names() {"), ["@return"]);
     }
 
     #[gpui::test]
@@ -13624,4 +13722,210 @@ fn goes_on(line: &str, open_parens: bool) -> bool {
         Some('.') => !line.ends_with(".."),
         _ => false,
     }
+}
+
+/// Junction: the tags a Javadoc stub gets for the declaration `code` starts
+/// with, as IntelliJ's `JavaDocumentationProvider.generateDocumentationContentStub`:
+/// `@param` for each parameter and type parameter of a method, `@return` when
+/// it returns something, `@throws` for each exception it declares, and for a
+/// class its type parameters (and a record's components).
+fn java_doc_stub(code: &str) -> Vec<String> {
+    let ident = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    // Leading annotations, with their arguments.
+    let mut s = code.trim_start();
+    while let Some(after) = s.strip_prefix('@') {
+        if after.starts_with("interface") {
+            break;
+        }
+        let name = after.find(|c: char| !(ident(c) || c == '.')).unwrap_or(after.len());
+        s = after[name..].trim_start();
+        if s.starts_with('(') {
+            let Some(close) = matching(s, 0) else { return Vec::new() };
+            s = s[close + 1..].trim_start();
+        }
+    }
+    // The header, up to its body, `;` or initializer.
+    let mut depth = 0i32;
+    let mut end = s.len();
+    for (i, c) in s.char_indices() {
+        match c {
+            '(' | '<' | '[' => depth += 1,
+            ')' | '>' | ']' => depth -= 1,
+            '{' | ';' | '=' if depth <= 0 => {
+                end = i;
+                break;
+            }
+            _ => {}
+        }
+    }
+    let header = &s[..end];
+    let paren = top_level_paren(header);
+    // The words before any `(`: a class keyword there must have a name after it.
+    let words: Vec<&str> =
+        header[..paren.unwrap_or(header.len())].split(|c: char| !ident(c)).filter(|w| !w.is_empty()).collect();
+    let mut tags = Vec::new();
+    let type_params = |list: &str, tags: &mut Vec<String>| {
+        for param in split_top_level(list) {
+            if let Some(name) = param.split(|c: char| !ident(c)).find(|w| !w.is_empty()) {
+                tags.push(format!("@param <{name}>"));
+            }
+        }
+    };
+    let last_name = |param: &str| -> Option<String> {
+        let param = param.trim().trim_end_matches(|c: char| c == '[' || c == ']' || c.is_whitespace());
+        let name = param.rsplit(|c: char| !ident(c)).find(|w| !w.is_empty())?;
+        name.starts_with(|c: char| !c.is_ascii_digit()).then(|| name.to_owned())
+    };
+    if let Some(kind) = words
+        .iter()
+        .position(|w| matches!(*w, "class" | "interface" | "enum" | "record"))
+        .filter(|&kind| kind + 1 < words.len())
+    {
+        // A class: after its name, `<T, U>` and a record's `(int x, int y)`.
+        let name = words[kind + 1];
+        let keyword = header.find(words[kind]).unwrap_or(0);
+        let Some(at) = header[keyword..].find(name).map(|at| keyword + at) else { return Vec::new() };
+        let mut tail = header[at + name.len()..].trim_start();
+        let mut generics = None;
+        if tail.starts_with('<') {
+            let Some(close) = matching(tail, 0) else { return Vec::new() };
+            generics = Some(&tail[1..close]);
+            tail = tail[close + 1..].trim_start();
+        }
+        if words[kind] == "record" && tail.starts_with('(') {
+            let Some(close) = matching(tail, 0) else { return Vec::new() };
+            for component in split_top_level(&tail[1..close]) {
+                if let Some(name) = last_name(&strip_annotations(component)) {
+                    tags.push(format!("@param {name}"));
+                }
+            }
+        }
+        if let Some(generics) = generics {
+            type_params(generics, &mut tags);
+        }
+        return tags;
+    }
+    // A method: `modifiers <T> Type name(params) throws E`.
+    let Some(open) = paren else { return Vec::new() };
+    let Some(close) = matching(header, open) else { return Vec::new() };
+    let prefix = header[..open].trim_end();
+    let name_start = prefix.rfind(|c: char| !ident(c)).map_or(0, |i| i + 1);
+    if name_start == prefix.len() {
+        return Vec::new();
+    }
+    let mut lead = prefix[..name_start].trim();
+    const MODIFIERS: &[&str] = &[
+        "public", "protected", "private", "static", "final", "abstract", "synchronized", "native",
+        "default", "strictfp",
+    ];
+    let mut generics = None;
+    loop {
+        if let Some(word) = MODIFIERS.iter().find(|m| lead.starts_with(**m) && !lead[m.len()..].starts_with(ident)) {
+            lead = lead[word.len()..].trim_start();
+        } else if lead.starts_with('<') && generics.is_none() {
+            let Some(end) = matching(lead, 0) else { return Vec::new() };
+            generics = Some(&lead[1..end]);
+            lead = lead[end + 1..].trim_start();
+        } else {
+            break;
+        }
+    }
+    for param in split_top_level(&header[open + 1..close]) {
+        let param = strip_annotations(param);
+        if param.trim().is_empty() {
+            continue;
+        }
+        if let Some(name) = last_name(&param).filter(|n| n != "this") {
+            tags.push(format!("@param {name}"));
+        }
+    }
+    if let Some(generics) = generics {
+        type_params(generics, &mut tags);
+    }
+    if !lead.is_empty() && lead != "void" {
+        tags.push("@return".to_owned());
+    }
+    let after = header[close + 1..].trim_start();
+    if let Some(list) = after.strip_prefix("throws").filter(|l| l.starts_with(char::is_whitespace)) {
+        for exception in split_top_level(list) {
+            let exception = exception.trim();
+            if !exception.is_empty() {
+                tags.push(format!("@throws {exception}"));
+            }
+        }
+    }
+    tags
+}
+
+/// The offset of the bracket closing the one at `open` in `s`.
+fn matching(s: &str, open: usize) -> Option<usize> {
+    let mut depth = 0i32;
+    for (i, c) in s[open..].char_indices() {
+        match c {
+            '(' | '<' | '[' | '{' => depth += 1,
+            ')' | '>' | ']' | '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(open + i);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The first `(` of `s` outside `<>`.
+fn top_level_paren(s: &str) -> Option<usize> {
+    let mut depth = 0i32;
+    for (i, c) in s.char_indices() {
+        match c {
+            '<' => depth += 1,
+            '>' => depth -= 1,
+            '(' if depth <= 0 => return Some(i),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// `s` split at the commas outside brackets.
+fn split_top_level(s: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut depth = 0i32;
+    let mut start = 0;
+    for (i, c) in s.char_indices() {
+        match c {
+            '(' | '<' | '[' | '{' => depth += 1,
+            ')' | '>' | ']' | '}' => depth -= 1,
+            ',' if depth == 0 => {
+                parts.push(&s[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&s[start..]);
+    parts
+}
+
+/// `s` without the annotations (and their arguments) in it.
+fn strip_annotations(s: &str) -> String {
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(at) = rest.find('@') {
+        out.push_str(&rest[..at]);
+        let after = &rest[at + 1..];
+        let name = after.find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.' || c == '$')).unwrap_or(after.len());
+        rest = &after[name..];
+        let trimmed = rest.trim_start();
+        if trimmed.starts_with('(') {
+            match matching(trimmed, 0) {
+                Some(close) => rest = &trimmed[close + 1..],
+                None => return out,
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }
