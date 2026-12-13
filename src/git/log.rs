@@ -73,6 +73,9 @@ pub fn load_first_page(repository: &Repository, filter: &LogFilter) -> Result<Ve
 /// a multi-root project. A commit listed by two roots (the same history
 /// cloned twice) is shown once.
 pub fn merge_logs(mut logs: Vec<(u16, Vec<Commit>)>) -> Vec<Commit> {
+    use std::cmp::Reverse;
+    use std::collections::{BinaryHeap, HashMap, binary_heap::PeekMut};
+
     // One repository (the usual case): nothing to merge.
     if logs.len() == 1 {
         let (root, mut commits) = logs.pop().expect("one log");
@@ -81,49 +84,57 @@ pub fn merge_logs(mut logs: Vec<(u16, Vec<Commit>)>) -> Vec<Commit> {
         }
         return commits;
     }
-    let total = logs.iter().map(|(_, l)| l.len()).sum();
+    let total: usize = logs.iter().map(|(_, l)| l.len()).sum();
     // Only commits listed by more than one root can repeat: find those
     // first, from the smaller logs, instead of remembering every hash of
     // a big history (a second on the Linux kernel).
-    let shared: std::collections::HashSet<String> = {
-        let biggest = logs.iter().enumerate().max_by_key(|(_, (_, l))| l.len()).map_or(0, |(ix, _)| ix);
-        let mut counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    let (mut shared, distinct) = {
+        let Some((biggest, (_, largest))) = logs.iter().enumerate().max_by_key(|(_, (_, l))| l.len()) else { return Vec::new() };
+        // Bound the initial reservation: many roots can share one history.
+        let mut repeated = HashMap::with_capacity((total - largest.len()).min(65_536));
         for (ix, (_, log)) in logs.iter().enumerate() {
             if ix != biggest {
                 for commit in log {
-                    *counts.entry(commit.hash.as_str()).or_default() += 1;
+                    repeated.entry(commit.hash.as_str()).and_modify(|seen| *seen = true).or_insert(false);
                 }
             }
         }
-        let mut shared: std::collections::HashSet<String> = counts.iter().filter(|(_, n)| **n > 1).map(|(h, _)| (*h).to_owned()).collect();
-        if !counts.is_empty() {
-            shared.extend(logs[biggest].1.iter().filter(|c| counts.contains_key(c.hash.as_str())).map(|c| c.hash.clone()));
-        }
-        shared
-    };
-    let mut out = Vec::with_capacity(total);
-    let mut seen = std::collections::HashSet::with_capacity(shared.len());
-    let mut iters: Vec<std::iter::Peekable<std::vec::IntoIter<Commit>>> = logs
-        .into_iter()
-        .map(|(root, mut commits)| {
-            for commit in &mut commits {
-                commit.root = root;
+        let mut distinct = repeated.len() + largest.len();
+        if !repeated.is_empty() {
+            for commit in largest {
+                if let Some(seen) = repeated.get_mut(commit.hash.as_str()) {
+                    *seen = true;
+                    distinct -= 1;
+                }
             }
-            commits.into_iter().peekable()
-        })
-        .collect();
-    loop {
-        let next = iters
-            .iter_mut()
-            .enumerate()
-            .filter_map(|(ix, it)| it.peek().map(|c| (ix, c.author_time)))
-            // The newest head; the first root wins a tie.
-            .max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(&a.0)));
-        let Some((ix, _)) = next else { break };
-        let commit = iters[ix].next().expect("peeked");
-        if !shared.contains(&commit.hash) || seen.insert(commit.hash.clone()) {
-            out.push(commit);
         }
+        // Keep only shared hashes. The flag now tracks emission into the result.
+        let shared: HashMap<String, bool> = repeated.into_iter().filter(|(_, duplicate)| *duplicate).map(|(h, _)| (h.to_owned(), false)).collect();
+        (shared, distinct)
+    };
+    let mut out = Vec::with_capacity(distinct);
+    // Only a root's next commit participates. Dates within a root need
+    // not be monotonic, and the first input root wins a tie.
+    let mut iters: Vec<_> = logs.into_iter().map(|(root, commits)| (root, commits.into_iter())).collect();
+    let mut heads: BinaryHeap<_> = iters
+        .iter()
+        .enumerate()
+        .filter_map(|(ix, (_, it))| it.as_slice().first().map(|c| (c.author_time, Reverse(ix))))
+        .collect();
+    while let Some(mut head) = heads.peek_mut() {
+        let (_, Reverse(ix)) = *head;
+        let (root, it) = &mut iters[ix];
+        let mut commit = it.next().expect("nonempty root");
+        if let Some(next) = it.as_slice().first() {
+            head.0 = next.author_time;
+        } else {
+            PeekMut::pop(head);
+        }
+        if shared.get_mut(&commit.hash).is_some_and(|seen| std::mem::replace(seen, true)) {
+            continue;
+        }
+        commit.root = *root;
+        out.push(commit);
     }
     out
 }
@@ -880,5 +891,20 @@ mod collapse_tests {
         let expanded: std::collections::HashSet<String> = ["m".to_string()].into();
         let (all, _) = collapse_linear(&commits, refs, &expanded);
         assert_eq!(all.len(), commits.len());
+    }
+
+    #[test]
+    fn multi_root_ties_use_input_order_and_keep_the_first_copy() {
+        assert!(merge_logs(Vec::new()).is_empty());
+        let at = |hash: &str, time: i64| Commit { author_time: time, ..commit(hash, &[]) };
+        let merged = merge_logs(vec![
+            (9, vec![at("a", 7), at("shared", 7), at("tail", 1)]),
+            (4, vec![]),
+            (2, vec![at("b", 7), at("shared", 7), at("newer", 9), at("pair", 3)]),
+            (1, vec![at("shared", 7), at("pair", 3), at("tail", 1)]),
+        ]);
+        let order: Vec<_> = merged.iter().map(|c| (c.hash.as_str(), c.root)).collect();
+        assert_eq!(order, [("a", 9), ("shared", 9), ("b", 2), ("newer", 2), ("pair", 2), ("tail", 9)]);
+        assert_eq!(merge_logs(vec![(1, vec![]), (2, vec![])]), []);
     }
 }
