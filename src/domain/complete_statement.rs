@@ -33,7 +33,11 @@ pub fn complete(style: ImportStyle, text: &str, caret: usize, unit: &str) -> Edi
     // line.
     let open_at_end = ends_open(&text[start..end][..code_end(&text[start..end])]);
     let continues = open_at_end || text[end..].split('\n').skip(1).find(|l| !l.trim().is_empty()).is_some_and(continues_statement);
-    let top = statement_start(text, start).unwrap_or(start);
+    // A line that starts a declaration or statement of its own never
+    // carries on an argument list left open above it.
+    let first = first_word(text[start..end].trim_start());
+    let own = ["val", "var", "fun", "class", "interface", "object", "if", "for", "while", "do", "when", "switch", "return", "throw", "try", "import", "package", "public", "private", "protected", "internal", "static", "final", "override"];
+    let top = if own.contains(&first) { start } else { statement_start(text, start).unwrap_or(start) };
     if !continues {
         return complete_range(kotlin, text, top, end, unit);
     }
@@ -92,6 +96,16 @@ impl Ctx<'_> {
         // The `}` closing a block: a new line after it.
         if !prefix.is_empty() && rest.is_empty() {
             return self.new_line_after(&format!("{}}}{}", self.indent, self.comment));
+        }
+        if self.kotlin && prefix.is_empty() {
+            if let Some(done) = self.accessor(rest) {
+                return done;
+            }
+            // `val a = object : I`: the object's body.
+            let object = rest.split_once('=').is_some_and(|(_, value)| first_word(value.trim_start()) == "object");
+            if object && !rest.contains('{') {
+                return self.block(rest);
+            }
         }
         if self.kotlin && prefix.is_empty() && self.in_when() {
             if let Some(done) = self.when_entry(rest) {
@@ -159,6 +173,10 @@ impl Ctx<'_> {
 
     /// `if (cond) {`, with the parentheses and block it lacks.
     fn condition(&self, prefix: &str, word: &str, after: &str) -> Edited {
+        // `when ({` that doesn't parse: into the block it opens.
+        if after.starts_with('(') && matching_paren(&after[1..]).is_none() && after.ends_with('{') {
+            return self.open_brace(&format!("{prefix}{word} {after}"));
+        }
         let (cond, tail) = match after.strip_prefix('(') {
             Some(inside) => match matching_paren(inside) {
                 Some(close) => (inside[..close].trim().to_owned(), inside[close + 1..].trim_start()),
@@ -371,6 +389,8 @@ impl Ctx<'_> {
     }
 
     fn function(&self, code: &str, bodiless: bool) -> Edited {
+        // An anonymous `fun (p: Int)` is written `fun(p: Int)`.
+        let code = &code.replacen("fun (", "fun(", 1);
         let (code, params_closed) = match code.find('(') {
             Some(open) => match matching_paren(&code[open + 1..]) {
                 Some(close) => (code.to_owned(), code[open + 1 + close + 1..].trim_start().to_owned()),
@@ -415,6 +435,16 @@ impl Ctx<'_> {
             return self.open_brace(code);
         }
         let continues = self.next_line().is_some_and(continues_statement);
+        if self.kotlin && !continues && code.ends_with(['(', ',']) && self.next_line().is_none_or(|l| l.trim_start().starts_with('}')) {
+            // `foo(` / `foo(1,` ending the statement: closed, the caret
+            // before the `)` (IntelliJ's `KotlinMissingArgumentFixer`
+            // drops the trailing comma).
+            let base = code.strip_suffix(',').unwrap_or(code).trim_end();
+            let (closed, modified) = close_open(base);
+            if modified {
+                return self.replace(&format!("{}{base}", self.indent), &format!("{}{}", &closed[base.len()..], self.comment));
+            }
+        }
         let open_at_end = code.ends_with(',') || self.kotlin && code.ends_with(['(', '[']);
         if continues || open_at_end {
             return self.new_line_after(&self.text[self.start..self.end]);
@@ -449,6 +479,45 @@ impl Ctx<'_> {
             }
         }
         self.new_line_after(&format!("{}{fixed}{}", self.indent, self.comment))
+    }
+
+    /// A Kotlin property's `get(` / `set(`: its parentheses (`set`'s
+    /// parameter named `value` when empty) and a block, as IntelliJ's
+    /// `KotlinPropertyAccessorBodyFixer` and `KotlinPropertySetterParameterFixer`.
+    fn accessor(&self, code: &str) -> Option<Edited> {
+        let modifiers = ["private", "protected", "internal", "public", "override", "inline", "external"];
+        let mut rest = code;
+        while modifiers.contains(&first_word(rest)) {
+            rest = rest[first_word(rest).len()..].trim_start();
+        }
+        let word = first_word(rest);
+        let inside = rest[word.len()..].trim_start().strip_prefix('(')?;
+        if !matches!(word, "get" | "set") || !self.in_property() {
+            return None;
+        }
+        let (params, tail) = match matching_paren(inside) {
+            Some(close) => (inside[..close].trim(), inside[close + 1..].trim()),
+            None => (inside.trim(), ""),
+        };
+        let params = if word == "set" && params.is_empty() { "value" } else { params };
+        let header = format!("{}{word}({params})", &code[..code.len() - rest.len()]);
+        match tail {
+            "" => Some(self.block(&header)),
+            "{" => Some(self.open_brace(&format!("{header} {{"))),
+            _ => None,
+        }
+    }
+
+    /// Whether the line is under a `val` / `var` declaration: the first
+    /// line above that is less indented declares a property.
+    fn in_property(&self) -> bool {
+        let depth = self.indent.len();
+        self.text[..self.start]
+            .lines()
+            .rev()
+            .filter(|l| !l.trim().is_empty())
+            .find(|l| l.len() - l.trim_start().len() < depth)
+            .is_some_and(|l| l.split_whitespace().take_while(|w| !w.contains(['=', ':', '('])).any(|w| w == "val" || w == "var"))
     }
 
     /// A switch label: its `:` and a new line in its branch, or (when the
@@ -950,8 +1019,8 @@ mod tests {
     #[test]
     fn kotlin_declarations() {
         kt("fun test|()\n", "fun test() {\n    |\n}\n");
-        kt("fun (p: Int, s: String|\n", "fun (p: Int, s: String) {\n    |\n}\n");
-        kt("class Some {\n    abstract fun (|p: Int)\n}\n", "class Some {\n    abstract fun (p: Int)\n    |\n}\n");
+        kt("fun (p: Int, s: String|\n", "fun(p: Int, s: String) {\n    |\n}\n");
+        kt("class Some {\n    abstract fun (|p: Int)\n}\n", "class Some {\n    abstract fun(p: Int)\n    |\n}\n");
         kt("class Some {\n    fun test(|p: Int) = 1\n}\n", "class Some {\n    fun test(p: Int) = 1\n    |\n}\n");
         kt("fun Int.other|\n", "fun Int.other() {\n    |\n}\n");
         kt("fun test(){|}\n", "fun test(){}\n|\n");
@@ -1099,5 +1168,23 @@ mod tests {
         // `return` in a method that returns a value: the caret before `;`.
         java("    public int foo() {\n        return|\n    }\n", "    public int foo() {\n        return|;\n    }\n");
         java("    void foo() {\n        return|\n    }\n", "    void foo() {\n        return;|\n    }\n");
+    }
+
+    #[test]
+    fn kotlin_cases_after_intellij() {
+        // After IntelliJ's K2SmartEnterTest.
+        kt("var a: Int = 0\n    get(|\n", "var a: Int = 0\n    get() {\n        |\n    }\n");
+        kt("var a: Int = 0\n    get(|)\n", "var a: Int = 0\n    get() {\n        |\n    }\n");
+        kt("var a : Int = 0\n    set(|\n", "var a : Int = 0\n    set(value) {\n        |\n    }\n");
+        kt("var a : Int = 0\n    set(v|)\n", "var a : Int = 0\n    set(v) {\n        |\n    }\n");
+        kt("var a : Int = 0\n    private set(|) {\n    }\n", "var a : Int = 0\n    private set(value) {\n        |\n    }\n");
+        kt("interface I\nval a = object : I|\n", "interface I\nval a = object : I {\n    |\n}\n");
+        kt("fun test3() {\n    foo(|\n}\n", "fun test3() {\n    foo(|)\n}\n");
+        kt("fun test4() {\n    foo(1,|\n}\n", "fun test4() {\n    foo(1|)\n}\n");
+        kt("    when ({|\n    }\n", "    when ({\n        |\n    }\n");
+        // Not under a property: `get(` is a call.
+        kt("fun f() {\n    get(1|\n}\n", "fun f() {\n    get(1)|\n}\n");
+        // A declaration under an accessor left open stays on its own.
+        kt("class A {\n    var a: Int = 0\n        set(\n    val o = object : I|\n}\n", "class A {\n    var a: Int = 0\n        set(\n    val o = object : I {\n        |\n    }\n}\n");
     }
 }
