@@ -292,24 +292,113 @@ pub fn toggle_line_comment(text: &str, sel: Range<usize>, line: Option<&str>, bl
     Edited { selection: lines.start..(lines.end as isize + delta) as usize, text: out }
 }
 
-/// Ctrl+Shift+/: the selection wrapped in the block comment, or unwrapped
-/// when it is one; with no selection, an empty comment at the caret.
+/// Ctrl+Shift+/, after IntelliJ's `CommentByBlockCommentHandler`: the
+/// selection wrapped in the block comment, the comments already in it
+/// left alone (`/*a*//*b*/` rather than nested); whole selected lines get
+/// `/*` and `*/` on lines of their own at the code's indent. A selection
+/// that is only block comments, or the caret inside one, is uncommented,
+/// a marker alone on its line going with its line. With no selection
+/// elsewhere, an empty comment at the caret.
 pub fn toggle_block_comment(text: &str, sel: Range<usize>, block: (&str, &str)) -> Edited {
     let (open, close) = block;
-    let selected = &text[sel.clone()];
-    let mut out = text.to_owned();
-    if let Some(inner) = selected.trim().strip_prefix(open).and_then(|s| s.strip_suffix(close)) {
-        let inner = inner.to_owned();
-        out.replace_range(sel.clone(), &inner);
-        return Edited { text: out, selection: sel.start..sel.start + inner.len() };
+    if let Some(done) = uncomment_blocks(text, sel.clone(), open, close) {
+        return done;
     }
-    let wrapped = format!("{open}{selected}{close}");
-    out.replace_range(sel.clone(), &wrapped);
+    let mut out = text.to_owned();
     if sel.is_empty() {
+        out.insert_str(sel.start, &format!("{open}{close}"));
         let caret = sel.start + open.len();
         return Edited { text: out, selection: caret..caret };
     }
+    let comments = block_comments_in(text, sel.clone(), open, close);
+    let whole_lines = sel.start == line_start(text, sel.start) && text[..sel.end].ends_with('\n');
+    if whole_lines && comments.is_empty() {
+        let indent = text[sel.clone()]
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| &l[..l.len() - l.trim_start().len()])
+            .min_by_key(|i| i.len())
+            .unwrap_or("");
+        let wrapped = format!("{indent}{open}\n{}{indent}{close}\n", &text[sel.clone()]);
+        out.replace_range(sel.clone(), &wrapped);
+        return Edited { text: out, selection: sel.start..sel.start + wrapped.len() };
+    }
+    // Each stretch between the comments already there gets its own.
+    let mut wrapped = String::new();
+    let mut at = sel.start;
+    for c in comments.iter().cloned().chain(std::iter::once(sel.end..sel.end)) {
+        let part = &text[at..c.start];
+        if part.trim().is_empty() {
+            wrapped.push_str(part);
+        } else {
+            wrapped.push_str(&format!("{open}{part}{close}"));
+        }
+        wrapped.push_str(&text[c.clone()]);
+        at = c.end;
+    }
+    out.replace_range(sel.clone(), &wrapped);
     Edited { text: out, selection: sel.start..sel.start + wrapped.len() }
+}
+
+/// The block comments wholly inside `range`, in order.
+fn block_comments_in(text: &str, range: Range<usize>, open: &str, close: &str) -> Vec<Range<usize>> {
+    let mut found = Vec::new();
+    let mut at = range.start;
+    while let Some(i) = text[at..range.end].find(open) {
+        let start = at + i;
+        let Some(j) = text[start + open.len()..range.end].find(close) else { break };
+        let end = start + open.len() + j + close.len();
+        found.push(start..end);
+        at = end;
+    }
+    found
+}
+
+/// The comments to take out: those the selection is made of (blank text
+/// between them aside), or with no selection the one around the caret.
+fn uncomment_blocks(text: &str, sel: Range<usize>, open: &str, close: &str) -> Option<Edited> {
+    let comments = if sel.is_empty() {
+        let start = text[..sel.start].rfind(open)?;
+        let end = start + open.len() + text[start + open.len()..].find(close)? + close.len();
+        if sel.start > end {
+            return None;
+        }
+        vec![start..end]
+    } else {
+        let comments = block_comments_in(text, sel.clone(), open, close);
+        let mut at = sel.start;
+        for c in &comments {
+            if !text[at..c.start].trim().is_empty() {
+                return None;
+            }
+            at = c.end;
+        }
+        if comments.is_empty() || !text[at..sel.end].trim().is_empty() {
+            return None;
+        }
+        comments
+    };
+    // Each marker goes; one alone on its line takes the line with it.
+    let mut cuts: Vec<Range<usize>> = Vec::new();
+    for c in &comments {
+        for marker in [c.start..c.start + open.len(), c.end - close.len()..c.end] {
+            let (from, to) = (line_start(text, marker.start), line_end(text, marker.end));
+            let alone = text[from..marker.start].trim().is_empty() && text[marker.end..to].trim().is_empty();
+            cuts.push(if alone && to < text.len() { from..to + 1 } else { marker });
+        }
+    }
+    let mut out = text.to_owned();
+    let (mut start, mut end) = (sel.start.min(comments[0].start), sel.end.max(comments[comments.len() - 1].end));
+    for cut in cuts.iter().rev() {
+        out.replace_range(cut.clone(), "");
+        let removed = cut.len();
+        if cut.start < start {
+            start -= removed.min(start - cut.start);
+        }
+        end -= removed;
+    }
+    let selection = if sel.is_empty() { let c = sel.start.saturating_sub(cuts.iter().filter(|c| c.end <= sel.start).map(|c| c.len()).sum()); c..c } else { start..end.max(start) };
+    Some(Edited { text: out, selection })
 }
 
 /// Alt+Shift+↑/↓: the selected lines (or the caret's) swapped with the
@@ -391,6 +480,9 @@ fn smart_join(text: &str, from: usize, left: usize, next_start: usize, next_end:
         return Some((left - 1..close_end, statement, left - 1));
     }
     if syntax.java {
+        if let Some((joined, caret)) = merge_declarations(left_line, next_line).or_else(|| merge_case_labels(left_line, next_line)) {
+            return Some((from + lead..next_end, joined, from + lead + caret));
+        }
         let joined = join_declaration(left_line, next_line)?;
         let caret = from + lead + joined.len();
         return Some((from + lead..next_end, joined, caret));
@@ -746,6 +838,20 @@ pub fn join_lines_in(text: &str, sel: Range<usize>, syntax: JoinSyntax) -> Optio
         let mut indent = out[next_start..].len() - out[next_start..].trim_start_matches([' ', '\t']).len();
         let left = out[..nl].trim_end_matches([' ', '\t']).len();
         let left_line = &out[line_start(&out, nl)..left];
+        if sel.is_empty() && left_line.trim().is_empty() {
+            // A blank line goes, the next one keeping its indent; the caret
+            // before its code (IntelliJ joins into the whitespace).
+            let from = line_start(&out, nl);
+            let removed = next_start - from;
+            out.replace_range(from..next_start, "");
+            caret = from + indent;
+            end = end.saturating_sub(removed);
+            at = caret;
+            if sel.is_empty() {
+                break;
+            }
+            continue;
+        }
         let next_end = line_end(&out, next_start);
         if syntax.java || syntax.kotlin {
             if let Some((range, with, new_caret)) = smart_join(&out, line_start(&out, nl), left, next_start, next_end, syntax) {
@@ -787,6 +893,12 @@ pub fn join_lines_in(text: &str, sel: Range<usize>, syntax: JoinSyntax) -> Optio
 /// Whether `line` holds a line comment starting with `prefix`, outside
 /// string and character literals.
 fn has_line_comment(line: &str, prefix: &str) -> bool {
+    line_comment_at(line, prefix).is_some()
+}
+
+/// Where the line comment starting with `prefix` begins in `line`,
+/// outside string and character literals.
+fn line_comment_at(line: &str, prefix: &str) -> Option<usize> {
     let mut quote = None;
     let mut chars = line.char_indices();
     while let Some((i, c)) = chars.next() {
@@ -797,11 +909,11 @@ fn has_line_comment(line: &str, prefix: &str) -> bool {
             (Some(q), c) if c == q => quote = None,
             (Some(_), _) => {}
             (None, '"' | '\'') => quote = Some(c),
-            (None, _) if line[i..].starts_with(prefix) => return true,
+            (None, _) if line[i..].starts_with(prefix) => return Some(i),
             _ => {}
         }
     }
-    false
+    None
 }
 
 /// Java's `LiteralJoinLinesHandler`: `"a" +` (or `"a"`) ending `left`
@@ -981,8 +1093,10 @@ fn nested_if(text: &str, from: usize, left: usize, next_start: usize, kotlin: bo
     if text[after..].split('\n').skip(1).find(|l| !l.trim().is_empty()).is_some_and(|l| l.trim_start().starts_with("else")) {
         return None;
     }
-    let first = format!("{lead}{prefix}if ({} && {}){inner_rest}", and_operand(outer_cond, kotlin), and_operand(inner_cond, kotlin));
-    let caret = from + lead.len() + prefix.len() + "if (".len() + and_operand(outer_cond, kotlin).len() + 2;
+    // The outer `if (` / `if(` as written.
+    let keyword = &outer[..outer.find('(')? + 1];
+    let first = format!("{lead}{prefix}{keyword}{} && {}){inner_rest}", and_operand(outer_cond, kotlin), and_operand(inner_cond, kotlin));
+    let caret = from + lead.len() + prefix.len() + keyword.len() + and_operand(outer_cond, kotlin).len() + 2;
     let mut joined = first;
     if next_end < inner_end {
         // The inner body moves out by the inner `if`'s extra indent.
@@ -1088,6 +1202,12 @@ fn unwrap_block(text: &str, from: usize, left: usize, next_start: usize, syntax:
 /// not that (the value naming the variable, `==`, more than one name).
 fn join_declaration(left: &str, next: &str) -> Option<String> {
     let head = left.trim().strip_suffix(';')?.trim_end();
+    // `int x = 0;`: an initializer with no effects gives way to the value
+    // assigned right after (IntelliJ's `DeclarationJoinLinesHandler`).
+    let head = match head.split_once('=') {
+        Some((decl, init)) if is_literal(init.trim()) && !decl.contains(['(', '"', '<']) => decl.trim_end(),
+        _ => head,
+    };
     let mut depth = 0i32;
     for c in head.chars() {
         match c {
@@ -1109,16 +1229,103 @@ fn join_declaration(left: &str, next: &str) -> Option<String> {
         return None;
     }
     let value = value.trim_start();
-    if !value.ends_with(';') || value.len() < 2 || value.contains("//") {
+    // A comment after it stays after it.
+    let code_len = line_comment_at(value, "//").unwrap_or(value.len());
+    let code = value[..code_len].trim_end();
+    if !code.ends_with(';') || code.len() < 2 {
         return None;
     }
-    let names_it = value.match_indices(name).any(|(i, _)| {
-        !value[..i].ends_with(is_word) && !value[..i].ends_with('.') && !value[i + name.len()..].starts_with(is_word)
+    let names_it = code.match_indices(name).any(|(i, _)| {
+        !code[..i].ends_with(is_word) && !code[..i].ends_with('.') && !code[i + name.len()..].starts_with(is_word)
     });
     if names_it {
         return None;
     }
     Some(format!("{head} = {value}"))
+}
+
+/// A literal with no effects: a number, string, character, `null`,
+/// `true` or `false`.
+fn is_literal(s: &str) -> bool {
+    let simple_string = |q: char| s.len() >= 2 && s.starts_with(q) && s.ends_with(q) && !s[1..s.len() - 1].contains([q, '\\']);
+    matches!(s, "null" | "true" | "false")
+        || simple_string('"')
+        || simple_string('\'')
+        || s.strip_prefix('-').unwrap_or(s).starts_with(|c: char| c.is_ascii_digit()) && s.chars().skip(1).all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_')
+}
+
+/// Java's `DeclarationJoinLinesHandler` for two declarations of the same
+/// type (`int a;` / `int b = 2, c;`, locals or fields, the same modifiers
+/// and annotations) as one: `int a, b = 2, c;`, the caret where the
+/// first one ended. Not `var`, which takes its type from each initializer.
+fn merge_declarations(left: &str, next: &str) -> Option<(String, usize)> {
+    let left = left.trim();
+    let next = next.trim();
+    let (left_type, left_vars) = declaration_parts(left.strip_suffix(';')?)?;
+    let (next_type, next_vars) = declaration_parts(next.strip_suffix(';')?)?;
+    // A block comment between the type and the first name stays with it.
+    let (next_type, comment) = match next_type.rfind("/*") {
+        Some(i) if next_type.ends_with("*/") => (next_type[..i].trim_end(), Some(&next_type[i..])),
+        _ => (next_type, None),
+    };
+    if left_type != next_type || left_type.split_whitespace().last() == Some("var") {
+        return None;
+    }
+    let head = format!("{left_type} {left_vars}");
+    let rest = match comment {
+        Some(c) => format!("{c} {next_vars}"),
+        None => next_vars.to_owned(),
+    };
+    Some((format!("{head}, {rest};"), head.len()))
+}
+
+/// A declaration's type (with its modifiers and annotations) and its
+/// variables, split before the first variable's name.
+fn declaration_parts(code: &str) -> Option<(&str, &str)> {
+    if code.contains("//") || code.contains(['(', '{', '}']) && code.find('=').is_none_or(|eq| code[..eq].contains(['(', '{', '}'])) {
+        return None;
+    }
+    let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    // The first name: the word before the first `=` or `,` at the top
+    // level, or the last word.
+    let mut depth = 0i32;
+    let mut stop = code.len();
+    for (i, c) in code.char_indices() {
+        match c {
+            '<' => depth += 1,
+            '>' => depth -= 1,
+            '=' | ',' if depth == 0 => {
+                stop = i;
+                break;
+            }
+            _ => {}
+        }
+    }
+    let before = code[..stop].trim_end();
+    let name_start = before.trim_end_matches(is_word).len();
+    let name = &before[name_start..];
+    let ty = before[..name_start].trim_end();
+    let words: Vec<&str> = ty.split_whitespace().collect();
+    let keywords = ["return", "throw", "package", "import", "case", "yield", "break", "continue", "assert", "new", "else", "default"];
+    if name.is_empty() || name.starts_with(|c: char| c.is_ascii_digit()) || words.is_empty() || keywords.contains(&words[0]) || !ty.ends_with(|c: char| is_word(c) || c == '>' || c == ']' || c == '/') {
+        return None;
+    }
+    Some((ty, &code[name_start..]))
+}
+
+/// Two switch labels, `case 0:` / `case 1:`, as one: `case 0, 1:`.
+fn merge_case_labels(left: &str, next: &str) -> Option<(String, usize)> {
+    // The last label on the line (`default: case 0:` joins on `case 0`).
+    let line = left.trim();
+    let at = line.rmatch_indices("case ").map(|(i, _)| i).find(|&i| line[..i].trim_end().is_empty() || line[..i].trim_end().ends_with(':'))?;
+    let (before, left) = (&line[..at], line[at..].strip_prefix("case ")?.strip_suffix(':')?.trim_end());
+    let next = next.trim().strip_prefix("case")?.strip_suffix(':')?.trim();
+    if left.contains("->") || next.contains("->") || left.contains(':') || next.contains(':') || next.is_empty() {
+        return None;
+    }
+    let head = format!("{before}case {left},");
+    let joined = format!("{head} {next}:");
+    Some((joined, head.len()))
 }
 
 /// The end of every line `sel` covers, IntelliJ's
@@ -1475,6 +1682,28 @@ mod tests {
     }
 
     #[test]
+    fn block_comments_after_intellij() {
+        let b = ("/*", "*/");
+        // Nothing selected: an empty comment, the caret inside it.
+        let e = toggle_block_comment("a b", 2..2, b);
+        assert_eq!(e, Edited { text: "a /**/b".into(), selection: 4..4 });
+        // The caret in a comment takes it out.
+        let e = toggle_block_comment("a /*b*/ c", 5..5, b);
+        assert_eq!(e, Edited { text: "a b c".into(), selection: 3..3 });
+        assert_eq!(toggle_block_comment("a /*b*/ c", 8..8, b).text, "a /*b*/ /**/c");
+        // Whole lines: the markers on lines of their own, at the code's indent.
+        let text = "{\n    a();\n      b();\n}\n";
+        let e = toggle_block_comment(text, 2..22, b);
+        assert_eq!(e.text, "{\n    /*\n    a();\n      b();\n    */\n}\n");
+        assert_eq!(toggle_block_comment(&e.text, e.selection.clone(), b).text, text);
+        // Comments already selected stay as they are rather than nest.
+        let e = toggle_block_comment("x a /*b*/ c y", 2..11, b);
+        assert_eq!(e.text, "x /*a *//*b*//* c*/ y");
+        // A selection of comments only loses all of them.
+        assert_eq!(toggle_block_comment("/*a*/ /*b*/", 0..11, b).text, "a b");
+    }
+
+    #[test]
     fn moves_lines() {
         let text = "one\ntwo\nthree";
         let down = move_lines(text, 1..1, false).unwrap();
@@ -1604,5 +1833,31 @@ mod tests {
         assert_eq!(&text[declaration_lines(text, at("fun a() = 1"))], "    fun a() = 1\n\n");
         assert_eq!(&text[declaration_lines(text, at("fun b() = 2"))], "    fun b() = 2\n\n");
         assert_eq!(&text[declaration_lines(text, at("fun c() = 3"))], "\n    fun c() = 3\n");
+    }
+
+    #[test]
+    fn java_joins_after_intellij() {
+        // After IntelliJ's codeInsight/joinLines test data.
+        let java = JoinSyntax { line_comment: Some("//"), stars: true, java: true, forced_braces: [false; 3], kotlin: false };
+        let join = |text: &str, sel: Range<usize>| join_lines_in(text, sel, java).unwrap();
+        // A blank line goes, the next keeping its indent.
+        assert_eq!(join("    foo();\n\n        bar();\n", 11..11), Edited { text: "    foo();\n        bar();\n".into(), selection: 19..19 });
+        assert_eq!(join("\t}\n\t\n}", 3..3).text, "\t}\n}");
+        // Switch labels.
+        assert_eq!(join("  case 0:\n  case 1:\n", 2..2), Edited { text: "  case 0, 1:\n".into(), selection: 9..9 });
+        assert_eq!(join("default:\ncase 0:\ncase 1:\ncase 2:\nx", 0..32).text, "default: case 0, 1, 2:\nx");
+        // Declarations of one type.
+        assert_eq!(join("    int a;\n    int b;\n", 4..4).text, "    int a, b;\n");
+        assert_eq!(join("final int a = 1;\nfinal int b = 2, c = 3;", 0..0), Edited { text: "final int a = 1, b = 2, c = 3;".into(), selection: 15..15 });
+        assert_eq!(join("@X final int a = 1;\n@X final int /*+*/ b = 2;", 0..0).text, "@X final int a = 1, /*+*/ b = 2;");
+        assert_eq!(join("int a;\nlong b;", 0..0).text, "int a; long b;");
+        assert_eq!(join("var a = 1;\nvar b = 2;", 0..0).text, "var a = 1; var b = 2;");
+        assert_eq!(join("String a;\nprivate String b;", 0..0).text, "String a; private String b;");
+        // A literal initializer gives way to the value assigned after it.
+        assert_eq!(join("int x = 0;\nx = 3;", 0..0).text, "int x = 3;");
+        assert_eq!(join("String a = null;\na = \"sss\"; // why", 0..0).text, "String a = \"sss\"; // why");
+        assert_eq!(join("int x = f();\nx = 3;", 0..0).text, "int x = f(); x = 3;");
+        // Nested `if`s keep the outer one's spelling.
+        assert_eq!(join("if(a) {\n    if(b) {\n        foo();\n    }\n}", 0..0).text, "if(a && b) {\n    foo();\n}");
     }
 }
