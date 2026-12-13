@@ -727,18 +727,24 @@ fn balanced(code: &str) -> bool {
 /// initializer (`val x: Int`) and the assignment to it on the next line
 /// (`x = 1`) as `val x: Int = 1`.
 fn join_kotlin_property(left: &str, next: &str) -> Option<String> {
-    let head = left.trim();
+    // Empty statements after it (`val x: Int; ;`) go.
+    let head = left.trim().trim_end_matches([';', ' ', '\t']);
     let words: Vec<&str> = head.split_whitespace().collect();
     let at = words.iter().position(|w| *w == "val" || *w == "var")?;
     let modifiers = ["private", "internal", "protected", "public", "override", "final", "open"];
-    if !words[..at].iter().all(|w| modifiers.contains(w)) || head.contains(['=', '{', '}']) || head.contains("//") || words.contains(&"by") {
+    if !words[..at].iter().all(|w| modifiers.contains(w) || w.starts_with('@')) || head.contains(['=', '{', '}', ';']) || head.contains("//") || words.contains(&"by") {
         return None;
     }
     let name = words.get(at + 1)?.split(':').next()?;
+    let name = name.strip_prefix('`').and_then(|n| n.strip_suffix('`')).unwrap_or(name);
     if name.is_empty() || !name.chars().all(|c| c.is_alphanumeric() || c == '_') {
         return None;
     }
-    let value = next.trim().strip_prefix(name)?.trim_start().strip_prefix('=')?;
+    // `x = 1` or `` `x` = 1 ``.
+    let next = next.trim();
+    let quoted = format!("`{name}`");
+    let rest = next.strip_prefix(quoted.as_str()).or_else(|| next.strip_prefix(name).filter(|r| !r.starts_with(|c: char| c.is_alphanumeric() || c == '_')))?;
+    let value = rest.trim_start().strip_prefix('=')?;
     if value.starts_with('=') || value.trim().is_empty() {
         return None;
     }
@@ -755,7 +761,7 @@ fn kotlin_statements(text: &str, from: usize, left_line: &str, next: &str) -> bo
     if code.is_empty() || next.is_empty() || has_line_comment(code, "//") || code.starts_with("/*") || code.starts_with('*') || code.starts_with('@') && !code.contains(' ') {
         return false;
     }
-    let open = code.ends_with(['{', '(', '[', ',', '=', '+', '-', '*', '/', '%', '&', '|', '.', '?', ':', '<', '>', '!', '}', ';']) || code.ends_with("->");
+    let open = code.ends_with(['{', '(', '[', ',', '=', '+', '-', '*', '/', '%', '&', '|', '.', '?', ':', '<', '>', '!', ';']) || code.ends_with("->");
     let mut balance = 0i32;
     let mut quote = None;
     let mut chars = code.chars();
@@ -777,11 +783,46 @@ fn kotlin_statements(text: &str, from: usize, left_line: &str, next: &str) -> bo
     }
     let first = next.chars().next().unwrap_or(' ');
     let word = next.split(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap_or("");
+    let property = code.split_whitespace().take_while(|w| *w != "=").any(|w| w == "val" || w == "var");
+    // A property's accessors: `var x = 1` / `get() = 42`, `get() = 0` /
+    // `set(v) {}`, and the last accessor before the next declaration.
+    if accessor(next) {
+        return property && code.contains('=') || accessor(code);
+    }
     if !(first.is_alphanumeric() || matches!(first, '_' | '"' | '\'' | '(' | '!' | '@' | '`')) || ["else", "catch", "finally", "get", "set", "by", "where", "as", "is", "in"].contains(&word) || next.starts_with("//") {
         return false;
     }
-    let property = code.split_whitespace().take_while(|w| *w != "=").any(|w| w == "val" || w == "var");
+    if accessor(code) {
+        return true;
+    }
+    // A block ending the line: where its statement sits decides.
+    if code.ends_with('}') {
+        let close = from + left_line.trim_end().len() - 1;
+        let mut depth = 0i32;
+        for (i, c) in text[..=close].char_indices().rev() {
+            match c {
+                '}' => depth += 1,
+                '{' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return in_function_body(&text[..line_start(text, i)]);
+                    }
+                }
+                _ => {}
+            }
+        }
+        return false;
+    }
     property || in_function_body(&text[..from])
+}
+
+/// A property accessor's line: `get() = …`, `private set(value) {…}`.
+fn accessor(line: &str) -> bool {
+    let mut l = line.trim_start();
+    for modifier in ["private ", "internal ", "protected ", "public ", "override "] {
+        l = l.strip_prefix(modifier).unwrap_or(l).trim_start();
+    }
+    ["get(", "set(", "get (", "set ("].iter().any(|p| l.starts_with(p))
 }
 
 /// Whether the text ending at a line start is inside a function body or
@@ -880,7 +921,16 @@ pub fn join_lines_in(text: &str, sel: Range<usize>, syntax: JoinSyntax) -> Optio
         let joiner = if next_is_empty || !comment && (out[..left].ends_with(['(', '[']) || out[next_start + indent..].starts_with([')', ']', '.', ','])) { "" } else { " " };
         out.replace_range(left..next_start + indent, joiner);
         caret = left;
-        let removed = next_start + indent - left - joiner.len();
+        let mut removed = next_start + indent - left - joiner.len();
+        // Kotlin's `JoinWithTrailingCommaHandler`: a list now on one line
+        // loses its trailing comma.
+        if syntax.kotlin {
+            if let Some(comma) = joined_trailing_comma(&out, left) {
+                caret = comma.start;
+                removed += comma.len();
+                out.replace_range(comma, "");
+            }
+        }
         end = end.saturating_sub(removed);
         at = left + joiner.len();
         if sel.is_empty() {
@@ -888,6 +938,89 @@ pub fn join_lines_in(text: &str, sel: Range<usize>, syntax: JoinSyntax) -> Optio
         }
     }
     Some(Edited { text: out, selection: caret..caret })
+}
+
+/// The trailing comma (with the spaces before a bracket) of a list that
+/// the join at `join` in `text` put on one line: its opening bracket
+/// before the join, the comma and the closing bracket (or a lambda's or
+/// `when` branch's `->`) after it.
+fn joined_trailing_comma(text: &str, join: usize) -> Option<Range<usize>> {
+    let line_at = line_start(text, join);
+    let line = &text[line_at..line_end(text, join)];
+    let mut at = join - line_at;
+    // A comma just before the join (`3,/**/` + `]`) counts too.
+    let mut before = line[..at].trim_end();
+    while let Some(open) = before.strip_suffix("*/").and_then(|b| b.rfind("/*")) {
+        before = before[..open].trim_end();
+    }
+    if before.ends_with(',') {
+        at = before.len() - 1;
+    }
+    let join = line_at + at;
+    let mut depth = 0i32;
+    let mut quote = None;
+    let mut chars = line[at..].char_indices();
+    while let Some((i, c)) = chars.next() {
+        match (quote, c) {
+            (Some(_), '\\') => {
+                chars.next();
+            }
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'') => quote = Some(c),
+            (None, '(' | '[' | '{') => depth += 1,
+            (None, ')' | ']' | '}') => {
+                depth -= 1;
+                if depth < 0 {
+                    return None;
+                }
+            }
+            (None, ',') if depth == 0 => {
+                // What follows, past spaces and block comments.
+                let mut rest = &line[at + i + 1..];
+                loop {
+                    let trimmed = rest.trim_start();
+                    match trimmed.strip_prefix("/*").and_then(|r| r.find("*/").map(|e| &r[e + 2..])) {
+                        Some(after) => rest = after,
+                        None => {
+                            rest = trimmed;
+                            break;
+                        }
+                    }
+                }
+                let comma = join + i;
+                if rest.starts_with("->") {
+                    // Unless the conditions or parameters go on above.
+                    let above = text[..line_at].trim_end();
+                    return (!above.ends_with(',')).then_some(comma..comma + 1);
+                }
+                let close = rest.chars().next()?;
+                let open = match close {
+                    ')' => '(',
+                    ']' => '[',
+                    '>' => '<',
+                    _ => continue,
+                };
+                // The list's opening bracket is on this line, before the join.
+                let mut balance = 0i32;
+                for c in line[..at].chars() {
+                    if c == open {
+                        balance += 1;
+                    } else if c == close && balance > 0 {
+                        balance -= 1;
+                    }
+                }
+                if balance == 0 {
+                    return None;
+                }
+                let spaces = &line[at + i + 1..];
+                let end = if spaces.trim_start().starts_with(close) { comma + 1 + spaces.len() - spaces.trim_start().len() } else { comma + 1 };
+                return Some(comma..end);
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Whether `line` holds a line comment starting with `prefix`, outside
@@ -1169,31 +1302,45 @@ fn unwrap_block(text: &str, from: usize, left: usize, next_start: usize, syntax:
     let head = text[from..left].trim_start().strip_suffix('{')?.trim_end();
     let head = head.strip_prefix('}').map_or(head, str::trim_start);
     let keyword = head.split(|c: char| !c.is_alphanumeric()).next()?;
+    // Kotlin: the block after an `else` ending the line (`if (a) b() else {`,
+    // `x = if (c) t else {`), and a `do` block.
+    let after_else = syntax.kotlin && (head == "else" || head.ends_with(" else"));
     let kind = match keyword {
         "if" | "else" => 0,
         "for" => 1,
         "while" => 2,
+        "do" if syntax.kotlin && head == "do" => 2,
         // Kotlin's `when` branch: `1 -> {`.
         _ if syntax.kotlin && head.ends_with("->") => 0,
+        _ if after_else => 0,
         _ => return None,
     };
-    if syntax.java && syntax.forced_braces[kind] || !matches!(keyword, "else") && !head.ends_with(')') && !head.ends_with("->") {
+    if syntax.java && syntax.forced_braces[kind] || !matches!(keyword, "else" | "do") && !after_else && !head.ends_with(')') && !head.ends_with("->") {
         return None;
     }
     let next_end = line_end(text, next_start);
     let statement = text[next_start..next_end].trim();
-    let ended = if syntax.kotlin { !statement.is_empty() && !statement.ends_with(';') } else { statement.ends_with(';') };
-    // Kotlin merges `if (a) {` / `if (b) …` into one `if`, which this doesn't.
-    let nested_if = syntax.kotlin && (statement.starts_with("if ") || statement.starts_with("if("));
+    let ended = if syntax.kotlin { !statement.is_empty() && !statement.contains(';') } else { statement.ends_with(';') };
+    // Kotlin merges `if (a) {` / `if (b) …` into one `if`, which this
+    // doesn't; an `if` in a loop's or `else`'s block is fine.
+    let if_head = keyword == "if" && !after_else || head.ends_with("->");
+    let nested_if = syntax.kotlin && if_head && (statement.starts_with("if ") || statement.starts_with("if("));
     if !ended || nested_if || statement.contains(['{', '}']) || statement.starts_with("//") || statement.contains("//") || next_end >= text.len() {
         return None;
     }
     let close_start = next_end + 1;
     let close_end = line_end(text, close_start);
-    if text[close_start..close_end].trim() != "}" {
-        return None;
+    let close = text[close_start..close_end].trim();
+    if close == "}" {
+        return Some((statement.to_owned(), close_end));
     }
-    Some((statement.to_owned(), close_end))
+    // Kotlin: `} else …` after an `if` block, `} while (…)` after `do`.
+    let tail = close.strip_prefix('}').map(str::trim_start).filter(|_| syntax.kotlin)?;
+    let word = tail.split(|c: char| !c.is_alphanumeric()).next().unwrap_or("");
+    if keyword == "do" && word == "while" || keyword == "if" && !after_else && word == "else" {
+        return Some((format!("{statement} {tail}"), close_end));
+    }
+    None
 }
 
 /// Java's `DeclarationJoinLinesHandler`: a local declaration without an
@@ -1833,6 +1980,34 @@ mod tests {
         assert_eq!(&text[declaration_lines(text, at("fun a() = 1"))], "    fun a() = 1\n\n");
         assert_eq!(&text[declaration_lines(text, at("fun b() = 2"))], "    fun b() = 2\n\n");
         assert_eq!(&text[declaration_lines(text, at("fun c() = 3"))], "\n    fun c() = 3\n");
+    }
+
+    #[test]
+    fn kotlin_joins_after_intellij() {
+        let kotlin = JoinSyntax { line_comment: Some("//"), stars: true, java: false, forced_braces: [false; 3], kotlin: true };
+        let join = |text: &str, at: &str| {
+            let at = text.find(at).unwrap();
+            join_lines_in(text, at..at, kotlin).unwrap().text
+        };
+        // Two statements in the block keep its braces.
+        assert_eq!(join("fun f() {\n    if (a) {\n        b(); c()\n    }\n}\n", "if"), "fun f() {\n    if (a) { b(); c()\n    }\n}\n");
+        // Blocks of `while`, `do`, `else` and an `if` with an `else` lose them.
+        assert_eq!(join("fun f() {\n    while (true) {\n        if (b()) break\n    }\n}\n", "while"), "fun f() {\n    while (true) if (b()) break\n}\n");
+        assert_eq!(join("fun f() {\n    do {\n        g()\n    } while (x)\n}\n", "do"), "fun f() {\n    do g() while (x)\n}\n");
+        assert_eq!(join("fun f() {\n    if (a) b() else {\n        c()\n    }\n}\n", "if"), "fun f() {\n    if (a) b() else c()\n}\n");
+        assert_eq!(join("fun f() {\n    if (a) {\n        b()\n    } else {\n        c()\n    }\n}\n", "if"), "fun f() {\n    if (a) b() else {\n        c()\n    }\n}\n");
+        // A list on one line loses its trailing comma.
+        assert_eq!(join("fun a(\n    a: Int,) {}\n", "a("), "fun a(a: Int) {}\n");
+        assert_eq!(join("val x = b<Int,\n    >()\n", "b<"), "val x = b<Int>()\n");
+        assert_eq!(join("val f = { a: Int,\n    b: Int, -> }\n", "{"), "val f = { a: Int, b: Int -> }\n");
+        assert_eq!(join("when (x) {\n    1, 2,\n    3,\n    -> y\n}\n", "3,"), "when (x) {\n    1, 2,\n    3, -> y\n}\n");
+        // Declaration and assignment: annotations, `;`, backticks.
+        assert_eq!(join("fun f() {\n    @Volatile var v: Int; ;\n    `v` = 1\n}\n", "@"), "fun f() {\n    @Volatile var v: Int = 1\n}\n");
+        // A `;` after a block in a body, and between a property's parts.
+        assert_eq!(join("fun f() {\n    while (true) {\n        g()\n    }\n    h()\n}\n", "    }\n    h"), "fun f() {\n    while (true) {\n        g()\n    }; h()\n}\n");
+        assert_eq!(join("class A {\n    var x: Int = 1\n        get() = 42\n}\n", "var"), "class A {\n    var x: Int = 1; get() = 42\n}\n");
+        assert_eq!(join("class A {\n    val x: Int\n        get() = 42\n}\n", "val"), "class A {\n    val x: Int get() = 42\n}\n");
+        assert_eq!(join("class A {\n    var x: Int\n        get() = 0\n        set(v) {}\n}\n", "get"), "class A {\n    var x: Int\n        get() = 0; set(v) {}\n}\n");
     }
 
     #[test]
