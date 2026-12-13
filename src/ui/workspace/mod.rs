@@ -163,6 +163,7 @@ const TABS_CONTEXT: &str = "EditorTabs";
 
 /// IntelliJ's default keymap for the VCS actions.
 pub fn init(cx: &mut gpui_kit::App) {
+    let (apply_changes, apply_code) = crate::domain::keymap::apply_changes_shortcuts(crate::ui::keymap::os());
     cx.bind_keys([
         KeyBinding::new("secondary-k", CommitChanges, Some(CONTEXT)),
         KeyBinding::new("secondary-shift-k", PushChanges, Some(CONTEXT)),
@@ -217,16 +218,14 @@ pub fn init(cx: &mut gpui_kit::App) {
         KeyBinding::new("alt-f12", ToggleTerminalWindow, Some(CONTEXT)),
         KeyBinding::new("alt-shift-c", RecentChanges, Some(CONTEXT)),
         // Android Studio's.
-        // (⇧⌘O is Go to File in the macOS keymap.)
-        #[cfg(not(target_os = "macos"))]
         KeyBinding::new("ctrl-shift-o", SyncProjectWithGradleFiles, Some(CONTEXT)),
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-;" } else { "ctrl-alt-shift-s" }, ProjectStructure, Some(CONTEXT)),
         KeyBinding::new("secondary-f9", MakeProject, Some(CONTEXT)),
         KeyBinding::new(if cfg!(target_os = "macos") { "ctrl-r" } else { "shift-f10" }, RunApp, Some(CONTEXT)),
         KeyBinding::new(if cfg!(target_os = "macos") { "ctrl-d" } else { "shift-f9" }, DebugApp, Some(CONTEXT)),
         KeyBinding::new("secondary-f2", StopApp, Some(CONTEXT)),
-        KeyBinding::new(if cfg!(target_os = "macos") { "cmd-ctrl-r" } else { "ctrl-f10" }, ApplyChanges, Some(CONTEXT)),
-        KeyBinding::new(if cfg!(target_os = "macos") { "cmd-ctrl-shift-r" } else { "ctrl-alt-f10" }, ApplyCodeChanges, Some(CONTEXT)),
+        KeyBinding::new(apply_changes, ApplyChanges, Some(CONTEXT)),
+        KeyBinding::new(apply_code, ApplyCodeChanges, Some(CONTEXT)),
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-4" } else { "alt-4" }, ToggleRunWindow, Some(CONTEXT)),
         // Debugger: Alt+5, F9 Resume, F8 Step Over, Shift+F8 Step Out (F7,
         // Step Into, shares Next Difference's key).
@@ -235,7 +234,6 @@ pub fn init(cx: &mut gpui_kit::App) {
         KeyBinding::new("f8", DebugStepOver, Some(CONTEXT)),
         KeyBinding::new("shift-f8", DebugStepOut, Some(CONTEXT)),
         KeyBinding::new("secondary-shift-f8", ViewBreakpoints, Some(CONTEXT)),
-        KeyBinding::new(if cfg!(target_os = "macos") { "cmd-6" } else { "alt-6" }, ToggleLogcatWindow, Some(CONTEXT)),
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-7" } else { "alt-7" }, ToggleStructureWindow, Some(CONTEXT)),
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-2" } else { "alt-2" }, ToggleBookmarksWindow, Some(CONTEXT)),
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-0" } else { "alt-0" }, ToggleCommitWindow, Some(CONTEXT)),

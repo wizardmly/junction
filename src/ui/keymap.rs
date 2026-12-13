@@ -12,6 +12,7 @@ use gpui_kit::{App, DummyKeyboardMapper, Global, KeyBinding, KeyBindingContextPr
 use crate::domain::keymap::{self as km, BundledKeymaps, KeymapSettings, Os};
 
 /// An action the Keymap page lists.
+#[derive(Clone, Copy)]
 pub struct Entry {
     /// Its folder in the tree, `/`-separated (`Main Menu/Navigate`).
     pub group: &'static str,
@@ -91,6 +92,9 @@ const WINDOW: &str = "Main Menu/Window";
 const TABS: &str = "Main Menu/Window/Editor Tabs";
 const HELP: &str = "Main Menu/Help";
 const TW: &str = "Tool Windows";
+const VCS: &str = "Version Control Systems";
+const COMMIT: &str = "Version Control Systems/Commit";
+const LOG: &str = "Version Control Systems/Log";
 
 pub const ENTRIES: &[Entry] = &[
     entry(E, "Delete Line", "file_editor::DeleteLine", "EditorDeleteLine"),
@@ -306,6 +310,8 @@ pub const ENTRIES: &[Entry] = &[
     entry(TW, "Find", "workspace::ToggleFindWindow", "ActivateFindToolWindow"),
     entry(TW, "Run", "workspace::ToggleRunWindow", "ActivateRunToolWindow"),
     entry(TW, "Debug", "workspace::ToggleDebugWindow", "ActivateDebugToolWindow"),
+    entry(TW, "Build", "workspace::ToggleBuildWindow", "ActivateBuildToolWindow"),
+    entry(TW, "Build Variants", "workspace::ToggleBuildVariantsWindow", "ActivateBuildVariantsToolWindow"),
     entry(TW, "Logcat", "workspace::ToggleLogcatWindow", ""),
     entry(TW, "Problems", "workspace::ToggleProblemsWindow", "ActivateProblemsViewToolWindow"),
     entry(TW, "TODO", "workspace::ToggleTodoWindow", "ActivateTODOToolWindow"),
@@ -318,7 +324,28 @@ pub const ENTRIES: &[Entry] = &[
     entry(TW, "Layout Inspector", "workspace::ToggleLayoutInspectorWindow", ""),
     entry(TW, "Profiler", "workspace::ToggleProfilerWindow", ""),
     entry(TW, "App Inspection", "workspace::ToggleAppInspectionWindow", ""),
+    entry(VCS, "Show Diff", "commit_view::ShowDiff", "Diff.ShowDiff"),
+    entry(LOG, "Go to Hash / Branch / Tag…", "git_log::GoToHash", "Vcs.Log.GoToRef"),
+    entry(LOG, "Copy Revision Number", "git_log::CopyRevision", ""),
+    entry(COMMIT, "Commit Message History", "commit_view::ShowMessageHistory", "Vcs.ShowMessageHistory"),
+    entry(COMMIT, "Commit", "commit_view::CommitChanges", ""),
+    entry(COMMIT, "Commit and Push…", "commit_view::CommitAndPush", ""),
+    entry(COMMIT, "Rollback…", "commit_view::RollbackFiles", "ChangesView.Revert"),
+    entry(COMMIT, "Add to VCS", "commit_view::AddToVcs", "ChangesView.AddUnversioned"),
+    entry(COMMIT, "Delete Files", "commit_view::DeleteFiles", "$Delete"),
+    entry(COMMIT, "Jump to Source", "commit_view::EditSource", "EditSource"),
+    entry(COMMIT, "Move to Another Changelist…", "commit_view::MoveToChangelist", "ChangesView.Move"),
+    entry(COMMIT, "Shelve Silently", "commit_view::ShelveSilently", "ChangesView.ShelveSilently"),
 ];
+
+// IntelliJ exposes one Diff.ShowDiff action. Junction has separate listeners
+// for the Commit tree and Log, each with its own binding context.
+fn binding_entries() -> impl Iterator<Item = Entry> {
+    ENTRIES.iter().copied().flat_map(|entry| {
+        let log = (entry.ij == "Diff.ShowDiff").then_some(Entry { action: "git_log::ShowDiff", ..entry });
+        std::iter::once(entry).chain(log)
+    })
+}
 
 pub fn os() -> Os {
     if cfg!(target_os = "macos") {
@@ -397,6 +424,11 @@ impl Keymap {
     pub fn resolve(&self, settings: &KeymapSettings, keymap: &str, entry: &Entry) -> Vec<String> {
         let keys = match settings.user_override(keymap, entry.key()) {
             Some(keys) => keys,
+            // Keep the original settings key, including existing unbindings
+            // and abbreviations from before plugin shortcuts were loaded.
+            None if entry.action == "workspace::SyncProjectWithGradleFiles" => self.bundled.gradle_sync_shortcuts(settings.root(keymap)),
+            // Vcs.Log.GoToRef declares use-shortcut-of="Find".
+            None if entry.ij == "Vcs.Log.GoToRef" => settings.user_override(keymap, "Find").unwrap_or_else(|| self.bundled.shortcuts(settings.root(keymap), "Find")),
             None if entry.ij.is_empty() => return self.code.get(entry.action).cloned().unwrap_or_default(),
             None => self.bundled.shortcuts(settings.root(keymap), entry.ij),
         };
@@ -440,7 +472,7 @@ pub fn init(cx: &mut App) {
     {
         let bindings = cx.key_bindings();
         let bindings = bindings.borrow();
-        for entry in ENTRIES {
+        for entry in binding_entries() {
             let Ok(action) = cx.build_action(entry.action, None) else { continue };
             let mut keys: Vec<String> = Vec::new();
             for binding in bindings.bindings_for_action(&*action) {
@@ -499,9 +531,9 @@ pub fn apply(settings: KeymapSettings, save: bool, cx: &mut App) {
     {
         let keymap = cx.global::<Keymap>();
         let active = if settings.active.is_empty() { keymap.default_keymap.to_owned() } else { settings.active.clone() };
-        for entry in ENTRIES {
+        for entry in binding_entries() {
             let Ok(built) = cx.build_action(entry.action, None) else { continue };
-            let new = keymap.resolve(&settings, &active, entry);
+            let new = keymap.resolve(&settings, &active, &entry);
             let old = keymap.current.get(entry.action).cloned().unwrap_or_default();
             let contexts = keymap.contexts.get(entry.action).cloned().unwrap_or_else(|| vec![None]);
             if km::SHIFTED_SYMBOL_ALIASES {
@@ -566,8 +598,15 @@ pub fn apply(settings: KeymapSettings, save: bool, cx: &mut App) {
 /// `Some(None)` for one without a shortcut.
 pub fn first_shortcut(action: &str, cx: &App) -> Option<Option<String>> {
     let keymap = cx.try_global::<Keymap>()?;
-    let entry = ENTRIES.iter().find(|e| e.action == action)?;
-    Some(keymap.current.get(entry.action).and_then(|k| k.first()).map(|k| display(k)))
+    Some(keymap.current.get(action)?.first().map(|k| display(k)))
+}
+
+/// Omit the suffix for unassigned actions, including explicit unbindings.
+pub fn tooltip(title: &str, action: &str, cx: &App) -> String {
+    match first_shortcut(action, cx).flatten() {
+        Some(keys) => format!("{title} ({keys})"),
+        None => title.to_owned(),
+    }
 }
 
 /// Resolve an exact abbreviation to the same names as Find Action's
@@ -676,6 +715,52 @@ mod tests {
         assert!(names.contains("Go to Class…"));
         assert!(names.contains("Reformat Code"));
         assert!(!names.contains("Go to File…"));
+    }
+
+    #[test]
+    fn tool_window_and_plugin_bindings_survive_switch_reset_and_restart() {
+        use super::*;
+        let k = Keymap {
+            bundled: BundledKeymaps::load(),
+            code: HashMap::from([("workspace::ApplyChanges", vec!["ctrl-f10".into()])]),
+            contexts: HashMap::new(),
+            current: HashMap::new(),
+            aliases: HashMap::new(),
+            settings: KeymapSettings::default(),
+            default_keymap: km::DEFAULT,
+        };
+        let action = |id: &str| binding_entries().find(|e| e.action == id).unwrap();
+        let sync = action("workspace::SyncProjectWithGradleFiles");
+        let logcat = action("workspace::ToggleLogcatWindow");
+        let devices = action("workspace::ToggleDeviceManagerWindow");
+        let apply = action("workspace::ApplyChanges");
+        let goto = action("git_log::GoToHash");
+        let mut settings = KeymapSettings::default();
+        settings.duplicate(km::DEFAULT, "custom".to_owned());
+        let changes = &mut settings.user_mut("custom").unwrap().overrides;
+        changes.insert("workspace::SyncProjectWithGradleFiles".into(), vec!["ctrl-7".into()]);
+        changes.insert("workspace::ToggleLogcatWindow".into(), vec!["alt-8".into()]);
+        changes.insert("workspace::ApplyChanges".into(), vec![]);
+        changes.insert("Diff.ShowDiff".into(), vec!["alt-d".into()]);
+        changes.insert("Find".into(), vec!["ctrl-g".into()]);
+        settings.duplicate("custom", "child".to_owned());
+        let mut settings = KeymapSettings::parse(&settings.serialize());
+        assert!(k.resolve(&settings, km::DEFAULT, &logcat).is_empty());
+        assert!(k.resolve(&settings, "custom", &devices).is_empty());
+        assert_eq!(k.resolve(&settings, "child", &logcat), ["alt-8"]);
+        assert_eq!(k.resolve(&settings, "child", &sync), ["ctrl-7"]);
+        assert_eq!(k.inherited(&settings, "custom", &sync), ["ctrl-shift-o"]);
+        assert!(k.resolve(&settings, km::MAC_OS, &sync).is_empty());
+        assert!(k.resolve(&settings, "child", &apply).is_empty());
+        assert_eq!(k.inherited(&settings, "custom", &apply), ["ctrl-f10"]);
+        for id in ["git_log::ShowDiff", "commit_view::ShowDiff"] {
+            assert_eq!(k.resolve(&settings, "child", &action(id)), ["alt-d"]);
+            assert_eq!(k.resolve(&settings, km::DEFAULT, &action(id)), ["ctrl-d"]);
+        }
+        assert_eq!(k.resolve(&settings, "child", &goto), ["ctrl-g"]);
+        settings.user_mut("child").unwrap().overrides.insert(goto.key().into(), vec![]);
+        assert!(k.resolve(&settings, "child", &goto).is_empty());
+        assert_eq!(k.inherited(&settings, "child", &goto), ["ctrl-g"]);
     }
 
     #[test]

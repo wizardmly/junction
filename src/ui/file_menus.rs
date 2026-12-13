@@ -78,7 +78,16 @@ pub type FileActions = Rc<dyn Fn(FileAction, &mut Window, &mut App)>;
 
 /// A menu item with its shortcut on the right, as IntelliJ shows them.
 pub fn entry(label: impl Into<SharedString>, shortcut: &'static str) -> PopupMenuItem {
-    let label = label.into();
+    labeled_entry(label.into(), shortcut_label(shortcut).into())
+}
+
+/// Use the active shortcut, already formatted for the current platform.
+pub fn action_entry(label: &'static str, action: &str, cx: &App) -> PopupMenuItem {
+    let keys = crate::ui::keymap::first_shortcut(action, cx).flatten().unwrap_or_default();
+    labeled_entry(label.into(), keys.into())
+}
+
+fn labeled_entry(label: SharedString, shortcut: SharedString) -> PopupMenuItem {
     PopupMenuItem::element(move |_, cx| {
         let palette = cx.palette().clone();
         h_flex()
@@ -86,7 +95,7 @@ pub fn entry(label: impl Into<SharedString>, shortcut: &'static str) -> PopupMen
             .min_w(px(220.))
             .gap_6()
             .child(div().flex_1().child(label.clone()))
-            .when(!shortcut.is_empty(), |el| el.child(div().text_color(palette.text_secondary).child(shortcut_label(shortcut))))
+            .when(!shortcut.is_empty(), |el| el.child(div().text_color(palette.text_secondary).child(shortcut.clone())))
     })
 }
 

@@ -399,7 +399,13 @@ impl Workspace {
             .filter(|w| self.on_stripe(*w, cx))
             .map(|tool| {
                 let (icon, title, shortcut) = self.tool_window_info(tool, cx);
-                let digit = shortcut.strip_prefix("Alt+").and_then(|d| d.chars().next()).filter(char::is_ascii_digit);
+                let digit = shortcut
+                    .strip_prefix("Alt+")
+                    .or_else(|| shortcut.strip_prefix('⌘'))
+                    .or_else(|| shortcut.strip_prefix('⌥'))
+                    .filter(|key| key.len() == 1)
+                    .and_then(|key| key.chars().next())
+                    .filter(char::is_ascii_digit);
                 crate::ui::switcher::SwitcherTool { tool, title, icon, digit }
             })
             .collect();

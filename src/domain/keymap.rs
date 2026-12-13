@@ -304,6 +304,15 @@ pub fn parse_keymap(xml: &str) -> Result<KeymapFile, String> {
     Ok(file)
 }
 
+/// Android Studio's ApplyChangesAction and CodeSwapAction choose keys by
+/// host OS, independently of the currently selected IntelliJ keymap.
+pub fn apply_changes_shortcuts(os: Os) -> (&'static str, &'static str) {
+    match os {
+        Os::MacOs => ("ctrl-cmd-e", "ctrl-cmd-shift-e"),
+        Os::Windows | Os::Linux => ("ctrl-f10", "ctrl-alt-f10"),
+    }
+}
+
 /// The bundled keymaps, parsed once.
 pub struct BundledKeymaps {
     files: HashMap<&'static str, KeymapFile>,
@@ -311,8 +320,34 @@ pub struct BundledKeymaps {
 
 impl BundledKeymaps {
     pub fn load() -> Self {
-        let files = BUNDLED.iter().filter_map(|b| Some((b.id, parse_keymap(b.xml).ok()?))).collect();
+        let mut files: HashMap<_, _> = BUNDLED.iter().filter_map(|b| Some((b.id, parse_keymap(b.xml).ok()?))).collect();
+        // Plugin descriptors contribute to $default before keymap inheritance.
+        // See project-system-gradle-plugin.xml, VcsActions.xml and
+        // intellij.platform.vcs.dvcs.impl.xml in Android Studio 2026.2.2.
+        if let Some(default) = files.get_mut(DEFAULT) {
+            for (id, key) in [
+                ("Android.SyncProject", "ctrl-shift-o"),
+                ("CheckinProject", "ctrl-k"),
+                ("Vcs.UpdateProject", "ctrl-t"),
+                ("Vcs.Push", "ctrl-shift-k"),
+                ("ChangesView.AddUnversioned", "ctrl-alt-a"),
+                ("ChangesView.ShelveSilently", "ctrl-shift-h"),
+            ] {
+                default.actions.entry(id.to_owned()).or_insert_with(|| vec![key.to_owned()]);
+            }
+        }
         Self { files }
+    }
+
+    /// Keep Go to File and Optimize Imports usable when a preset already
+    /// owns the translated Gradle sync key (macOS and Eclipse respectively).
+    pub fn gradle_sync_shortcuts(&self, keymap: &str) -> Vec<String> {
+        let mut keys = self.shortcuts(keymap, "Android.SyncProject");
+        for action in ["GotoFile", "OptimizeImports"] {
+            let occupied = self.shortcuts(keymap, action);
+            keys.retain(|key| !occupied.contains(key));
+        }
+        keys
     }
 
     pub fn contains(&self, id: &str) -> bool {
@@ -631,6 +666,54 @@ mod tests {
         assert_eq!(b.shortcuts(MAC_OS, "EditorLineStart"), ["cmd-left", "ctrl-a", "home"]);
         assert_eq!(b.shortcuts(MAC_OS, "$Undo"), ["cmd-z"]);
         assert!(b.shortcuts("Emacs", "EditorLeft").contains(&"ctrl-b".to_owned()));
+    }
+
+    #[test]
+    fn android_studio_plugin_defaults_follow_the_os_or_the_selected_keymap() {
+        let b = BundledKeymaps::load();
+        for os in [Os::Windows, Os::Linux, Os::MacOs] {
+            let keys = apply_changes_shortcuts(os);
+            if os == Os::MacOs {
+                assert_eq!(keys, ("ctrl-cmd-e", "ctrl-cmd-shift-e"));
+            } else {
+                assert_eq!(keys, ("ctrl-f10", "ctrl-alt-f10"));
+            }
+            for preset in BUNDLED.iter().filter(|p| is_shown(p.id, os)) {
+                // AS removed its old Logcat reassignment. Problems owns 6.
+                let digit = if is_mac_keymap(preset.id) { "cmd-6" } else { "alt-6" };
+                assert!(b.shortcuts(preset.id, "ActivateProblemsViewToolWindow").iter().any(|k| k == digit), "{}", preset.id);
+                for action in ["ActivateLogcatToolWindow", "ActivateDeviceManagerToolWindow"] {
+                    assert!(b.shortcuts(preset.id, action).is_empty(), "{}", preset.id);
+                }
+            }
+        }
+        for name in [DEFAULT, XWIN, GNOME, KDE] {
+            assert_eq!(b.gradle_sync_shortcuts(name), ["ctrl-shift-o"]);
+        }
+        assert_eq!(b.gradle_sync_shortcuts(MAC_OS_CLASSIC), ["cmd-shift-o"]);
+        for name in [MAC_OS, "macOS System Shortcuts", "Eclipse", "Eclipse (Mac OS X)"] {
+            assert!(b.gradle_sync_shortcuts(name).is_empty(), "{name}");
+        }
+    }
+
+    #[test]
+    fn vcs_plugin_shortcuts_inherit_and_respect_preset_replacements() {
+        let b = BundledKeymaps::load();
+        for (id, win, mac) in [
+            ("CheckinProject", "ctrl-k", "cmd-k"),
+            ("Vcs.Push", "ctrl-shift-k", "cmd-shift-k"),
+            ("Vcs.UpdateProject", "ctrl-t", "cmd-t"),
+            ("ChangesView.AddUnversioned", "ctrl-alt-a", "alt-cmd-a"),
+            ("ChangesView.ShelveSilently", "ctrl-shift-h", "cmd-shift-h"),
+        ] {
+            assert_eq!(b.shortcuts(DEFAULT, id), [win], "{id}");
+            assert_eq!(b.shortcuts(GNOME, id), [win], "{id}");
+            assert_eq!(b.shortcuts(MAC_OS, id), [mac], "{id}");
+        }
+        assert_eq!(b.shortcuts("Visual Studio", "Vcs.ShowMessageHistory"), ["ctrl-h"]);
+        assert!(b.shortcuts("Emacs", "Vcs.ShowMessageHistory").is_empty());
+        assert!(b.shortcuts("Eclipse", "ChangesView.Move").is_empty());
+        assert_eq!(b.shortcuts("Eclipse (Mac OS X)", "EditSource"), ["f3"]);
     }
 
     #[test]
