@@ -66,6 +66,9 @@ pub fn move_statement(lang: Option<Lang>, text: &str, sel: Range<usize>, up: boo
         return crate::domain::line_edit::move_lines(text, sel, up);
     }
     let at_code = tree.root_node().descendant_for_byte_range(code, code)?;
+    if let Some(moved) = move_in_list(text, at_code, sel.clone(), up) {
+        return moved;
+    }
     if text[code..].starts_with(['}', 'c', 'f']) {
         if let Some(moved) = move_catch(text, tree.root_node(), code, sel.clone(), up) {
             return moved;
@@ -134,6 +137,67 @@ pub fn move_statement(lang: Option<Lang>, text: &str, sel: Range<usize>, up: boo
     // The selection moves with its statement.
     let shift = |at: usize| if up { at - mine.start + a.start } else { at - mine.start + a.start + b.len() + gap.len() };
     Some(crate::domain::line_edit::Edited { text: out, selection: shift(sel.start)..shift(sel.end) })
+}
+
+/// Kotlin's `KotlinExpressionMover` in a parameter or argument list written
+/// one per line: the line's parameters swap with the line above or below,
+/// the commas staying where they were and an end-of-line comment going
+/// with its parameter. At the list's edge, or next to a line shared with a
+/// bracket, nothing moves. None when the caret's line isn't in such a list.
+fn move_in_list(text: &str, at_code: tree_sitter::Node, sel: Range<usize>, up: bool) -> Option<Option<crate::domain::line_edit::Edited>> {
+    let mut child = at_code;
+    let list = loop {
+        let parent = child.parent()?;
+        if matches!(parent.kind(), "value_arguments" | "function_value_parameters" | "primary_constructor") {
+            break parent;
+        }
+        if is_statement_list(parent) || is_member_list(parent) || matches!(parent.kind(), "lambda_literal" | "function_body" | "anonymous_initializer") {
+            return None;
+        }
+        child = parent;
+    };
+    if !child.is_named() || child.kind().contains("comment") || list.has_error() {
+        return None;
+    }
+    // The elements, those sharing a line taken together.
+    let mut cursor = list.walk();
+    let mut groups: Vec<Range<usize>> = Vec::new();
+    for e in list.named_children(&mut cursor).filter(|e| !e.kind().contains("comment") && e.kind() != "modifiers") {
+        match groups.last_mut() {
+            Some(g) if line_start(text, g.end) == line_start(text, e.start_byte()) => g.end = e.end_byte(),
+            _ => groups.push(e.byte_range()),
+        }
+    }
+    let i = groups.iter().position(|g| g.start <= child.start_byte() && child.end_byte() <= g.end)?;
+    let Some(j) = (if up { i.checked_sub(1) } else { Some(i + 1).filter(|j| *j < groups.len()) }) else { return Some(None) };
+    // A line of its own: the elements, maybe a comma, maybe a `//` comment.
+    struct Slot<'a> { lines: Range<usize>, core: &'a str, comma: bool, tail: &'a str }
+    let slot = |g: &Range<usize>| {
+        let lines = line_start(text, g.start)..line_end(text, g.end);
+        if !text[lines.start..g.start].trim().is_empty() {
+            return None;
+        }
+        let rest = text[g.end..lines.end].trim_start();
+        let (comma, tail) = match rest.strip_prefix(',') {
+            Some(after) => (true, after),
+            None => (false, &text[g.end..lines.end]),
+        };
+        let t = tail.trim();
+        (t.is_empty() || t.starts_with("//")).then(|| Slot { lines: lines.clone(), core: &text[lines.start..g.end], comma, tail })
+    };
+    let (Some(mine), Some(theirs)) = (slot(&groups[i]), slot(&groups[j])) else { return Some(None) };
+    let (a, b) = if up { (&theirs, &mine) } else { (&mine, &theirs) };
+    let line = |s: &Slot, at: &Slot| format!("{}{}{}", s.core, if at.comma { "," } else { "" }, s.tail);
+    let (new_a, new_b) = (line(b, a), line(a, b));
+    let mut out = String::with_capacity(text.len() + 1);
+    out.push_str(&text[..a.lines.start]);
+    out.push_str(&new_a);
+    out.push_str(&text[a.lines.end..b.lines.start]);
+    out.push_str(&new_b);
+    out.push_str(&text[b.lines.end..]);
+    let start = if up { a.lines.start } else { a.lines.start + new_a.len() + (b.lines.start - a.lines.end) };
+    let shift = |at: usize| start + at.clamp(mine.lines.start, mine.lines.end).saturating_sub(mine.lines.start).min(mine.core.len());
+    Some(Some(crate::domain::line_edit::Edited { selection: shift(sel.start)..shift(sel.end), text: out }))
 }
 
 /// A list of members: a class or enum body, the file itself.
@@ -498,7 +562,35 @@ mod tests {
         // Kotlin: a comment line is a line of its own, a wrapped call all of it.
         let kt = "fun f() {\n    // c\n    val x = 1\n    foo(1,\n        2)\n}\n";
         assert_eq!(mv(Lang::Kotlin, kt, "// c", false).as_deref(), Some("fun f() {\n    val x = 1\n    // c\n    foo(1,\n        2)\n}\n"));
-        assert_eq!(mv(Lang::Kotlin, kt, "2)", true).as_deref(), Some("fun f() {\n    // c\n    foo(1,\n        2)\n    val x = 1\n}\n"));
+        // An argument sharing its line with the `)` stays, as in Kotlin's mover.
+        assert_eq!(mv(Lang::Kotlin, kt, "2)", true), None);
+        let chain = "fun f() {\n    val x = 1\n    foo()\n        .bar()\n}\n";
+        assert_eq!(mv(Lang::Kotlin, chain, ".bar", true).as_deref(), Some("fun f() {\n    foo()\n        .bar()\n    val x = 1\n}\n"));
+    }
+
+    #[test]
+    fn moves_kotlin_parameters_and_arguments() {
+        let mv = |text: &str, at: &str, up| {
+            let at = text.find(at).unwrap();
+            move_statement(Some(Lang::Kotlin), text, at..at, up).map(|m| (m.text.clone(), m.text[m.selection.start..].lines().next().unwrap().to_owned()))
+        };
+        // The commas stay where they are, the comments go along.
+        let call = "val x = foo(\n    a, // a\n    b, // b\n    c // c\n)\n";
+        let (down, caret) = mv(call, "a,", false).unwrap();
+        assert_eq!(down, "val x = foo(\n    b, // b\n    a, // a\n    c // c\n)\n");
+        assert_eq!(caret, "a, // a");
+        assert_eq!(mv(call, "b,", false).unwrap().0, "val x = foo(\n    a, // a\n    c, // c\n    b // b\n)\n");
+        // Parameters, in a function and a class; a trailing comma stays.
+        let fun = "class A {\n    fun f(\n        b: Int,\n        a: Int = 1,\n    ) {\n    }\n    class B\n}\n";
+        assert_eq!(mv(fun, "b: Int", false).unwrap().0, "class A {\n    fun f(\n        a: Int = 1,\n        b: Int,\n    ) {\n    }\n    class B\n}\n");
+        let class = "class A(\n    val b: Int,\n    private val a: Int\n)\n";
+        assert_eq!(mv(class, "private", true).unwrap().0, "class A(\n    private val a: Int,\n    val b: Int\n)\n");
+        // Elements sharing a line move together.
+        let shared = "val x = listOf(\n    1,\n    4,\n    2, 3\n)\n";
+        assert_eq!(mv(shared, "2, 3", true).unwrap().0, "val x = listOf(\n    1,\n    2, 3,\n    4\n)\n");
+        // At the list's edge, or next to a bracket's line: nothing.
+        assert_eq!(mv(call, "a,", true), None);
+        assert_eq!(mv("fun t(\n    x: String,\n    y: Int) {\n}\n", "y: Int", true), None);
     }
 
     #[test]
