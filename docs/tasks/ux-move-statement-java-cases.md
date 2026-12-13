@@ -5,7 +5,7 @@ features: Move Statement Up / Down
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-move-statement-java-cases
-pr:
+pr: 583
 claimed: 2026-12-13
 files: src/index/selection.rs, docs/FEATURES.md
 ---
