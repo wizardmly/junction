@@ -2228,6 +2228,158 @@ impl<M: InputModeKind> InputBaseState<M> {
         Some((start..end, replacement, start + 1 + inner.len()))
     }
 
+    /// Junction: Enter inside a comment continues it, as IntelliJ's
+    /// `EnterInLineCommentHandler` and `EnterHandler` (block and doc comments)
+    /// do: `// a|b` gives `// b` on the new line, a `*` line of a block
+    /// comment gives ` * `, a plain line of one keeps its indent, and Enter
+    /// after a `/**` or `/*` that nothing closes adds the comment's end.
+    /// Returns the range to replace, its replacement and where the caret goes.
+    fn comment_on_enter(&self) -> Option<(Range<usize>, String, usize)> {
+        if !self.is_code_editor()
+            || self.column_mode
+            || !self.selections.is_single()
+            || !self.active_selection().is_empty()
+        {
+            return None;
+        }
+        let language = self.mode.language_name();
+        let kotlin = language == "kotlin";
+        if !matches!(
+            language.as_ref(),
+            "java" | "kotlin" | "groovy" | "c" | "cpp" | "javascript" | "typescript" | "go" | "swift" | "dart" | "scala"
+        ) {
+            return None;
+        }
+        let caret = self.cursor();
+        let row = self.text.offset_to_point(caret).row;
+        let line_start = self.text.line_start_offset(row);
+        let line_end = self.text.line_end_offset(row);
+        let before = self.text.slice(line_start..caret).to_string();
+        let after = self.text.slice(caret..line_end).to_string();
+        let rest = after.trim_start_matches([' ', '\t']);
+        let gap = after.len() - rest.len();
+        let indent: String = before.chars().take_while(|c| matches!(c, ' ' | '\t')).collect();
+        let context = |offset: usize| M::editing_syntax_context(self, offset);
+        use crate::input::SyntaxContext;
+
+        // The block comment the caret is in: the last `/*` before it that no
+        // `*/` closes, unless a string or a line comment holds it.
+        let window_start = self.text.line_start_offset(row.saturating_sub(500));
+        let window = self.text.slice(window_start..caret).to_string();
+        let block = window.rfind("/*").filter(|&open| !window[open + 2..].contains("*/")).map(|open| window_start + open).filter(|&open| {
+            let open_row = self.text.offset_to_point(open).row;
+            let head = self.text.slice(self.text.line_start_offset(open_row)..open).to_string();
+            !head.contains("//") && context(open) != SyntaxContext::String
+        });
+
+        if let Some(open) = block {
+            let doc = self.text.slice(open..(open + 3).min(caret)).to_string() == "/**";
+            let opener_len = if doc { 3 } else { 2 };
+            if caret < open + opener_len {
+                return None;
+            }
+            let on_opener_line = open >= line_start;
+            // `/**|` or `/*|` that nothing closes: the next line that isn't
+            // blank doesn't go on with a `*`.
+            // Code after it on the line goes below the new comment (javaDoc
+            // before3).
+            if on_opener_line && !rest.starts_with("*/") && matches!(before.trim(), "/**" | "/*") {
+                let lines = self.text.lines_len();
+                let mut closed = false;
+                for next in row + 1..lines.min(row + 200) {
+                    let text = self.text.slice(self.text.line_start_offset(next)..self.text.line_end_offset(next)).to_string();
+                    if !text.trim().is_empty() {
+                        closed = text.trim_start().starts_with('*');
+                        break;
+                    }
+                }
+                if !closed {
+                    let mut replacement = if kotlin && !doc {
+                        format!("\n{indent}\n{indent} */")
+                    } else {
+                        format!("\n{indent} * \n{indent} */")
+                    };
+                    let middle = caret + 1 + replacement[1..].find('\n').unwrap_or(0);
+                    if !rest.is_empty() {
+                        replacement.push_str(&format!("\n{indent}"));
+                        return Some((caret..caret + gap, replacement, middle));
+                    }
+                    return Some((caret..line_end, replacement, middle));
+                }
+            }
+            if context(caret) != SyntaxContext::Comment {
+                return None;
+            }
+            let star_line = before.trim_start().starts_with('*') && !before.trim_start().starts_with("*/");
+            // A ` * ` line under the opener's `*`, or under this line's `*`.
+            let align = if star_line {
+                Some(indent.clone())
+            } else if on_opener_line && (doc || !kotlin) {
+                let open_col = self.text.slice(line_start..open).to_string();
+                let lead: String = open_col.chars().map(|c| if c == '\t' { '\t' } else { ' ' }).collect();
+                Some(format!("{lead} "))
+            } else {
+                None
+            };
+            let replacement = match align {
+                Some(align) if rest.starts_with("*/") => format!("\n{align}"),
+                Some(align) => format!("\n{align}* "),
+                None => format!("\n{indent}"),
+            };
+            let end = caret + gap;
+            return Some((caret..end, replacement.clone(), caret + replacement.len()));
+        }
+
+        // A line comment: the first `//` before the caret that a comment
+        // starts with, with text after the caret.
+        if context(caret) != SyntaxContext::Comment {
+            return None;
+        }
+        if rest.is_empty() {
+            // At the end, spaces after the caret don't go down (AtTrailingSpaces).
+            return (gap > 0 && before.contains("//"))
+                .then(|| (caret..caret + gap, format!("\n{indent}"), caret + 1 + indent.len()));
+        }
+        let starts: Vec<usize> = before.match_indices("//").map(|(i, _)| line_start + i).collect();
+        let contexts = self.mode.syntax_contexts_at(&self.text, &starts);
+        let start = starts
+            .iter()
+            .zip(contexts)
+            .find(|(_, c)| *c == SyntaxContext::Comment)
+            .map(|(&s, _)| s)?;
+        if caret < start + 2 {
+            return None;
+        }
+        let only_comment = self.text.slice(line_start..start).to_string().trim().is_empty();
+        if rest.starts_with("//") {
+            // Before another `//`: it goes down, with a space after it.
+            let at = caret + gap;
+            let space = if rest[2..].starts_with(' ') { "" } else { " " };
+            let replacement = format!("\n{indent}//{space}");
+            let caret_at = if only_comment { at + replacement.len() + 1 - space.len() } else { at + 1 + indent.len() };
+            return Some((at..at + 2, replacement, caret_at));
+        }
+        if !only_comment {
+            let spacing = if gap > 0 { "" } else { " " };
+            let replacement = format!("\n{indent}//{spacing}");
+            return Some((caret..caret, replacement, caret + 1 + indent.len()));
+        }
+        // This comment's own spacing after `//`, one more inside a TODO.
+        let body = self.text.slice(start + 2..line_end).to_string();
+        let own: String = body.chars().take_while(|c| matches!(c, ' ' | '\t')).collect();
+        let mut spacing = if own.is_empty() { " ".to_owned() } else { own.clone() };
+        let said = self.text.slice(start + 2..caret).to_string();
+        let todo = |s: &str| {
+            let s = s.trim_start().to_lowercase();
+            ["todo", "fixme"].iter().any(|w| s.starts_with(w) && !s[w.len()..].starts_with(|c: char| c.is_alphanumeric() || c == '_'))
+        };
+        if todo(&said) {
+            spacing = format!("{own} ");
+        }
+        let replacement = format!("\n{indent}//{spacing}");
+        Some((caret..caret + gap, replacement.clone(), caret + replacement.len()))
+    }
+
     /// How many `{` up to the one at `brace` stay open after the `}` that
     /// follow (IntelliJ's `getUnmatchedLBracesNumberBefore`); braces outside
     /// code don't count, and `None` when the one at `brace` is not code.
@@ -2872,7 +3024,9 @@ impl<M: InputModeKind> InputBaseState<M> {
                 // Skipped inside strings and comments: splitting there would
                 // restructure literal text.
                 let mut split = false;
-                if let Some((range, replacement, caret)) = self.brace_on_enter() {
+                if let Some((range, replacement, caret)) =
+                    self.comment_on_enter().or_else(|| self.brace_on_enter())
+                {
                     let before = *self.active_selection();
                     self.undo_manager.break_transaction_coalescing();
                     self.replace_text_in_ranges(&[(range, replacement)], window, cx);
@@ -10751,6 +10905,86 @@ mod tests {
         // Not right after the `{`, or turned off.
         press(true, "f { |", "f { \n  |");
         press(false, "f {|", "f {\n  |");
+    }
+
+    /// C-style comments and strings, found by scanning the text.
+    struct CStyleComments;
+    impl crate::input::SyntaxContextProvider for CStyleComments {
+        fn context_at(&self, text: &ropey::Rope, offset: usize) -> crate::input::SyntaxContext {
+            use crate::input::SyntaxContext;
+            let s = text.to_string();
+            let b = s.as_bytes();
+            let mut i = 0;
+            while i < b.len() {
+                let (end, context) = if b[i..].starts_with(b"//") {
+                    (s[i..].find('\n').map_or(s.len(), |n| i + n) + 1, SyntaxContext::Comment)
+                } else if b[i..].starts_with(b"/*") {
+                    (s[i + 2..].find("*/").map_or(s.len() + 1, |n| i + 2 + n + 2), SyntaxContext::Comment)
+                } else if b[i] == b'"' {
+                    (s[i + 1..].find('"').map_or(s.len() + 1, |n| i + 1 + n + 1), SyntaxContext::String)
+                } else {
+                    i += 1;
+                    continue;
+                };
+                if offset >= i && offset < end {
+                    return context;
+                }
+                i = end;
+            }
+            SyntaxContext::Code
+        }
+    }
+
+    #[gpui::test]
+    fn test_enter_in_comments(cx: &mut TestAppContext) {
+        let press = |cx: &mut TestAppContext, language: &'static str, text: &str, expected: &str| {
+            let view = InputView::<EditorMode>::build_with(cx, move |window, cx| {
+                crate::input::EditorState::new(window, cx).language(language)
+            });
+            let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+            setup_cursors(&mut cx, &view.input, text);
+            cx.update(|window, cx| {
+                set_test_syntax_provider(Rc::new(CStyleComments), cx);
+                view.input.update(cx, |state, cx| {
+                    state.enter(&Enter { secondary: false, shift: false }, window, cx);
+                });
+            });
+            assert_cursors(&mut cx, &view.input, expected);
+        };
+        // Line comments (IntelliJ's enterAction/lineComment and the Kotlin
+        // commenter cases).
+        press(cx, "kotlin", "// com|ment\nfun test() = 0", "// com\n// |ment\nfun test() = 0");
+        press(cx, "java", "    // abc| def", "    // abc\n    // |def");
+        press(cx, "java", "    // abc| //def", "    // abc \n    // |def");
+        press(cx, "java", "    // abc| // def", "    // abc \n    // |def");
+        press(cx, "java", "//   wide| text", "//   wide\n//   |text");
+        press(cx, "java", "// TODO fix| this", "// TODO fix\n//  |this");
+        press(cx, "java", "f(); // a| b", "f(); // a\n|// b");
+        // At the comment's end: Enter as usual.
+        press(cx, "java", "// abc|\nx", "// abc\n|\nx");
+        press(cx, "java", "// abc| \nx", "// abc\n|\nx");
+        // Doc and block comments.
+        press(cx, "kotlin", "/**\n * x|\n */", "/**\n * x\n * |\n */");
+        press(cx, "kotlin", "/**\n * fo|o\n */", "/**\n * fo\n * |o\n */");
+        press(cx, "kotlin", "/**\n * @param foo|\n */", "/**\n * @param foo\n * |\n */");
+        press(
+            cx,
+            "java",
+            "  /** @return may return |{@code null}*/",
+            "  /** @return may return \n   * |{@code null}*/",
+        );
+        press(cx, "kotlin", "/*\n   x|\n */", "/*\n   x\n   |\n */");
+        press(cx, "kotlin", "/*\n       fo|o\n */", "/*\n       fo\n       |o\n */");
+        press(cx, "java", "    /* a\n    b|\n    */", "    /* a\n    b\n    |\n    */");
+        // A `/**` or `/*` that nothing closes gets its end.
+        press(cx, "kotlin", "/**|\nfun test() = 0", "/**\n * |\n */\nfun test() = 0");
+        press(cx, "kotlin", "/*|\nfun test() = 0", "/*\n|\n */\nfun test() = 0");
+        press(cx, "java", "class Test {\n  /*|\n}", "class Test {\n  /*\n   * |\n   */\n}");
+        press(cx, "java", "/**|\n * x\n */", "/**\n * |\n * x\n */");
+        press(cx, "java", "/**|void f();\n", "/**\n * |\n */\nvoid f();\n");
+        // Not in a comment, or another language.
+        press(cx, "java", "s = \"// a|b\";", "s = \"// a\n|b\";");
+        press(cx, "sql", "-- a /* b|c", "-- a /* b\n|c");
     }
 
     #[gpui::test]
