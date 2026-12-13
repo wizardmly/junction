@@ -12,7 +12,10 @@ pub struct DiskExcluded {
 
 impl DiskExcluded {
     pub fn for_project(project: &Path) -> Option<Self> {
-        let roots = crate::git::roots::mappings_file(project)?;
+        Self::beside(&crate::git::roots::mappings_file(project)?)
+    }
+
+    fn beside(roots: &Path) -> Option<Self> {
         let name = format!("{}.excluded", roots.file_name()?.to_string_lossy());
         Some(DiskExcluded { file: roots.with_file_name(name) })
     }
@@ -39,5 +42,10 @@ impl ExcludedStore for DiskExcluded {
 
 /// The project's excluded folders (none without a place to keep them).
 pub fn load(project: &Path) -> ExcludedFolders {
-    DiskExcluded::for_project(project).map(|s| s.load()).unwrap_or_default()
+    load_for_mappings(crate::git::roots::mappings_file(project).as_deref())
+}
+
+/// Reuse the mappings path when the index has just discovered the project.
+pub fn load_for_mappings(file: Option<&Path>) -> ExcludedFolders {
+    file.and_then(DiskExcluded::beside).map(|s| s.load()).unwrap_or_default()
 }
