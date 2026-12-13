@@ -2,10 +2,10 @@
 id: perf-root-scan
 title: 项目首次刷新、目录映射和索引共用单次根扫描结果
 features: 第 9 节
-status: claimed
+status: done
 owner: Codex / Jake
 branch: task/perf-root-scan
-pr:
+pr: 576
 claimed: 2026-12-13
 files: [src/git/roots.rs, src/index/store.rs, src/infra/excluded_store.rs, src/model.rs, src/ui/mappings_dialog.rs]
 ---
@@ -15,3 +15,7 @@ files: [src/git/roots.rs, src/index/store.rs, src/infra/excluded_store.rs, src/m
 每次操作只定位一次映射文件并至多遍历一次嵌套目录。首次刷新区分自动检测、忽略和失效提示，保留后续刷新复用根列表的行为。设置页与索引仍需列出被忽略的嵌套根，索引沿用同一映射位置读取排除目录。验证顺序、关闭自动检测时保留已有根、非仓库文件夹与索引结果，记录 Windows 前后耗时。
 
 ## 进度
+
+- 2026-12-13：`roots::scan` 每次只定位一次映射文件、遍历一次嵌套目录。`Mappings::resolve` 同时收集有效根与失效映射。`for_reload` 仅在自动检测关闭时提示未忽略的新根，已有根的普通刷新仍跳过扫描。设置页和索引保留忽略的根，`load_for_mappings` 复用映射文件位置读取排除目录。切换自动检测和增删根也复用本次读写位置。
+- Windows GNU，临时项目含 1 个主仓库、3 个嵌套仓库、120 个普通模块目录，配置含显式、忽略和失效映射。新旧 Rust 实现交替运行并逐次核对返回值。开启自动检测时，首次刷新中的根扫描 156.71 → 58.35 ms，设置页扫描 173.86 → 63.04 ms。关闭时分别为 134.42 → 51.80 ms、152.78 → 59.69 ms（各 11 次中位数）。自动检测开启时完整文件枚举 `list_files` 为 482.03 → 407.82 ms（9 次中位数）。计时只覆盖后端函数。
+- 补充根顺序、关闭检测时保留映射、忽略根在设置和通知中的不同处理、非仓库文件夹与排除目录的回归检查。含本改动和其他待合入性能改动的 Windows 集成测试 1056 通过、0 失败、26 忽略。

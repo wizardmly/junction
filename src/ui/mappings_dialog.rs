@@ -34,12 +34,10 @@ pub struct MappingsView {
 
 impl MappingsView {
     fn scan(&mut self) {
-        let roots = roots::detect(&self.project);
-        let mut registered: Vec<(PathBuf, bool)> = roots.iter().map(|p| (p.clone(), true)).collect();
-        registered.extend(roots::invalid(&self.project).into_iter().map(|p| (p, false)));
-        self.unregistered = roots::scan_nested(&self.project).into_iter().filter(|p| !roots.contains(p)).collect();
-        self.registered = registered;
-        self.auto = roots::load_mappings(&self.project).auto;
+        let scan = roots::scan(&self.project);
+        self.registered = scan.roots.into_iter().map(|p| (p, true)).chain(scan.invalid.into_iter().map(|p| (p, false))).collect();
+        self.unregistered = scan.unmapped;
+        self.auto = scan.mappings.auto;
         self.selected = None;
     }
 
