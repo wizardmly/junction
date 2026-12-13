@@ -236,19 +236,30 @@ pub fn toggle_line_comment(text: &str, sel: Range<usize>, line: Option<&str>, bl
     let content = |row: &str| -> bool { !row.trim().is_empty() };
     let new_rows: Vec<String> = match (line, block) {
         (Some(prefix), _) => {
-            let commented = rows.iter().filter(|r| content(r)).all(|r| r.trim_start().starts_with(prefix));
+            // Blank lines don't decide (IntelliJ's `CommentByLineCommentHandler`),
+            // unless there is nothing else.
+            let commented = rows.iter().any(|r| content(r)) && rows.iter().filter(|r| content(r)).all(|r| r.trim_start().starts_with(prefix));
             // Not at the first column: at the least indent, so the `//`s line up.
-            let at = if style.first_column { 0 } else { rows.iter().filter(|r| content(r)).map(|r| r.len() - r.trim_start().len()).min().unwrap_or(0) };
+            let least = rows.iter().filter(|r| content(r)).min_by_key(|r| r.len() - r.trim_start().len()).map_or("", |r| &r[..r.len() - r.trim_start().len()]);
+            let at = if style.first_column { 0 } else { least.len() };
             let space = if style.add_space { " " } else { "" };
             rows.iter()
                 .map(|r| {
-                    if !content(r) {
+                    if !content(r) && commented {
                         r.to_string()
+                    } else if !content(r) {
+                        // A blank line gets the `//` too, at the code's indent
+                        // and without the space.
+                        format!("{}{prefix}", if style.first_column { "" } else { least })
                     } else if commented {
                         let i = r.find(prefix).unwrap_or(0);
                         let rest = &r[i + prefix.len()..];
                         // The space the setting adds goes with the `//`.
                         let rest = if style.add_space { rest.strip_prefix(' ').unwrap_or(rest) } else { rest };
+                        // Nothing but spaces left: an empty line.
+                        if r[..i].trim().is_empty() && rest.trim().is_empty() {
+                            return String::new();
+                        }
                         format!("{}{rest}", &r[..i])
                     } else {
                         let at = at.min(r.len());
@@ -1810,6 +1821,25 @@ mod tests {
         let xml = toggle_line_comment("  <a/>\n", 3..3, None, Some(("<!--", "-->")), LineComments::default());
         assert_eq!(xml.text, "  <!-- <a/> -->\n");
         assert_eq!(toggle_line_comment(&xml.text, 3..3, None, Some(("<!--", "-->")), LineComments::default()).text, "  <a/>\n");
+    }
+
+    #[test]
+    fn line_comments_on_blank_lines() {
+        // Blank lines in the block get the `//` too, at the code's indent
+        // and without the space, and come back empty.
+        let style = LineComments { first_column: false, add_space: true };
+        let text = "class A {\n    int a;\n\n    int b;\n}\n";
+        let (s, e) = (text.find("    int a").unwrap(), text.find("int b;").unwrap() + 6);
+        let on = toggle_line_comment(text, s..e, Some("//"), None, style);
+        assert_eq!(on.text, "class A {\n    // int a;\n    //\n    // int b;\n}\n");
+        assert_eq!(toggle_line_comment(&on.text, on.selection.clone(), Some("//"), None, style).text, text);
+        // At the first column, and with tabs before the spaces.
+        let first = toggle_line_comment(text, s..e, Some("//"), None, LineComments::default());
+        assert_eq!(first.text, "class A {\n//    int a;\n//\n//    int b;\n}\n");
+        let tabs = "\t   a,\n\n\t   b\n";
+        assert_eq!(toggle_line_comment(tabs, 0..tabs.len() - 1, Some("//"), None, LineComments { first_column: false, add_space: false }).text, "\t   //a,\n\t   //\n\t   //b\n");
+        // The caret on a blank line comments it.
+        assert_eq!(toggle_line_comment("a\n\nb\n", 2..2, Some("//"), None, LineComments::default()).text, "a\n//\nb\n");
     }
 
     #[test]
