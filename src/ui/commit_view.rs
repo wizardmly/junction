@@ -75,7 +75,7 @@ pub fn init(cx: &mut gpui_kit::App) {
         // Author) must get the space as text instead.
         KeyBinding::new("space", gpui_kit::NoAction, Some("Popover > Input")),
         // Shelve Silently: no dialog, named after the files.
-        KeyBinding::new("ctrl-alt-h", ShelveSilently, Some(CONTEXT)),
+        KeyBinding::new("secondary-shift-h", ShelveSilently, Some(CONTEXT)),
         // The message editor's own Ctrl+Enter would otherwise win.
         KeyBinding::new("secondary-enter", CommitChanges, Some("CommitView > Input")),
         KeyBinding::new("secondary-alt-k", CommitAndPush, Some("CommitView > Input")),
@@ -513,7 +513,7 @@ impl CommitView {
         crate::ui::patch_dialogs::shelve(self.model.clone(), paths, name, window, cx);
     }
 
-    /// Shelve Silently (Ctrl+Alt+H): the selected files, else the checked ones.
+    /// Shelve Silently: the selected files, else the checked ones.
     pub fn shelve_silently(&mut self, cx: &mut Context<Self>) {
         let selected = if self.last_selection.is_some() { self.selected_paths() } else { Vec::new() };
         let paths = if selected.is_empty() { self.action_paths(None) } else { selected };
@@ -1263,7 +1263,7 @@ impl CommitView {
                     .on_click(cx.listener(|this, _, window, cx| crate::ui::dialogs::stash(this.model.clone(), window, cx))),
             )
             .child(
-                tool_button("commit-update", icons::VCS_UPDATE, "Update Project…  Ctrl+T")
+                tool_button("commit-update", icons::VCS_UPDATE, crate::ui::keymap::tooltip("Update Project…", "workspace::UpdateProject", cx))
                     .on_click(cx.listener(|this, _, window, cx| crate::ui::dialogs::update_project(this.model.clone(), window, cx))),
             )
             .child(div().w(px(1.)).h(px(16.)).mx_1().bg(palette.border))
@@ -1581,7 +1581,7 @@ impl CommitView {
                             .ghost()
                             .xsmall()
                             .icon(Icon::new(icons::HISTORY))
-                            .tooltip("Commit Message History  Ctrl+M")
+                            .tooltip(crate::ui::keymap::tooltip("Commit Message History", "commit_view::ShowMessageHistory", cx))
                             .dropdown_menu({
                                 let entity = history_entity.clone();
                                 move |mut menu, _, _| {
@@ -1652,7 +1652,7 @@ impl CommitView {
                             .small()
                             .label(if self.amend { "Amend Commit" } else { "Commit" })
                             .disabled(!can_commit || busy)
-                            .tooltip(if cfg!(target_os = "macos") { "Commit (⌘⏎)" } else { "Commit (Ctrl+Enter)" })
+                            .tooltip(crate::ui::keymap::tooltip("Commit", "commit_view::CommitChanges", cx))
                             .on_click(cx.listener(|this, _, window, cx| this.commit(false, window, cx))),
                     )
                     .child(
@@ -1661,7 +1661,7 @@ impl CommitView {
                             .small()
                             .label(if self.amend { "Amend Commit and Push…" } else { "Commit and Push…" })
                             .disabled(!can_commit || busy)
-                            .tooltip(if cfg!(target_os = "macos") { "Commit and Push (⌥⌘K)" } else { "Commit and Push (Ctrl+Alt+K)" })
+                            .tooltip(crate::ui::keymap::tooltip("Commit and Push", "commit_view::CommitAndPush", cx))
                             .on_click(cx.listener(|this, _, window, cx| this.commit(true, window, cx))),
                     )
                     .child(div().flex_1())

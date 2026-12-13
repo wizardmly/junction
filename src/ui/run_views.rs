@@ -281,10 +281,7 @@ impl Render for BuildView {
         let Some(log) = self.log(self.tab, cx) else {
             let empty = match self.tab {
                 BuildTab::Build => "No builds yet. Make Project (Ctrl+F9) or Run (Shift+F10).".to_owned(),
-                BuildTab::Sync => match crate::ui::keymap::first_shortcut("workspace::SyncProjectWithGradleFiles", cx).flatten() {
-                    Some(key) => format!("No syncs yet. Sync Project with Gradle Files ({key})."),
-                    None => "No syncs yet. Sync Project with Gradle Files.".to_owned(),
-                },
+                BuildTab::Sync => format!("No syncs yet. {}.", crate::ui::keymap::tooltip("Sync Project with Gradle Files", "workspace::SyncProjectWithGradleFiles", cx)),
             };
             return v_flex().size_full().bg(palette.panel).child(top).child(div().p_4().text_sm().text_color(palette.text_secondary).child(empty)).into_any_element();
         };

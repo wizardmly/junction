@@ -393,10 +393,7 @@ impl Workspace {
                     el.child(div().w(px(1.)).h(px(16.)).mx_1().bg(palette.border))
                         .child(self.render_run_widget(cx))
                         .child(
-                            tool_button("tb-gradle-sync", icons::GRADLE, match crate::ui::keymap::first_shortcut("workspace::SyncProjectWithGradleFiles", cx).flatten() {
-                                Some(key) => format!("Sync Project with Gradle Files  {key}"),
-                                None => "Sync Project with Gradle Files".to_owned(),
-                            })
+                            tool_button("tb-gradle-sync", icons::GRADLE, crate::ui::keymap::tooltip("Sync Project with Gradle Files", "workspace::SyncProjectWithGradleFiles", cx))
                                 .on_click(|_, _, cx| crate::ui::sync_service::SyncService::global(cx).update(cx, |s, cx| s.sync_all(cx))),
                         )
                 })

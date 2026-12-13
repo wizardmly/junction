@@ -20,7 +20,7 @@ use super::{CommitEvent, CommitView, IGNORED_SCOPE, changelist_menu};
 use crate::git::StatusKind;
 use crate::theme::ActivePalette as _;
 use crate::ui::common::FILE_PREFIX;
-use crate::ui::file_menus::{self, FileActions, GitTarget, entry};
+use crate::ui::file_menus::{self, FileActions, GitTarget, action_entry, entry};
 
 impl CommitView {
     pub fn set_file_actions(&mut self, actions: FileActions) {
@@ -168,7 +168,7 @@ pub(super) fn commit_menu(
             let paths = p_commit.clone();
             e_commit.update(cx, |this, cx| this.commit_only(paths, window, cx))
         }))
-        .item(entry("Rollback…", "Ctrl+Alt+Z").icon(Icon::new(icons::VCS_REVERT)).disabled(tracked.is_empty()).on_click(move |_, window, cx| {
+        .item(action_entry("Rollback…", "commit_view::RollbackFiles", cx).icon(Icon::new(icons::VCS_REVERT)).disabled(tracked.is_empty()).on_click(move |_, window, cx| {
             let (file, paths) = (rollback_file.clone(), p_rollback.clone());
             e_rollback.update(cx, |this, cx| match &file {
                 Some(file) => this.rollback(Some(file), window, cx),
@@ -178,11 +178,11 @@ pub(super) fn commit_menu(
                 }
             })
         }))
-        .item(entry("Move to Another Changelist…", "Alt+Shift+M").disabled(staging || tracked.is_empty()).on_click(move |_, window, cx| {
+        .item(action_entry("Move to Another Changelist…", "commit_view::MoveToChangelist", cx).disabled(staging || tracked.is_empty()).on_click(move |_, window, cx| {
             let paths = p_move.clone();
             e_move.update(cx, |this, cx| this.move_dialog(paths, window, cx))
         }))
-        .item(entry("Show Diff", "Ctrl+D").icon(Icon::new(icons::VCS_DIFF)).disabled(d_diff.is_none()).on_click(move |_, _, cx| {
+        .item(action_entry("Show Diff", "commit_view::ShowDiff", cx).icon(Icon::new(icons::VCS_DIFF)).disabled(d_diff.is_none()).on_click(move |_, _, cx| {
             if let Some(source) = d_diff.clone() {
                 e_diff.update(cx, |_, cx| cx.emit(CommitEvent::OpenDiff(source)))
             }
@@ -192,7 +192,7 @@ pub(super) fn commit_menu(
                 e_tab.update(cx, |_, cx| cx.emit(CommitEvent::OpenDiffInNewTab(source)))
             }
         }))
-        .item(entry("Jump to Source", "F4").icon(Icon::new(icons::EDIT)).disabled(first.is_none()).on_click(move |_, _, cx| {
+        .item(action_entry("Jump to Source", "commit_view::EditSource", cx).icon(Icon::new(icons::EDIT)).disabled(first.is_none()).on_click(move |_, _, cx| {
             if let Some(path) = p_source.clone() {
                 e_source.update(cx, |_, cx| cx.emit(CommitEvent::EditSource(path)))
             }
@@ -202,12 +202,12 @@ pub(super) fn commit_menu(
             crate::ui::copy_path::open_for(&m_copy, p_copy.clone(), None, Some(at), window, cx);
         }))
         .separator()
-        .item(entry("Delete…", "Delete").disabled(nothing).on_click(move |_, window, cx| {
+        .item(action_entry("Delete…", "commit_view::DeleteFiles", cx).disabled(nothing).on_click(move |_, window, cx| {
             if let Some(root) = r_delete.clone() {
                 file_menus::delete_files(root, p_delete.clone(), a_delete.clone(), window, cx)
             }
         }))
-        .item(entry("Add to VCS", "Ctrl+Alt+A").disabled(p_add.is_empty()).on_click(move |_, _, cx| file_menus::add_to_vcs(&m_add, p_add.clone(), cx)));
+        .item(action_entry("Add to VCS", "commit_view::AddToVcs", cx).disabled(p_add.is_empty()).on_click(move |_, _, cx| file_menus::add_to_vcs(&m_add, p_add.clone(), cx)));
     let (m_ignore, p_ignore) = (model.clone(), unversioned.clone());
     // IntelliJ offers Add to .gitignore on unversioned files only.
     let menu = if unversioned.is_empty() {
@@ -239,7 +239,7 @@ pub(super) fn commit_menu(
             let name = crate::ui::patch_dialogs::default_shelf_name(&paths);
             crate::ui::patch_dialogs::shelve(m_shelve.clone(), paths, name, window, cx)
         }))
-        .item(entry("Shelve Silently", "Ctrl+Alt+H").disabled(tracked.is_empty()).on_click(move |_, _, cx| {
+        .item(action_entry("Shelve Silently", "commit_view::ShelveSilently", cx).disabled(tracked.is_empty()).on_click(move |_, _, cx| {
             crate::ui::patch_dialogs::shelve_silently(m_silent.clone(), p_silent.clone(), cx)
         }))
         .separator()

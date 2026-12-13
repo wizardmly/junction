@@ -601,6 +601,14 @@ pub fn first_shortcut(action: &str, cx: &App) -> Option<Option<String>> {
     Some(keymap.current.get(action)?.first().map(|k| display(k)))
 }
 
+/// Omit the suffix for unassigned actions, including explicit unbindings.
+pub fn tooltip(title: &str, action: &str, cx: &App) -> String {
+    match first_shortcut(action, cx).flatten() {
+        Some(keys) => format!("{title} ({keys})"),
+        None => title.to_owned(),
+    }
+}
+
 /// Resolve an exact abbreviation to the same names as Find Action's
 /// shortcut labels. Only actions available in the current context run.
 pub(super) fn names_for_abbreviation(settings: &km::KeymapSettings, query: &str) -> HashSet<String> {
