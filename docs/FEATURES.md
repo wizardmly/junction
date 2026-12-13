@@ -38,6 +38,7 @@
 | ahead/behind 指示（↑↓ 箭头） | M2 | ✅ |
 | 工具栏：New Branch、Update Selected、Delete、Compare with Current、Show My Branches、Fetch、展开/折叠 | M2 | ✅（New Branch、Fetch、Update Selected、Delete、Compare with Current、Show My Branches（含我提交的分支）、展开/折叠、按分支过滤） |
 | 多仓库根：Commit 和 Log 同时列出所有根 | M5 | ✅（像 AS 一样：Commit 窗口列出所有根的改动，Group By › Repository 每个根一个节点并显示其分支；勾选跨多个根的文件提交时每个根各提交一次（同一条信息），Stage/Unstage、Rollback、Add to VCS、Shelve、Diff 预览都按文件所在的根执行。Log 把所有根的提交按时间合并显示，左侧 Root 色条区分仓库（悬停显示根名），详情里显示 Root；Paths 过滤器多了 Roots 勾选项，可只看某几个根，Paths 路径可跨根；Branch 过滤按名字作用于所有有该分支的根；选中某个根的提交后，右键操作、详情、交互式 Rebase 等都在该根执行。分支弹窗 Repositories 区仍可切换当前根） |
+| 多根提交归并（2026-12-13） | M5 | ✅（用最大堆更新各仓库下一条提交，同时间保持根输入顺序，共享历史只保留首份。Windows GNU，6.4 万条模拟提交、64 根，后端归并 7 次中位数 16.37 → 6.65 ms） |
 | 右键菜单：与分支弹窗动作一致（见 §4） | M2 | ✅（与分支弹窗相同的动作 + Add to / Remove from Favorites） |
 
 ### 2.2 提交列表（中间）
@@ -49,7 +50,7 @@
 | 跟踪分支合并标签（2026-10-21，照 IntelliJ 的 `GitRefManager.groupForTable`）：本地分支和它跟踪的远程分支（没设 upstream 时找同名的 `<remote>/<分支>`）在同一个提交上时合成一个标签 “origin & main”，图标叠两个标签（下面紫色只露左边，上面绿色）；当前分支的标签排第一，+N 按合并后的标签数算。详情面板仍逐个列出 | M1 | ✅ |
 | 虚拟滚动，几十万提交流畅 | M1 | ✅ |
 | 分段加载（先加载最近的，滚动时加载更多） | M2 | ✅（先 1000 条，其余后台加载） |
-| 多选（Shift/Ctrl） | M2 | ✅（多选后可 Cherry-Pick / Revert / 复制哈希；键盘：↑↓、PageUp/PageDown、Home/End，Shift+↑↓/Home/End 扩展选择，Ctrl+A 全选） |
+| 多选（Shift/Ctrl） | M2 | ✅（多选后可 Cherry-Pick / Revert / 复制哈希；键盘：↑↓、PageUp/PageDown、Home/End，Shift+↑↓/Home/End 扩展选择，Ctrl+A 全选。2026-12-13：小选区按行号索引定位，复制时只拼接哈希。Windows GNU，10 万条模拟提交中取 1000 条 2.85 → 0.82 ms，全选生成复制文本 52.7 → 12.9 ms，7 次中位数） |
 | 高亮：我的提交（粗体）、合并提交（灰色）、当前分支提交、未合并到当前分支的提交 | M2 | ✅（View Options › Highlight：My Commits（粗体）、Merge Commits（灰色）、Current Branch（底色）、Not Merged into Current Branch（灰色）） |
 | IntelliSort / 按拓扑 / 按日期排序 | M2 | ✅（View Options › Sort：IntelliSort（拓扑序）/ By Date（--date-order）） |
 | 折叠/展开线性分支、显示长边 | M3 | ✅（View Options → Collapse Linear Branches，“⋯ N commits”点击展开；Show Long Edges。2026-12-13：折叠用行号遍历父边。Windows GNU，10 万提交纯线性折叠 51.7 → 11.8 ms，有合并和引用 57.5 → 18.9 ms，7 次中位数，不含绘图） |
