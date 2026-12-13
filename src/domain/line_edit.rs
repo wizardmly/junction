@@ -292,24 +292,113 @@ pub fn toggle_line_comment(text: &str, sel: Range<usize>, line: Option<&str>, bl
     Edited { selection: lines.start..(lines.end as isize + delta) as usize, text: out }
 }
 
-/// Ctrl+Shift+/: the selection wrapped in the block comment, or unwrapped
-/// when it is one; with no selection, an empty comment at the caret.
+/// Ctrl+Shift+/, after IntelliJ's `CommentByBlockCommentHandler`: the
+/// selection wrapped in the block comment, the comments already in it
+/// left alone (`/*a*//*b*/` rather than nested); whole selected lines get
+/// `/*` and `*/` on lines of their own at the code's indent. A selection
+/// that is only block comments, or the caret inside one, is uncommented,
+/// a marker alone on its line going with its line. With no selection
+/// elsewhere, an empty comment at the caret.
 pub fn toggle_block_comment(text: &str, sel: Range<usize>, block: (&str, &str)) -> Edited {
     let (open, close) = block;
-    let selected = &text[sel.clone()];
-    let mut out = text.to_owned();
-    if let Some(inner) = selected.trim().strip_prefix(open).and_then(|s| s.strip_suffix(close)) {
-        let inner = inner.to_owned();
-        out.replace_range(sel.clone(), &inner);
-        return Edited { text: out, selection: sel.start..sel.start + inner.len() };
+    if let Some(done) = uncomment_blocks(text, sel.clone(), open, close) {
+        return done;
     }
-    let wrapped = format!("{open}{selected}{close}");
-    out.replace_range(sel.clone(), &wrapped);
+    let mut out = text.to_owned();
     if sel.is_empty() {
+        out.insert_str(sel.start, &format!("{open}{close}"));
         let caret = sel.start + open.len();
         return Edited { text: out, selection: caret..caret };
     }
+    let comments = block_comments_in(text, sel.clone(), open, close);
+    let whole_lines = sel.start == line_start(text, sel.start) && text[..sel.end].ends_with('\n');
+    if whole_lines && comments.is_empty() {
+        let indent = text[sel.clone()]
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| &l[..l.len() - l.trim_start().len()])
+            .min_by_key(|i| i.len())
+            .unwrap_or("");
+        let wrapped = format!("{indent}{open}\n{}{indent}{close}\n", &text[sel.clone()]);
+        out.replace_range(sel.clone(), &wrapped);
+        return Edited { text: out, selection: sel.start..sel.start + wrapped.len() };
+    }
+    // Each stretch between the comments already there gets its own.
+    let mut wrapped = String::new();
+    let mut at = sel.start;
+    for c in comments.iter().cloned().chain(std::iter::once(sel.end..sel.end)) {
+        let part = &text[at..c.start];
+        if part.trim().is_empty() {
+            wrapped.push_str(part);
+        } else {
+            wrapped.push_str(&format!("{open}{part}{close}"));
+        }
+        wrapped.push_str(&text[c.clone()]);
+        at = c.end;
+    }
+    out.replace_range(sel.clone(), &wrapped);
     Edited { text: out, selection: sel.start..sel.start + wrapped.len() }
+}
+
+/// The block comments wholly inside `range`, in order.
+fn block_comments_in(text: &str, range: Range<usize>, open: &str, close: &str) -> Vec<Range<usize>> {
+    let mut found = Vec::new();
+    let mut at = range.start;
+    while let Some(i) = text[at..range.end].find(open) {
+        let start = at + i;
+        let Some(j) = text[start + open.len()..range.end].find(close) else { break };
+        let end = start + open.len() + j + close.len();
+        found.push(start..end);
+        at = end;
+    }
+    found
+}
+
+/// The comments to take out: those the selection is made of (blank text
+/// between them aside), or with no selection the one around the caret.
+fn uncomment_blocks(text: &str, sel: Range<usize>, open: &str, close: &str) -> Option<Edited> {
+    let comments = if sel.is_empty() {
+        let start = text[..sel.start].rfind(open)?;
+        let end = start + open.len() + text[start + open.len()..].find(close)? + close.len();
+        if sel.start > end {
+            return None;
+        }
+        vec![start..end]
+    } else {
+        let comments = block_comments_in(text, sel.clone(), open, close);
+        let mut at = sel.start;
+        for c in &comments {
+            if !text[at..c.start].trim().is_empty() {
+                return None;
+            }
+            at = c.end;
+        }
+        if comments.is_empty() || !text[at..sel.end].trim().is_empty() {
+            return None;
+        }
+        comments
+    };
+    // Each marker goes; one alone on its line takes the line with it.
+    let mut cuts: Vec<Range<usize>> = Vec::new();
+    for c in &comments {
+        for marker in [c.start..c.start + open.len(), c.end - close.len()..c.end] {
+            let (from, to) = (line_start(text, marker.start), line_end(text, marker.end));
+            let alone = text[from..marker.start].trim().is_empty() && text[marker.end..to].trim().is_empty();
+            cuts.push(if alone && to < text.len() { from..to + 1 } else { marker });
+        }
+    }
+    let mut out = text.to_owned();
+    let (mut start, mut end) = (sel.start.min(comments[0].start), sel.end.max(comments[comments.len() - 1].end));
+    for cut in cuts.iter().rev() {
+        out.replace_range(cut.clone(), "");
+        let removed = cut.len();
+        if cut.start < start {
+            start -= removed.min(start - cut.start);
+        }
+        end -= removed;
+    }
+    let selection = if sel.is_empty() { let c = sel.start.saturating_sub(cuts.iter().filter(|c| c.end <= sel.start).map(|c| c.len()).sum()); c..c } else { start..end.max(start) };
+    Some(Edited { text: out, selection })
 }
 
 /// Alt+Shift+↑/↓: the selected lines (or the caret's) swapped with the
@@ -1590,6 +1679,28 @@ mod tests {
         let e = toggle_block_comment("a b c", 2..3, ("/*", "*/"));
         assert_eq!(e.text, "a /*b*/ c");
         assert_eq!(toggle_block_comment(&e.text, e.selection.clone(), ("/*", "*/")).text, "a b c");
+    }
+
+    #[test]
+    fn block_comments_after_intellij() {
+        let b = ("/*", "*/");
+        // Nothing selected: an empty comment, the caret inside it.
+        let e = toggle_block_comment("a b", 2..2, b);
+        assert_eq!(e, Edited { text: "a /**/b".into(), selection: 4..4 });
+        // The caret in a comment takes it out.
+        let e = toggle_block_comment("a /*b*/ c", 5..5, b);
+        assert_eq!(e, Edited { text: "a b c".into(), selection: 3..3 });
+        assert_eq!(toggle_block_comment("a /*b*/ c", 8..8, b).text, "a /*b*/ /**/c");
+        // Whole lines: the markers on lines of their own, at the code's indent.
+        let text = "{\n    a();\n      b();\n}\n";
+        let e = toggle_block_comment(text, 2..22, b);
+        assert_eq!(e.text, "{\n    /*\n    a();\n      b();\n    */\n}\n");
+        assert_eq!(toggle_block_comment(&e.text, e.selection.clone(), b).text, text);
+        // Comments already selected stay as they are rather than nest.
+        let e = toggle_block_comment("x a /*b*/ c y", 2..11, b);
+        assert_eq!(e.text, "x /*a *//*b*//* c*/ y");
+        // A selection of comments only loses all of them.
+        assert_eq!(toggle_block_comment("/*a*/ /*b*/", 0..11, b).text, "a b");
     }
 
     #[test]
