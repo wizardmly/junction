@@ -2228,6 +2228,62 @@ impl<M: InputModeKind> InputBaseState<M> {
         Some((start..end, replacement, start + 1 + inner.len()))
     }
 
+    /// Junction: Enter inside a string literal splits it into `"foo" +` and
+    /// `"bar"` on the next line, as IntelliJ's `EnterInStringLiteralHandler`
+    /// (Java) and `KotlinEnterHandler.preprocessEnterInStringLiteral` do; a
+    /// string followed by `.` gets parentheses around the concatenation.
+    /// Returns the range to replace, its replacement and where the caret goes.
+    fn string_on_enter(&self) -> Option<(Range<usize>, String, usize)> {
+        if !self.is_code_editor()
+            || self.column_mode
+            || !self.selections.is_single()
+            || !self.active_selection().is_empty()
+        {
+            return None;
+        }
+        let language = self.mode.language_name();
+        let kotlin = language == "kotlin";
+        if !kotlin && language != "java" {
+            return None;
+        }
+        let caret = self.cursor();
+        use crate::input::SyntaxContext;
+        if M::editing_syntax_context(self, caret) != SyntaxContext::String {
+            return None;
+        }
+        let row = self.text.offset_to_point(caret).row;
+        let line_start = self.text.line_start_offset(row);
+        let line_end = self.text.line_end_offset(row);
+        // A line that starts inside a raw string or text block.
+        if line_start < caret && M::editing_syntax_context(self, line_start) == SyntaxContext::String {
+            return None;
+        }
+        let line = self.text.slice(line_start..line_end).to_string();
+        let (start, end, split) = string_split_at(&line, caret - line_start, kotlin)?;
+        let indent: String = line.chars().take_while(|c| matches!(c, ' ' | '\t')).collect();
+        // The next line goes a continuation deeper, unless this line already
+        // goes on from a `+` above.
+        let above = (row > 0).then(|| {
+            self.text.slice(self.text.line_start_offset(row - 1)..self.text.line_end_offset(row - 1)).to_string()
+        });
+        let continued = above.is_some_and(|above| above.trim_end().ends_with('+'));
+        let indent = if continued {
+            indent
+        } else {
+            let tab = self.mode.tab_size();
+            let unit = if tab.hard_tabs { "\t".to_owned() } else { " ".repeat(tab.tab_size.max(1)) };
+            format!("{indent}{}", self.code_continuation.clone().unwrap_or(unit))
+        };
+        let quote = &line[start..start + 1];
+        let head = format!("{}{quote} +\n{indent}{quote}", &line[start..split]);
+        let tail = &line[split..end];
+        let parens = line[end..].starts_with('.');
+        let (open, close) = if parens { ("(", ")") } else { ("", "") };
+        let replacement = format!("{open}{head}{tail}{close}");
+        let caret_at = line_start + start + open.len() + head.len();
+        Some((line_start + start..line_start + end, replacement, caret_at))
+    }
+
     /// Junction: Enter inside a comment continues it, as IntelliJ's
     /// `EnterInLineCommentHandler` and `EnterHandler` (block and doc comments)
     /// do: `// a|b` gives `// b` on the new line, a `*` line of a block
@@ -3062,7 +3118,7 @@ impl<M: InputModeKind> InputBaseState<M> {
                 // restructure literal text.
                 let mut split = false;
                 if let Some((range, replacement, caret)) =
-                    self.comment_on_enter().or_else(|| self.brace_on_enter())
+                    self.comment_on_enter().or_else(|| self.string_on_enter()).or_else(|| self.brace_on_enter())
                 {
                     let before = *self.active_selection();
                     self.undo_manager.break_transaction_coalescing();
@@ -11063,8 +11119,33 @@ mod tests {
         press(cx, "kotlin", "/** Test| comment */", "/** Test\n * |comment\n */");
         press(cx, "kotlin", "/** A */ fun a() {}|/** B */ fun b() {}", "/** A */ fun a() {}\n|/** B */ fun b() {}");
         // Not in a comment, or another language.
-        press(cx, "java", "s = \"// a|b\";", "s = \"// a\n|b\";");
+        press(cx, "java", "s = \"// a|b\";", "s = \"// a\" +\n  \"|b\";");
         press(cx, "sql", "-- a /* b|c", "-- a /* b\n|c");
+    }
+
+    #[test]
+    fn test_string_split_at() {
+        let split = |line: &str, kotlin: bool| {
+            let at = line.find('|').unwrap();
+            super::string_split_at(&line.replace('|', ""), at, kotlin)
+        };
+        assert_eq!(split("val s = \"foo|bar\"", true), Some((8, 16, 12)));
+        assert_eq!(split("val s = \"|\"", true), Some((8, 10, 9)));
+        assert_eq!(split("s = \"a\\|nb\";", false), Some((4, 10, 8)));
+        assert_eq!(split("s = \"a\\u12|34b\";", false), Some((4, 14, 12)));
+        // Not in a string's text.
+        assert_eq!(split("val s = |\"foo\"", true), None);
+        assert_eq!(split("val s = \"foo\"|", true), None);
+        assert_eq!(split("val s = \"\"\"a|b\"\"\"", true), None);
+        assert_eq!(split("val c = 'a|'", true), None);
+        assert_eq!(split("f() // \"a|b\"", true), None);
+        assert_eq!(split("val s = \"a${f(\"x\", y|)}b\"", true), None);
+        assert_eq!(split("val s = \"a$na|me b\"", true), None);
+        assert_eq!(split("val s = \"unclosed|", true), None);
+        // After a template, and in a string inside one.
+        assert_eq!(split("val s = \"a${x}|b\"", true), Some((8, 16, 14)));
+        assert_eq!(split("val s = \"$name|.b\"", true), Some((8, 17, 14)));
+        assert_eq!(split("val s = \"a${f(\"x|y\")}b\"", true), Some((14, 18, 16)));
     }
 
     #[test]
@@ -11083,6 +11164,44 @@ mod tests {
         assert_eq!(stub("void record() {"), Vec::<String>::new());
         assert_eq!(stub("@interface Foo {"), Vec::<String>::new());
         assert_eq!(stub("String[] names() {"), ["@return"]);
+    }
+
+    #[gpui::test]
+    fn test_enter_splits_strings(cx: &mut TestAppContext) {
+        let press = |cx: &mut TestAppContext, language: &'static str, text: &str, expected: &str| {
+            let view = InputView::<EditorMode>::build_with(cx, move |window, cx| {
+                crate::input::EditorState::new(window, cx).language(language)
+            });
+            let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+            setup_cursors(&mut cx, &view.input, text);
+            cx.update(|window, cx| {
+                set_test_syntax_provider(Rc::new(CStyleComments), cx);
+                view.input.update(cx, |state, cx| {
+                    state.set_tab_size(crate::input::TabSize { tab_size: 4, hard_tabs: false }, cx);
+                    state.set_code_continuation(Some(" ".repeat(8)));
+                    state.enter(&Enter { secondary: false, shift: false }, window, cx);
+                });
+            });
+            assert_cursors(&mut cx, &view.input, expected);
+        };
+        // Kotlin's SplitStringByEnter* (with the continuation indent of 8).
+        press(cx, "kotlin", "val s = \"foo|bar\"", "val s = \"foo\" +\n        \"|bar\"");
+        press(cx, "kotlin", "val l = \"foo|bar\".length()", "val l = (\"foo\" +\n        \"|bar\").length()");
+        press(cx, "kotlin", "val s = \"foo|\\nbar\"", "val s = \"foo\" +\n        \"|\\nbar\"");
+        press(cx, "kotlin", "val s = \"foo|$bar\"", "val s = \"foo\" +\n        \"|$bar\"");
+        press(cx, "kotlin", "val s = \"|\"", "val s = \"\" +\n        \"|\"");
+        press(
+            cx,
+            "kotlin",
+            "val l = (\"asdf\" + \"foo|bar\").length()",
+            "val l = (\"asdf\" + \"foo\" +\n        \"|bar\").length()",
+        );
+        // Java, inside an escape, and a line that already goes on from a `+`.
+        press(cx, "java", "    s = \"a\\|nb\";", "    s = \"a\\n\" +\n            \"|b\";");
+        press(cx, "java", "s = \"a\" +\n        \"b|c\";", "s = \"a\" +\n        \"b\" +\n        \"|c\";");
+        // Not in a string's text: Enter as usual.
+        press(cx, "kotlin", "val s = \"a\"|", "val s = \"a\"\n|");
+        press(cx, "sql", "s = 'a|b'", "s = 'a\n|b'");
     }
 
     #[gpui::test]
@@ -13928,4 +14047,120 @@ fn strip_annotations(s: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+/// Junction: where Enter at byte `at` of `line` splits a Java or Kotlin
+/// string literal: the literal's start and end (past its closing quote) and
+/// the split point, moved past an escape sequence the caret is in. `None`
+/// when `at` isn't in an ordinary string's text: before its opening quote,
+/// in a raw string or text block, a char literal, a comment, a Kotlin
+/// template (`${…}`, `$name`), or a string the line doesn't close.
+fn string_split_at(line: &str, at: usize, kotlin: bool) -> Option<(usize, usize, usize)> {
+    enum Frame {
+        Str(usize),
+        Template(usize),
+    }
+    let bytes = line.as_bytes();
+    let mut stack: Vec<Frame> = Vec::new();
+    let mut found: Option<(usize, usize, usize)> = None;
+    let mut i = 0;
+    while i < bytes.len() {
+        let in_string = matches!(stack.last(), Some(Frame::Str(_)));
+        if found.is_none() && i >= at && i > 0 {
+            // `at` fell on this position (or was skipped past, below).
+            match stack.last() {
+                Some(&Frame::Str(start)) if i == at && at > start => found = Some((start, stack.len(), at)),
+                _ => return None,
+            }
+        }
+        let rest = &line[i..];
+        if in_string {
+            let Some(&Frame::Str(start)) = stack.last() else { unreachable!() };
+            if rest.starts_with('\\') {
+                let len = if rest[1..].starts_with('u') { 6 } else { 2 };
+                let end = (i + len).min(bytes.len());
+                if found.is_none() && at > i && at < end {
+                    found = Some((start, stack.len(), end));
+                }
+                i = end;
+                continue;
+            }
+            if rest.starts_with('"') {
+                stack.pop();
+                if let Some((s, depth, split)) = found {
+                    if s == start && depth == stack.len() + 1 {
+                        return Some((start, i + 1, split));
+                    }
+                }
+                i += 1;
+                continue;
+            }
+            if kotlin && rest.starts_with("${") {
+                if found.is_none() && at == i + 1 {
+                    return None;
+                }
+                stack.push(Frame::Template(0));
+                i += 2;
+                continue;
+            }
+            if kotlin && rest.starts_with('$') {
+                let name = rest[1..].find(|c: char| !(c.is_alphanumeric() || c == '_')).map_or(rest.len() - 1, |n| n);
+                if name > 0 && rest[1..].starts_with(|c: char| c.is_alphabetic() || c == '_') {
+                    if found.is_none() && at > i && at < i + 1 + name {
+                        return None;
+                    }
+                    i += 1 + name;
+                    continue;
+                }
+            }
+            i += rest.chars().next().map_or(1, char::len_utf8);
+            continue;
+        }
+        // Code, at the top level or in a template.
+        if rest.starts_with("\"\"\"") {
+            let close = line[i + 3..].find("\"\"\"").map(|n| i + 3 + n + 3)?;
+            if found.is_none() && at > i && at < close {
+                return None;
+            }
+            i = close;
+            continue;
+        }
+        if rest.starts_with('"') {
+            stack.push(Frame::Str(i));
+            i += 1;
+            continue;
+        }
+        if rest.starts_with('\'') {
+            let mut j = i + 1;
+            while j < bytes.len() && bytes[j] != b'\'' {
+                j += if bytes[j] == b'\\' { 2 } else { 1 };
+            }
+            if found.is_none() && at > i && at <= j {
+                return None;
+            }
+            i = (j + 1).min(bytes.len());
+            continue;
+        }
+        if rest.starts_with("//") {
+            return None;
+        }
+        if rest.starts_with("/*") {
+            let close = line[i + 2..].find("*/").map(|n| i + 2 + n + 2)?;
+            if found.is_none() && at > i && at < close {
+                return None;
+            }
+            i = close;
+            continue;
+        }
+        match (rest.as_bytes()[0], stack.last_mut()) {
+            (b'{', Some(Frame::Template(depth))) => *depth += 1,
+            (b'}', Some(Frame::Template(0))) => {
+                stack.pop();
+            }
+            (b'}', Some(Frame::Template(depth))) => *depth -= 1,
+            _ => {}
+        }
+        i += rest.chars().next().map_or(1, char::len_utf8);
+    }
+    None
 }
