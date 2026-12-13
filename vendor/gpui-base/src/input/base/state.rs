@@ -2228,6 +2228,43 @@ impl<M: InputModeKind> InputBaseState<M> {
         Some((start..end, replacement, start + 1 + inner.len()))
     }
 
+    /// Junction: around `off`, the spaces of a Kotlin lambda's `{ | }` or
+    /// `{ x -> |}` that Enter splits like `{|}`: the range they take, or
+    /// `None` when `off` isn't in one (or right between `{` and `}`).
+    fn kotlin_lambda_gap(&self, off: usize) -> Option<(usize, usize)> {
+        if self.mode.language_name() != "kotlin" {
+            return None;
+        }
+        let row = self.text.offset_to_point(off).row;
+        let line_start = self.text.line_start_offset(row);
+        let line_end = self.text.line_end_offset(row);
+        let before = self.text.slice(line_start..off).to_string();
+        let after = self.text.slice(off..line_end).to_string();
+        let head = before.trim_end_matches([' ', '\t']);
+        let tail = after.trim_start_matches([' ', '\t']);
+        let arrow = head.ends_with("->") && head.contains('{');
+        if !tail.starts_with('}') || !(head.ends_with('{') || arrow) {
+            return None;
+        }
+        let (start, end) = (line_start + head.len(), off + after.len() - tail.len());
+        (start != end || arrow).then_some((start, end))
+    }
+
+    /// Junction: the spaces and tabs right after an empty selection's caret
+    /// in code, which Enter drops instead of moving them to the new line.
+    fn spaces_after_caret_in_code(&self) -> Option<Range<usize>> {
+        if !self.is_code_editor() || !self.selections.is_single() || !self.active_selection().is_empty() {
+            return None;
+        }
+        let caret = self.cursor();
+        let row = self.text.offset_to_point(caret).row;
+        let line_end = self.text.line_end_offset(row);
+        let after = self.text.slice(caret..line_end).to_string();
+        let spaces = after.len() - after.trim_start_matches([' ', '\t']).len();
+        (spaces > 0 && M::editing_syntax_context(self, caret) == crate::input::SyntaxContext::Code)
+            .then(|| caret..caret + spaces)
+    }
+
     /// Junction: Enter inside a string literal splits it into `"foo" +` and
     /// `"bar"` on the next line, as IntelliJ's `EnterInStringLiteralHandler`
     /// (Java) and `KotlinEnterHandler.preprocessEnterInStringLiteral` do; a
@@ -3144,7 +3181,11 @@ impl<M: InputModeKind> InputBaseState<M> {
                             } else {
                                 None
                             };
-                            let is_pair = tag_indent.is_some() || rules.brackets.iter().any(|p| {
+                            // Junction: a Kotlin lambda's `{ |}`, `{ x -> |}`
+                            // splits too, without the spaces around the caret
+                            // (KotlinEnterHandler).
+                            let lambda = self.kotlin_lambda_gap(off);
+                            let is_pair = lambda.is_some() || tag_indent.is_some() || rules.brackets.iter().any(|p| {
                                 !p.open.is_empty()
                                     && !p.close.is_empty()
                                     && p.open != p.close
@@ -3194,8 +3235,10 @@ impl<M: InputModeKind> InputBaseState<M> {
                                     }
                                 }
                                 let new_line_text = format!("\n{inner}\n{indent}");
-                                self.replace_text_in_range_silent(None, &new_line_text, window, cx);
-                                self.set_cursor_to(off + 1 + inner.len());
+                                let (start, end) = lambda.unwrap_or((off, off));
+                                let range = (start != end).then(|| self.range_to_utf16(&(start..end)));
+                                self.replace_text_in_range_silent(range, &new_line_text, window, cx);
+                                self.set_cursor_to(start + 1 + inner.len());
                                 self.update_preferred_column();
                                 let cursors = self.selections.iter().copied().collect::<Vec<_>>();
                                 self.undo_manager
@@ -3214,9 +3257,13 @@ impl<M: InputModeKind> InputBaseState<M> {
                         "".to_string()
                     };
 
+                    // Junction: the spaces after the caret don't go down with
+                    // the rest of the line (IntelliJ's EnterHandler), in code.
+                    let range = self.spaces_after_caret_in_code().map(|range| self.range_to_utf16(&range));
+
                     // Add newline and indent
                     let new_line_text = format!("\n{}", indent);
-                    self.replace_text_in_range_silent(None, &new_line_text, window, cx);
+                    self.replace_text_in_range_silent(range, &new_line_text, window, cx);
                     self.pause_blink_cursor(cx);
                 }
             }
@@ -11164,6 +11211,38 @@ mod tests {
         assert_eq!(stub("void record() {"), Vec::<String>::new());
         assert_eq!(stub("@interface Foo {"), Vec::<String>::new());
         assert_eq!(stub("String[] names() {"), ["@return"]);
+    }
+
+    #[gpui::test]
+    fn test_enter_after_kotlin_enter_handler_cases(cx: &mut TestAppContext) {
+        let press = |cx: &mut TestAppContext, language: &'static str, text: &str, expected: &str| {
+            let view = InputView::<EditorMode>::build_with(cx, move |window, cx| {
+                crate::input::EditorState::new(window, cx).language(language)
+            });
+            let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+            setup_cursors(&mut cx, &view.input, text);
+            cx.update(|window, cx| {
+                set_test_syntax_provider(Rc::new(CStyleComments), cx);
+                view.input.update(cx, |state, cx| {
+                    state.set_tab_size(crate::input::TabSize { tab_size: 4, hard_tabs: false }, cx);
+                    state.enter(&Enter { secondary: false, shift: false }, window, cx);
+                });
+            });
+            assert_cursors(&mut cx, &view.input, expected);
+        };
+        // The spaces after the caret don't go down (ElseWithBrace, Try2).
+        press(cx, "kotlin", "fun f() {\n    if (a) b\n    else| {\n    }\n}", "fun f() {\n    if (a) b\n    else\n    |{\n    }\n}");
+        press(cx, "kotlin", "val a = try| /* x */ {\n}", "val a = try\n|/* x */ {\n}");
+        press(cx, "java", "f(a,| b);", "f(a,\n|b);");
+        // But do in strings and comments.
+        press(cx, "kotlin", "val s = \"\"\"a| b\"\"\"", "val s = \"\"\"a\n| b\"\"\"");
+        // A lambda's braces with spaces or an arrow between (InLambdaAfterArrow*).
+        press(cx, "kotlin", "val a: (String) -> String = { some ->|}", "val a: (String) -> String = { some ->\n    |\n}");
+        press(cx, "kotlin", "val a: (String) -> String = { some -> |}", "val a: (String) -> String = { some ->\n    |\n}");
+        press(cx, "kotlin", "    x.foo { | }", "    x.foo {\n        |\n    }");
+        press(cx, "kotlin", "fun f() { |}", "fun f() {\n    |\n}");
+        // Not a Kotlin lambda, or something else before the `}`.
+        press(cx, "kotlin", "val a = { x -> 1 |}", "val a = { x -> 1 \n|}");
     }
 
     #[gpui::test]
