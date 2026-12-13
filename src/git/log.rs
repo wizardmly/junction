@@ -286,6 +286,33 @@ impl CommitRows {
             _ => (hash.len() < 40 || ix.is_some()).then(|| commits.iter().position(|c| c.hash == hash)).flatten(),
         }
     }
+
+    /// Selected rows in display order, skipping hashes left over from
+    /// an earlier load. Merged logs already deduplicate shared commits.
+    pub fn selected(&self, commits: &[Commit], lead: Option<&str>, extra: &std::collections::HashSet<String>) -> Vec<usize> {
+        if extra.is_empty() {
+            return lead.and_then(|h| self.get(commits, h)).into_iter().collect();
+        }
+        // For large ranges (especially Select All), one scan is cheaper
+        // than looking up each hash and sorting the resulting indices.
+        if extra.len() > commits.len() / 16 {
+            return commits
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| Some(c.hash.as_str()) == lead || extra.contains(&c.hash))
+                .map(|(ix, _)| ix)
+                .collect();
+        }
+        let mut rows: Vec<usize> = extra
+            .iter()
+            .map(String::as_str)
+            .chain(lead)
+            .filter_map(|hash| self.get(commits, hash))
+            .collect();
+        rows.sort_unstable();
+        rows.dedup();
+        rows
+    }
 }
 
 fn row_key(hash: &str) -> Option<u64> {
@@ -747,6 +774,30 @@ mod collapse_tests {
             subject: hash.into(),
             root: 0,
         }
+    }
+
+    #[test]
+    fn selected_rows_stay_in_display_order_across_selection_sizes() {
+        let mut commits: Vec<_> = (0..128).map(|i| commit(&format!("{i:016x}{i:024x}"), &[])).collect();
+        commits[7].root = 1;
+        commits[20].hash = "short".into();
+        // Same row key as row 7. The full hash still identifies the row.
+        commits[23].hash = format!("{:016x}{:024x}", 7, 23);
+        let rows = CommitRows::build(&commits);
+        let lead = Some(commits[7].hash.as_str());
+        let mut extra = std::collections::HashSet::new();
+        assert_eq!(rows.selected(&commits, lead, &extra), [7]);
+        assert!(rows.selected(&commits, None, &extra).is_empty());
+        extra.insert("f".repeat(40));
+        for ix in [23, 7, 20, 1] {
+            extra.insert(commits[ix].hash.clone());
+        }
+        assert_eq!(rows.selected(&commits, lead, &extra), [1, 7, 20, 23]);
+        for c in commits.iter().step_by(3) {
+            extra.insert(c.hash.clone());
+        }
+        let expected: Vec<_> = (0..128).filter(|i| i % 3 == 0 || [1, 7, 20, 23].contains(i)).collect();
+        assert_eq!(rows.selected(&commits, lead, &extra), expected);
     }
 
     #[test]

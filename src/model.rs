@@ -1093,6 +1093,10 @@ impl RepoModel {
         self.row_of(self.selected.as_deref()?)
     }
 
+    pub fn selected_rows(&self, extra: &HashSet<String>) -> Vec<usize> {
+        self.rows.selected(&self.commits, self.selected_hash(), extra)
+    }
+
     /// The Log row showing a commit.
     pub fn row_of(&self, hash: &str) -> Option<usize> {
         self.rows.get(&self.commits, hash)

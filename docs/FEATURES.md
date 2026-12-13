@@ -49,7 +49,7 @@
 | 跟踪分支合并标签（2026-10-21，照 IntelliJ 的 `GitRefManager.groupForTable`）：本地分支和它跟踪的远程分支（没设 upstream 时找同名的 `<remote>/<分支>`）在同一个提交上时合成一个标签 “origin & main”，图标叠两个标签（下面紫色只露左边，上面绿色）；当前分支的标签排第一，+N 按合并后的标签数算。详情面板仍逐个列出 | M1 | ✅ |
 | 虚拟滚动，几十万提交流畅 | M1 | ✅ |
 | 分段加载（先加载最近的，滚动时加载更多） | M2 | ✅（先 1000 条，其余后台加载） |
-| 多选（Shift/Ctrl） | M2 | ✅（多选后可 Cherry-Pick / Revert / 复制哈希；键盘：↑↓、PageUp/PageDown、Home/End，Shift+↑↓/Home/End 扩展选择，Ctrl+A 全选） |
+| 多选（Shift/Ctrl） | M2 | ✅（多选后可 Cherry-Pick / Revert / 复制哈希；键盘：↑↓、PageUp/PageDown、Home/End，Shift+↑↓/Home/End 扩展选择，Ctrl+A 全选。2026-12-13：小选区按行号索引定位，复制时只拼接哈希。Windows GNU，10 万条模拟提交中取 1000 条 2.85 → 0.82 ms，全选生成复制文本 52.7 → 12.9 ms，7 次中位数） |
 | 高亮：我的提交（粗体）、合并提交（灰色）、当前分支提交、未合并到当前分支的提交 | M2 | ✅（View Options › Highlight：My Commits（粗体）、Merge Commits（灰色）、Current Branch（底色）、Not Merged into Current Branch（灰色）） |
 | IntelliSort / 按拓扑 / 按日期排序 | M2 | ✅（View Options › Sort：IntelliSort（拓扑序）/ By Date（--date-order）） |
 | 折叠/展开线性分支、显示长边 | M3 | ✅（View Options → Collapse Linear Branches，“⋯ N commits”点击展开；Show Long Edges。2026-12-13：折叠用行号遍历父边。Windows GNU，10 万提交纯线性折叠 51.7 → 11.8 ms，有合并和引用 57.5 → 18.9 ms，7 次中位数，不含绘图） |

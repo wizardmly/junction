@@ -49,14 +49,7 @@ impl LogView {
     /// Selected commits, oldest first (the order cherry-pick applies them).
     pub(super) fn selected_commits(&self, cx: &App) -> Vec<Commit> {
         let model = self.model.read(cx);
-        let lead = model.selected_hash();
-        model
-            .commits()
-            .iter()
-            .rev()
-            .filter(|c| Some(c.hash.as_str()) == lead || self.extra_selection.contains(&c.hash))
-            .cloned()
-            .collect()
+        model.selected_rows(&self.extra_selection).into_iter().rev().map(|ix| model.commits()[ix].clone()).collect()
     }
 
     /// Arrow keys, Page Up / Down, Home / End: one commit selected, `delta`
@@ -151,9 +144,17 @@ impl LogView {
 
     pub(super) fn on_copy_revision(&mut self, _: &CopyRevision, _: &mut Window, cx: &mut Context<Self>) {
         // Newest first, like IntelliJ's Copy Revision Number with several selected.
-        let hashes: Vec<String> = self.selected_commits(cx).into_iter().rev().map(|c| c.hash).collect();
-        if !hashes.is_empty() {
-            cx.write_to_clipboard(ClipboardItem::new_string(hashes.join("\n")));
+        let model = self.model.read(cx);
+        let rows = model.selected_rows(&self.extra_selection);
+        if !rows.is_empty() {
+            let mut hashes = String::with_capacity(rows.len() * 41);
+            for ix in rows {
+                if !hashes.is_empty() {
+                    hashes.push('\n');
+                }
+                hashes.push_str(&model.commits()[ix].hash);
+            }
+            cx.write_to_clipboard(ClipboardItem::new_string(hashes));
         }
     }
 
