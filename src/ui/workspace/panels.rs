@@ -98,36 +98,38 @@ impl Workspace {
         }
     }
 
-    pub(super) fn tool_window_info(&self, window: ToolWindow, cx: &App) -> (Icon, SharedString, &'static str) {
-        match window {
-            ToolWindow::Project => (Icon::from(icons::TW_PROJECT), "Project".into(), "Alt+1"),
-            ToolWindow::Commit => (Icon::from(icons::TW_COMMIT), "Commit".into(), "Alt+0"),
+    pub(super) fn tool_window_info(&self, window: ToolWindow, cx: &App) -> (Icon, SharedString, String) {
+        let (icon, title, action) = match window {
+            ToolWindow::Project => (Icon::from(icons::TW_PROJECT), "Project".into(), "workspace::ToggleProjectWindow"),
+            ToolWindow::Commit => (Icon::from(icons::TW_COMMIT), "Commit".into(), "workspace::ToggleCommitWindow"),
             ToolWindow::PullRequests => (Icon::from(icons::PULL_REQUESTS), self.prs.read(cx).title().into(), ""),
             ToolWindow::Changes => (Icon::from(icons::VCS_DIFF), "Changes".into(), ""),
-            ToolWindow::Find => (Icon::from(icons::TW_FIND), "Find".into(), "Alt+3"),
-            ToolWindow::Terminal => (Icon::from(icons::TW_TERMINAL), "Terminal".into(), "Alt+F12"),
-            ToolWindow::Git => (Icon::from(icons::TW_VCS), "Git".into(), "Alt+9"),
+            ToolWindow::Find => (Icon::from(icons::TW_FIND), "Find".into(), "workspace::ToggleFindWindow"),
+            ToolWindow::Terminal => (Icon::from(icons::TW_TERMINAL), "Terminal".into(), "workspace::ToggleTerminalWindow"),
+            ToolWindow::Git => (Icon::from(icons::TW_VCS), "Git".into(), "workspace::ToggleGitWindow"),
             ToolWindow::Notifications => {
                 (Icon::from(icons::TW_NOTIFICATIONS), "Notifications".into(), "")
             }
-            ToolWindow::DeviceManager => (Icon::from(icons::TW_DEVICE_MANAGER), "Device Manager".into(), ""),
-            ToolWindow::RunningDevices => (Icon::from(icons::TW_RUNNING_DEVICES), "Running Devices".into(), ""),
-            ToolWindow::DeviceExplorer => (Icon::from(icons::TW_DEVICE_EXPLORER), "Device Explorer".into(), ""),
-            ToolWindow::LayoutInspector => (Icon::from(icons::LAYOUT), "Layout Inspector".into(), ""),
-            ToolWindow::Profiler => (Icon::from(icons::LIGHTNING), "Profiler".into(), ""),
-            ToolWindow::AppInspection => (Icon::from(icons::DB_OBJECT), "App Inspection".into(), ""),
-            ToolWindow::Build => (Icon::from(icons::TW_BUILD), "Build".into(), ""),
-            ToolWindow::Run => (Icon::from(icons::TW_RUN), "Run".into(), "Alt+4"),
-            ToolWindow::Debug => (Icon::from(icons::TW_DEBUG), "Debug".into(), "Alt+5"),
-            ToolWindow::Logcat => (Icon::from(icons::TW_LOGCAT), "Logcat".into(), "Alt+6"),
-            ToolWindow::Problems => (Icon::from(icons::TW_PROBLEMS), "Problems".into(), ""),
-            ToolWindow::Todo => (Icon::from(icons::TW_TODO), "TODO".into(), ""),
-            ToolWindow::BuildVariants => (Icon::from(icons::MODULE_ANDROID), "Build Variants".into(), ""),
+            ToolWindow::DeviceManager => (Icon::from(icons::TW_DEVICE_MANAGER), "Device Manager".into(), "workspace::ToggleDeviceManagerWindow"),
+            ToolWindow::RunningDevices => (Icon::from(icons::TW_RUNNING_DEVICES), "Running Devices".into(), "workspace::ToggleRunningDevicesWindow"),
+            ToolWindow::DeviceExplorer => (Icon::from(icons::TW_DEVICE_EXPLORER), "Device Explorer".into(), "workspace::ToggleDeviceExplorerWindow"),
+            ToolWindow::LayoutInspector => (Icon::from(icons::LAYOUT), "Layout Inspector".into(), "workspace::ToggleLayoutInspectorWindow"),
+            ToolWindow::Profiler => (Icon::from(icons::LIGHTNING), "Profiler".into(), "workspace::ToggleProfilerWindow"),
+            ToolWindow::AppInspection => (Icon::from(icons::DB_OBJECT), "App Inspection".into(), "workspace::ToggleAppInspectionWindow"),
+            ToolWindow::Build => (Icon::from(icons::TW_BUILD), "Build".into(), "workspace::ToggleBuildWindow"),
+            ToolWindow::Run => (Icon::from(icons::TW_RUN), "Run".into(), "workspace::ToggleRunWindow"),
+            ToolWindow::Debug => (Icon::from(icons::TW_DEBUG), "Debug".into(), "workspace::ToggleDebugWindow"),
+            ToolWindow::Logcat => (Icon::from(icons::TW_LOGCAT), "Logcat".into(), "workspace::ToggleLogcatWindow"),
+            ToolWindow::Problems => (Icon::from(icons::TW_PROBLEMS), "Problems".into(), "workspace::ToggleProblemsWindow"),
+            ToolWindow::Todo => (Icon::from(icons::TW_TODO), "TODO".into(), "workspace::ToggleTodoWindow"),
+            ToolWindow::BuildVariants => (Icon::from(icons::MODULE_ANDROID), "Build Variants".into(), "workspace::ToggleBuildVariantsWindow"),
             ToolWindow::Hierarchy => (Icon::from(icons::TW_HIERARCHY), "Hierarchy".into(), ""),
             ToolWindow::Coverage => (Icon::from(icons::TW_COVERAGE), "Coverage".into(), ""),
-            ToolWindow::Structure => (Icon::from(icons::TW_STRUCTURE), "Structure".into(), "Alt+7"),
-            ToolWindow::Bookmarks => (Icon::from(icons::TW_BOOKMARKS), "Bookmarks".into(), "Alt+2"),
-        }
+            ToolWindow::Structure => (Icon::from(icons::TW_STRUCTURE), "Structure".into(), "workspace::ToggleStructureWindow"),
+            ToolWindow::Bookmarks => (Icon::from(icons::TW_BOOKMARKS), "Bookmarks".into(), "workspace::ToggleBookmarksWindow"),
+        };
+        let shortcut = crate::ui::keymap::first_shortcut(action, cx).flatten().unwrap_or_default();
+        (icon, title, shortcut)
     }
 
     /// One stripe button: click toggles the window, drag moves it (drop on
@@ -138,7 +140,7 @@ impl Workspace {
         let tooltip: SharedString = if shortcut.is_empty() {
             title.clone()
         } else {
-            format!("{title} ({})", crate::ui::file_menus::shortcut_label(shortcut)).into()
+            format!("{title} ({shortcut})").into()
         };
         let side = self.tools.side(window);
         let entity = cx.entity();

@@ -118,7 +118,7 @@
 | 工具栏：Refresh、Rollback、Show Diff、Shelve、Stash、Update | M2 | ✅ |
 | Diff 预览（选中文件即预览） | M2 | ✅（提交、回滚、stage 后刷新；“N of M” 和 Alt+←/→ 按变更树顺序；重命名文件与旧路径对比） |
 | 变更树速搜（直接输入定位文件，Esc 关闭） | M2 | ✅ |
-| 快捷键：Delete、Ctrl+Alt+Z、Alt+Shift+M、Ctrl+D、F4、Ctrl+Alt+A、Ctrl+Alt+H | M2 | ✅（Delete / Rollback / Move 作用于选中的文件或节点，不是已勾选的文件） |
+| 快捷键：Delete、Ctrl+Alt+Z、Alt+Shift+M、Ctrl+D、F4、Ctrl+Alt+A、Ctrl+Shift+H | M2 | ✅（Delete / Rollback / Move 作用于选中的文件或节点，不是已勾选的文件） |
 | Rollback Changes 对话框（删除本地副本选项） | M2 | ✅（列出要回滚的文件（可取消勾选）、修改/新增/删除计数、“Delete local copies of added files”；暂存模式下未暂存的从 index 回滚；文件右键 Rollback…） |
 | 添加到 VCS / 添加到 .gitignore | M2 | ✅（未版本化文件右键：Add to VCS、Add to .gitignore、Add to .git/info/exclude；已跟踪文件的菜单不显示 Add to .gitignore） |
 | 变更树右键菜单 | M2 | ✅（按 IntelliJ `ChangesViewPopupMenu`：Commit File(s)…、Rollback…、Move to Another Changelist…、Show Diff、Show Diff in a New Tab、Jump to Source、Copy Path/Reference…（与 Project 视图同一个 Copy 面板，多选时每个文件一行）、Delete…、Add to VCS、Create Patch / Copy as Patch、Shelve、Refresh、Local History、Git。Linux 实测） |
@@ -129,7 +129,7 @@
 |---|---|---|
 | Stash Changes 对话框（消息、Keep index） | M2 | ✅（含 Include untracked） |
 | Stashes 列表：查看内容、Apply、Pop、Drop、Clear、Unstash as branch、Reinstate index | M2 | ✅（查看、Apply、Pop、Unstash As…（Pop、Reinstate index、As new branch）、Drop（确认）、Clear（确认）） |
-| Shelf（IntelliJ 特有补丁货架）：Shelve、Unshelve、Shelve silently、Recently deleted | M4 | ✅（Shelf 标签页；Unshelve…（对话框：目标 changelist 或新建、“Remove successfully applied files from the shelf”）、Unshelve and Keep、Rename、Delete、Restore、Import Patches；Shelve Silently（Ctrl+Alt+H、右键菜单）；已添加的文件和重命名恢复为已添加状态；补丁文件 + refs/junction 保存） |
+| Shelf（IntelliJ 特有补丁货架）：Shelve、Unshelve、Shelve silently、Recently deleted | M4 | ✅（Shelf 标签页；Unshelve…（对话框：目标 changelist 或新建、“Remove successfully applied files from the shelf”）、Unshelve and Keep、Rename、Delete、Restore、Import Patches；Shelve Silently（Ctrl+Shift+H、右键菜单）；已添加的文件和重命名恢复为已添加状态；补丁文件 + refs/junction 保存） |
 
 ## 4. 分支弹窗（标题栏 VCS 组件 / `Ctrl+Shift+\``）
 
@@ -210,7 +210,7 @@
 | 设置项 | 阶段 | 状态 |
 |---|---|---|
 | Settings 对话框结构 | M2 | ✅（左侧搜索框 + 设置树：Appearance & Behavior › Appearance、Keymap、Editor › General / Font、Version Control › Commit / Directory Mappings / Git / GitHub / GitLab、Languages & Frameworks；搜索按页名和选项文字过滤并高亮命中项；Cancel / Apply / OK。2026-12-07：Editor › General 和 IntelliJ 一样有下一级：Appearance（行号、空白、缩进线）、Auto Import、Code Folding、Console（控制台缓冲区）、Editor Tabs、Gutter Icons 都挂在 General 下面，General 自己只剩 Soft Wraps 和 Highlight on Caret Movement；搜到子页时 General 灰色显示在上面。Linux 实测） |
-| Keymap 页 | M2 | ✅（2026-12-08 照 AS 的 Keymap 页重做：预设下拉列出 IntelliJ 自带的 keymap（`assets/keymaps` 是 IntelliJ 原始 XML，按 `parent` 继承，名字以 “Mac OS X” 开头的 keymap 对继承来的快捷键互换 Ctrl / Meta）；和 AS 一样只列本系统的：Windows 上 Windows、Eclipse、Emacs、NetBeans、Sublime Text、Visual Studio，macOS 另有 macOS、IntelliJ IDEA Classic、macOS System Shortcuts、Eclipse (macOS)、Sublime Text (macOS)，Linux 另有 XWin、GNOME、KDE；默认 keymap 同 AS（Windows：Windows，macOS：macOS，Linux 按 XDG_CURRENT_DESKTOP 选 GNOME / KDE / XWin），默认的排第一，其余按名字，副本排在原 keymap 之后。齿轮菜单 Duplicate… / Rename… / Restore Defaults / Delete…（改名、复制在下拉处原地输入）。动作树按 AS 的顶层目录（Editor Actions、Main Menu › File / Edit / View / Navigate / Code / Refactor / Build / Run / Git / Window / Help、Tool Windows、External Tools…），约 170 个动作对应到 IntelliJ 的动作 id；展开 / 收起全部、搜索动作名、Find Actions by Shortcut（按下快捷键过滤）；右键 Add Keyboard Shortcut（First / Second stroke，实时列出冲突，确定时问 Remove / Leave）、Remove 某个快捷键、Reset Shortcuts，双击或铅笔按钮也能加；和父 keymap 不同的动作显示为蓝色。改内置 keymap 时像 AS 一样先自动建 “<名字> copy”。Apply / OK 才生效：所有列出的动作按选中的 keymap 重新绑定，存 `keymaps.conf`（旧的 keymap.conf 首次启动时转成默认 keymap 的副本）。光标移动、选择、退格、撤销 / 重做、剪切 / 复制 / 粘贴等编辑器基础动作也跟着 keymap（作用于所有文本框，如 Emacs 下 Ctrl+B 左移）。空编辑区提示和 Find Action 里的快捷键跟着当前 keymap。2026-12-13 增加 [Add Abbreviation](screenshots/keymap-abbreviation.jpg)，右键添加或逐个移除，跨 keymap 共享。Keymap 可按缩写过滤，Find Action / Actions 优先显示精确匹配的动作。Windows 实测添加和保存，搜索、移除见回归测试。剩余鼠标快捷键、Quick Lists、AS 自有动作（Logcat、Device Manager 等）在其他 keymap 里的键仍用 Junction 内置的。Linux（Xvfb）实测切换 Eclipse、加快捷键、改名；Windows / macOS 需真机验证；2026-12-10：Linux 上 Shift + 符号 / 数字的快捷键能用了（Ctrl+Shift+- / =、Ctrl+Shift+/、Ctrl+Shift+数字等）：GPUI 在 Linux 上把 Ctrl+Shift+- 报成 `ctrl-_`，绑定又没有 keyboard mapper，以前按了没反应；现在另按 US 布局绑一个别名（`km::shifted_symbol_alias`），显示照旧，改键时别名跟着改。Linux Xvfb 实测，其他键盘布局没测） |
+| Keymap 页 | M2 | ✅（2026-12-08 照 AS 的 Keymap 页重做：预设下拉列出 IntelliJ 自带的 keymap（`assets/keymaps` 是 IntelliJ 原始 XML，按 `parent` 继承，名字以 “Mac OS X” 开头的 keymap 对继承来的快捷键互换 Ctrl / Meta）；和 AS 一样只列本系统的：Windows 上 Windows、Eclipse、Emacs、NetBeans、Sublime Text、Visual Studio，macOS 另有 macOS、IntelliJ IDEA Classic、macOS System Shortcuts、Eclipse (macOS)、Sublime Text (macOS)，Linux 另有 XWin、GNOME、KDE；默认 keymap 同 AS（Windows：Windows，macOS：macOS，Linux 按 XDG_CURRENT_DESKTOP 选 GNOME / KDE / XWin），默认的排第一，其余按名字，副本排在原 keymap 之后。齿轮菜单 Duplicate… / Rename… / Restore Defaults / Delete…（改名、复制在下拉处原地输入）。动作树按 AS 的顶层目录（Editor Actions、Main Menu › File / Edit / View / Navigate / Code / Refactor / Build / Run / Git / Window / Help、Tool Windows、External Tools…），约 170 个动作对应到 IntelliJ 的动作 id；展开 / 收起全部、搜索动作名、Find Actions by Shortcut（按下快捷键过滤）；右键 Add Keyboard Shortcut（First / Second stroke，实时列出冲突，确定时问 Remove / Leave）、Remove 某个快捷键、Reset Shortcuts，双击或铅笔按钮也能加；和父 keymap 不同的动作显示为蓝色。改内置 keymap 时像 AS 一样先自动建 “<名字> copy”。Apply / OK 才生效：所有列出的动作按选中的 keymap 重新绑定，存 `keymaps.conf`（旧的 keymap.conf 首次启动时转成默认 keymap 的副本）。光标移动、选择、退格、撤销 / 重做、剪切 / 复制 / 粘贴等编辑器基础动作也跟着 keymap（作用于所有文本框，如 Emacs 下 Ctrl+B 左移）。空编辑区提示和 Find Action 里的快捷键跟着当前 keymap。2026-12-13 增加 [Add Abbreviation](screenshots/keymap-abbreviation.jpg)，右键添加或逐个移除，跨 keymap 共享。Keymap 可按缩写过滤，Find Action / Actions 优先显示精确匹配的动作。Windows 实测添加和保存，搜索、移除见回归测试。2026-12-13 对照 AS 2026.2.2 Patch 2 核对[工具窗口](screenshots/keymap-tool-windows.jpg)和[版本控制动作](screenshots/keymap-vcs-actions.jpg)。Problems 用 Alt+6 / ⌘6，Logcat、Device Manager 可自行绑定。补入 Gradle 同步、Commit、Push、Update Project 的插件默认键。Commit 右键菜单和按钮、侧栏、切换器随方案更新。Windows 实测 Alt+6、Ctrl+K 以及 Windows 和 Eclipse 预设切换，macOS 按源码和测试核对。剩余鼠标快捷键和 Quick Lists。Linux（Xvfb）实测切换 Eclipse、加快捷键、改名；Windows / macOS 需真机验证；2026-12-10：Linux 上 Shift + 符号 / 数字的快捷键能用了（Ctrl+Shift+- / =、Ctrl+Shift+/、Ctrl+Shift+数字等）：GPUI 在 Linux 上把 Ctrl+Shift+- 报成 `ctrl-_`，绑定又没有 keyboard mapper，以前按了没反应；现在另按 US 布局绑一个别名（`km::shifted_symbol_alias`），显示照旧，改键时别名跟着改。Linux Xvfb 实测，其他键盘布局没测） |
 | Editor 页 | M2 | ✅（General：软换行、行号、空白、缩进线，作用于文件编辑器和 diff / merge 查看器，改动即时生效；Font：字号，作用于编辑器、diff、merge，行高 1.6 倍） |
 | Smart Keys 页（2026-12-11，照 IntelliJ 的 `EditorSmartKeysConfigurable` / `WebSmartKeysConfigurable`） | M9 | 🟡（Editor › General › Smart Keys：Home moves caret to first non-whitespace character、End on blank line moves caret to indent position（2026-12-11 加）、Insert paired brackets (), [], {}, <>、Insert pair quote、Surround selection on typing quote or brace（2026-12-11 加）、Jump outside closing bracket/quote with Tab when typing（2026-12-11 加）、Enter › Smart indent、Insert pair '}'（2026-12-11 加）、Unindent on Backspace（Disabled / To nearest indent position / To proper indent position，2026-12-11 加）；下一级 HTML/CSS 的 XML/HTML 组：Insert closing tag on tag completion（`>` 的全部行为）、Auto-close tag on typing '</'（`</` 补全和开始标签末尾的 `/` 补 `>`，跨过 `/>` 照旧，同 IntelliJ 的 beforeCharTyped）。都默认开，同 IntelliJ；存 settings.conf，Apply 后打开的编辑器立即生效；设置树支持第三级（Editor › General › Smart Keys › HTML/CSS）。成对括号 / 引号关掉后也不再跨过已有的右括号 / 引号、退格不再成对删除，同 IntelliJ。只列了 Junction 已有行为的选项，Reformat on paste（2026-12-12 加，`CodeInsightSettings.REFORMAT_ON_PASTE`：None / Indent block / Indent each line（默认）/ Reformat block，在 Unindent on Backspace 下面，Java / Kotlin 文件生效，见编辑器一节的粘贴调整缩进）；没做：Reformat block on typing '}'、CamelHumps，以及 HTML/CSS 页的其余选项。Linux Xvfb 实测：关掉 Home / 成对括号 / Insert closing tag 后 Home 到第 0 列、`(` 不补 `)`、引号照补、XML 的 `>` 不补结束标签而 `</` 照补） |
 | Git 可执行文件路径 + Test 按钮 | M2 | ✅（设置里填写路径，留空为 PATH 中的 git；Test 显示 git 版本或错误） |
@@ -367,7 +367,7 @@ Android Studio 的 Sync Project with Gradle Files，轻量版：只让 Gradle �
 
 | 功能 | 状态 |
 |---|---|
-| Sync Project with Gradle Files：File 菜单、标题栏 Gradle 按钮（仅 Gradle 项目显示）、Ctrl+Shift+O（macOS 不绑：⇧⌘O 是 macOS keymap 的 Go to File） | ✅ |
+| Sync Project with Gradle Files：File 菜单、标题栏 Gradle 按钮（仅 Gradle 项目显示）、Ctrl+Shift+O（默认 macOS 方案留给 Go to File，Eclipse 方案留给 Optimize Imports） | ✅ |
 | 打开项目时：build 文件和上次同步时一样则什么都不做；变了（或从未同步过）和 AS 一样在打开的编辑器顶部显示黄色横幅 “Gradle files have changed since last project sync. A project sync may be necessary for the IDE to work properly.”，带 Sync Now / Ignore these changes；开始同步或点 Ignore 后横幅消失（2026-12-07：以前是右下角通知，打开项目时还会弹两个一样的。Linux 实测） | ✅ |
 | 项目打开期间 build 文件变了（切分支、pull、外部编辑后刷新）自动同步；同步失败后文件不再变化时不自动重试 | ✅（build 文件 = build.gradle(.kts)、settings.gradle(.kts)、gradle.properties、*.versions.toml、gradle-wrapper.properties） |
 | 解析范围：每个模块的 debug 变体 Compile / UnitTest / AndroidTest classpath，JVM 模块 compileClasspath / testCompileClasspath；同时请求源码包 | ✅（init script 加 `junctionSync` 任务，关闭 configuration cache 运行；included build 跟主 build 一起） |
@@ -411,7 +411,7 @@ Linux 实测（容器无法下载 Android SDK，用假 adb 和一个模拟 assem
 
 ## 17. Logcat（2026-10-15）
 
-Android Studio 的 Logcat 工具窗口（Alt+6 / ⌘6，底部）。代码：`src/domain/logcat.rs`（解析 `threadtime`、过滤语法、堆栈帧）、`src/usecase/logcat.rs`（按进程表给每行配包名，插入 PROCESS STARTED / ENDED）、`src/infra/adb_logcat.rs`、`src/ui/logcat_view/`；过滤输入的补全和历史规则在 `src/domain/logcat_filter.rs`，持久化 `src/infra/logcat_filter_store.rs`，界面 `src/ui/logcat_view/filter.rs`。
+Android Studio 的 Logcat 工具窗口（底部，默认无按键，可在 Settings › Keymap › Tool Windows 绑定）。代码：`src/domain/logcat.rs`（解析 `threadtime`、过滤语法、堆栈帧）、`src/usecase/logcat.rs`（按进程表给每行配包名，插入 PROCESS STARTED / ENDED）、`src/infra/adb_logcat.rs`、`src/ui/logcat_view/`；过滤输入的补全和历史规则在 `src/domain/logcat_filter.rs`，持久化 `src/infra/logcat_filter_store.rs`，界面 `src/ui/logcat_view/filter.rs`。
 
 | 功能 | 状态 |
 |---|---|
@@ -1539,7 +1539,7 @@ Linux 实测（Xvfb，假 Android 工程 `droid`）：对话框能列出 app / r
 | Apply HotSwap：先用 Gradle 编译改过的源码所在模块（main 用 `classes` / `compileDebugJavaWithJavac`，测试源码用 `testClasses` / `compileDebugUnitTestJavaWithJavac`，变体跟随 Build Variants），再找出上次重载以来写出的类文件（Gradle 和 AGP 的 Java、Kotlin 输出目录），只换 VM 已加载的类 | ✅ |
 | 结果用 IntelliJ 的文案：“1 class reloaded”、“Loaded classes are up to date. Nothing to reload.”；失败时 “HotSwap failed” 通知，原因按 JDI 的说法（如 “Operation not supported by VM: add method not implemented”）；编译失败时编译错误进 Problems；Debug 窗口的控制台也记一行 | ✅ |
 | 重载后，断在这些类里的行断点重新下（旧代码上的断点随旧代码失效） | ✅ |
-| Run 菜单：Apply Changes and Restart Activity（Ctrl+F10）、Apply Code Changes（Ctrl+Alt+F10）、Debugging Actions › Reload Changed Classes | ✅ |
+| Run 菜单：Apply Changes and Restart Activity（Ctrl+F10，macOS ⌃⌘E）、Apply Code Changes（Ctrl+Alt+F10，macOS ⌃⇧⌘E）、Debugging Actions › Reload Changed Classes | ✅ |
 | Android：调试中的应用（Debug 'app' 或 Attach debugger）走同一条路，类文件先用 SDK build-tools 里的 d8（`--file-per-class`，每个类一个 dex）转成 dex 再交给 ART | ✅（未在真机验证） |
 | AS 不调试时也能 Apply Changes（靠它自己的部署代理 `installer` / `agent.so` 换代码）；Junction 没有这个代理，所以没挂调试器时 Apply Changes 提示后重新安装并重启应用；Restart Activity 也不做（调试中只换代码） | ⚠️ 差异 |
 
