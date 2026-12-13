@@ -2250,6 +2250,33 @@ impl<M: InputModeKind> InputBaseState<M> {
         (start != end || arrow).then_some((start, end))
     }
 
+    /// Junction: right after the `*/` ending a block or doc comment's last
+    /// line (` */|`, ` * */|void m()`), the new line takes the indent of the
+    /// comment's first line, not the one-space-deeper ` *` column.
+    fn indent_after_comment_end(&self) -> Option<String> {
+        if !self.selections.is_single() || !self.active_selection().is_empty() {
+            return None;
+        }
+        let language = self.mode.language_name();
+        if !matches!(
+            language.as_ref(),
+            "java" | "kotlin" | "groovy" | "c" | "cpp" | "javascript" | "typescript" | "go" | "swift" | "dart" | "scala"
+        ) {
+            return None;
+        }
+        let caret = self.cursor();
+        let row = self.text.offset_to_point(caret).row;
+        let before = self.text.slice(self.text.line_start_offset(row)..caret).to_string();
+        let head = before.trim_end();
+        if !head.ends_with("*/") || !head.trim_start().starts_with('*') {
+            return None;
+        }
+        (row.saturating_sub(500)..row).rev().find_map(|r| {
+            let text = self.text.slice(self.text.line_start_offset(r)..self.text.line_end_offset(r)).to_string();
+            text.contains("/*").then(|| text.chars().take_while(|c| matches!(c, ' ' | '\t')).collect())
+        })
+    }
+
     /// Junction: the spaces and tabs right after an empty selection's caret
     /// in code, which Enter drops instead of moving them to the new line.
     fn spaces_after_caret_in_code(&self) -> Option<Range<usize>> {
@@ -2451,9 +2478,19 @@ impl<M: InputModeKind> InputBaseState<M> {
             } else {
                 None
             };
+            // Javadoc: the text after `@param name` or `@throws Type` lines up
+            // with the description (JD_ALIGN_PARAM_COMMENTS and
+            // JD_ALIGN_EXCEPTION_COMMENTS, on by default).
+            let description = (star_line && doc && language == "java")
+                .then(|| javadoc_description_column(&self.text.slice(line_start..line_end).to_string()))
+                .flatten()
+                .filter(|&column| caret - line_start >= column && column > indent.len() + 1);
             let replacement = match align {
                 Some(align) if rest.starts_with("*/") => format!("\n{align}"),
-                Some(align) => format!("\n{align}* "),
+                Some(align) => match description {
+                    Some(column) => format!("\n{align}*{}", " ".repeat(column - indent.len() - 1)),
+                    None => format!("\n{align}* "),
+                },
                 None => format!("\n{indent}"),
             };
             let end = caret + gap;
@@ -3252,7 +3289,7 @@ impl<M: InputModeKind> InputBaseState<M> {
                 if !split {
                     // Get current line indent
                     let indent = if self.is_code_editor() {
-                        self.indent_of_next_line()
+                        self.indent_after_comment_end().unwrap_or_else(|| self.indent_of_next_line())
                     } else {
                         "".to_string()
                     };
@@ -11246,6 +11283,58 @@ mod tests {
     }
 
     #[gpui::test]
+    fn test_enter_after_java_enter_action_cases(cx: &mut TestAppContext) {
+        let press = |cx: &mut TestAppContext, language: &'static str, text: &str, expected: &str| {
+            let view = InputView::<EditorMode>::build_with(cx, move |window, cx| {
+                crate::input::EditorState::new(window, cx).language(language)
+            });
+            let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+            setup_cursors(&mut cx, &view.input, text);
+            cx.update(|window, cx| {
+                set_test_syntax_provider(Rc::new(CStyleComments), cx);
+                view.input.update(cx, |state, cx| {
+                    state.set_tab_size(crate::input::TabSize { tab_size: 4, hard_tabs: false }, cx);
+                    state.enter(&Enter { secondary: false, shift: false }, window, cx);
+                });
+            });
+            assert_cursors(&mut cx, &view.input, expected);
+        };
+        // After a comment's `*/` (testAfterDocComment, testBetweenComments).
+        press(
+            cx,
+            "java",
+            "class Test {\n    /*\n     * */|void m() {}\n}",
+            "class Test {\n    /*\n     * */\n    |void m() {}\n}",
+        );
+        press(cx, "java", "/*\n */|/**\n */\nclass C {}", "/*\n */\n|/**\n */\nclass C {}");
+        press(cx, "kotlin", "    /**\n     * Doc.\n     */|", "    /**\n     * Doc.\n     */\n    |");
+        // Javadoc parameter descriptions (testInsideJavadocParameter,
+        // testFirstLineOfJavadocParameter).
+        press(
+            cx,
+            "java",
+            "    /**\n     * @param i  this is my |description\n     */",
+            "    /**\n     * @param i  this is my \n     *           |description\n     */",
+        );
+        press(
+            cx,
+            "java",
+            "    /**\n     * @param i  this is my description|\n     */",
+            "    /**\n     * @param i  this is my description\n     *           |\n     */",
+        );
+        press(
+            cx,
+            "java",
+            "/**\n * @throws IOException when| it fails\n */",
+            "/**\n * @throws IOException when\n *                     |it fails\n */",
+        );
+        // Not in the tag's name, not @return, not Kotlin.
+        press(cx, "java", "/**\n * @param ab| c\n */", "/**\n * @param ab\n * |c\n */");
+        press(cx, "java", "/**\n * @return the| value\n */", "/**\n * @return the\n * |value\n */");
+        press(cx, "kotlin", "/**\n * @param foo bar| baz\n */", "/**\n * @param foo bar\n * |baz\n */");
+    }
+
+    #[gpui::test]
     fn test_enter_splits_strings(cx: &mut TestAppContext) {
         let press = |cx: &mut TestAppContext, language: &'static str, text: &str, expected: &str| {
             let view = InputView::<EditorMode>::build_with(cx, move |window, cx| {
@@ -14242,4 +14331,25 @@ fn string_split_at(line: &str, at: usize, kotlin: bool) -> Option<(usize, usize,
         i += rest.chars().next().map_or(1, char::len_utf8);
     }
     None
+}
+
+/// Junction: in a Javadoc line `* @param name  text` (or `@throws`,
+/// `@exception`), the byte column where the description starts.
+fn javadoc_description_column(line: &str) -> Option<usize> {
+    let star = line.find('*')?;
+    let after_star = &line[star + 1..];
+    let tag_at = star + 1 + after_star.len() - after_star.trim_start().len();
+    let rest = &line[tag_at..];
+    let tag = ["@param", "@throws", "@exception"].into_iter().find(|t| rest.starts_with(t))?;
+    let mut at = tag_at + tag.len();
+    let spaces = |s: &str| s.len() - s.trim_start_matches([' ', '\t']).len();
+    let gap = spaces(&line[at..]);
+    if gap == 0 {
+        return None;
+    }
+    at += gap;
+    at += line[at..].find([' ', '\t'])?;
+    let gap = spaces(&line[at..]);
+    at += gap;
+    (gap > 0 && at < line.trim_end().len()).then_some(at)
 }
