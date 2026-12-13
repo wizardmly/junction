@@ -5,7 +5,7 @@ features: Comment with Block Comment
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-block-comment-cases
-pr:
+pr: 582
 claimed: 2026-12-13
 files: src/domain/line_edit.rs, docs/FEATURES.md
 ---
