@@ -3027,6 +3027,16 @@ impl<M: InputModeKind> InputBaseState<M> {
                 {
                     continue;
                 }
+                // Junction: IntelliJ's Java and Kotlin quote handlers step over
+                // a quote that closes a literal (`isClosingQuote`), not one
+                // that opens the next (`|""` gets another pair).
+                if open == close
+                    && !generated
+                    && context != crate::input::SyntaxContext::String
+                    && matches!(self.mode.language_name().as_ref(), "kotlin" | "java")
+                {
+                    continue;
+                }
                 if self.is_escaped_at(cursor - index) {
                     continue;
                 }
@@ -3165,6 +3175,10 @@ impl<M: InputModeKind> InputBaseState<M> {
                     return None;
                 }
                 let mut after = self.text.chars_at(at);
+                // Inside a text block the java_text_block_edit didn't open.
+                if !kotlin && text == "\"" && self.java_text_block_quote(at) {
+                    return Some(None);
+                }
                 let paired = match (after.next(), after.next()) {
                     (None, _) => true,
                     (Some(c), _) if is_word(c) => false,
@@ -3173,6 +3187,13 @@ impl<M: InputModeKind> InputBaseState<M> {
                     (Some('/'), next) => matches!(next, Some('/' | '*')),
                     (Some(c), _) => matches!(c, ';' | ',' | ')' | ']' | '}' | '"' | '\''),
                 };
+                // Java's hasNonClosedLiteral: some literal from the new quote
+                // to the end of the line is left open.
+                let paired = paired && (kotlin || {
+                    let row = self.text.offset_to_point(at).row;
+                    let rest = self.text.slice(at..self.text.line_end_offset(row)).to_string();
+                    java_line_leaves_literal_open(&format!("{text}{rest}"))
+                });
                 Some(paired.then(|| (1, text.to_owned().into())))
             }
             // TypedParenImpl.afterLParenTyped closes `(` and `[` only before the
@@ -3199,6 +3220,54 @@ impl<M: InputModeKind> InputBaseState<M> {
             "{" if self.pair_brackets => self.java_brace_pair(at),
             _ => None,
         }
+    }
+
+    /// Junction: a `"` typed after `""` in Java code opens a text block, as
+    /// `JavaQuoteHandler.insertClosingQuote`: the closing `"""` goes on a
+    /// line of its own, a continuation indent deeper than the statement,
+    /// with the caret before it. The edit, its text and the caret offset in
+    /// it; `None` unless the `""` opens a literal and no `"""` after it would
+    /// already close the block.
+    fn java_text_block_edit(&self, range: &Range<usize>, text: &str) -> Option<(Range<usize>, String, usize)> {
+        if text != "\""
+            || !self.pair_quotes
+            || !self.mode.is_auto_close()
+            || !range.is_empty()
+            || range.start != self.cursor()
+            || self.silent_replace_text
+            || self.ime_marked_range.is_some()
+            || !self.selections.is_single()
+            || self.mode.language_name() != "java"
+            || !self.java_text_block_quote(range.start)
+        {
+            return None;
+        }
+        let at = range.start;
+        if self.text.chars_at(at).next().is_some_and(|c| c.is_alphanumeric() || c == '_') {
+            return None;
+        }
+        let rest = self.text.slice(at..(at + 65536).min(self.text.len())).to_string();
+        if rest.matches("\"\"\"").count() % 2 == 1 {
+            return None;
+        }
+        let row = self.text.offset_to_point(at).row;
+        let line = self.text.slice(self.text.line_start_offset(row)..at).to_string();
+        let indent: String = line.chars().take_while(|c| matches!(c, ' ' | '\t')).collect();
+        let tab = self.mode.tab_size();
+        let unit = if tab.hard_tabs { "\t".to_owned() } else { " ".repeat(tab.tab_size.max(1)) };
+        let continuation = self.code_continuation.clone().unwrap_or(unit);
+        let head = format!("\"\n{indent}{continuation}");
+        let caret = head.len();
+        Some((at..at, format!("{head}\"\"\""), caret))
+    }
+
+    /// Junction: whether a `"` typed at `at` is the third of a Java text
+    /// block's opening `"""`: an unescaped `""` before it starts a literal.
+    fn java_text_block_quote(&self, at: usize) -> bool {
+        self.text_before_matches(at, "\"\"")
+            && !self.text_before_matches(at, "\"\"\"")
+            && !self.is_escaped_at(at - 2)
+            && M::editing_syntax_context(self, at - 2) == crate::input::SyntaxContext::Code
     }
 
     /// Junction: whether a `(` or `[` typed at `at` would already have a
@@ -6775,8 +6844,12 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
                         vec![selection_before],
                         self.selections.iter().copied().collect(),
                     );
-                } else if let Some((fix, text, at)) = self.java_brace_completes_statement(&range, new_text) {
-                    // Junction: `if (x|)` + `{` completes the statement.
+                } else if let Some((fix, text, at)) = self
+                    .java_brace_completes_statement(&range, new_text)
+                    .or_else(|| self.java_text_block_edit(&range, new_text))
+                {
+                    // Junction: `if (x|)` + `{` completes the statement, a
+                    // third `"` opens a text block.
                     self.replace_text_in_ranges(&[(fix.clone(), text)], window, cx);
                     self.set_cursor_to(fix.start + at);
                     self.update_preferred_column();
@@ -11882,9 +11955,9 @@ mod tests {
                     i += 1;
                     continue;
                 };
-                // Like the tree-sitter provider, a caret before a comment is
-                // outside it.
-                let start = if context == SyntaxContext::Comment { i + 1 } else { i };
+                // Like the tree-sitter provider, a caret before a comment or
+                // a string is outside it.
+                let start = i + 1;
                 if offset >= start && offset < end {
                     return context;
                 }
@@ -12416,6 +12489,52 @@ mod tests {
         // Other languages keep the generic rule.
         typing(cx, "rust", "x|", "\"", "x\"|");
         typing(cx, "rust", "|+ b", "\"", "\"|+ b");
+    }
+
+    #[gpui::test]
+    fn test_quotes_after_java_quote_test_cases(cx: &mut TestAppContext) {
+        let typing = |cx: &mut TestAppContext, language: &'static str, text: &str, typed: char, expected: &str| {
+            let view = InputView::<EditorMode>::build_with(cx, move |window, cx| {
+                crate::input::EditorState::new(window, cx).language(language)
+            });
+            let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+            setup_cursors(&mut cx, &view.input, text);
+            cx.update(|window, cx| {
+                set_test_syntax_provider(Rc::new(CStyleComments), cx);
+                view.input.update(cx, |state, cx| {
+                    state.set_tab_size(crate::input::TabSize { tab_size: 4, hard_tabs: false }, cx);
+                    state.set_code_continuation(Some("        ".into()));
+                    state.replace_text_in_range(None, &typed.to_string(), window, cx);
+                });
+            });
+            assert_cursors(&mut cx, &view.input, expected);
+        };
+        let c = |body: &str| format!("class C {{{{\n  {body}\n}}}}");
+        // AbstractBasicJavaQuoteTest.
+        for (before, after, typed) in [
+            ("|", "\"|\"", '"'),
+            ("|\"\"", "\"|\"\"\"", '"'),
+            ("\"|\"", "\"\"|", '"'),
+            ("\"text|\"", "\"text\"|", '"'),
+            (" \"\\|\" ", " \"\\\"|\" ", '"'),
+            (" \"\\\\|\" ", " \"\\\\\"| ", '"'),
+            ("foo(|a);", "foo(\"|a);", '"'),
+            ("\"Hello\"| world\";", "\"Hello\"\"| world\";", '"'),
+            ("foo(P + |\"\\n\" + \"xxx\" + E)", "foo(P + \"|\"\"\\n\" + \"xxx\" + E)", '"'),
+            (" \"|\" ", " \"'|\" ", '\''),
+            ("/* | */", "/* '| */", '\''),
+            (" split(text, '\\|); ", " split(text, '\\'|); ", '\''),
+        ] {
+            typing(cx, "java", &c(before), typed, &c(after));
+        }
+        // JavaQuoteTest: a third quote opens a text block
+        // (JavaQuoteHandler.insertClosingQuote), unless one would close it.
+        typing(cx, "java", &c("f(\"\"| + \"\"\"\n  .\"\"\")"), '"', &c("f(\"\"\"\n          |\"\"\" + \"\"\"\n  .\"\"\")"));
+        typing(cx, "java", "    String s1 = \"\"|\n", '"', "    String s1 = \"\"\"\n            |\"\"\"\n");
+        typing(cx, "java", "    String s1 = \"\"|\n    x = \"\"\";", '"', "    String s1 = \"\"\"|\n    x = \"\"\";");
+        // KotlinQuoteHandler also steps over closing quotes only.
+        typing(cx, "kotlin", "val a = |\"\"", '"', "val a = \"|\"\"\"");
+        typing(cx, "kotlin", "val a = \"x|\"", '"', "val a = \"x\"|");
     }
 
     #[gpui::test]
@@ -15819,6 +15938,41 @@ fn kotlin_val_insert_offset(text: &str) -> Option<usize> {
 /// Junction: `text` without its `//` and `/* */` comments, each replaced
 /// by a space. One pass: a search per comment for the next one of either
 /// kind made a comment-heavy window quadratic.
+/// Junction: whether a string or character literal in `line`, the rest of
+/// a Java line from a newly typed quote on, is left open, as
+/// `SimpleTokenSetQuoteHandler.hasNonClosedLiteral` scans the line's tokens.
+/// A text block counts as closed when its `"""` ends it on the same line;
+/// a comment ends the scan.
+fn java_line_leaves_literal_open(line: &str) -> bool {
+    let b = line.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            // A text block runs on to its closing `"""`, if any.
+            b'"' if b[i..].starts_with(b"\"\"\"") => return !line[i + 3..].contains("\"\"\""),
+            quote @ (b'"' | b'\'') => {
+                i += 1;
+                loop {
+                    match b.get(i) {
+                        None => return true,
+                        Some(b'\\') => i += 2,
+                        Some(&c) if c == quote => break,
+                        Some(_) => i += 1,
+                    }
+                }
+            }
+            b'/' if b.get(i + 1) == Some(&b'/') => return false,
+            b'/' if b.get(i + 1) == Some(&b'*') => match line[i + 2..].find("*/") {
+                Some(end) => i += 2 + end + 1,
+                None => return false,
+            },
+            _ => {}
+        }
+        i += 1;
+    }
+    false
+}
+
 fn strip_c_comments(text: &str) -> String {
     let b = text.as_bytes();
     let mut out = String::with_capacity(text.len());
