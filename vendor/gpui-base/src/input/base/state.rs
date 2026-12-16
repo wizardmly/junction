@@ -2904,6 +2904,17 @@ impl<M: InputModeKind> InputBaseState<M> {
             return None;
         }
         let rules = self.mode.language_config()?;
+        // Junction: IntelliJ closes a Kotlin string template's `${` with `}`.
+        if text == "{"
+            && self.pair_brackets
+            && self.mode.language_name() == "kotlin"
+            && self.text_before_matches(range.start, "$")
+            && !self.is_escaped_at(range.start - 1)
+            && M::editing_syntax_context(self, range.start - 1) == crate::input::SyntaxContext::String
+            && !self.text.chars_at(range.start).next().is_some_and(|c| c.is_alphanumeric() || c == '_')
+        {
+            return Some((1, "}".into()));
+        }
         if self
             .text
             .chars_at(range.start)
@@ -3001,6 +3012,81 @@ impl<M: InputModeKind> InputBaseState<M> {
         None
     }
 
+    /// Junction: what Backspace at a lone caret deletes in Kotlin beyond the
+    /// character before it, after IntelliJ's Kotlin backspace handlers:
+    /// - `"${|}"` takes both template braces;
+    /// - `"""|"""` takes all six quotes;
+    /// - `foo<|>`, `fun <|>` take the `>` too (also in Java);
+    /// - a lambda's `foo {|` takes the spaces before `{`, and with an empty
+    ///   body (`foo {| }`, `foo {|\n}`) its `}` as well, when the file's
+    ///   braces balance.
+    fn kotlin_backspace_range(&self) -> Option<Range<usize>> {
+        if !self.is_code_editor() || !self.selections.is_single() || !self.active_selection().is_empty() {
+            return None;
+        }
+        let language = self.mode.language_name();
+        let kotlin = language == "kotlin";
+        if !kotlin && language != "java" {
+            return None;
+        }
+        let off = self.cursor();
+        let mut back = self.text.chars_at(off).reversed();
+        let before = back.next()?;
+        let before2 = back.next();
+        let after = self.text.chars_at(off).next();
+        let context = |at: usize| M::editing_syntax_context(self, at);
+        let code = crate::input::SyntaxContext::Code;
+        if before == '<' && after == Some('>') && self.mode.is_auto_close() && self.pair_brackets {
+            let row = self.text.offset_to_point(off).row;
+            let head = self.text.slice(self.text.line_start_offset(row)..off - 1).to_string();
+            let generic = head.ends_with(|c: char| c.is_alphanumeric() || c == '_')
+                || (kotlin && (head.trim_end().ends_with(" fun") || head.trim() == "fun") && head.ends_with(' '));
+            return (generic && context(off - 1) == code).then(|| off - 1..off + 1);
+        }
+        if !kotlin {
+            return None;
+        }
+        if before == '{' && before2 == Some('$') && after == Some('}') && !self.is_escaped_at(off - 2) {
+            return (context(off - 2) != crate::input::SyntaxContext::Comment).then(|| off - 1..off + 1);
+        }
+        if before == '"' && self.mode.is_auto_close() && self.pair_quotes {
+            if !self.text_before_matches(off, "\"\"\"") || !self.text_after_matches(off, "\"\"\"") {
+                return None;
+            }
+            let open = off - 3;
+            let lone = self.text.chars_at(open).reversed().next() != Some('"')
+                && self.text.chars_at(off + 3).next() != Some('"');
+            // The opener's own offset may already count as the string.
+            let outside = open == 0 || context(open - 1) == code;
+            return (lone && outside).then(|| open..off + 3);
+        }
+        if before != '{' || context(off - 1) != code {
+            return None;
+        }
+        let row = self.text.offset_to_point(off).row;
+        let line_start = self.text.line_start_offset(row);
+        let head = self.text.slice(line_start..off - 1).to_string();
+        if !kotlin_brace_opens_lambda(&head) {
+            return None;
+        }
+        let ws_start = line_start + head.trim_end_matches([' ', '\t']).len();
+        let mut at = off;
+        let mut next = None;
+        for c in self.text.chars_at(off).take(4096) {
+            if !c.is_whitespace() {
+                next = Some(c);
+                break;
+            }
+            at += c.len_utf8();
+        }
+        // `foo {|` at the end of the file: nothing to judge the lambda by.
+        if next? == '}' && kotlin_braces_balanced(&self.text.to_string()) {
+            Some(ws_start..at + 1)
+        } else {
+            Some(ws_start..off)
+        }
+    }
+
     pub(super) fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
         // Nothing to delete at the start of the text. Propagate so an ancestor
         // (e.g. a command palette navigating back a level) can act on it.
@@ -3024,6 +3110,16 @@ impl<M: InputModeKind> InputBaseState<M> {
             self.undo_manager.record_selections(vec![before], self.selections.iter().copied().collect());
             self.pause_blink_cursor(cx);
             cx.notify();
+            return;
+        }
+
+        // Junction: Kotlin's template braces, raw string quotes, type
+        // argument brackets and empty lambdas.
+        if self.is_editable()
+            && let Some(range) = self.kotlin_backspace_range()
+        {
+            let utf16 = self.range_to_utf16(&range);
+            self.replace_text_in_range_silent(Some(utf16), "", window, cx);
             return;
         }
 
@@ -11283,6 +11379,99 @@ mod tests {
     }
 
     #[gpui::test]
+    fn test_backspace_after_kotlin_backspace_handler_cases(cx: &mut TestAppContext) {
+        let press = |cx: &mut TestAppContext, language: &'static str, text: &str, expected: &str| {
+            let view = InputView::<EditorMode>::build_with(cx, move |window, cx| {
+                crate::input::EditorState::new(window, cx).language(language)
+            });
+            let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+            setup_cursors(&mut cx, &view.input, text);
+            cx.update(|window, cx| {
+                set_test_syntax_provider(Rc::new(CStyleComments), cx);
+                view.input.update(cx, |state, cx| state.backspace(&Backspace, window, cx));
+            });
+            assert_cursors(&mut cx, &view.input, expected);
+        };
+        let f = "fun foo(f: () -> Unit) = Unit\n\nfun bar() {\n";
+        let kt = |body: &str| format!("{f}{body}\n}}\n");
+        // An empty lambda goes as a whole (lambdaInline, lambdaMultiline,
+        // lambdaNestedEmpty, lambdaAsExplicitArgument).
+        press(cx, "kotlin", &kt("    foo{|}"), &kt("    foo|"));
+        press(cx, "kotlin", &kt("    foo {|\n    }"), &kt("    foo|"));
+        press(cx, "kotlin", &kt("    foo { foo {| } }"), &kt("    foo { foo| }"));
+        press(cx, "kotlin", &kt("    foo({| })"), &kt("    foo(|)"));
+        press(cx, "kotlin", &kt("    foo {| }\n    foo {}"), &kt("    foo|\n    foo {}"));
+        // With a body, or when the braces don't balance, only the spaces
+        // before `{` go with it (lambdaWithCode, lambdaInsideUnclosedBlock).
+        press(cx, "kotlin", &kt("    foo{| println(\"Hello\")}"), &kt("    foo| println(\"Hello\")}"));
+        press(cx, "kotlin", "fun bar() {\n    if (true) {\n    foo {| }\n}\n", "fun bar() {\n    if (true) {\n    foo| }\n}\n");
+        press(cx, "kotlin", &format!("{f}    foo {{|\n}}"), &format!("{f}    foo|\n}}"));
+        // At the end of the file, or not a lambda: one character.
+        press(cx, "kotlin", "fun bar() {\n    foo {|\n", "fun bar() {\n    foo |\n");
+        press(cx, "kotlin", "fun bar() {\n    if (a) {| }\n}", "fun bar() {\n    if (a) | }\n}");
+        press(cx, "kotlin", "class A {| }", "class A | }");
+        press(cx, "kotlin", &kt("    foo{ |}"), &kt("    foo{|}"));
+        // A string template's braces (stringTemplateBrackets, escapedStringTemplate).
+        press(cx, "kotlin", "val s = \"${|}\"", "val s = \"$|\"");
+        press(cx, "kotlin", "val s = \"\\${|}\"", "val s = \"\\$|}\"");
+        // Raw string quotes (rawStringDelete, rawStringInOpenQuote).
+        press(cx, "kotlin", "val test = \"\"\"|\"\"\"", "val test = |");
+        press(cx, "kotlin", "val test = \"\"|\"\"\"\"", "val test = \"|\"\"\"\"");
+        // Type arguments (typeArguments), also in Java.
+        press(cx, "kotlin", "val f = ContainerUtil.newArrayList<|>()", "val f = ContainerUtil.newArrayList|()");
+        press(cx, "kotlin", "fun <|>", "fun |");
+        press(cx, "java", "List<|> a;", "List| a;");
+        press(cx, "kotlin", "if (a <|> b)", "if (a |> b)");
+    }
+
+    #[gpui::test]
+    fn test_kotlin_lambda_brace_detection(_cx: &mut TestAppContext) {
+        for line in ["    foo ", "    foo(1) ", "val a = ", "    foo(", "    a.b<Int>", "    x -> bar ", "    foo { foo "] {
+            assert!(kotlin_brace_opens_lambda(line), "{line:?}");
+        }
+        for line in [
+            "    if (a) ",
+            "    } else ",
+            "class A ",
+            "fun f(): Unit ",
+            "fun f(a: Int = 1) ",
+            "class A<T> ",
+            "    1 -> ",
+            "val x = object : Runnable ",
+            "    try ",
+            "    companion object ",
+            "",
+        ] {
+            assert!(!kotlin_brace_opens_lambda(line), "{line:?}");
+        }
+        assert!(kotlin_braces_balanced("fun f() {\n  val s = \"}${a.let { it }}\"\n  // }\n  /* } /* } */ */ val c = '}'\n}"));
+        assert!(kotlin_braces_balanced("val s = \"\"\"{${x}\"\"\""));
+        assert!(!kotlin_braces_balanced("fun f() {\n  if (a) {\n}"));
+        assert!(!kotlin_braces_balanced("}{"));
+    }
+
+    #[gpui::test]
+    fn test_kotlin_string_template_brace_auto_closes(cx: &mut TestAppContext) {
+        let view = InputView::<EditorMode>::build_with(cx, |window, cx| {
+            crate::input::EditorState::new(window, cx).language("kotlin")
+        });
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        setup_cursors(&mut cx, &view.input, "val s = \"$|\"");
+        cx.update(|window, cx| {
+            set_test_syntax_provider(Rc::new(CStyleComments), cx);
+            view.input.update(cx, |state, cx| state.replace_text_in_range(None, "{", window, cx));
+        });
+        assert_cursors(&mut cx, &view.input, "val s = \"${|}\"");
+        cx.update(|window, cx| {
+            view.input.update(cx, |state, cx| {
+                state.replace_text_in_range(None, "a", window, cx);
+                state.replace_text_in_range(None, "}", window, cx);
+            });
+        });
+        assert_cursors(&mut cx, &view.input, "val s = \"${a}|\"");
+    }
+
+    #[gpui::test]
     fn test_enter_after_java_enter_action_cases(cx: &mut TestAppContext) {
         let press = |cx: &mut TestAppContext, language: &'static str, text: &str, expected: &str| {
             let view = InputView::<EditorMode>::build_with(cx, move |window, cx| {
@@ -14352,4 +14541,162 @@ fn javadoc_description_column(line: &str) -> Option<usize> {
     let gap = spaces(&line[at..]);
     at += gap;
     (gap > 0 && at < line.trim_end().len()).then_some(at)
+}
+
+/// Junction: whether a Kotlin `{` whose line text before it is `before`
+/// opens a lambda (`foo {`, `bar(1) {`, `= {`, `({`) rather than a block or
+/// a declaration body (`if (x) {`, `else {`, `class A {`, `fun f() {`).
+/// Lexical, like Junction's other Smart Keys: only the current line counts.
+fn kotlin_brace_opens_lambda(before: &str) -> bool {
+    let mut seg = before.trim_end();
+    if let Some(at) = seg.rfind(['{', '}', ';']) {
+        seg = &seg[at + 1..];
+    }
+    let assignment = seg.char_indices().rev().find(|&(i, c)| {
+        c == '=' && !seg[..i].ends_with(['=', '!', '<', '>']) && !seg[i + 1..].starts_with(['=', '>'])
+    });
+    if let Some((at, _)) = assignment {
+        if seg[at + 1..].trim().is_empty() {
+            return true;
+        }
+        seg = &seg[at + 1..];
+    }
+    let seg = seg.trim();
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let words = |s: &str| s.split(|c: char| !is_word(c)).filter(|w| !w.is_empty()).map(str::to_owned).collect::<Vec<_>>();
+    let declares = |s: &str| {
+        words(s).iter().any(|w| matches!(w.as_str(), "class" | "interface" | "object" | "fun" | "constructor" | "init"))
+    };
+    let Some(last) = seg.chars().last() else {
+        return false;
+    };
+    match last {
+        '(' | ',' => true,
+        ')' => {
+            let mut depth = 0;
+            let Some(open) = seg.char_indices().rev().find_map(|(i, c)| {
+                match c {
+                    ')' => depth += 1,
+                    '(' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            return Some(i);
+                        }
+                    }
+                    _ => {}
+                }
+                None
+            }) else {
+                return false;
+            };
+            let head = seg[..open].trim_end();
+            let word = &head[head.trim_end_matches(is_word).len()..];
+            !matches!(word, "if" | "for" | "while" | "catch" | "when" | "get" | "set" | "constructor" | "init")
+                && !declares(head)
+        }
+        '>' => !seg.ends_with("->") && !declares(seg),
+        c if is_word(c) => {
+            let word = &seg[seg.trim_end_matches(is_word).len()..];
+            !matches!(word, "else" | "try" | "finally" | "do" | "init" | "when" | "object" | "companion" | "get" | "set")
+                && !declares(seg)
+        }
+        _ => false,
+    }
+}
+
+/// Junction: whether a Kotlin file's `{` and `}` outside comments, strings
+/// and characters balance, so Backspace may take an empty lambda's `}` with
+/// its `{` without eating a brace that closes an outer block.
+fn kotlin_braces_balanced(src: &str) -> bool {
+    enum Mode {
+        Str,
+        Raw,
+        Template(i64),
+    }
+    let b = src.as_bytes();
+    let mut stack: Vec<Mode> = Vec::new();
+    let mut depth = 0i64;
+    let mut i = 0;
+    while i < b.len() {
+        match stack.last() {
+            Some(Mode::Str) | Some(Mode::Raw) => {
+                let raw = matches!(stack.last(), Some(Mode::Raw));
+                if !raw && b[i] == b'\\' {
+                    i += 2;
+                    continue;
+                }
+                if b[i] == b'$' && b.get(i + 1) == Some(&b'{') {
+                    stack.push(Mode::Template(depth));
+                    depth += 1;
+                    i += 2;
+                    continue;
+                }
+                if raw && b[i..].starts_with(b"\"\"\"") {
+                    i += 3;
+                    while b.get(i) == Some(&b'"') {
+                        i += 1;
+                    }
+                    stack.pop();
+                    continue;
+                }
+                if !raw && (b[i] == b'"' || b[i] == b'\n') {
+                    stack.pop();
+                }
+                i += 1;
+            }
+            _ => {
+                if b[i..].starts_with(b"//") {
+                    i += b[i..].iter().position(|&c| c == b'\n').unwrap_or(b.len() - i);
+                    continue;
+                }
+                if b[i..].starts_with(b"/*") {
+                    let mut nest = 0;
+                    while i < b.len() {
+                        if b[i..].starts_with(b"/*") {
+                            nest += 1;
+                            i += 2;
+                        } else if b[i..].starts_with(b"*/") {
+                            nest -= 1;
+                            i += 2;
+                            if nest == 0 {
+                                break;
+                            }
+                        } else {
+                            i += 1;
+                        }
+                    }
+                    continue;
+                }
+                match b[i] {
+                    b'"' if b[i..].starts_with(b"\"\"\"") => {
+                        stack.push(Mode::Raw);
+                        i += 3;
+                        continue;
+                    }
+                    b'"' => stack.push(Mode::Str),
+                    b'\'' => {
+                        let mut j = i + 1;
+                        while j < b.len() && b[j] != b'\'' && b[j] != b'\n' {
+                            j += if b[j] == b'\\' { 2 } else { 1 };
+                        }
+                        i = j;
+                    }
+                    b'{' => depth += 1,
+                    b'}' => {
+                        depth -= 1;
+                        if let Some(Mode::Template(at)) = stack.last()
+                            && *at == depth
+                        {
+                            stack.pop();
+                        } else if depth < 0 {
+                            return false;
+                        }
+                    }
+                    _ => {}
+                }
+                i += 1;
+            }
+        }
+    }
+    depth == 0
 }
