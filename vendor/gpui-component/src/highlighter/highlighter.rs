@@ -50,6 +50,12 @@ pub struct SyntaxHighlighter {
     parser: Parser,
     /// The last parsed tree.
     tree: Option<Tree>,
+    /// Junction: whether `tree` is a finished parse of `text` itself, not
+    /// a tree that was only edited to follow it or a parse that timed out.
+    tree_current: bool,
+    /// Junction: a reparse for the editing context already ran out of time
+    /// on `text`, so further queries on it answer from the edited tree.
+    reparse_timed_out: bool,
 
     /// Parsed injection trees.
     /// These are built once in update() and queried multiple times in match_styles().
@@ -409,6 +415,8 @@ impl SyntaxHighlighter {
             text: Rope::new(),
             parser: Parser::new(),
             tree: None,
+            tree_current: false,
+            reparse_timed_out: false,
             injection_layers: Vec::new(),
         }
     }
@@ -532,6 +540,8 @@ impl SyntaxHighlighter {
             text: Rope::new(),
             parser,
             tree: None,
+            tree_current: false,
+            reparse_timed_out: false,
             injection_layers: Vec::new(),
         })
     }
@@ -553,6 +563,8 @@ impl SyntaxHighlighter {
         }
         self.edit_injection_layers(edit.as_ref());
         self.text = text.clone();
+        self.tree_current = false;
+        self.reparse_timed_out = false;
     }
 
     /// Keep the injection layers in step with `edit`, the way `Tree::edit`
@@ -619,6 +631,8 @@ impl SyntaxHighlighter {
         // If there's no grammar for the language, just update the text.
         if self.parser.language().is_none() {
             self.text = text.clone();
+            self.tree_current = false;
+            self.reparse_timed_out = false;
             return true;
         }
 
@@ -672,15 +686,22 @@ impl SyntaxHighlighter {
         );
 
         if timed_out || new_tree.is_none() {
+            // A halted parse would otherwise resume on the next call, which
+            // parses other text.
+            self.parser.reset();
             // Restore the old tree so highlighting continues with stale data.
             self.tree = Some(old_tree);
             self.text = text.clone();
+            self.tree_current = false;
+            self.reparse_timed_out = false;
             return false;
         }
 
         let new_tree = new_tree.unwrap();
         self.tree = Some(new_tree.clone());
         self.text = text.clone();
+        self.tree_current = true;
+        self.reparse_timed_out = false;
         self.parse_injection_layers(&new_tree);
         true
     }
@@ -1000,7 +1021,74 @@ impl SyntaxHighlighter {
         }
 
         self.tree = Some(tree);
+        self.tree_current = true;
+        self.reparse_timed_out = false;
         self.injection_layers = injection_layers;
+    }
+
+    /// Junction: the syntax context at each of `offsets` of `text`, for
+    /// editing decisions, from this highlighter's own tree, which every edit
+    /// already reparses incrementally. `None` when `text` is not the text
+    /// this highlighter follows or it has no tree.
+    ///
+    /// A tree that only followed the edits (the document is past the
+    /// synchronous parse size, or that parse ran out of time) is reparsed
+    /// first from the edited tree within `budget`, which is cheap after a
+    /// small edit; when even that runs out, the edited tree answers.
+    pub fn syntax_contexts(
+        &mut self,
+        text: &Rope,
+        offsets: &[usize],
+        budget: Duration,
+    ) -> Option<Vec<gpui_base::input::SyntaxContext>> {
+        if self.tree.is_none() || !self.text.eq(text) {
+            return None;
+        }
+        if !self.tree_current && !self.reparse_timed_out {
+            self.reparse_edited_tree(budget);
+        }
+        let tree = self.tree.as_ref()?;
+        Some(
+            offsets
+                .iter()
+                .map(|&offset| crate::input::syntax_context_in_tree(tree, text, offset.min(text.len())))
+                .collect(),
+        )
+    }
+
+    /// Reparse `text` from the tree the edits were applied to, within
+    /// `budget`. Injection layers are left to the background parse.
+    fn reparse_edited_tree(&mut self, budget: Duration) {
+        let Some(old_tree) = self.tree.as_ref() else {
+            return;
+        };
+        let start = Instant::now();
+        let mut progress = |_: &tree_sitter::ParseState| -> ControlFlow<()> {
+            if start.elapsed() > budget {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        };
+        let options = ParseOptions::new().progress_callback(&mut progress);
+        let text = &self.text;
+        let tree = self.parser.parse_with_options(
+            &mut |offset, _| parse_input_bytes(text, offset),
+            Some(old_tree),
+            Some(options),
+        );
+        match tree {
+            Some(tree) => {
+                self.tree = Some(tree);
+                self.tree_current = true;
+                self.reparse_timed_out = false;
+            }
+            // A timed-out parse must not resume against another source.
+            None => {
+                self.parser.reset();
+                self.reparse_timed_out = true;
+            }
+        }
     }
 
     /// Parse injection layers after the main tree is updated.

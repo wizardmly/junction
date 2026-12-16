@@ -6,6 +6,8 @@
 use std::path::PathBuf;
 use std::time::Instant;
 
+use gpui_kit::component::input::{Rope, RopeExt as _};
+
 use crate::git::{self, GitConsole, Repository};
 use crate::index;
 
@@ -359,5 +361,103 @@ fn bench_completion() {
         println!("  {n} items");
         text.insert(offset, 'o');
         offset += 1;
+    }
+}
+
+/// A Kotlin class of `methods` small methods, each with a line comment and
+/// a string template.
+fn kotlin_class(methods: usize) -> String {
+    let mut src = String::from("class Big {\n");
+    for i in 0..methods {
+        src.push_str(&format!(
+            "    fun method{i}(a: String, b: Int): Int {{\n        // comment {i}\n        val s = \"text ${{a}} {i}\"\n        if (b > {i}) {{ return a.length + b }}\n        return listOf(1, 2, 3).map {{ it * b }}.sum()\n    }}\n\n"
+        ));
+    }
+    src.push_str("}\n");
+    src
+}
+
+/// The edit for `len` bytes just inserted at `at` of `text`, within a line.
+fn single_line_insert(text: &Rope, at: usize, len: usize) -> tree_sitter::InputEdit {
+    let point = |offset: usize| {
+        let point = text.offset_to_point(offset);
+        tree_sitter::Point::new(point.row, point.column)
+    };
+    tree_sitter::InputEdit {
+        start_byte: at,
+        old_end_byte: at,
+        new_end_byte: at + len,
+        start_position: point(at),
+        old_end_position: point(at),
+        new_end_position: point(at + len),
+    }
+}
+
+/// Smart typing asks the highlighter's tree, which follows every edit, so a
+/// document too large to parse afresh per keystroke still tells comments and
+/// strings from code right after an edit.
+#[test]
+fn syntax_context_follows_edits_in_large_documents() {
+    use gpui_kit::component::highlighter::SyntaxHighlighter;
+    use gpui_kit::component::input::SyntaxContext;
+
+    let src = kotlin_class(3000);
+    let mut text = Rope::from(src.as_str());
+    let mut highlighter = SyntaxHighlighter::new("kotlin");
+    let budget = std::time::Duration::from_secs(10);
+    assert_eq!(highlighter.syntax_contexts(&text, &[0], budget), None, "no tree before the first parse");
+    assert!(highlighter.update(None, &text, None));
+    assert_eq!(highlighter.syntax_contexts(&Rope::from("val a = 1"), &[0], budget), None, "only the text it follows");
+
+    let mid = src[..src.len() / 2].rfind("        return").unwrap();
+    for (inserted, round) in ["\"", "x\"", "// "].iter().zip(0..) {
+        // Past the synchronous parse size the tree is only edited to follow.
+        text.replace(mid..mid, inserted);
+        let edit = single_line_insert(&text, mid, inserted.len());
+        highlighter.edit_tree(Some(edit), &text);
+        let now = text.to_string();
+        let comment = now[..mid].rfind("// comment").unwrap() + 3;
+        let string = now[..mid].rfind("\"text").unwrap() + 2;
+        let code = now[..mid].rfind("listOf").unwrap();
+        // `"|        return`, then `x""|        return`, then `// x""|...`.
+        let after = mid + inserted.len() + usize::from(round == 1);
+        let contexts = highlighter.syntax_contexts(&text, &[comment, string, code, after], budget).unwrap();
+        let expected_at_edit = match round {
+            0 => SyntaxContext::String,
+            1 => SyntaxContext::Code,
+            _ => SyntaxContext::Comment,
+        };
+        assert_eq!(contexts, [SyntaxContext::Comment, SyntaxContext::String, SyntaxContext::Code, expected_at_edit], "after inserting {inserted:?}");
+    }
+}
+
+/// What a context query costs right after a one-character edit:
+/// `cargo test --release bench_syntax_context -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn bench_syntax_context() {
+    use gpui_kit::component::highlighter::SyntaxHighlighter;
+    for methods in [100, 500, 1000, 3000, 10000] {
+        let src = kotlin_class(methods);
+        let mut text = Rope::from(src.as_str());
+        let language: tree_sitter::Language = tree_sitter_kotlin_sg::LANGUAGE.into();
+        let mut parser = tree_sitter::Parser::new();
+        parser.set_language(&language).unwrap();
+        let t = Instant::now();
+        parser.parse(&src, None).unwrap();
+        let full = t.elapsed();
+
+        let mut highlighter = SyntaxHighlighter::new("kotlin");
+        highlighter.update(None, &text, None);
+        let mid = src.len() / 2;
+        let mut total = std::time::Duration::ZERO;
+        for k in 0..20 {
+            text.replace(mid + k..mid + k, "x");
+            highlighter.edit_tree(Some(single_line_insert(&text, mid + k, 1)), &text);
+            let t = Instant::now();
+            highlighter.syntax_contexts(&text, &[mid], std::time::Duration::from_millis(5)).unwrap();
+            total += t.elapsed();
+        }
+        println!("{:>7} lines {:>9} bytes   full parse {:>8.2} ms   query after edit {:>6.3} ms", src.lines().count(), src.len(), full.as_secs_f64() * 1000.0, total.as_secs_f64() * 50.0);
     }
 }

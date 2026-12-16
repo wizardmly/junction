@@ -122,6 +122,17 @@ impl SyntaxContextProvider for TreeSitterSyntaxContext {
     }
 }
 
+/// Junction: the syntax context at `offset` in `tree`, a parse of `text`.
+/// Shared with the highlighter, which answers from its own tree.
+#[cfg(feature = "tree-sitter")]
+pub(crate) fn syntax_context_in_tree(
+    tree: &tree_sitter::Tree,
+    text: &Rope,
+    offset: usize,
+) -> gpui_base::input::SyntaxContext {
+    TreeSitterSyntaxContext::context_in(tree, text, offset)
+}
+
 #[cfg(feature = "tree-sitter")]
 impl TreeSitterSyntaxContext {
     fn context_in(tree: &tree_sitter::Tree, text: &Rope, offset: usize) -> gpui_base::input::SyntaxContext {
@@ -184,6 +195,7 @@ impl TreeSitterSyntaxContext {
 #[cfg(all(test, feature = "tree-sitter"))]
 mod tests {
     use super::*;
+
 
     fn json_provider() -> Rc<dyn SyntaxContextProvider> {
         syntax_context_provider("json").expect("json grammar must be compiled in")

@@ -125,9 +125,19 @@ impl LayoutMode {
     }
 
     /// Junction: [`Self::syntax_context_at`] for many offsets.
+    /// The highlighter's tree already follows every edit incrementally, so it
+    /// answers first; the language's own provider parses `text` afresh.
     pub(super) fn syntax_contexts_at(&self, text: &Rope, offsets: &[usize]) -> Vec<crate::input::SyntaxContext> {
         match self {
-            Self::CodeEditor { language, .. } => language.contexts_at(text, offsets),
+            Self::CodeEditor {
+                language,
+                highlighter,
+                ..
+            } => highlighter
+                .try_borrow()
+                .ok()
+                .and_then(|highlighter| highlighter.as_ref()?.syntax_contexts(text, offsets))
+                .unwrap_or_else(|| language.contexts_at(text, offsets)),
             _ => vec![crate::input::SyntaxContext::Code; offsets.len()],
         }
     }
@@ -137,10 +147,7 @@ impl LayoutMode {
         text: &Rope,
         offset: usize,
     ) -> crate::input::SyntaxContext {
-        match self {
-            Self::CodeEditor { language, .. } => language.context_at(text, offset),
-            _ => crate::input::SyntaxContext::Code,
-        }
+        self.syntax_contexts_at(text, &[offset])[0]
     }
 
     pub(super) fn is_auto_close(&self) -> bool {
