@@ -431,6 +431,23 @@ fn syntax_context_follows_edits_in_large_documents() {
     }
 }
 
+/// Inside Kotlin's `${…}` is code, so brackets and quotes pair there; just
+/// before `${` and just after its `}` is still the string.
+#[test]
+fn kotlin_string_template_is_code_inside() {
+    use gpui_kit::component::highlighter::SyntaxHighlighter;
+    use gpui_kit::component::input::SyntaxContext::{Code, String};
+
+    let src = "val a = \"x${foo(1)}y$name\"\nval e = \"${}\"\n";
+    let text = Rope::from(src);
+    let mut highlighter = SyntaxHighlighter::new("kotlin");
+    assert!(highlighter.update(None, &text, None));
+    let at = |needle: &str, delta: usize| src.find(needle).unwrap() + delta;
+    let offsets = [at("x$", 1), at("x$", 0), at("foo", 1), at("(1)", 1), at("}y", 1), at("}y", 0), at("${}", 2), at("$name", 2)];
+    let contexts = highlighter.syntax_contexts(&text, &offsets, std::time::Duration::from_secs(1)).unwrap();
+    assert_eq!(contexts, [String, String, Code, Code, String, Code, Code, String]);
+}
+
 /// What a context query costs right after a one-character edit:
 /// `cargo test --release bench_syntax_context -- --ignored --nocapture`.
 #[test]

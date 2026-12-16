@@ -61,7 +61,11 @@ impl TreeSitterSyntaxContext {
 
     fn classify(kind: &str) -> Option<gpui_base::input::SyntaxContext> {
         let lower = kind.to_lowercase();
-        if lower == "interpolation" || lower == "template_substitution" {
+        if lower == "interpolation"
+            || lower == "template_substitution"
+            // Kotlin's `${…}`.
+            || lower == "interpolated_expression"
+        {
             Some(gpui_base::input::SyntaxContext::Code)
         } else if lower.contains("comment") {
             Some(gpui_base::input::SyntaxContext::Comment)
@@ -135,6 +139,27 @@ pub(crate) fn syntax_context_in_tree(
 
 #[cfg(feature = "tree-sitter")]
 impl TreeSitterSyntaxContext {
+    /// Whether `offset` lies between a Kotlin `${` and its `}` in `string`:
+    /// the grammar's `interpolated_expression` covers only the expression,
+    /// and an empty `${}`, as just typed, parses as an error.
+    fn inside_kotlin_interpolation(string: tree_sitter::Node, text: &Rope, offset: usize) -> bool {
+        let mut cursor = string.walk();
+        let mut open = false;
+        for child in string.named_children(&mut cursor) {
+            match child.kind() {
+                "interpolation_expression_start" if child.end_byte() <= offset => open = true,
+                "interpolation_expression_end" if child.end_byte() <= offset => open = false,
+                "interpolation_expression_end" => return open && child.start_byte() >= offset,
+                _ if child.start_byte() > offset => break,
+                _ => {}
+            }
+        }
+        offset >= 2
+            && text.get_byte(offset - 2) == Some(b'$')
+            && text.get_byte(offset - 1) == Some(b'{')
+            && text.get_byte(offset) == Some(b'}')
+    }
+
     fn context_in(tree: &tree_sitter::Tree, text: &Rope, offset: usize) -> gpui_base::input::SyntaxContext {
         let mut node = tree.root_node().descendant_for_byte_range(offset, offset);
         // At the very end the range may match nothing; try the last byte.
@@ -147,6 +172,14 @@ impl TreeSitterSyntaxContext {
         while let Some(n) = current {
             if n.is_named() {
                 if let Some(context) = Self::classify(n.kind()) {
+                    // Just before `${` or just after its `}` is still the
+                    // string around the interpolation.
+                    if context == gpui_base::input::SyntaxContext::Code
+                        && (offset <= n.start_byte() || offset >= n.end_byte())
+                    {
+                        current = n.parent();
+                        continue;
+                    }
                     // String delimiters delimit the scope: inserting at its start
                     // is outside, while inserting before its end is inside.
                     if context == gpui_base::input::SyntaxContext::String
@@ -159,6 +192,16 @@ impl TreeSitterSyntaxContext {
                                 | "template_string"
                                 | "string_start"
                         )
+                    {
+                        return gpui_base::input::SyntaxContext::Code;
+                    }
+                    let literal = match n.kind() {
+                        "string_content" => n.parent().filter(|p| p.kind() == "string_literal"),
+                        "string_literal" => Some(n),
+                        _ => None,
+                    };
+                    if context == gpui_base::input::SyntaxContext::String
+                        && literal.is_some_and(|literal| Self::inside_kotlin_interpolation(literal, text, offset))
                     {
                         return gpui_base::input::SyntaxContext::Code;
                     }
