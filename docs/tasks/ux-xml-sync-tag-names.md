@@ -5,7 +5,7 @@ features: 9. 设置（Smart Keys）、49. 编辑器基础操作
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-xml-sync-tag-names
-pr:
+pr: #608
 claimed: 2026-12-16
 files: vendor/gpui-base/src/input/base/state.rs, vendor/gpui-component/src/input/mod.rs, src/index/xml_typed.rs, src/ui/file_editor.rs, src/settings.rs, src/ui/settings_dialog.rs
 ---
