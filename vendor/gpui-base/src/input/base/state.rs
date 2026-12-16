@@ -3267,6 +3267,61 @@ impl<M: InputModeKind> InputBaseState<M> {
         Some((at..at, format!("{head}\"\"\""), caret))
     }
 
+    /// Junction: a Kotlin `{` typed after `)`, `else` or `try` right before
+    /// the `}` of a lambda opened on the same line gets `} ` after it, as
+    /// `KotlinTypedHandler.charTyped` does for a nested lambda
+    /// (`Array(200) |}` → `Array(200) {|} }`). The edit, its text and the
+    /// caret offset in it.
+    fn kotlin_nested_lambda_brace(&self, range: &Range<usize>, text: &str) -> Option<(Range<usize>, String, usize)> {
+        if text != "{"
+            || !self.pair_brackets
+            || !self.mode.is_auto_close()
+            || !range.is_empty()
+            || range.start != self.cursor()
+            || self.silent_replace_text
+            || self.ime_marked_range.is_some()
+            || !self.selections.is_single()
+            || self.mode.language_name() != "kotlin"
+            || self.text.chars_at(range.start).next() != Some('}')
+        {
+            return None;
+        }
+        let at = range.start;
+        let row = self.text.offset_to_point(at).row;
+        let line_start = self.text.line_start_offset(row);
+        let head = self.text.slice(line_start..at).to_string();
+        let trimmed = head.trim_end();
+        let is_word = |c: char| c.is_alphanumeric() || c == '_';
+        let word = &trimmed[trimmed.trim_end_matches(is_word).len()..];
+        if !trimmed.ends_with(')') && !matches!(word, "else" | "try") {
+            return None;
+        }
+        // The `{` on this line that the `}` after the caret closes.
+        let braces: Vec<usize> = head.match_indices(['{', '}']).map(|(i, _)| line_start + i).collect();
+        let mut offsets = braces.clone();
+        offsets.push(at);
+        let contexts = self.mode.syntax_contexts_at(&self.text, &offsets);
+        if contexts.last() != Some(&crate::input::SyntaxContext::Code) {
+            return None;
+        }
+        let mut depth = 0usize;
+        let open = braces.iter().zip(&contexts).rev().find_map(|(&b, context)| {
+            if *context != crate::input::SyntaxContext::Code {
+                return None;
+            }
+            if head.as_bytes()[b - line_start] == b'}' {
+                depth += 1;
+                None
+            } else if depth == 0 {
+                Some(b)
+            } else {
+                depth -= 1;
+                None
+            }
+        })?;
+        kotlin_brace_opens_lambda(&head[..open - line_start]).then(|| (at..at, "{} ".to_owned(), 1))
+    }
+
     /// Junction: whether a `"` typed at `at` is the third of a Java text
     /// block's opening `"""`: an unescaped `""` before it starts a literal.
     fn java_text_block_quote(&self, at: usize) -> bool {
@@ -6872,6 +6927,7 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
                 } else if let Some((fix, text, at)) = self
                     .java_brace_completes_statement(&range, new_text)
                     .or_else(|| self.java_text_block_edit(&range, new_text))
+                    .or_else(|| self.kotlin_nested_lambda_brace(&range, new_text))
                 {
                     // Junction: `if (x|)` + `{` completes the statement, a
                     // third `"` opens a text block.
@@ -12611,6 +12667,30 @@ mod tests {
         // A `$` that was already there.
         typing(cx, "fun foo() { \"$|something\" }", "{", "fun foo() { \"${|something\" }");
         typing(cx, "fun foo() { \"$|\" }", "{", "fun foo() { \"${|}\" }");
+    }
+
+    #[gpui::test]
+    fn test_kotlin_brace_before_a_nested_lambda_end(cx: &mut TestAppContext) {
+        let typing = |cx: &mut TestAppContext, text: &str, expected: &str| {
+            let view = InputView::<EditorMode>::build_with(cx, |window, cx| {
+                crate::input::EditorState::new(window, cx).language("kotlin")
+            });
+            let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+            setup_cursors(&mut cx, &view.input, text);
+            cx.update(|window, cx| {
+                set_test_syntax_provider(Rc::new(CStyleComments), cx);
+                view.input.update(cx, |state, cx| state.replace_text_in_range(None, "{", window, cx));
+            });
+            assert_cursors(&mut cx, &view.input, expected);
+        };
+        // KotlinTypedHandlerTest.testInsertSpaceAfterRightBraceOfNestedLambda.
+        typing(cx, "val t = Array(100) { Array(200) |}", "val t = Array(100) { Array(200) {|} }");
+        typing(cx, "list.forEach { if (it) |}", "list.forEach { if (it) {|} }");
+        typing(cx, "run { try |}", "run { try {|} }");
+        // Not a lambda's `}`, or not right before it.
+        typing(cx, "fun f() { g(1) |}", "fun f() { g(1) {|}}");
+        typing(cx, "val t = Array(100) { Array(200) | }", "val t = Array(100) { Array(200) {|} }");
+        typing(cx, "val t = Array(100) { a |}", "val t = Array(100) { a {|}}");
     }
 
     #[gpui::test]
