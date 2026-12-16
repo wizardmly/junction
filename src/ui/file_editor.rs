@@ -1052,6 +1052,10 @@ impl FileEditor {
                 InputEvent::CompletionCommand { command, .. } if command == crate::domain::live_templates::EXPAND_COMMAND => {
                     this.expand_template(window, cx);
                 }
+                // An XML attribute name put in `=""`: its values pop up.
+                InputEvent::CompletionCommand { command, .. } if command == crate::ui::completion::VALUE_POPUP_COMMAND => {
+                    this.state.update(cx, |state, cx| state.trigger_completion(window, cx));
+                }
                 // A server completion's auto-import, computed once picked.
                 InputEvent::CompletionCommand { command, argument } if command == crate::ui::completion::RESOLVE_COMMAND => {
                     if let Some(item) = argument.as_deref().and_then(|a| serde_json::from_str(a).ok()) {
