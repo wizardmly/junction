@@ -175,6 +175,9 @@ impl CompletionProvider for FragmentCompletion {
 impl CompletionProvider for IndexCompletion {
     fn completions(&self, rope: &Rope, offset: usize, trigger: CompletionContext, _: &mut Window, cx: &mut App) -> Task<anyhow::Result<CompletionResponse>> {
         let text = rope.to_string();
+        if self.path.ends_with(".xml") {
+            return Task::ready(Ok(CompletionResponse::Array(xml_value_completions(&self.index, &text, offset, rope, cx))));
+        }
         if let Some(items) = catalog_completions(&self.index.read(cx).catalogs.read().unwrap(), &self.path, &text, offset, rope) {
             return Task::ready(Ok(CompletionResponse::Array(items)));
         }
@@ -265,10 +268,13 @@ impl CompletionProvider for IndexCompletion {
     }
 
     fn is_completion_trigger(&self, _offset: usize, new_text: &str, _: &mut App) -> bool {
-        // IntelliJ pops up while an identifier is typed and after a dot.
+        // IntelliJ pops up while an identifier is typed and after a dot; in
+        // XML also on an attribute's value: after `=` (which adds the
+        // quotes), a quote, `@`, `/`, `:`, `+` and a flag's `|`.
+        let xml = self.path.ends_with(".xml");
         let mut chars = new_text.chars();
         match (chars.next(), chars.next()) {
-            (Some(c), None) => c.is_alphanumeric() || c == '_' || c == '.' || c == '$',
+            (Some(c), None) => c.is_alphanumeric() || c == '_' || c == '.' || c == '$' || xml && matches!(c, '=' | '"' | '\'' | '@' | '/' | ':' | '+' | '|'),
             _ => false,
         }
     }
@@ -467,6 +473,91 @@ fn groovy_completions(index: &crate::index::store::ProjectIndex, text: &str, off
 
 /// In a build script, after `libs.`: the version catalog's next accessor
 /// segments, as Gradle's generated accessors offer them.
+/// The SDK's `attrs.xml` read once per platform: the `android:`
+/// attributes' formats and values.
+fn framework_attrs(res_dir: &std::path::Path) -> std::sync::Arc<std::collections::HashMap<String, crate::domain::xml_value_completion::AttrInfo>> {
+    use std::sync::{Arc, Mutex};
+    type Attrs = Arc<std::collections::HashMap<String, crate::domain::xml_value_completion::AttrInfo>>;
+    static READ: Mutex<Option<(std::path::PathBuf, Attrs)>> = Mutex::new(None);
+    let mut read = READ.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((dir, attrs)) = read.as_ref().filter(|(dir, _)| dir == res_dir) {
+        let _ = dir;
+        return attrs.clone();
+    }
+    let text = std::fs::read_to_string(res_dir.join("values/attrs.xml")).unwrap_or_default();
+    let attrs: Attrs = Arc::new(crate::domain::xml_value_completion::parse_attrs(&text));
+    *read = Some((res_dir.to_path_buf(), attrs.clone()));
+    attrs
+}
+
+/// A style's name as XML spells it (`Theme.App`), read where it is
+/// declared: the table keeps `R`'s spelling (`Theme_App`).
+fn style_xml_name(root: Option<&std::path::Path>, d: &crate::domain::android_resources::Declaration) -> Option<String> {
+    let path = std::path::Path::new(&*d.path);
+    let path = if path.is_absolute() { path.to_path_buf() } else { root?.join(path) };
+    let text = std::fs::read_to_string(path).ok()?;
+    let line = text.lines().nth(d.line as usize)?;
+    let rest: String = line.chars().skip(d.col as usize).collect();
+    let name: String = rest.chars().take_while(|&c| c != '"' && c != '\'').collect();
+    (!name.is_empty()).then_some(name)
+}
+
+/// An attribute value's completions in an XML file (Android Studio's
+/// `AndroidDomUtil` / `ResourceReferenceConverter`): the attribute's enum
+/// or flag values, `true` / `false`, and `@` references to resources of the
+/// types its format takes, the framework's after `@android:`.
+fn xml_value_completions(index: &Entity<CodeIndex>, text: &str, offset: usize, rope: &Rope, cx: &App) -> Vec<CompletionItem> {
+    use crate::domain::android_resources::ResourceRef;
+    use crate::domain::xml_value_completion as xv;
+    let Some(site) = xv::value_site(text, offset) else { return Vec::new() };
+    let code = index.read(cx);
+    let framework = code.framework.read().ok().and_then(|f| f.clone());
+    let attrs = framework.as_ref().map(|(dir, _)| framework_attrs(dir));
+    let info = site.android_name().and_then(|n| attrs.as_ref()?.get(n));
+    let mut items = xv::own_values(&site, info, offset);
+    items.sort_by_key(|i| std::cmp::Reverse(i.score));
+    let own = items.len();
+    if site.typed.starts_with('@') {
+        let kinds = xv::reference_kinds(info);
+        let in_framework = site.typed.starts_with("@android:");
+        let resources = code.resources.clone();
+        let project = resources.read().ok();
+        let table = if in_framework { framework.as_ref().map(|(_, t)| &**t) } else { project.as_deref() };
+        if let Some(table) = table {
+            let mut refs = xv::references(&site, kinds.as_deref(), in_framework, table.resources().map(|r| (&*r.kind, &*r.name, None)), offset);
+            refs.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.text.cmp(&b.text)));
+            refs.truncate(300);
+            let root = code.root().map(|r| r.to_path_buf());
+            for item in &mut refs {
+                let Some((kind, name)) = item.text.trim_start_matches("@+").trim_start_matches('@').trim_start_matches("android:").split_once('/') else { continue };
+                let r = ResourceRef::new(kind, name);
+                if kind == "style" {
+                    if let Some(name) = table.declarations(&r).first().and_then(|d| style_xml_name(root.as_deref(), d)) {
+                        item.text = format!("{}style/{name}", if in_framework { "@android:" } else { "@" });
+                    }
+                }
+                item.detail = table.value(&r).map(|v| if v.chars().count() > 60 { format!("{}…", v.chars().take(60).collect::<String>()) } else { v });
+            }
+            items.extend(refs);
+        }
+    }
+    items
+        .into_iter()
+        .enumerate()
+        .map(|(i, item)| {
+            let range = lsp_types::Range { start: rope.offset_to_position(item.replace.start), end: rope.offset_to_position(item.replace.end) };
+            CompletionItem {
+                label: item.text.clone(),
+                filter_text: Some(text[item.replace.clone()].to_owned()),
+                kind: Some(if i < own { CompletionItemKind::ENUM_MEMBER } else { CompletionItemKind::REFERENCE }),
+                detail: item.detail,
+                text_edit: Some(CompletionTextEdit::Edit(TextEdit { range, new_text: item.text })),
+                ..Default::default()
+            }
+        })
+        .collect()
+}
+
 fn catalog_completions(catalogs: &[crate::domain::version_catalog::Catalog], path: &str, text: &str, offset: usize, rope: &Rope) -> Option<Vec<CompletionItem>> {
     use crate::domain::version_catalog as vc;
     if !vc::is_build_script(path) {
