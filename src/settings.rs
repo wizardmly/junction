@@ -336,6 +336,9 @@ pub struct DiffSettings {
     pub tab_out: bool,
     /// Smart Keys › Enter: Insert pair '}'.
     pub insert_pair_brace: bool,
+    /// Smart Keys › Kotlin: Auto-add val keyword to data/inline class
+    /// constructor parameters.
+    pub kotlin_data_class_val: bool,
     /// Smart Keys: End on blank line moves caret to indent position.
     pub smart_end: bool,
     /// Smart Keys: Unindent on Backspace.
@@ -399,6 +402,7 @@ impl Default for DiffSettings {
             surround_selection: true,
             tab_out: true,
             insert_pair_brace: true,
+            kotlin_data_class_val: true,
             smart_end: true,
             unindent_on_backspace: BackspaceUnindent::default(),
             reformat_on_paste: crate::domain::reformat::PasteReformat::default(),
@@ -502,10 +506,11 @@ impl Breadcrumbs {
 }
 
 impl DiffSettings {
-    fn fields(&mut self) -> [(&'static str, &mut bool); 41] {
+    fn fields(&mut self) -> [(&'static str, &mut bool); 42] {
         [
             ("diff_smart_end", &mut self.smart_end),
             ("diff_insert_pair_brace", &mut self.insert_pair_brace),
+            ("diff_kotlin_data_class_val", &mut self.kotlin_data_class_val),
             ("diff_tab_out", &mut self.tab_out),
             ("diff_surround_selection", &mut self.surround_selection),
             ("diff_smart_home", &mut self.smart_home),
