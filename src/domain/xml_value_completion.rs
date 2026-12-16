@@ -191,6 +191,169 @@ pub fn references<'a>(site: &ValueSite, kinds: Option<&[&str]>, framework: bool,
         .collect()
 }
 
+/// The attributes each `<declare-styleable>` of `attrs.xml` takes, by the
+/// styleable's name (`TextView`, `LinearLayout_Layout`), in order.
+pub fn parse_styleables(xml: &str) -> HashMap<String, Vec<String>> {
+    static STYLEABLE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"<declare-styleable\s+name="([^"]+)"[^>]*>"#).unwrap());
+    static ATTR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"<attr\s+name="([^"]+)""#).unwrap());
+    let mut out = HashMap::new();
+    for c in STYLEABLE.captures_iter(xml) {
+        let start = c.get(0).unwrap().end();
+        let end = xml[start..].find("</declare-styleable>").map_or(xml.len(), |e| start + e);
+        let names: Vec<String> = ATTR.captures_iter(&xml[start..end]).map(|a| a[1].strip_prefix("android:").unwrap_or(&a[1]).to_owned()).collect();
+        out.insert(c[1].to_owned(), names);
+    }
+    out
+}
+
+/// The superclass of a framework view or layout (`android.widget`,
+/// `android.view`), for the styleables a tag takes.
+fn framework_superclass(class: &str) -> Option<&'static str> {
+    Some(match class {
+        "TextView" | "ImageView" | "ProgressBar" | "SurfaceView" | "TextureView" | "Space" | "ViewStub" | "ViewGroup" | "AnalogClock" => "View",
+        "Button" | "EditText" | "CheckedTextView" | "Chronometer" | "TextClock" | "DigitalClock" => "TextView",
+        "CompoundButton" => "Button",
+        "CheckBox" | "RadioButton" | "Switch" | "ToggleButton" => "CompoundButton",
+        "AutoCompleteTextView" | "ExtractEditText" => "EditText",
+        "MultiAutoCompleteTextView" => "AutoCompleteTextView",
+        "ImageButton" | "QuickContactBadge" => "ImageView",
+        "AbsSeekBar" => "ProgressBar",
+        "SeekBar" | "RatingBar" => "AbsSeekBar",
+        "VideoView" | "GLSurfaceView" => "SurfaceView",
+        "LinearLayout" | "FrameLayout" | "RelativeLayout" | "GridLayout" | "AdapterView" | "Toolbar" | "AbsoluteLayout" | "SlidingDrawer" => "ViewGroup",
+        "TableLayout" | "TableRow" | "RadioGroup" | "NumberPicker" | "SearchView" | "ZoomControls" => "LinearLayout",
+        "ScrollView" | "HorizontalScrollView" | "ViewAnimator" | "CalendarView" | "DatePicker" | "TimePicker" | "MediaController" | "TabHost" => "FrameLayout",
+        "ViewFlipper" | "ViewSwitcher" => "ViewAnimator",
+        "TextSwitcher" | "ImageSwitcher" => "ViewSwitcher",
+        "AbsListView" | "AbsSpinner" => "AdapterView",
+        "ListView" | "GridView" => "AbsListView",
+        "ExpandableListView" => "ListView",
+        "Spinner" | "Gallery" => "AbsSpinner",
+        "WebView" => "AbsoluteLayout",
+        "TabWidget" => "LinearLayout",
+        _ => return None,
+    })
+}
+
+/// A class and its superclasses, nearest first, as far as the framework's
+/// views are known; a class not known (a custom or library view) is a
+/// `View`.
+fn class_chain(tag: &str) -> Vec<String> {
+    let mut chain = vec![tag.to_owned()];
+    let mut class = tag;
+    while let Some(parent) = framework_superclass(class) {
+        chain.push(parent.to_owned());
+        class = parent;
+    }
+    if chain.last().map(String::as_str) != Some("View") {
+        chain.push("View".to_owned());
+    }
+    chain
+}
+
+/// The caret on an attribute's name in a start tag.
+#[derive(Debug, PartialEq, Eq)]
+pub struct NameSite {
+    /// The name typed before the caret.
+    pub typed: String,
+    pub start: usize,
+    /// The tag (`TextView`) and the tag it is in, if any.
+    pub tag: String,
+    pub parent: Option<String>,
+    /// The attributes the tag has already.
+    pub present: Vec<String>,
+    /// An `=` follows the caret's name already.
+    pub has_value: bool,
+}
+
+/// Where the caret at `offset` is when it starts or types an attribute's
+/// name in a start tag (`<TextView andr|`), after blanks.
+pub fn name_site(text: &str, offset: usize) -> Option<NameSite> {
+    static ATTR_NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"([\w:.-]+)\s*=\s*(?:"[^"]*"|'[^']*')"#).unwrap());
+    static TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"<!--(?s:.*?)-->|<(/?)([\w:.-]+)(?:"[^"]*"|'[^']*'|[^>"'])*?(/?)>"#).unwrap());
+    let before = &text[..offset];
+    let typed_len: usize = before.chars().rev().take_while(|&c| c.is_alphanumeric() || matches!(c, '_' | ':' | '-' | '.')).map(char::len_utf8).sum();
+    let start = offset - typed_len;
+    if !before[..start].ends_with(|c: char| c.is_whitespace()) {
+        return None;
+    }
+    let lt = before[..start].rfind('<')?;
+    let head = &text[lt..start];
+    if head.starts_with("</") || head.starts_with("<!") || head.starts_with("<?") {
+        return None;
+    }
+    // Outside quotes, and no `>` closed the tag before the caret.
+    let mut quote = None;
+    for c in head.chars() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            None if c == '"' || c == '\'' => quote = Some(c),
+            None if c == '>' => return None,
+            None => {}
+        }
+    }
+    if quote.is_some() {
+        return None;
+    }
+    let tag_len = head[1..].chars().take_while(|&c| c.is_alphanumeric() || matches!(c, '_' | ':' | '-' | '.')).map(char::len_utf8).sum::<usize>();
+    let tag = head[1..1 + tag_len].to_owned();
+    if tag.is_empty() {
+        return None;
+    }
+    // The whole tag, for the attributes it has.
+    let tag_end = text[start..].find(['>', '<']).map_or(text.len(), |e| start + e);
+    let present: Vec<String> = ATTR_NAME.captures_iter(&text[lt..tag_end]).map(|c| c[1].to_owned()).collect();
+    let rest = &text[offset..];
+    let name_rest = rest.chars().take_while(|&c| c.is_alphanumeric() || matches!(c, '_' | ':' | '-' | '.')).map(char::len_utf8).sum::<usize>();
+    let has_value = rest[name_rest..].trim_start_matches([' ', '\t']).starts_with('=');
+    // The element the tag is in: the innermost one open before it.
+    let mut open: Vec<&str> = Vec::new();
+    for c in TAG.captures_iter(&text[..lt]) {
+        let (Some(slash), Some(name), Some(empty)) = (c.get(1), c.get(2), c.get(3)) else { continue };
+        if !slash.as_str().is_empty() {
+            if let Some(k) = open.iter().rposition(|n| *n == name.as_str()) {
+                open.truncate(k);
+            }
+        } else if empty.as_str().is_empty() {
+            open.push(name.as_str());
+        }
+    }
+    let parent = open.last().map(|p| (*p).to_owned());
+    Some(NameSite { typed: before[start..].to_owned(), start, tag, parent, present, has_value })
+}
+
+/// The `android:` attributes the tag at `site` takes: its class's and its
+/// superclasses' styleables, then the layout params of the element it is
+/// in (`LinearLayout_Layout`, `ViewGroup_MarginLayout`, `ViewGroup_Layout`).
+/// Each item is the name and, when no `=` follows, a snippet that adds the
+/// quotes with the caret between them.
+pub fn attribute_names(site: &NameSite, styleables: &HashMap<String, Vec<String>>, offset: usize) -> Vec<(Item, String)> {
+    let simple = |name: &str| name.rsplit('.').next().unwrap_or(name).to_owned();
+    let mut groups: Vec<String> = class_chain(&simple(&site.tag));
+    if let Some(parent) = &site.parent {
+        groups.extend(class_chain(&simple(parent)).into_iter().map(|c| format!("{c}_Layout")));
+    }
+    groups.extend(["ViewGroup_MarginLayout".to_owned(), "ViewGroup_Layout".to_owned()]);
+    let mut seen: Vec<&str> = Vec::new();
+    let mut out = Vec::new();
+    for group in &groups {
+        for attr in styleables.get(group).into_iter().flatten() {
+            let full = format!("android:{attr}");
+            if seen.contains(&attr.as_str()) || site.present.contains(&full) {
+                continue;
+            }
+            seen.push(attr);
+            let typed = site.typed.as_str();
+            let score = super::completion::match_score(typed, &full).or_else(|| super::completion::match_score(typed, attr).map(|s| s - 1));
+            let Some(score) = score else { continue };
+            let snippet = if site.has_value { full.clone() } else { format!("{full}=\"$0\"") };
+            out.push((Item { text: full, replace: site.start..offset, detail: None, score }, snippet));
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -326,5 +489,105 @@ mod tests {
         let (s, offset) = site("<a android:textColor=\"@android:color/w|\"");
         let items = references(&s.unwrap(), None, true, [("color", "white", None), ("color", "black", None)].into_iter(), offset);
         assert_eq!(texts(&items), vec!["@android:color/white"]);
+    }
+}
+
+#[cfg(test)]
+mod name_tests {
+    use super::*;
+
+    const ATTRS: &str = r#"<resources>
+    <declare-styleable name="View">
+        <attr name="id" format="reference" />
+        <attr name="background" format="reference|color" />
+    </declare-styleable>
+    <declare-styleable name="TextView">
+        <attr name="text" format="string" />
+        <attr name="textColor" />
+    </declare-styleable>
+    <declare-styleable name="LinearLayout">
+        <attr name="orientation" />
+    </declare-styleable>
+    <declare-styleable name="ViewGroup_Layout">
+        <attr name="layout_width" format="dimension" />
+        <attr name="layout_height" format="dimension" />
+    </declare-styleable>
+    <declare-styleable name="ViewGroup_MarginLayout">
+        <attr name="layout_margin" format="dimension" />
+    </declare-styleable>
+    <declare-styleable name="LinearLayout_Layout">
+        <attr name="layout_weight" format="float" />
+    </declare-styleable>
+</resources>"#;
+
+    fn names(text: &str) -> Vec<String> {
+        let offset = text.find('|').unwrap();
+        let text = text.replacen('|', "", 1);
+        let site = name_site(&text, offset).unwrap();
+        let mut items = attribute_names(&site, &parse_styleables(ATTRS), offset);
+        items.sort_by(|a, b| b.0.score.cmp(&a.0.score).then_with(|| a.0.text.cmp(&b.0.text)));
+        items.into_iter().map(|(i, _)| i.text).collect()
+    }
+
+    #[test]
+    fn reads_styleables() {
+        let s = parse_styleables(ATTRS);
+        assert_eq!(s["TextView"], vec!["text", "textColor"]);
+        assert_eq!(s["LinearLayout_Layout"], vec!["layout_weight"]);
+    }
+
+    #[test]
+    fn finds_the_name_the_caret_is_on() {
+        let text = "<LinearLayout>\n    <!-- <FrameLayout> -->\n    <Button\n        android:text=\"a\"\n        te\n        android:id = '@+id/b' />";
+        let offset = text.find("te\n").unwrap() + 2;
+        let site = name_site(text, offset).unwrap();
+        assert_eq!((site.typed.as_str(), site.tag.as_str(), site.parent.as_deref()), ("te", "Button", Some("LinearLayout")));
+        assert_eq!(site.present, vec!["android:text", "android:id"]);
+        assert!(!site.has_value);
+        let site = name_site("<a x=\"1\"", 4).unwrap();
+        assert!(site.has_value);
+        // Not a name: the tag's own name, a value, text, an end tag.
+        assert_eq!(name_site("<Button|", 7), None);
+        assert_eq!(name_site("<a x=\"b c\"", 8), None);
+        assert_eq!(name_site("<a> b", 5), None);
+        assert_eq!(name_site("</a b", 5), None);
+        // A closed sibling is no parent.
+        assert_eq!(name_site("<A><B></B><C/><D x", 18).unwrap().parent.as_deref(), Some("A"));
+    }
+
+    #[test]
+    fn lists_a_tags_attributes_and_its_parents_layout_params() {
+        // Button is a TextView is a View; in a LinearLayout.
+        assert_eq!(
+            names("<LinearLayout>\n<Button |"),
+            vec!["android:id", "android:text", "android:background", "android:textColor", "android:layout_width", "android:layout_height", "android:layout_margin", "android:layout_weight"]
+                .into_iter()
+                .collect::<Vec<_>>()
+                .tap_sorted()
+        );
+        assert_eq!(names("<LinearLayout>\n<Button android:te|"), vec!["android:text", "android:textColor"]);
+        // The local name matches too.
+        assert_eq!(names("<LinearLayout>\n<Button te|"), vec!["android:text", "android:textColor"]);
+        // An attribute written already isn't offered again.
+        assert_eq!(names("<Button android:text=\"a\" android:te|"), vec!["android:textColor"]);
+        // A custom view is a View; at the root, no LinearLayout params.
+        assert_eq!(names("<com.example.Chart layout_w|"), vec!["android:layout_width"]);
+        assert_eq!(names("<View layout_we|"), Vec::<String>::new());
+        // The snippet adds the quotes unless `=` follows.
+        let items = attribute_names(&name_site("<View i", 7).unwrap(), &parse_styleables(ATTRS), 7);
+        assert_eq!(items.iter().find(|(i, _)| i.text == "android:id").map(|(_, s)| s.as_str()), Some("android:id=\"$0\""));
+    }
+
+    trait TapSorted {
+        fn tap_sorted(self) -> Vec<String>;
+    }
+
+    impl TapSorted for Vec<&str> {
+        /// In the order `names` sorts: by score (all 0 here), then text.
+        fn tap_sorted(self) -> Vec<String> {
+            let mut v: Vec<String> = self.into_iter().map(str::to_owned).collect();
+            v.sort();
+            v
+        }
     }
 }

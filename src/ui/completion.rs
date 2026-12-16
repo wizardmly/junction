@@ -176,7 +176,7 @@ impl CompletionProvider for IndexCompletion {
     fn completions(&self, rope: &Rope, offset: usize, trigger: CompletionContext, _: &mut Window, cx: &mut App) -> Task<anyhow::Result<CompletionResponse>> {
         let text = rope.to_string();
         if self.path.ends_with(".xml") {
-            return Task::ready(Ok(CompletionResponse::Array(xml_value_completions(&self.index, &text, offset, rope, cx))));
+            return Task::ready(Ok(CompletionResponse::Array(xml_value_completions(&self.index, &self.path, &text, offset, rope, cx))));
         }
         if let Some(items) = catalog_completions(&self.index.read(cx).catalogs.read().unwrap(), &self.path, &text, offset, rope) {
             return Task::ready(Ok(CompletionResponse::Array(items)));
@@ -473,11 +473,15 @@ fn groovy_completions(index: &crate::index::store::ProjectIndex, text: &str, off
 
 /// In a build script, after `libs.`: the version catalog's next accessor
 /// segments, as Gradle's generated accessors offer them.
+/// The `android:` attributes' formats and values, and each styleable's
+/// attributes.
+type FrameworkAttrs = std::sync::Arc<(std::collections::HashMap<String, crate::domain::xml_value_completion::AttrInfo>, std::collections::HashMap<String, Vec<String>>)>;
+
 /// The SDK's `attrs.xml` read once per platform: the `android:`
 /// attributes' formats and values.
-fn framework_attrs(res_dir: &std::path::Path) -> std::sync::Arc<std::collections::HashMap<String, crate::domain::xml_value_completion::AttrInfo>> {
+fn framework_attrs(res_dir: &std::path::Path) -> FrameworkAttrs {
     use std::sync::{Arc, Mutex};
-    type Attrs = Arc<std::collections::HashMap<String, crate::domain::xml_value_completion::AttrInfo>>;
+    type Attrs = FrameworkAttrs;
     static READ: Mutex<Option<(std::path::PathBuf, Attrs)>> = Mutex::new(None);
     let mut read = READ.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((dir, attrs)) = read.as_ref().filter(|(dir, _)| dir == res_dir) {
@@ -485,7 +489,7 @@ fn framework_attrs(res_dir: &std::path::Path) -> std::sync::Arc<std::collections
         return attrs.clone();
     }
     let text = std::fs::read_to_string(res_dir.join("values/attrs.xml")).unwrap_or_default();
-    let attrs: Attrs = Arc::new(crate::domain::xml_value_completion::parse_attrs(&text));
+    let attrs: Attrs = Arc::new((crate::domain::xml_value_completion::parse_attrs(&text), crate::domain::xml_value_completion::parse_styleables(&text)));
     *read = Some((res_dir.to_path_buf(), attrs.clone()));
     attrs
 }
@@ -506,14 +510,39 @@ fn style_xml_name(root: Option<&std::path::Path>, d: &crate::domain::android_res
 /// `AndroidDomUtil` / `ResourceReferenceConverter`): the attribute's enum
 /// or flag values, `true` / `false`, and `@` references to resources of the
 /// types its format takes, the framework's after `@android:`.
-fn xml_value_completions(index: &Entity<CodeIndex>, text: &str, offset: usize, rope: &Rope, cx: &App) -> Vec<CompletionItem> {
+fn xml_value_completions(index: &Entity<CodeIndex>, path: &str, text: &str, offset: usize, rope: &Rope, cx: &App) -> Vec<CompletionItem> {
     use crate::domain::android_resources::ResourceRef;
     use crate::domain::xml_value_completion as xv;
-    let Some(site) = xv::value_site(text, offset) else { return Vec::new() };
     let code = index.read(cx);
     let framework = code.framework.read().ok().and_then(|f| f.clone());
     let attrs = framework.as_ref().map(|(dir, _)| framework_attrs(dir));
-    let info = site.android_name().and_then(|n| attrs.as_ref()?.get(n));
+    let Some(site) = xv::value_site(text, offset) else {
+        // A layout's attribute names (AS's `AndroidDomExtender`).
+        let in_layout = path.split('/').rev().nth(1).is_some_and(|folder| folder == "layout" || folder.starts_with("layout-"));
+        let (Some(attrs), true) = (attrs, in_layout) else { return Vec::new() };
+        let Some(site) = xv::name_site(text, offset) else { return Vec::new() };
+        let mut names = xv::attribute_names(&site, &attrs.1, offset);
+        names.sort_by(|a, b| b.0.score.cmp(&a.0.score).then_with(|| a.0.text.cmp(&b.0.text)));
+        return names
+            .into_iter()
+            .map(|(item, snippet)| {
+                let range = lsp_types::Range { start: rope.offset_to_position(item.replace.start), end: rope.offset_to_position(item.replace.end) };
+                // The popup highlights this many leading characters: none
+                // when the typed text matched the local name (`te`).
+                let typed = &text[item.replace.clone()];
+                let lead = if item.text.to_lowercase().starts_with(&typed.to_lowercase()) { typed.to_owned() } else { String::new() };
+                CompletionItem {
+                    label: item.text,
+                    filter_text: Some(lead),
+                    kind: Some(CompletionItemKind::PROPERTY),
+                    insert_text_format: Some(InsertTextFormat::SNIPPET),
+                    text_edit: Some(CompletionTextEdit::Edit(TextEdit { range, new_text: snippet })),
+                    ..Default::default()
+                }
+            })
+            .collect();
+    };
+    let info = site.android_name().and_then(|n| attrs.as_ref()?.0.get(n));
     let mut items = xv::own_values(&site, info, offset);
     items.sort_by_key(|i| std::cmp::Reverse(i.score));
     let own = items.len();
