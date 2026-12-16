@@ -624,7 +624,7 @@ impl SyntaxHighlighter {
         text: &Rope,
         timeout: Option<Duration>,
     ) -> bool {
-        if self.text.eq(text) {
+        if same_text(&self.text, text) {
             return true;
         }
 
@@ -1016,7 +1016,7 @@ impl SyntaxHighlighter {
         injection_layers: Vec<InjectionLayer>,
     ) {
         // Only apply if the text still matches what was parsed.
-        if !self.text.eq(text) {
+        if !same_text(&self.text, text) {
             return;
         }
 
@@ -1041,7 +1041,7 @@ impl SyntaxHighlighter {
         offsets: &[usize],
         budget: Duration,
     ) -> Option<Vec<gpui_base::input::SyntaxContext>> {
-        if self.tree.is_none() || !self.text.eq(text) {
+        if self.tree.is_none() || !same_text(&self.text, text) {
             return None;
         }
         if !self.tree_current && !self.reparse_timed_out {
@@ -1422,6 +1422,13 @@ fn merge_highlight_style(style: &mut HighlightStyle, other: &HighlightStyle) {
     if let Some(fade_out) = other.fade_out {
         style.fade_out = Some(fade_out);
     }
+}
+
+/// Junction: whether `a` and `b` hold the same text. The editor hands over
+/// clones of its own rope, which compare in O(1); comparing the contents
+/// went over the whole document on every editing-context query.
+pub(crate) fn same_text(a: &Rope, b: &Rope) -> bool {
+    ropey::extra::esoterica::ropes_are_instances(a, b) || a == b
 }
 
 #[cfg(test)]

@@ -3403,21 +3403,29 @@ impl<M: InputModeKind> InputBaseState<M> {
         if head.is_empty() || head.ends_with(['=', ']', ',']) {
             return None;
         }
-        // The innermost `{` still open before the caret.
+        // The innermost `{` still open before the caret. Braces are asked
+        // about in batches, nearest first, since it is usually close by.
+        let braces: Vec<usize> = before.bytes().enumerate().rev().filter(|(_, c)| matches!(c, b'{' | b'}')).map(|(i, _)| i).collect();
         let mut depth = 0usize;
-        let open = before.char_indices().rev().find_map(|(i, c)| {
-            if !matches!(c, '{' | '}') || !code(from + i) {
-                return None;
+        let mut open = None;
+        'scan: for batch in braces.chunks(32) {
+            let offsets: Vec<usize> = batch.iter().map(|&i| from + i).collect();
+            let contexts = self.mode.syntax_contexts_at(&self.text, &offsets);
+            for (&i, context) in batch.iter().zip(contexts) {
+                if context != crate::input::SyntaxContext::Code {
+                    continue;
+                }
+                if before.as_bytes()[i] == b'}' {
+                    depth += 1;
+                } else if depth == 0 {
+                    open = Some(i);
+                    break 'scan;
+                } else {
+                    depth -= 1;
+                }
             }
-            if c == '}' {
-                depth += 1;
-            } else if depth == 0 {
-                return Some(i);
-            } else {
-                depth -= 1;
-            }
-            None
-        })?;
+        }
+        let open = open?;
         let enclosing = java_brace_header(&before[..open]);
         if enclosing.is_empty() || enclosing.ends_with(['=', ']', ',']) || java_header_opens_class_body(&enclosing) {
             return None;
@@ -3489,9 +3497,7 @@ impl<M: InputModeKind> InputBaseState<M> {
                 }
                 b';' if depth == 0 => {
                     end = Some(body + i + 1);
-                    let next = rest[i + 1..].trim_start();
-                    let next = strip_c_comments(next);
-                    if starts_rule_end(next.trim_start()) {
+                    if starts_rule_end(skip_c_comments(&rest[i + 1..])) {
                         return end;
                     }
                 }
@@ -11973,6 +11979,20 @@ mod tests {
         press(cx, "kotlin", "if (a <|> b)", "if (a |> b)");
     }
 
+    #[test]
+    fn test_c_comment_stripping() {
+        assert_eq!(strip_c_comments("a // x\nb /* y\n z */ c /* open"), "a  \nb   c  ");
+        assert_eq!(strip_c_comments("a / b /*/ c */ d //"), "a / b   d  ");
+        assert_eq!(strip_c_comments("x = 1;/"), "x = 1;/");
+        assert_eq!(skip_c_comments("  // a\n /* b */\n  case 1"), "case 1");
+        assert_eq!(skip_c_comments(" /* open"), "");
+        // Linear in the number of comments: 20 000 line comments.
+        let many = "x; // c\n".repeat(20_000);
+        let start = std::time::Instant::now();
+        assert_eq!(strip_c_comments(&many).len(), "x;  \n".len() * 20_000);
+        assert!(start.elapsed() < std::time::Duration::from_secs(1));
+    }
+
     #[gpui::test]
     fn test_kotlin_lambda_brace_detection(_cx: &mut TestAppContext) {
         for line in ["    foo ", "    foo(1) ", "val a = ", "    foo(", "    a.b<Int>", "    x -> bar ", "    foo { foo "] {
@@ -15540,25 +15560,43 @@ fn kotlin_val_insert_offset(text: &str) -> Option<usize> {
     (skip(colon + 1) < b.len()).then_some(name_at)
 }
 
-/// Junction: `text` without its `//` and `/* */` comments.
+/// Junction: `text` without its `//` and `/* */` comments, each replaced
+/// by a space. One pass: a search per comment for the next one of either
+/// kind made a comment-heavy window quadratic.
 fn strip_c_comments(text: &str) -> String {
+    let b = text.as_bytes();
     let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    loop {
-        let line = rest.find("//");
-        let block = rest.find("/*");
-        let (at, end) = match (line, block) {
-            (Some(l), Some(b)) if b < l => (b, rest[b + 2..].find("*/").map_or(rest.len(), |n| b + 2 + n + 2)),
-            (Some(l), _) => (l, rest[l..].find('\n').map_or(rest.len(), |n| l + n)),
-            (None, Some(b)) => (b, rest[b + 2..].find("*/").map_or(rest.len(), |n| b + 2 + n + 2)),
-            (None, None) => {
-                out.push_str(rest);
-                return out;
-            }
-        };
-        out.push_str(&rest[..at]);
+    let (mut copied, mut i) = (0, 0);
+    while i + 1 < b.len() {
+        if b[i] != b'/' || !matches!(b[i + 1], b'/' | b'*') {
+            i += 1;
+            continue;
+        }
+        out.push_str(&text[copied..i]);
         out.push(' ');
-        rest = &rest[end..];
+        i = if b[i + 1] == b'/' {
+            text[i..].find('\n').map_or(b.len(), |n| i + n)
+        } else {
+            text[i + 2..].find("*/").map_or(b.len(), |n| i + 2 + n + 2)
+        };
+        copied = i;
+    }
+    out.push_str(&text[copied..]);
+    out
+}
+
+/// Junction: `text` from its first character that is neither whitespace
+/// nor inside a leading `//` or `/* */` comment.
+fn skip_c_comments(mut text: &str) -> &str {
+    loop {
+        text = text.trim_start();
+        if text.starts_with("//") {
+            text = text.find('\n').map_or("", |n| &text[n..]);
+        } else if let Some(body) = text.strip_prefix("/*") {
+            text = body.find("*/").map_or("", |n| &body[n + 2..]);
+        } else {
+            return text;
+        }
     }
 }
 
