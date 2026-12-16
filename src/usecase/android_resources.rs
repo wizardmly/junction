@@ -46,6 +46,11 @@ impl ResourceTable {
         (self.by_ref.len(), self.all.len(), self.all.iter().filter(|d| d.value.is_some()).count())
     }
 
+    /// Every resource declared, in no order.
+    pub fn resources(&self) -> impl Iterator<Item = &ResourceRef> {
+        self.by_ref.keys()
+    }
+
     /// Go to Declaration: every declaration, the default folder's first.
     pub fn declarations(&self, r: &ResourceRef) -> &[Declaration] {
         self.by_ref.get(r).map_or(&[], |&(a, b)| &self.all[a as usize..b as usize])
