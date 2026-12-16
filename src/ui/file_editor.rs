@@ -938,7 +938,31 @@ impl FileEditor {
                 }
                 Some(gpui_kit::component::input::TypedEdit { before: t.before, text: t.text, replaces: t.replaces, caret: t.caret })
             });
-            state.update(cx, |state, _| state.set_typed_hook(Some(hook)));
+            // IntelliJ's XmlTagNameSynchronizer: a tag's two names change
+            // together.
+            let options = xml_options.clone();
+            let find = std::rc::Rc::new(move |text: &gpui_kit::component::input::Rope, caret: usize| {
+                let options = options.get();
+                if !options.sync_tags {
+                    return None;
+                }
+                // Cheaply: a `<` within the name's reach before the caret.
+                let near = text
+                    .chars_at(caret)
+                    .reversed()
+                    .take(51)
+                    .take_while(|&c| c == '<' || c == '/' || crate::index::xml_typed::is_tag_name_char(c))
+                    .any(|c| c == '<');
+                if !near {
+                    return None;
+                }
+                crate::index::xml_typed::linked_tag_names(&text.to_string(), caret, options.html)
+            });
+            let linked = gpui_kit::component::input::LinkedNames { find, is_name_char: crate::index::xml_typed::is_tag_name_char };
+            state.update(cx, |state, _| {
+                state.set_typed_hook(Some(hook));
+                state.set_linked_names(Some(linked));
+            });
         }
         let settings_state = state.clone();
         let mut shown = view;
@@ -4355,7 +4379,7 @@ fn imports_count(n: usize) -> String {
 
 /// Smart Keys › HTML/CSS for the XML typing handlers.
 fn xml_typed_options(view: &crate::settings::DiffSettings, html: bool) -> crate::index::xml_typed::Options {
-    crate::index::xml_typed::Options { closing_tag: view.xml_closing_tag, auto_close: view.xml_auto_close_tag, attribute_quotes: view.xml_attribute_quotes, html }
+    crate::index::xml_typed::Options { closing_tag: view.xml_closing_tag, auto_close: view.xml_auto_close_tag, attribute_quotes: view.xml_attribute_quotes, sync_tags: view.xml_sync_tags, html }
 }
 
 /// Smart Keys' Home, End on a blank line, paired brackets / quotes, surrounding the selection,

@@ -352,6 +352,8 @@ pub struct DiffSettings {
     /// Smart Keys › HTML/CSS: Add quotes for attribute value on typing '='
     /// and attribute completion.
     pub xml_attribute_quotes: bool,
+    /// Smart Keys › HTML/CSS: Simultaneous '<tag></tag>' editing.
+    pub xml_sync_tags: bool,
     /// Editor › General › Sticky Lines: Show sticky lines while scrolling
     /// (on by default, as in IntelliJ 2024.1+ and Android Studio).
     pub sticky_lines: bool,
@@ -412,6 +414,7 @@ impl Default for DiffSettings {
             xml_closing_tag: true,
             xml_auto_close_tag: true,
             xml_attribute_quotes: true,
+            xml_sync_tags: true,
             sticky_lines: true,
             sticky_lines_limit: 5,
             sticky_lines_off: Vec::new(),
@@ -510,7 +513,7 @@ impl Breadcrumbs {
 }
 
 impl DiffSettings {
-    fn fields(&mut self) -> [(&'static str, &mut bool); 43] {
+    fn fields(&mut self) -> [(&'static str, &mut bool); 44] {
         [
             ("diff_smart_end", &mut self.smart_end),
             ("diff_insert_pair_brace", &mut self.insert_pair_brace),
@@ -524,6 +527,7 @@ impl DiffSettings {
             ("diff_xml_closing_tag", &mut self.xml_closing_tag),
             ("diff_xml_auto_close_tag", &mut self.xml_auto_close_tag),
             ("diff_xml_attribute_quotes", &mut self.xml_attribute_quotes),
+            ("diff_xml_sync_tags", &mut self.xml_sync_tags),
             ("diff_sticky_lines", &mut self.sticky_lines),
             ("diff_structure_view_single_click", &mut self.view_single_click),
             ("diff_structure_view_autoscroll_from_source", &mut self.view_autoscroll_from_source),

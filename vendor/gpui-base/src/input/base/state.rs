@@ -347,6 +347,18 @@ pub struct TypedEdit {
 /// Junction: asked with the text, the caret and the character typed there.
 pub type TypedHook = Rc<dyn Fn(&Rope, usize, &str) -> Option<TypedEdit>>;
 
+/// Junction: names edited together, as IntelliJ's XmlTagNameSynchronizer
+/// keeps a start tag's name and its end tag's the same while either is
+/// typed in.
+#[derive(Clone)]
+pub struct LinkedNames {
+    /// The name around the caret and the one linked to it, when both read
+    /// the same.
+    pub find: Rc<dyn Fn(&Rope, usize) -> Option<(Range<usize>, Range<usize>)>>,
+    /// What a name may hold: typing anything else ends the link.
+    pub is_name_char: fn(char) -> bool,
+}
+
 /// Junction: after a multi-line paste with one caret, the edits that fix
 /// the pasted lines' indents, given the text and the pasted range;
 /// applied in the paste's undo step (IntelliJ's "Reformat on paste").
@@ -488,6 +500,12 @@ pub struct InputBaseState<M: InputModeKind> {
     pub(super) column_keys: Option<((usize, usize), (usize, usize), Vec<Range<usize>>)>,
     /// Junction: the app's say in what a typed character becomes.
     pub(super) typed_hook: Option<TypedHook>,
+    /// Junction: see [`LinkedNames`].
+    pub(super) linked_names: Option<LinkedNames>,
+    /// Junction: the name being edited and its linked one, kept from edit
+    /// to edit (IntelliJ's range markers), so they stay linked through
+    /// an empty name (`<|></>`).
+    pub(super) linked_ranges: Option<(Range<usize>, Range<usize>)>,
     /// Junction: IntelliJ's Smart Keys "Insert paired brackets" and "Insert
     /// pair quote": which auto-closing pairs are inserted, typed over and
     /// deleted together.
@@ -896,6 +914,8 @@ impl<M: InputModeKind> InputBaseState<M> {
             column_mode: false,
             column_keys: None,
             typed_hook: None,
+            linked_names: None,
+            linked_ranges: None,
             pair_brackets: true,
             pair_quotes: true,
             kotlin_data_class_val: true,
@@ -2107,6 +2127,50 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// Junction: sets what typed characters may become (see [`TypedEdit`]).
     pub fn set_typed_hook(&mut self, hook: Option<TypedHook>) {
         self.typed_hook = hook;
+    }
+
+    /// Junction: sets the names edited together (see [`LinkedNames`]).
+    pub fn set_linked_names(&mut self, linked: Option<LinkedNames>) {
+        self.linked_names = linked;
+        self.linked_ranges = None;
+    }
+
+    /// Junction: the edit that keeps the linked name the same as the one
+    /// `edits` change, as IntelliJ's XmlTagNameSynchronizer: one edit at a
+    /// lone caret (or selection) within a name, inserting name characters
+    /// only. The linked range and its new text, and both ranges after.
+    fn linked_name_edit(&mut self, edits: &[(Range<usize>, String)]) -> Option<(Range<usize>, String, (Range<usize>, Range<usize>))> {
+        let kept = self.linked_ranges.take();
+        let linked = self.linked_names.clone()?;
+        let [(range, new_text)] = edits else { return None };
+        if self.replaying_history || self.ime_marked_range.is_some() || !self.selections.is_single() || !new_text.chars().all(linked.is_name_char) {
+            return None;
+        }
+        let len = self.text.len();
+        let fits = |leader: &Range<usize>| leader.start <= range.start && range.end <= leader.end && leader.end <= len;
+        let same = |(leader, support): &(Range<usize>, Range<usize>)| {
+            support.end <= len && self.text.slice(leader.clone()).to_string() == self.text.slice(support.clone()).to_string()
+        };
+        let (leader, support) = match kept.filter(|ranges| fits(&ranges.0) && same(ranges)) {
+            Some(ranges) => ranges,
+            None => {
+                let found = (linked.find)(&self.text, self.cursor())?;
+                if !fits(&found.0) || !same(&found) || found.0.start < found.1.end && found.1.start < found.0.end {
+                    return None;
+                }
+                found
+            }
+        };
+        let name = self.text.slice(leader.clone()).to_string();
+        let new_name = format!("{}{new_text}{}", &name[..range.start - leader.start], &name[range.end - leader.start..]);
+        let delta = new_name.len() as isize - name.len() as isize;
+        let moved = |r: &Range<usize>, by: isize| (r.start as isize + by) as usize..(r.end as isize + by) as usize;
+        let after = if support.start >= leader.end {
+            (leader.start..(leader.end as isize + delta) as usize, moved(&(support.start..support.start + new_name.len()), delta))
+        } else {
+            (moved(&(leader.start..(leader.end as isize + delta) as usize), delta), support.start..support.start + new_name.len())
+        };
+        Some((support, new_name, after))
     }
 
     /// Junction: Smart Keys' "Insert paired brackets" and "Insert pair
@@ -6480,6 +6544,34 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// `edits` are `(byte range in the current pre-edit document, replacement)`
     /// pairs.
     pub(crate) fn replace_text_in_ranges(
+        &mut self,
+        edits: &[(Range<usize>, String)],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_editable()
+            && let Some((support, new_name, after)) = self.linked_name_edit(edits)
+        {
+            // Junction: the linked name changes with it, in one undo step;
+            // the caret stays only where the edit leaves it.
+            let (range, new_text) = &edits[0];
+            let id = self.active_selection().id;
+            let mut caret = range.start + new_text.len();
+            if support.end <= range.start {
+                caret = (caret as isize + new_name.len() as isize - support.len() as isize) as usize;
+            }
+            self.replace_text_in_ranges_unlinked(&[edits[0].clone(), (support, new_name)], window, cx);
+            let caret = caret.min(self.text.len());
+            self.selections.replace_all(vec![CursorSelection::new(id, caret, caret)]);
+            self.update_preferred_column();
+            self.undo_manager.record_selections(Vec::new(), self.selections.iter().copied().collect());
+            self.linked_ranges = Some(after);
+            return;
+        }
+        self.replace_text_in_ranges_unlinked(edits, window, cx);
+    }
+
+    fn replace_text_in_ranges_unlinked(
         &mut self,
         edits: &[(Range<usize>, String)],
         window: &mut Window,
@@ -12893,6 +12985,84 @@ mod tests {
         view.input.read_with(&cx, |state, _| {
             assert!(state.active_selection().is_empty());
         });
+    }
+
+    /// A tag's names, found the simple way: `<name` and `</name>`.
+    fn test_linked_tags() -> LinkedNames {
+        LinkedNames {
+            find: std::rc::Rc::new(|text: &Rope, caret: usize| {
+                let s = text.to_string();
+                let lt = s[..caret].rfind('<')?;
+                let start = if s[lt + 1..].starts_with('/') { lt + 2 } else { lt + 1 };
+                if !s[start..caret].chars().all(char::is_alphanumeric) {
+                    return None;
+                }
+                let end = caret + s[caret..].find(|c: char| !c.is_alphanumeric())?;
+                let name = &s[start..end];
+                let other = if start == lt + 1 {
+                    end + s[end..].find(&format!("</{name}>"))? + 2
+                } else {
+                    s[..lt].rfind(&format!("<{name}"))? + 1
+                };
+                Some((start..end, other..other + name.len()))
+            }),
+            is_name_char: char::is_alphanumeric,
+        }
+    }
+
+    /// Junction: IntelliJ's XmlSyncTagCommunityTest.
+    #[gpui::test]
+    fn test_linked_names_change_together(cx: &mut TestAppContext) {
+        let view = InputView::<EditorMode>::new(cx);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        let input = view.input;
+        let typed = |cx: &mut VisualTestContext, text: &'static str| {
+            cx.update(|window, cx| input.update(cx, |state, cx| state.replace_text_in_range(None, text, window, cx)));
+        };
+        let back = |cx: &mut VisualTestContext| cx.update(|window, cx| input.update(cx, |state, cx| state.backspace(&Backspace, window, cx)));
+        cx.update(|_, cx| input.update(cx, |state, _| state.set_linked_names(Some(test_linked_tags()))));
+        // testStartToEnd, testEndToStart.
+        setup_cursors(&mut cx, &input, "<div|></div>");
+        typed(&mut cx, "v");
+        assert_cursors(&mut cx, &input, "<divv|></divv>\n");
+        setup_cursors(&mut cx, &input, "<div></div|>");
+        typed(&mut cx, "v");
+        assert_cursors(&mut cx, &input, "<divv></divv|>\n");
+        // testUndo: both names come back.
+        cx.update(|window, cx| input.update(cx, |state, cx| state.undo(&Undo, window, cx)));
+        input.read_with(&cx, |state, _| assert_eq!(state.value(), "<div></div>\n"));
+        // testLastCharDeleted, then a new name: still linked.
+        setup_cursors(&mut cx, &input, "<div|></div>");
+        back(&mut cx);
+        back(&mut cx);
+        back(&mut cx);
+        assert_cursors(&mut cx, &input, "<|></>\n");
+        typed(&mut cx, "b");
+        assert_cursors(&mut cx, &input, "<b|></b>\n");
+        // testLastCharDeletedAndNewAdded.
+        setup_cursors(&mut cx, &input, "<a| alt='x'></a>");
+        back(&mut cx);
+        typed(&mut cx, "b");
+        assert_cursors(&mut cx, &input, "<b| alt='x'></b>\n");
+        // testSelection.
+        setup_cursors(&mut cx, &input, "<div></div>");
+        cx.update(|_, cx| input.update(cx, |state, _| state.set_selection(1, 4)));
+        typed(&mut cx, "b");
+        assert_cursors(&mut cx, &input, "<b|></b>\n");
+        // testSpace: a space ends the link.
+        setup_cursors(&mut cx, &input, "<div|></div>");
+        typed(&mut cx, " ");
+        typed(&mut cx, "v");
+        assert_cursors(&mut cx, &input, "<div v|></div>\n");
+        // testRecommence: names that differ stay apart until they match.
+        setup_cursors(&mut cx, &input, "<divv|></div>");
+        back(&mut cx);
+        typed(&mut cx, "d");
+        assert_cursors(&mut cx, &input, "<divd|></divd>\n");
+        // Text between tags is no name.
+        setup_cursors(&mut cx, &input, "<a>x|</a>");
+        typed(&mut cx, "y");
+        assert_cursors(&mut cx, &input, "<a>xy|</a>\n");
     }
 
     /// Junction: a hook that drops the keystroke wins over stepping over
