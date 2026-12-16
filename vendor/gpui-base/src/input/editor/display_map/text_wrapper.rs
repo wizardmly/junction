@@ -35,6 +35,12 @@ fn measured_wrap_boundaries(
     wrapping_indent: WrappingIndent,
     mut measure: impl FnMut(&str) -> Pixels,
 ) -> Vec<gpui::Boundary> {
+    // Most lines fit: one measurement instead of segmenting the line and
+    // probing its prefixes, which made every line of a large file cost a
+    // handful of shapings when soft wrap is on.
+    if text.is_empty() || measure(text) <= width {
+        return Vec::new();
+    }
     let indent = if wrapping_indent == WrappingIndent::Same {
         text.chars()
             .take_while(|&c| c == ' ')
@@ -229,6 +235,10 @@ pub(crate) struct TextWrapper {
 
     inline_metrics: Rc<[(Range<usize>, Pixels)]>,
     _initialized: bool,
+    /// Junction: the widest advance among printable ASCII characters in
+    /// `font` at `font_size`, once looked up; `Some(None)` when some glyph is
+    /// missing from the font itself.
+    max_ascii_advance: Option<Option<Pixels>>,
 }
 
 #[allow(unused)]
@@ -243,7 +253,21 @@ impl TextWrapper {
             lines: SumTree::new(&()),
             inline_metrics: Rc::from([]),
             _initialized: false,
+            max_ascii_advance: None,
         }
+    }
+
+    /// Junction: the widest printable ASCII advance of the font, an upper
+    /// bound on the width of an ASCII line: `len * advance`.
+    fn max_ascii_advance(&mut self, cx: &App) -> Option<Pixels> {
+        *self.max_ascii_advance.get_or_insert_with(|| {
+            let text_system = cx.text_system();
+            let font_id = text_system.resolve_font(&self.font);
+            (b' '..=b'~')
+                .map(|b| text_system.advance(font_id, self.font_size, b as char).ok().map(|size| size.width))
+                .try_fold(px(0.), |max, width| width.map(|width| if width > max { width } else { max }))
+                .filter(|max| *max > px(0.))
+        })
     }
 
     #[inline]
@@ -341,6 +365,7 @@ impl TextWrapper {
 
         self.font = font;
         self.font_size = font_size;
+        self.max_ascii_advance = None;
         self.update_all(&self.text.clone(), cx);
     }
 
@@ -377,6 +402,11 @@ impl TextWrapper {
         let font = self.font.clone();
         let font_size = self.font_size;
         let wrapping_indent = self.wrapping_indent;
+        let ascii_advance = if self.wrap_width.is_some() {
+            self.max_ascii_advance(cx)
+        } else {
+            None
+        };
         self._update(
             changed_text,
             range,
@@ -405,6 +435,14 @@ impl TextWrapper {
                     offset = range.end;
                 }
                 if fragments.is_empty() {
+                    // A printable ASCII line no wider than its widest glyph
+                    // times its length fits without shaping it at all.
+                    if let Some(advance) = ascii_advance
+                        && line_str.bytes().all(|b| (b' '..=b'~').contains(&b))
+                        && advance * line_str.len() as f32 <= wrap_width
+                    {
+                        return Vec::new();
+                    }
                     return measured_wrap_boundaries(
                         line_str,
                         wrap_width,
@@ -540,9 +578,26 @@ impl TextWrapper {
         let mut new_lines = Vec::with_capacity(new_end_row.saturating_sub(new_start_row) + 1);
         let wrap_width = self.wrap_width;
 
+        // Walk the changed lines in order instead of looking each one up
+        // twice from the root (its slice and its start offset).
+        let mut lines = changed_text.lines_at(
+            new_start_row.min(changed_text.len_lines(ropey::LineType::LF)),
+            ropey::LineType::LF,
+        );
+        let mut next_line_start = changed_text.line_start_offset(new_start_row);
         // line not contains `\n`.
-        for row in new_start_row..=new_end_row {
-            let line = changed_text.slice_line(row);
+        for _row in new_start_row..=new_end_row {
+            let line_start = next_line_start;
+            let line = match lines.next() {
+                Some(line) => {
+                    next_line_start += line.len();
+                    match line.len().checked_sub(1) {
+                        Some(end) if line.is_char_boundary(end) && line.char(end) == '\n' => line.slice(..end),
+                        _ => line,
+                    }
+                }
+                None => changed_text.slice(changed_text.len()..),
+            };
             let mut wrapped_lines = SmallVec::<[Range<usize>; 1]>::new();
             let mut prev_boundary_ix = 0;
             let mut indent_chars = 0;
@@ -556,7 +611,7 @@ impl TextWrapper {
                         // Here only have wrapped line, if there is no wrap meet, the `line_wraps`
                         // result will empty.
                         for boundary in
-                            wrap_line(&line_str, wrap_width, changed_text.line_start_offset(row))
+                            wrap_line(&line_str, wrap_width, line_start)
                         {
                             wrapped_lines.push(prev_boundary_ix..boundary.ix);
                             prev_boundary_ix = boundary.ix;
@@ -567,7 +622,7 @@ impl TextWrapper {
                         // The first visual line keeps the line's leading indentation, so it is
                         // wrapped as is.
                         let boundaries =
-                            wrap_line(&line_str, wrap_width, changed_text.line_start_offset(row));
+                            wrap_line(&line_str, wrap_width, line_start);
                         if let Some(first_ix) = boundaries.first().map(|b| b.ix) {
                             wrapped_lines.push(prev_boundary_ix..first_ix);
                             prev_boundary_ix = first_ix;
@@ -575,7 +630,7 @@ impl TextWrapper {
                             for boundary in wrap_line(
                                 &line_str[first_ix..],
                                 wrap_width,
-                                changed_text.line_start_offset(row) + first_ix,
+                                line_start + first_ix,
                             ) {
                                 let ix = first_ix + boundary.ix;
                                 wrapped_lines.push(prev_boundary_ix..ix);
@@ -1227,6 +1282,17 @@ mod tests {
             assert_eq!(cursor.row, usize::from(value.ends_with('s')));
             previous = text;
         }
+    }
+
+    #[test]
+    fn measured_wrap_measures_a_fitting_line_once() {
+        let mut measured = Vec::new();
+        let boundaries = measured_wrap_boundaries("    val s = \"text 1000\"", px(100.), WrappingIndent::Same, |s| {
+            measured.push(s.to_owned());
+            px(s.len() as f32)
+        });
+        assert!(boundaries.is_empty());
+        assert_eq!(measured, ["    val s = \"text 1000\""]);
     }
 
     #[test]
