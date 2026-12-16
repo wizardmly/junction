@@ -3152,6 +3152,7 @@ impl<M: InputModeKind> InputBaseState<M> {
                 (open == 0 || code(open - 1)).then_some(Some((3, "\"\"\"".into())))
             }
             "{" if kotlin && self.pair_brackets => self.kotlin_brace_wraps_body(at).then_some(None),
+            "{" if self.pair_brackets => self.java_brace_pair(at),
             _ => None,
         }
     }
@@ -3379,6 +3380,230 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// class constructor parameters" (on by default, as in IntelliJ).
     pub fn set_kotlin_data_class_val(&mut self, on: bool) {
         self.kotlin_data_class_val = on;
+    }
+
+    /// Junction: a Java `{` typed at `at` inside a code block (a method body,
+    /// a block, a switch) gets no `}`: IntelliJ's `JavaTypedHandlerBase`
+    /// leaves it to Enter ("manually wrapping part of method's code in 'if',
+    /// 'while', etc"). A lambda's `-> {`, an anonymous class's `new X() {`,
+    /// a local class or record, an array initializer and class bodies still
+    /// get theirs (`None`: the language configuration decides).
+    fn java_brace_pair(&self, at: usize) -> Option<Option<(usize, SharedString)>> {
+        let code = |o: usize| M::editing_syntax_context(self, o) == crate::input::SyntaxContext::Code;
+        if !code(at) {
+            return None;
+        }
+        let mut from = at.saturating_sub(65536);
+        while !self.text.is_char_boundary(from) {
+            from += 1;
+        }
+        let before = self.text.slice(from..at).to_string();
+        let head = strip_c_comments(&before);
+        let head = head.trim_end();
+        if head.is_empty() || head.ends_with(['=', ']', ',']) {
+            return None;
+        }
+        // The innermost `{` still open before the caret.
+        let mut depth = 0usize;
+        let open = before.char_indices().rev().find_map(|(i, c)| {
+            if !matches!(c, '{' | '}') || !code(from + i) {
+                return None;
+            }
+            if c == '}' {
+                depth += 1;
+            } else if depth == 0 {
+                return Some(i);
+            } else {
+                depth -= 1;
+            }
+            None
+        })?;
+        let enclosing = java_brace_header(&before[..open]);
+        if enclosing.is_empty() || enclosing.ends_with(['=', ']', ',']) || java_header_opens_class_body(&enclosing) {
+            return None;
+        }
+        if self.java_case_rule_body_end(at, at).is_some() {
+            return Some(None);
+        }
+        let header = java_brace_header(&before);
+        if header.ends_with("->") || java_header_opens_class_body(&header) {
+            return None;
+        }
+        Some(None)
+    }
+
+    /// Junction: when the caret at `at` follows a Java switch rule's `->`
+    /// (`case 1 -> |foo();`) and expression or throw statements follow it,
+    /// the end of the last of them, which a typed `{` wraps
+    /// (`JavaTypedHandlerBase.processOpenBraceInOneLineCaseRule`).
+    fn java_case_rule_body_end(&self, at: usize, body: usize) -> Option<usize> {
+        let row = self.text.offset_to_point(at).row;
+        let mut label = self.text.slice(self.text.line_start_offset(row)..at).to_string();
+        // Or the `case` line above (`case 1 ->` / `|foo();`).
+        if label.trim().is_empty() {
+            label = (row.saturating_sub(5)..row).rev().find_map(|r| {
+                let text = self.text.slice(self.text.line_start_offset(r)..self.text.line_end_offset(r)).to_string();
+                (!text.trim().is_empty()).then_some(text)
+            })?;
+        }
+        let label = label.trim();
+        if !label.ends_with("->") || !(label.starts_with("case ") || label.starts_with("default")) {
+            return None;
+        }
+        let rest = self.text.slice(body..(body + 65536).min(self.text.len())).to_string();
+        let mut end = None;
+        let mut i = rest.len() - rest.trim_start().len();
+        let starts_rule_end = |s: &str| {
+            let word = s.split(|c: char| !c.is_alphanumeric() && c != '_').next().unwrap_or("");
+            s.is_empty()
+                || s.starts_with(['}', '{'])
+                || matches!(word, "case" | "default" | "if" | "for" | "while" | "do" | "try" | "switch" | "synchronized" | "return" | "break" | "yield" | "continue")
+        };
+        if starts_rule_end(&rest[i..]) {
+            return None;
+        }
+        let b = rest.as_bytes();
+        let mut depth = 0i32;
+        while i < b.len() {
+            if rest[i..].starts_with("//") {
+                i += rest[i..].find('\n').unwrap_or(b.len() - i);
+                continue;
+            }
+            if rest[i..].starts_with("/*") {
+                i += rest[i + 2..].find("*/").map_or(b.len() - i, |n| n + 4);
+                continue;
+            }
+            match b[i] {
+                q @ (b'"' | b'\'') => {
+                    i += 1;
+                    while i < b.len() && b[i] != q && b[i] != b'\n' {
+                        i += if b[i] == b'\\' { 2 } else { 1 };
+                    }
+                }
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' => {
+                    depth -= 1;
+                    if depth < 0 {
+                        return end;
+                    }
+                }
+                b';' if depth == 0 => {
+                    end = Some(body + i + 1);
+                    let next = rest[i + 1..].trim_start();
+                    let next = strip_c_comments(next);
+                    if starts_rule_end(next.trim_start()) {
+                        return end;
+                    }
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        end
+    }
+
+    /// Junction: after a `{` typed at a Java switch rule's `->` with
+    /// statements after it, the `}` after them on a line of its own at the
+    /// `case` line's indent, and the statement moved off the `case` line.
+    fn wrap_java_case_rule(&mut self, typed: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if typed != "{"
+            || !self.pair_brackets
+            || self.mode.language_name() != "java"
+            || !self.is_code_editor()
+            || !self.selections.is_single()
+            || !self.active_selection().is_empty()
+        {
+            return false;
+        }
+        let caret = self.cursor();
+        if caret == 0 || self.text.chars_at(caret).reversed().next() != Some('{') {
+            return false;
+        }
+        let Some(end) = self.java_case_rule_body_end(caret - 1, caret) else {
+            return false;
+        };
+        let row = self.text.offset_to_point(caret).row;
+        let line = self.text.slice(self.text.line_start_offset(row)..caret).to_string();
+        let indent: String = line.chars().take_while(|c| matches!(c, ' ' | '\t')).collect();
+        let tab = self.mode.tab_size();
+        let level = if tab.hard_tabs { "\t".to_owned() } else { " ".repeat(tab.tab_size.max(1)) };
+        let rest = self.text.slice(caret..self.text.line_end_offset(row)).to_string();
+        // One edit at a time: several ranges would leave a caret at each.
+        self.replace_text_in_ranges(&[(end..end, format!("\n{indent}}}"))], window, cx);
+        if !rest.trim().is_empty() {
+            let spaces = rest.len() - rest.trim_start().len();
+            self.replace_text_in_ranges(&[(caret..caret + spaces, format!("\n{indent}{level}"))], window, cx);
+        }
+        self.set_cursor_to(caret);
+        self.update_preferred_column();
+        true
+    }
+
+    /// Junction: a Java `{` typed just before the `)` closing an `if` or
+    /// `while` condition with nothing after it (`if (f()|)`) completes the
+    /// statement with a block, as IntelliJ's `JavaTypedHandlerBase` runs
+    /// Complete Current Statement there (testFixIfByBrace,
+    /// testFixWhileByBrace). Returns the range to replace, its text and the
+    /// caret's place in it.
+    fn java_brace_completes_statement(&self, range: &Range<usize>, text: &str) -> Option<(Range<usize>, String, usize)> {
+        if text != "{"
+            || !self.pair_brackets
+            || !range.is_empty()
+            || range.start != self.cursor()
+            || self.silent_replace_text
+            || self.ime_marked_range.is_some()
+            || !self.is_code_editor()
+            || !self.selections.is_single()
+            || self.mode.language_name() != "java"
+        {
+            return None;
+        }
+        let caret = range.start;
+        let row = self.text.offset_to_point(caret).row;
+        let line_start = self.text.line_start_offset(row);
+        let line_end = self.text.line_end_offset(row);
+        let after = self.text.slice(caret..line_end).to_string();
+        if !after.starts_with(')') || !after[1..].trim().is_empty() {
+            return None;
+        }
+        let code = |o: usize| M::editing_syntax_context(self, o) == crate::input::SyntaxContext::Code;
+        if !code(caret) {
+            return None;
+        }
+        let before = self.text.slice(line_start..caret).to_string();
+        let mut depth = 0;
+        let open = before.char_indices().rev().find_map(|(i, c)| {
+            match c {
+                ')' if code(line_start + i) => depth += 1,
+                '(' if code(line_start + i) => {
+                    if depth == 0 {
+                        return Some(i);
+                    }
+                    depth -= 1;
+                }
+                _ => {}
+            }
+            None
+        })?;
+        let keyword = before[..open].trim_end();
+        let word = &keyword[keyword.trim_end_matches(|c: char| c.is_alphanumeric() || c == '_').len()..];
+        let condition = before[open + 1..].trim();
+        if !matches!(word, "if" | "while") || condition.is_empty() || java_header_opens_class_body(&before) {
+            return None;
+        }
+        // Only where no statement follows to become the body.
+        let next = (row + 1..self.text.lines_len().min(row + 200)).find_map(|r| {
+            let text = self.text.slice(self.text.line_start_offset(r)..self.text.line_end_offset(r)).to_string();
+            (!text.trim().is_empty()).then_some(text)
+        });
+        if next.is_some_and(|line| !line.trim_start().starts_with('}')) {
+            return None;
+        }
+        let indent: String = before.chars().take_while(|c| matches!(c, ' ' | '\t')).collect();
+        let tab = self.mode.tab_size();
+        let level = if tab.hard_tabs { "\t".to_owned() } else { " ".repeat(tab.tab_size.max(1)) };
+        let head = format!(") {{\n{indent}{level}");
+        Some((caret..line_end, format!("{head}\n{indent}}}"), head.len()))
     }
 
     pub(super) fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
@@ -6416,6 +6641,15 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
                         vec![selection_before],
                         self.selections.iter().copied().collect(),
                     );
+                } else if let Some((fix, text, at)) = self.java_brace_completes_statement(&range, new_text) {
+                    // Junction: `if (x|)` + `{` completes the statement.
+                    self.replace_text_in_ranges(&[(fix.clone(), text)], window, cx);
+                    self.set_cursor_to(fix.start + at);
+                    self.update_preferred_column();
+                    self.undo_manager.record_selections(
+                        vec![selection_before],
+                        self.selections.iter().copied().collect(),
+                    );
                 } else if let Some(edit) = self.typed_edit(&range, new_text) {
                     let start = range.start.saturating_sub(edit.before);
                     let end = (range.end + edit.replaces).min(self.text.len());
@@ -6455,7 +6689,10 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
                 self.undo_manager.commit_transaction();
             }
             if !ends_composition && !self.silent_replace_text && !self.replaying_history {
-                self.reindent_typed_line(new_text, window, cx);
+                // A wrapped switch rule's `{` stays where it was typed.
+                if !self.wrap_java_case_rule(new_text, window, cx) {
+                    self.reindent_typed_line(new_text, window, cx);
+                }
                 if let Some(at) = val_at {
                     self.insert_kotlin_val(at, window, cx);
                 }
@@ -11858,6 +12095,54 @@ mod tests {
     }
 
     #[gpui::test]
+    fn test_typing_braces_after_java_typing_test_cases(cx: &mut TestAppContext) {
+        let typing = |cx: &mut TestAppContext, text: &str, typed: &str, expected: &str| {
+            let view = InputView::<EditorMode>::build_with(cx, |window, cx| {
+                crate::input::EditorState::new(window, cx).language("java")
+            });
+            let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+            setup_cursors(&mut cx, &view.input, text);
+            cx.update(|window, cx| {
+                set_test_syntax_provider(Rc::new(CStyleComments), cx);
+                view.input.update(cx, |state, cx| {
+                    state.set_tab_size(crate::input::TabSize { tab_size: 4, hard_tabs: false }, cx);
+                    for ch in typed.chars() {
+                        state.replace_text_in_range(None, &ch.to_string(), window, cx);
+                    }
+                });
+            });
+            assert_cursors(&mut cx, &view.input, expected);
+        };
+        let m = |body: &str| format!("class A {{\n    void m() {{\n{body}\n    }}\n}}");
+        // In a code block `{` waits for Enter to get its `}`.
+        typing(cx, &m("        if (a) |"), "{", &m("        if (a) {|"));
+        typing(cx, &m("        if (a) |\n        foo();"), "{", &m("        if (a) {|\n        foo();"));
+        typing(cx, &m("        /* class */ try |"), "{", &m("        /* class */ try {|"));
+        // But not a lambda, an anonymous or local class, an array initializer
+        // (testInsertPairedBraceFor*, testInsertPairedBraceBeforeDot).
+        typing(cx, &m("        run(() -> |);"), "{", &m("        run(() -> {|});"));
+        typing(cx, &m("        new Runnable() |.run();"), "{", &m("        new Runnable() {|}.run();"));
+        typing(cx, &m("        x = foo(new Comparator<String>() |);"), "{", &m("        x = foo(new Comparator<String>() {|});"));
+        typing(cx, &m("        class X |"), "{", &m("        class X {|}"));
+        typing(cx, &m("        record R(int x) |"), "{", &m("        record R(int x) {|}"));
+        typing(cx, &m("        int[] a = |"), "{", &m("        int[] a = {|}"));
+        typing(cx, &m("        int[][] a = {|"), "{", &m("        int[][] a = {{|}"));
+        // Class bodies and the top level as before.
+        typing(cx, "class A |", "{", "class A {|}");
+        typing(cx, "class A {\n    void m() |\n}", "{", "class A {\n    void m() {|}\n}");
+        // `if (x|)` completes the statement (testFixIfByBrace), unless the
+        // condition ends in an anonymous class (testFixIfByBraceNewObject).
+        typing(cx, &m("        if (f()|)"), "{", &m("        if (f()) {\n            |\n        }"));
+        typing(cx, &m("        while (f()|)"), "{", &m("        while (f()) {\n            |\n        }"));
+        typing(cx, &m("        if (f() && new Object()|)"), "{", &m("        if (f() && new Object(){|})"));
+        // A switch rule's statements go into the block (testCloseBracesAfterSwitchRule*).
+        let sw = |rule: &str| format!("class X {{\n  void m() {{\n    switch (o) {{\n{rule}\n      case 2 -> f();\n    }}\n  }}\n}}");
+        typing(cx, &sw("      case 1 -> |\n          a();\n          b();"), "{", &sw("      case 1 -> {|\n          a();\n          b();\n      }"));
+        typing(cx, &sw("      case 1 -> | a();"), "{", &sw("      case 1 -> {|\n          a();\n      }"));
+        typing(cx, &sw("      case 1 -> |"), "{", &sw("      case 1 -> {|}"));
+    }
+
+    #[gpui::test]
     fn test_kotlin_string_template_brace_auto_closes(cx: &mut TestAppContext) {
         let view = InputView::<EditorMode>::build_with(cx, |window, cx| {
             crate::input::EditorState::new(window, cx).language("kotlin")
@@ -15253,4 +15538,68 @@ fn kotlin_val_insert_offset(text: &str) -> Option<usize> {
         return None;
     }
     (skip(colon + 1) < b.len()).then_some(name_at)
+}
+
+/// Junction: `text` without its `//` and `/* */` comments.
+fn strip_c_comments(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    loop {
+        let line = rest.find("//");
+        let block = rest.find("/*");
+        let (at, end) = match (line, block) {
+            (Some(l), Some(b)) if b < l => (b, rest[b + 2..].find("*/").map_or(rest.len(), |n| b + 2 + n + 2)),
+            (Some(l), _) => (l, rest[l..].find('\n').map_or(rest.len(), |n| l + n)),
+            (None, Some(b)) => (b, rest[b + 2..].find("*/").map_or(rest.len(), |n| b + 2 + n + 2)),
+            (None, None) => {
+                out.push_str(rest);
+                return out;
+            }
+        };
+        out.push_str(&rest[..at]);
+        out.push(' ');
+        rest = &rest[end..];
+    }
+}
+
+/// Junction: what comes before a Java `{` back to the previous `;`, `{` or
+/// `}`, without comments and trimmed: `void f()`, `class A extends B`,
+/// `x -> `, `new Runnable()`.
+fn java_brace_header(before: &str) -> String {
+    let code = strip_c_comments(before);
+    let start = code.rfind([';', '{', '}']).map_or(0, |at| at + 1);
+    code[start..].trim().to_owned()
+}
+
+/// Junction: whether a Java `{` after `header` opens a class body: a
+/// class, interface, enum or record declaration, or an anonymous class.
+fn java_header_opens_class_body(header: &str) -> bool {
+    let words: Vec<&str> = header.split(|c: char| !c.is_alphanumeric() && c != '_').filter(|w| !w.is_empty()).collect();
+    if words.iter().any(|w| matches!(*w, "class" | "interface" | "enum" | "record")) {
+        return true;
+    }
+    // `new Foo<Bar>(args)`: the call's `(` right after the created type.
+    if !header.ends_with(')') {
+        return false;
+    }
+    let mut depth = 0;
+    let Some(open) = header.char_indices().rev().find_map(|(i, c)| {
+        match c {
+            ')' => depth += 1,
+            '(' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+        None
+    }) else {
+        return false;
+    };
+    let head = header[..open].trim_end();
+    let head = head.trim_end_matches(|c: char| c.is_alphanumeric() || matches!(c, '_' | '.' | '$' | '<' | '>' | '?' | ',' | ' '));
+    let new_at = header[..open].rfind("new ");
+    new_at.is_some_and(|n| head.len() <= n + 4 && (n == 0 || !header[..n].ends_with(|c: char| c.is_alphanumeric() || c == '_')))
 }
