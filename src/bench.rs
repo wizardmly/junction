@@ -448,6 +448,51 @@ fn kotlin_string_template_is_code_inside() {
     assert_eq!(contexts, [String, String, Code, Code, String, Code, Code, String]);
 }
 
+/// Where strings, comments and interpolations are, language by language:
+/// `§S` marks a place inside a string, `§C` code, `§M` a comment.
+#[test]
+fn syntax_context_across_languages() {
+    use gpui_kit::component::highlighter::SyntaxHighlighter;
+    use gpui_kit::component::input::SyntaxContext;
+
+    crate::ui::file_editor::register_grammars();
+    let samples: &[(&str, &str)] = &[
+        ("kotlin", "val a = \"\"\"x§S ${b§C} §S\"\"\"\nval c = '§Sx'\nval d = §C'x'\n// §M\n"),
+        ("java", "class A { String a = \"x§S\"; char c = '§Sx'; /* §M */ void f() { g(§C); } }\n"),
+        ("groovy", "def a = \"x ${b§C} §S\"\ndef c = 'x§S'\ndef e = \"\"\"x ${f§C} y§S\"\"\"\nplugins { id 'java§S' }\n// §M\n"),
+        ("swift", "let a = \"x \\(b§C) §S\"\n// §M\n"),
+        ("rust", "let c = 'x§S'; // §M\n"),
+        ("c", "char c = 'x§S'; int f(§C); // §M\n"),
+        ("xml", "<a b=\"x§S\">te§Cxt<!-- §M --></a>\n"),
+        ("yaml", "a: \"x§S\" # §M\nb: 'y§S'\n"),
+        ("bash", "a=\"x $(b§C) §S\" # §M\n"),
+    ];
+    for (language, sample) in samples {
+        // (offset, expected) for each mark, with the marks taken out.
+        let (mut text, mut marks, mut rest) = (String::new(), Vec::new(), *sample);
+        while let Some(i) = rest.find('§') {
+            text.push_str(&rest[..i]);
+            let kind = rest[i + '§'.len_utf8()..].chars().next().unwrap();
+            marks.push((text.len(), kind));
+            rest = &rest[i + '§'.len_utf8() + 1..];
+        }
+        text.push_str(rest);
+        let rope = Rope::from(text.as_str());
+        let mut highlighter = SyntaxHighlighter::new(language);
+        assert!(highlighter.update(None, &rope, None), "{language} parses");
+        let offsets: Vec<usize> = marks.iter().map(|(at, _)| *at).collect();
+        let got = highlighter.syntax_contexts(&rope, &offsets, std::time::Duration::from_secs(1)).unwrap();
+        for ((at, kind), got) in marks.iter().zip(got) {
+            let expected = match kind {
+                'S' => SyntaxContext::String,
+                'M' => SyntaxContext::Comment,
+                _ => SyntaxContext::Code,
+            };
+            assert_eq!(got, expected, "{language} at `{}|{}`", &text[..*at], &text[*at..]);
+        }
+    }
+}
+
 /// What a context query costs right after a one-character edit:
 /// `cargo test --release bench_syntax_context -- --ignored --nocapture`.
 #[test]

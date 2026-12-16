@@ -306,7 +306,7 @@ fn preview_row(path: &str, text: &str, at: usize) -> crate::domain::rename::Occu
 /// ObjC, XML, Groovy (Gradle), .properties and V aren't built in; CMake,
 /// proto and C# come without queries. Ours (Groovy, proto, V) are in
 /// assets/highlights.
-fn register_grammars() {
+pub(crate) fn register_grammars() {
     use gpui_kit::component::highlighter::{LanguageConfig, LanguageRegistry};
     let registry = LanguageRegistry::singleton();
     for (name, language, highlights) in grammars() {
