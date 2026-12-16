@@ -2915,6 +2915,9 @@ impl<M: InputModeKind> InputBaseState<M> {
         {
             return Some((1, "}".into()));
         }
+        if let Some(pair) = self.kotlin_typed_pair(range.start, text) {
+            return pair;
+        }
         if self
             .text
             .chars_at(range.start)
@@ -2984,6 +2987,22 @@ impl<M: InputModeKind> InputBaseState<M> {
         }
         let rules = self.mode.language_config()?;
         let cursor = self.cursor();
+        // Junction: a typed `>` steps over the one closing a Kotlin or Java
+        // type argument list (`List<Set<Int|>>`), as IntelliJ's
+        // `TypedHandlerUtil.handleGenericGT`.
+        if new_text == ">"
+            && self.pair_brackets
+            && self.text.chars_at(cursor).next() == Some('>')
+            && matches!(self.mode.language_name().as_ref(), "kotlin" | "java")
+            && M::editing_syntax_context(self, cursor) == crate::input::SyntaxContext::Code
+        {
+            let row = self.text.offset_to_point(cursor).row;
+            let head = self.text.slice(self.text.line_start_offset(row)..cursor).to_string().replace("->", "");
+            let open = head.matches('<').count() as isize - head.matches('>').count() as isize;
+            if open > 0 || self.mode.auto_closed_pairs().contains_closer(cursor, 0, 1) {
+                return Some(cursor + 1);
+            }
+        }
         for (open, close, not_in) in rules.closing_pairs().filter(|(open, close, _)| self.pairs_allowed(open, close)) {
             for (index, _) in close.char_indices() {
                 if !close[index..].starts_with(new_text)
@@ -3084,6 +3103,239 @@ impl<M: InputModeKind> InputBaseState<M> {
             Some(ws_start..at + 1)
         } else {
             Some(ws_start..off)
+        }
+    }
+
+    /// Junction: IntelliJ's Kotlin (and Java) typed handlers for a lone
+    /// typed character at `at`: `Some(Some(pair))` pairs it, `Some(None)`
+    /// leaves it alone, `None` falls back to the language configuration.
+    /// - `<` after a class-like name (`HashSet<`, `T<`) or `fun` gets a `>`
+    ///   (`LtGtTypingUtils.shouldAutoCloseAngleBracket`; Java also after
+    ///   `.`), not after `listOf` or in `a <`;
+    /// - Kotlin `""` then `"` opens a raw string `"""|"""`;
+    /// - Kotlin `{` after `if (…)`, `for (…)`, `while (…)`, `else` or `try`
+    ///   gets no `}` when the statement it would wrap follows it.
+    fn kotlin_typed_pair(&self, at: usize, text: &str) -> Option<Option<(usize, SharedString)>> {
+        let language = self.mode.language_name();
+        let kotlin = language == "kotlin";
+        if !kotlin && language != "java" {
+            return None;
+        }
+        let code = |at: usize| M::editing_syntax_context(self, at) == crate::input::SyntaxContext::Code;
+        let is_word = |c: char| c.is_alphanumeric() || c == '_';
+        let next = self.text.chars_at(at).next();
+        let row = self.text.offset_to_point(at).row;
+        let head = self.text.slice(self.text.line_start_offset(row)..at).to_string();
+        match text {
+            "<" if self.pair_brackets => {
+                if next.is_some_and(is_word) || !code(at) {
+                    return None;
+                }
+                let name = &head[head.trim_end_matches(is_word).len()..];
+                let class_like = name.chars().next().is_some_and(char::is_uppercase)
+                    && (name.chars().count() == 1 || name.chars().skip(1).any(char::is_lowercase));
+                let after_fun = kotlin && {
+                    let trimmed = head.trim_end();
+                    trimmed.ends_with("fun") && !trimmed[..trimmed.len() - 3].ends_with(is_word)
+                };
+                let after_dot = !kotlin && head.ends_with('.');
+                Some((class_like || after_fun || after_dot).then(|| (1, ">".into())))
+            }
+            "\"" if kotlin && self.pair_quotes => {
+                if !head.ends_with("\"\"") || head.ends_with("\"\"\"") || next == Some('"') || self.is_escaped_at(at - 2) {
+                    return None;
+                }
+                let open = at - 2;
+                (open == 0 || code(open - 1)).then_some(Some((3, "\"\"\"".into())))
+            }
+            "{" if kotlin && self.pair_brackets => self.kotlin_brace_wraps_body(at).then_some(None),
+            _ => None,
+        }
+    }
+
+    /// Junction: whether a Kotlin `{` typed at `at` follows a control-flow
+    /// header (`if (…)`, `for (…)`, `while (…)`, `else`, `try`, possibly on
+    /// the line above) whose body statement already comes after it, so
+    /// IntelliJ's `KotlinTypedHandler` adds no `}`.
+    fn kotlin_brace_wraps_body(&self, at: usize) -> bool {
+        let row = self.text.offset_to_point(at).row;
+        let Some(header_row) = (row.saturating_sub(20)..=row).rev().find(|&r| {
+            let end = if r == row { at } else { self.text.line_end_offset(r) };
+            !self.text.slice(self.text.line_start_offset(r)..end).to_string().trim().is_empty()
+        }) else {
+            return false;
+        };
+        let end = if header_row == row { at } else { self.text.line_end_offset(header_row) };
+        let head = self.text.slice(self.text.line_start_offset(header_row)..end).to_string();
+        let head = head.trim_end();
+        let is_word = |c: char| c.is_alphanumeric() || c == '_';
+        let last_word = |s: &str| s[s.trim_end_matches(is_word).len()..].to_owned();
+        let header = if head.ends_with(')') {
+            let mut depth = 0;
+            head.char_indices().rev().find_map(|(i, c)| {
+                match c {
+                    ')' => depth += 1,
+                    '(' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            return Some(i);
+                        }
+                    }
+                    _ => {}
+                }
+                None
+            })
+            .is_some_and(|open| matches!(last_word(head[..open].trim_end()).as_str(), "if" | "for" | "while"))
+        } else {
+            matches!(last_word(head).as_str(), "else" | "try")
+        };
+        if !header || M::editing_syntax_context(self, at) != crate::input::SyntaxContext::Code {
+            return false;
+        }
+        // The first thing after the caret, past blank lines and `//` comments.
+        let rest = self.text.slice(at..(at + 4096).min(self.text.len())).to_string();
+        let mut body = rest.trim_start();
+        while body.starts_with("//") {
+            body = body.find('\n').map_or("", |n| body[n..].trim_start());
+        }
+        !body.is_empty() && !body.starts_with(['}', ')'])
+    }
+
+    /// Junction: after `{` or `}` typed as the first thing on a line (in
+    /// C-like languages), the line moves to where it belongs, as IntelliJ's
+    /// `TypedHandler.indentBrace`. In Kotlin also, after
+    /// `KotlinTypedHandler.autoIndentCase`: a line starting a call chain
+    /// (`.`, `?.`) or going on with `?:`, `&&`, `||`, a class header's
+    /// supertype list (`:`), and a property's `get(` / `set(`.
+    fn reindent_typed_line(&mut self, typed: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_code_editor()
+            || !self.mode.is_smart_indent()
+            || !self.selections.is_single()
+            || !self.active_selection().is_empty()
+            || !matches!(typed, "{" | "}" | "." | ":" | "&" | "|" | "(")
+        {
+            return;
+        }
+        let language = self.mode.language_name();
+        let kotlin = language == "kotlin";
+        let c_like = matches!(
+            language.as_ref(),
+            "java" | "kotlin" | "groovy" | "c" | "cpp" | "javascript" | "typescript" | "go" | "swift" | "dart" | "scala" | "rust"
+        );
+        if !c_like || (!kotlin && !matches!(typed, "{" | "}")) {
+            return;
+        }
+        let caret = self.cursor();
+        let row = self.text.offset_to_point(caret).row;
+        let start = self.text.line_start_offset(row);
+        let end = self.text.line_end_offset(row);
+        let before = self.text.slice(start..caret).to_string();
+        let word = before.trim_start_matches([' ', '\t']);
+        if M::editing_syntax_context(self, caret - typed.len()) != crate::input::SyntaxContext::Code {
+            return;
+        }
+        let indent = &before[..before.len() - word.len()];
+        let rest = self.text.slice(start + indent.len()..end).to_string();
+        let target = if word == "}" {
+            // The indent of the line holding the matching `{`.
+            let close = caret - 1;
+            let from = close.saturating_sub(65536);
+            let scan = self.text.slice(from..close).to_string();
+            let mut depth = 0usize;
+            let open = scan.char_indices().rev().find_map(|(i, c)| {
+                if !matches!(c, '{' | '}') || M::editing_syntax_context(self, from + i) != crate::input::SyntaxContext::Code {
+                    return None;
+                }
+                if c == '}' {
+                    depth += 1;
+                } else if depth == 0 {
+                    return Some(from + i);
+                } else {
+                    depth -= 1;
+                }
+                None
+            });
+            match open {
+                Some(open) => {
+                    let open_row = self.text.offset_to_point(open).row;
+                    let line = self.text.slice(self.text.line_start_offset(open_row)..open).to_string();
+                    Some(line[..line.len() - line.trim_start_matches([' ', '\t']).len()].to_owned())
+                }
+                None => self.proper_indent(row, &rest),
+            }
+        } else if word == typed && typed == "{" || matches!(word, "." | "?.") {
+            self.proper_indent(row, &rest)
+        } else if kotlin {
+            self.kotlin_continuation_indent(row, word)
+        } else {
+            None
+        };
+        let Some(target) = target else {
+            return;
+        };
+        if target == indent {
+            return;
+        }
+        let shift = target.len() as isize - indent.len() as isize;
+        self.replace_text_in_ranges(&[(start..start + indent.len(), target)], window, cx);
+        self.set_cursor_to((caret as isize + shift) as usize);
+        self.update_preferred_column();
+    }
+
+    /// Junction: the indent of a Kotlin line at `row` whose text before the
+    /// caret is `word`, when that starts one of `KotlinTypedHandler`'s
+    /// auto-indent cases: `?:`, `&&`, `||` (a continuation indent, or the
+    /// line above's when it starts the same way or leaves a bracket open),
+    /// `:` under a class or object header, `get(` / `set(` under a property.
+    fn kotlin_continuation_indent(&self, row: usize, word: &str) -> Option<String> {
+        let above = (0..row).rev().find_map(|r| {
+            let text = self.text.slice(self.text.line_start_offset(r)..self.text.line_end_offset(r)).to_string();
+            (!text.trim().is_empty()).then_some(text)
+        })?;
+        let indent = above[..above.len() - above.trim_start().len()].to_owned();
+        let tab = self.mode.tab_size();
+        let level = if tab.hard_tabs { "\t".to_owned() } else { " ".repeat(tab.tab_size.max(1)) };
+        let deeper = |mut s: String| {
+            s.push_str(&level);
+            s
+        };
+        let code = above.trim();
+        fn strip(mut s: &str) -> &str {
+            const MODIFIERS: [&str; 12] =
+                ["private", "protected", "internal", "public", "override", "open", "final", "inline", "external", "lateinit", "const", "abstract"];
+            while let Some(r) = MODIFIERS.iter().find_map(|m| s.strip_prefix(m).filter(|r| r.starts_with(' ')).map(str::trim_start)) {
+                s = r;
+            }
+            s
+        }
+        match word {
+            "?:" | "&&" | "||" => {
+                if ["?:", "&&", "||"].iter().any(|op| code.starts_with(op)) {
+                    return Some(indent);
+                }
+                Some(deeper(indent))
+            }
+            ":" => {
+                let header = strip(code.strip_prefix("data ").unwrap_or(code));
+                let declares = ["class ", "object ", "interface ", "companion object", "enum class ", "sealed class ", "data class "]
+                    .iter()
+                    .any(|k| header.starts_with(k));
+                (declares && !code.ends_with('{')).then(|| deeper(indent))
+            }
+            _ => {
+                let accessor = |s: &str| {
+                    let s = strip(s);
+                    s.starts_with("get(") || s.starts_with("set(") || s == "get" || s == "set" || s.starts_with("get ") || s.starts_with("set ")
+                };
+                if !(word.ends_with("get(") || word.ends_with("set(")) || !accessor(word) {
+                    return None;
+                }
+                if accessor(code) {
+                    return Some(indent);
+                }
+                let property = strip(code);
+                (property.starts_with("val ") || property.starts_with("var ")).then(|| deeper(indent))
+            }
         }
     }
 
@@ -6147,6 +6399,9 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
             }
             if ends_composition {
                 self.undo_manager.commit_transaction();
+            }
+            if !ends_composition && !self.silent_replace_text && !self.replaying_history {
+                self.reindent_typed_line(new_text, window, cx);
             }
 
             if !self.silent_replace_text {
@@ -11448,6 +11703,60 @@ mod tests {
         assert!(kotlin_braces_balanced("val s = \"\"\"{${x}\"\"\""));
         assert!(!kotlin_braces_balanced("fun f() {\n  if (a) {\n}"));
         assert!(!kotlin_braces_balanced("}{"));
+    }
+
+    #[gpui::test]
+    fn test_typing_after_kotlin_typed_handler_cases(cx: &mut TestAppContext) {
+        let typing = |cx: &mut TestAppContext, language: &'static str, text: &str, typed: &str, expected: &str| {
+            let view = InputView::<EditorMode>::build_with(cx, move |window, cx| {
+                crate::input::EditorState::new(window, cx).language(language)
+            });
+            let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+            setup_cursors(&mut cx, &view.input, text);
+            cx.update(|window, cx| {
+                set_test_syntax_provider(Rc::new(CStyleComments), cx);
+                view.input.update(cx, |state, cx| {
+                    state.set_tab_size(crate::input::TabSize { tab_size: 4, hard_tabs: false }, cx);
+                    for ch in typed.chars() {
+                        state.replace_text_in_range(None, &ch.to_string(), window, cx);
+                    }
+                });
+            });
+            assert_cursors(&mut cx, &view.input, expected);
+        };
+        // `<` after a class-like name or `fun` (testTypeLt*), and `>` steps
+        // over the generated one (testMoveThroughGT).
+        typing(cx, "kotlin", "fun some(a : HashSet|)", "<", "fun some(a : HashSet<|>)");
+        typing(cx, "kotlin", "fun |", "<", "fun <|>");
+        typing(cx, "kotlin", "class Some| {}", "<T>", "class Some<T>| {}");
+        typing(cx, "kotlin", "val a: List<Set<Int|>>", ">>", "val a: List<Set<Int>>|");
+        typing(cx, "kotlin", "fun some() { val a = 12; a |}", "<", "fun some() { val a = 12; a <|}");
+        typing(cx, "kotlin", "val b = listOf|", "<", "val b = listOf<|");
+        typing(cx, "java", "List|", "<", "List<|>");
+        typing(cx, "java", "Collections.|", "<", "Collections.<|>");
+        // A raw string (testAutoCloseRawString*, testNoAutoCloseRawStringInEnd).
+        typing(cx, "kotlin", "val x = \"\"|\nval y = 12", "\"", "val x = \"\"\"|\"\"\"\nval y = 12");
+        typing(cx, "kotlin", "val x = \"\"\"|", "\"", "val x = \"\"\"\"|");
+        // No `}` for a brace wrapping the body that follows
+        // (testDoNotAutoCloseBraceInUnfinished*).
+        typing(cx, "kotlin", "fun foo() {\n    if(true) |\n    foo()\n}", "{", "fun foo() {\n    if(true) {|\n    foo()\n}");
+        typing(cx, "kotlin", "fun foo() {\n    try\n        |\n    foo()\n}", "{", "fun foo() {\n    try\n    {|\n    foo()\n}");
+        typing(cx, "kotlin", "fun foo() {\n    if (a) |\n}", "{", "fun foo() {\n    if (a) {|}\n}");
+        typing(cx, "kotlin", "fun foo() {\n    for (e in some.filter |) {\n    }\n}", "{", "fun foo() {\n    for (e in some.filter {|}) {\n    }\n}");
+        // Lines moving where they belong (testAutoIndent*, testColonOfSuperTypeList*,
+        // testChainCallContinueWithDotWithOfficialCodeStyle, testContinueWith*).
+        typing(cx, "kotlin", "fun test() {\n|\n}", "{", "fun test() {\n    {|}\n}");
+        typing(cx, "java", "void f() {\n    if (a) {\n        b();\n        |\n}", "}", "void f() {\n    if (a) {\n        b();\n    }|\n}");
+        typing(cx, "kotlin", "fun f() {\n    if (ok) {\n    foo()\n    |\n}", "}", "fun f() {\n    if (ok) {\n    foo()\n    }|\n}");
+        typing(cx, "kotlin", "fun f() {\n    val s = \"{\"\n        |\n", "}", "fun f() {\n    val s = \"{\"\n}|\n");
+        typing(cx, "kotlin", "fun some() {\n    Test()\n    |\n}", ".", "fun some() {\n    Test()\n        .|\n}");
+        typing(cx, "kotlin", "fun some() {\n    test()\n    |\n}", "?:", "fun some() {\n    test()\n        ?:|\n}");
+        typing(cx, "kotlin", "open class A\nclass B\n|", ":", "open class A\nclass B\n    :|");
+        typing(cx, "kotlin", "val i: Int\nprivate get|", "(", "val i: Int\n    private get(|)");
+        typing(cx, "kotlin", "var i: Int\n    get() = 42\nset|", "(", "var i: Int\n    get() = 42\n    set(|)");
+        // Not at the start of a line, or not after a header.
+        typing(cx, "kotlin", "fun some() {\n    a|\n}", ".", "fun some() {\n    a.|\n}");
+        typing(cx, "kotlin", "fun f() {\n    val x = 1\n    |\n}", ":", "fun f() {\n    val x = 1\n    :|\n}");
     }
 
     #[gpui::test]
