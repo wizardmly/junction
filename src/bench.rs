@@ -458,6 +458,13 @@ fn bench_syntax_context() {
             highlighter.syntax_contexts(&text, &[mid], std::time::Duration::from_millis(5)).unwrap();
             total += t.elapsed();
         }
-        println!("{:>7} lines {:>9} bytes   full parse {:>8.2} ms   query after edit {:>6.3} ms", src.lines().count(), src.len(), full.as_secs_f64() * 1000.0, total.as_secs_f64() * 50.0);
+        // The editor hands over a clone of its rope for every further query.
+        let clone = text.clone();
+        let t = Instant::now();
+        for k in 0..1000 {
+            highlighter.syntax_contexts(&clone, &[k * 7], std::time::Duration::from_millis(5)).unwrap();
+        }
+        let repeat = t.elapsed();
+        println!("{:>7} lines {:>9} bytes   full parse {:>8.2} ms   query after edit {:>6.3} ms   further query {:>6.4} ms", src.lines().count(), src.len(), full.as_secs_f64() * 1000.0, total.as_secs_f64() * 50.0, repeat.as_secs_f64());
     }
 }

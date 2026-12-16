@@ -85,7 +85,7 @@ impl SyntaxContextProvider for TreeSitterSyntaxContext {
         let mut cached = self.tree.borrow_mut();
         if cached
             .as_ref()
-            .is_none_or(|(cached_text, _)| cached_text != text)
+            .is_none_or(|(cached_text, _)| !crate::highlighter::same_text(cached_text, text))
         {
             let start = std::time::Instant::now();
             let mut progress = |_: &tree_sitter::ParseState| -> ControlFlow<()> {
