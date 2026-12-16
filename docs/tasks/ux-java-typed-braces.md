@@ -5,7 +5,7 @@ features: "49. 编辑器基础操作"
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-java-typed-braces
-pr:
+pr: 595
 claimed: 2026-12-16
 files:
   - vendor/gpui-base/src/input/base/state.rs
