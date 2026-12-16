@@ -5,7 +5,7 @@ features: 49. 编辑器基础操作
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-syntax-context-kinds
-pr:
+pr: 600
 claimed: 2026-12-16
 files: vendor/gpui-component/src/input/syntax_context.rs, src/bench.rs
 ---
