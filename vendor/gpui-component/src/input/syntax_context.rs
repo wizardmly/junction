@@ -11,7 +11,7 @@ pub(crate) fn syntax_context_provider(language: &str) -> Option<Rc<dyn SyntaxCon
     use crate::highlighter::LanguageRegistry;
 
     let grammar = LanguageRegistry::singleton().grammar(language).ok()?;
-    TreeSitterSyntaxContext::new(grammar)
+    TreeSitterSyntaxContext::new(grammar, language)
         .map(|provider| Rc::new(provider) as Rc<dyn SyntaxContextProvider>)
 }
 
@@ -34,6 +34,9 @@ struct TreeSitterSyntaxContext {
     /// ran out of budget. Cloning a `Rope` shares its storage, so the cache
     /// holds no second copy of the document.
     tree: std::cell::RefCell<Option<(Rope, Option<tree_sitter::Tree>)>>,
+    /// The language's name, for grammars whose trees leave out string
+    /// interpolation.
+    language: String,
 }
 
 #[cfg(feature = "tree-sitter")]
@@ -41,12 +44,13 @@ impl TreeSitterSyntaxContext {
     /// Synchronous parse budget per query; mirrors the highlighter's sync path.
     const PARSE_BUDGET: std::time::Duration = std::time::Duration::from_millis(5);
 
-    fn new(language: tree_sitter::Language) -> Option<Self> {
+    fn new(language: tree_sitter::Language, name: &str) -> Option<Self> {
         let mut parser = tree_sitter::Parser::new();
         parser.set_language(&language).ok()?;
         Some(Self {
             parser: std::cell::RefCell::new(parser),
             tree: std::cell::RefCell::new(None),
+            language: name.to_lowercase(),
         })
     }
 
@@ -63,13 +67,22 @@ impl TreeSitterSyntaxContext {
         let lower = kind.to_lowercase();
         if lower == "interpolation"
             || lower == "template_substitution"
-            // Kotlin's `${…}`.
+            // Kotlin's `${…}`, Swift's `\(…)`.
             || lower == "interpolated_expression"
+            // Bash's `"$(…)"`.
+            || lower == "command_substitution"
         {
             Some(gpui_base::input::SyntaxContext::Code)
         } else if lower.contains("comment") {
             Some(gpui_base::input::SyntaxContext::Comment)
-        } else if lower.contains("string") {
+        } else if lower.contains("string")
+            // `'x'`; Groovy's Java-based grammar parses `'java'` as one too.
+            || lower == "character_literal"
+            || lower == "char_literal"
+            // XML attribute values, YAML quoted scalars.
+            || lower == "attvalue"
+            || lower.ends_with("quote_scalar")
+        {
             Some(gpui_base::input::SyntaxContext::String)
         } else {
             None
@@ -121,7 +134,7 @@ impl SyntaxContextProvider for TreeSitterSyntaxContext {
         };
         offsets
             .iter()
-            .map(|&offset| Self::context_in(tree, text, offset.min(text.len())))
+            .map(|&offset| Self::context_in(tree, text, offset.min(text.len()), &self.language))
             .collect()
     }
 }
@@ -133,34 +146,71 @@ pub(crate) fn syntax_context_in_tree(
     tree: &tree_sitter::Tree,
     text: &Rope,
     offset: usize,
+    language: &str,
 ) -> gpui_base::input::SyntaxContext {
-    TreeSitterSyntaxContext::context_in(tree, text, offset)
+    TreeSitterSyntaxContext::context_in(tree, text, offset, &language.to_lowercase())
 }
 
 #[cfg(feature = "tree-sitter")]
 impl TreeSitterSyntaxContext {
-    /// Whether `offset` lies between a Kotlin `${` and its `}` in `string`:
-    /// the grammar's `interpolated_expression` covers only the expression,
-    /// and an empty `${}`, as just typed, parses as an error.
-    fn inside_kotlin_interpolation(string: tree_sitter::Node, text: &Rope, offset: usize) -> bool {
+    /// Whether `offset` lies between an interpolation's opening and closing
+    /// delimiters in the string literal `string`: Kotlin's `${`…`}` and
+    /// Swift's `\(`…`)` are tokens beside an `interpolated_expression` that
+    /// covers only the expression. In Kotlin an empty `${}`, as just typed,
+    /// parses as an error; Groovy's grammar has no interpolation at all, so
+    /// its GStrings are read character by character.
+    fn inside_interpolation(string: tree_sitter::Node, text: &Rope, offset: usize, language: &str) -> bool {
         let mut cursor = string.walk();
         let mut open = false;
-        for child in string.named_children(&mut cursor) {
+        for child in string.children(&mut cursor) {
             match child.kind() {
-                "interpolation_expression_start" if child.end_byte() <= offset => open = true,
-                "interpolation_expression_end" if child.end_byte() <= offset => open = false,
-                "interpolation_expression_end" => return open && child.start_byte() >= offset,
+                "interpolation_expression_start" | "\\(" if child.end_byte() <= offset => open = true,
+                "interpolation_expression_end" | ")" if child.end_byte() <= offset => open = false,
+                "interpolation_expression_end" | ")" => return open && child.start_byte() >= offset,
                 _ if child.start_byte() > offset => break,
                 _ => {}
             }
         }
-        offset >= 2
-            && text.get_byte(offset - 2) == Some(b'$')
-            && text.get_byte(offset - 1) == Some(b'{')
-            && text.get_byte(offset) == Some(b'}')
+        match language {
+            "kotlin" => {
+                offset >= 2
+                    && text.get_byte(offset - 2) == Some(b'$')
+                    && text.get_byte(offset - 1) == Some(b'{')
+                    && text.get_byte(offset) == Some(b'}')
+            }
+            "groovy" => {
+                let start = string.start_byte();
+                if text.get_byte(start) != Some(b'"') || offset <= start {
+                    return false;
+                }
+                let bytes: Vec<u8> = text.slice(start..offset).bytes().collect();
+                let mut depth = 0usize;
+                let mut i = 0;
+                while i < bytes.len() {
+                    match bytes[i] {
+                        b'\\' => i += 1,
+                        b'$' if depth == 0 && bytes.get(i + 1) == Some(&b'{') => {
+                            depth = 1;
+                            i += 1;
+                        }
+                        b'{' if depth > 0 => depth += 1,
+                        b'}' if depth > 0 => depth -= 1,
+                        _ => {}
+                    }
+                    i += 1;
+                }
+                depth > 0
+            }
+            _ => false,
+        }
     }
 
-    fn context_in(tree: &tree_sitter::Tree, text: &Rope, offset: usize) -> gpui_base::input::SyntaxContext {
+    fn context_in(
+        tree: &tree_sitter::Tree,
+        text: &Rope,
+        offset: usize,
+        language: &str,
+    ) -> gpui_base::input::SyntaxContext {
         let mut node = tree.root_node().descendant_for_byte_range(offset, offset);
         // At the very end the range may match nothing; try the last byte.
         if node.is_none() && offset > 0 {
@@ -191,17 +241,26 @@ impl TreeSitterSyntaxContext {
                                 | "raw_string_literal"
                                 | "template_string"
                                 | "string_start"
+                                | "character_literal"
+                                | "char_literal"
+                                | "AttValue"
+                                | "double_quote_scalar"
+                                | "single_quote_scalar"
+                                | "line_string_literal"
+                                | "multi_line_string_literal"
                         )
                     {
                         return gpui_base::input::SyntaxContext::Code;
                     }
                     let literal = match n.kind() {
-                        "string_content" => n.parent().filter(|p| p.kind() == "string_literal"),
-                        "string_literal" => Some(n),
-                        _ => None,
-                    };
+                        "string_content" | "string_fragment" | "multiline_string_fragment" | "line_str_text" | "multi_line_str_text" => n.parent(),
+                        _ => Some(n),
+                    }
+                    .filter(|literal| {
+                        matches!(literal.kind(), "string_literal" | "line_string_literal" | "multi_line_string_literal")
+                    });
                     if context == gpui_base::input::SyntaxContext::String
-                        && literal.is_some_and(|literal| Self::inside_kotlin_interpolation(literal, text, offset))
+                        && literal.is_some_and(|literal| Self::inside_interpolation(literal, text, offset, language))
                     {
                         return gpui_base::input::SyntaxContext::Code;
                     }

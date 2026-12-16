@@ -1051,7 +1051,7 @@ impl SyntaxHighlighter {
         Some(
             offsets
                 .iter()
-                .map(|&offset| crate::input::syntax_context_in_tree(tree, text, offset.min(text.len())))
+                .map(|&offset| crate::input::syntax_context_in_tree(tree, text, offset.min(text.len()), &self.language))
                 .collect(),
         )
     }
