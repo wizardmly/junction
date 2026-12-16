@@ -489,6 +489,8 @@ pub struct InputBaseState<M: InputModeKind> {
     /// deleted together.
     pub(super) pair_brackets: bool,
     pub(super) pair_quotes: bool,
+    /// Junction: see [`Self::set_kotlin_data_class_val`].
+    pub(super) kotlin_data_class_val: bool,
     /// Junction: Smart Keys "Home moves caret to first non-whitespace
     /// character".
     pub(super) smart_home: bool,
@@ -891,6 +893,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             typed_hook: None,
             pair_brackets: true,
             pair_quotes: true,
+            kotlin_data_class_val: true,
             smart_home: true,
             surround_selection: true,
             tab_out: true,
@@ -3337,6 +3340,45 @@ impl<M: InputModeKind> InputBaseState<M> {
                 (property.starts_with("val ") || property.starts_with("var ")).then(|| deeper(indent))
             }
         }
+    }
+
+    /// Junction: where a typed `,` or `)` at the lone caret adds `val` to a
+    /// Kotlin data, inline or value class's constructor parameter (Smart
+    /// Keys' "Auto-add val keyword to data/inline class constructor
+    /// parameters"), see [`kotlin_val_insert_offset`].
+    fn kotlin_val_target(&self, typed: &str) -> Option<usize> {
+        if !self.kotlin_data_class_val
+            || !matches!(typed, "," | ")")
+            || !self.is_code_editor()
+            || !self.is_editable()
+            || !self.selections.is_single()
+            || !self.active_selection().is_empty()
+            || self.mode.language_name() != "kotlin"
+        {
+            return None;
+        }
+        let caret = self.cursor();
+        let mut from = caret.saturating_sub(8192);
+        while !self.text.is_char_boundary(from) {
+            from += 1;
+        }
+        if M::editing_syntax_context(self, caret) != crate::input::SyntaxContext::Code {
+            return None;
+        }
+        kotlin_val_insert_offset(&self.text.slice(from..caret).to_string()).map(|at| from + at)
+    }
+
+    fn insert_kotlin_val(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let caret = self.cursor();
+        self.replace_text_in_ranges(&[(at..at, "val ".to_owned())], window, cx);
+        self.set_cursor_to(caret + 4);
+        self.update_preferred_column();
+    }
+
+    /// Junction: Smart Keys › Kotlin "Auto-add val keyword to data/inline
+    /// class constructor parameters" (on by default, as in IntelliJ).
+    pub fn set_kotlin_data_class_val(&mut self, on: bool) {
+        self.kotlin_data_class_val = on;
     }
 
     pub(super) fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
@@ -6257,6 +6299,15 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
             }))
             .unwrap_or(self.selected_range());
         let range = self.normalize_token_range(range);
+        // Junction: a data class parameter's `val`, decided before the
+        // keystroke as the typed `)` may only step over the existing one.
+        let val_at = (range.is_empty()
+            && range.start == self.cursor()
+            && self.ime_marked_range.is_none()
+            && !self.silent_replace_text
+            && !self.replaying_history)
+            .then(|| self.kotlin_val_target(new_text))
+            .flatten();
 
         // Skip-over as a pure cursor move: a typed closer that already follows
         // the cursor moves past it without touching text or history, so Undo
@@ -6274,6 +6325,9 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
             if let Some(target) = self.skip_over_target(new_text) {
                 self.set_cursor_to(target);
                 self.update_preferred_column();
+                if let Some(at) = val_at {
+                    self.insert_kotlin_val(at, window, cx);
+                }
                 cx.notify();
                 return;
             }
@@ -6402,6 +6456,9 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
             }
             if !ends_composition && !self.silent_replace_text && !self.replaying_history {
                 self.reindent_typed_line(new_text, window, cx);
+                if let Some(at) = val_at {
+                    self.insert_kotlin_val(at, window, cx);
+                }
             }
 
             if !self.silent_replace_text {
@@ -11760,6 +11817,47 @@ mod tests {
     }
 
     #[gpui::test]
+    fn test_kotlin_data_class_parameter_gets_val(cx: &mut TestAppContext) {
+        // testValInserter* in IntelliJ's Kotlin TypedHandlerTest.
+        let at = |s: &str| kotlin_val_insert_offset(s);
+        assert_eq!(at("data class xxx(x: Int"), Some(15));
+        assert_eq!(at("data class xxx(val a: A, b: A"), Some(25));
+        assert_eq!(at("data class xxx(\n  val a: A,\n  b: B"), Some(30));
+        assert_eq!(at("@JvmInline\nvalue class V<T> private constructor(@Ann(1) private x: List<T> = listOf()"), Some(64));
+        assert_eq!(at("data class xxx(x: Int /*comment*/ "), Some(15));
+        assert_eq!(at("data class xxx(f: (Int) -> Unit"), Some(15));
+        for no in [
+            "data class xxx(val x: Int",
+            "data class xxx(x: A<B,C",
+            "data class xxx(x = 2",
+            "data class xxx(x:",
+            "data class xxx(x: A>",
+            "data class xxx(x",
+            "class xxx(x: Int",
+            "data class xxx(x: Int) { fun f(a: Int",
+            "fun f(a: Int",
+        ] {
+            assert_eq!(at(no), None, "{no:?}");
+        }
+        let typing = |cx: &mut TestAppContext, text: &str, typed: &str, expected: &str| {
+            let view = InputView::<EditorMode>::build_with(cx, |window, cx| {
+                crate::input::EditorState::new(window, cx).language("kotlin")
+            });
+            let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+            setup_cursors(&mut cx, &view.input, text);
+            cx.update(|window, cx| {
+                set_test_syntax_provider(Rc::new(CStyleComments), cx);
+                view.input.update(cx, |state, cx| state.replace_text_in_range(None, typed, window, cx));
+            });
+            assert_cursors(&mut cx, &view.input, expected);
+        };
+        typing(cx, "data class xxx(x: Int|)", ",", "data class xxx(val x: Int,|)");
+        typing(cx, "inline class xxx(a: A|)", ")", "inline class xxx(val a: A)|");
+        typing(cx, "data class xxx(val a: A, b: A|", ")", "data class xxx(val a: A, val b: A)|");
+        typing(cx, "data class xxx(x: Int|)", ".", "data class xxx(x: Int.|)");
+    }
+
+    #[gpui::test]
     fn test_kotlin_string_template_brace_auto_closes(cx: &mut TestAppContext) {
         let view = InputView::<EditorMode>::build_with(cx, |window, cx| {
             crate::input::EditorState::new(window, cx).language("kotlin")
@@ -15008,4 +15106,151 @@ fn kotlin_braces_balanced(src: &str) -> bool {
         }
     }
     depth == 0
+}
+
+/// Junction: where IntelliJ's Kotlin `dataClassValParameterInsert` puts a
+/// `val` when `,` or `)` is typed at the end of `text`: before the name of
+/// the parameter just written in a data, inline or value class's primary
+/// constructor, when it has a type (`x: Int`, `x: A<B> = a`) and no `val`
+/// or `var`. `None` anywhere else, or when the type is missing or unfinished.
+fn kotlin_val_insert_offset(text: &str) -> Option<usize> {
+    let b = text.as_bytes();
+    let is_word = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || c >= 0x80;
+    let skip_ws = |mut i: usize| {
+        while i < b.len() && b[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        i
+    };
+    let word_end = |mut i: usize| {
+        while i < b.len() && is_word(b[i]) {
+            i += 1;
+        }
+        i
+    };
+    // The last `data|inline|value class Name<…> [modifier] [constructor](`.
+    let mut list = None;
+    for (at, _) in text.match_indices("class") {
+        if at > 0 && is_word(b[at - 1]) || b.get(at + 5).is_some_and(|&c| is_word(c)) {
+            continue;
+        }
+        let head = text[..at].trim_end();
+        let kind = &head[head.trim_end_matches(|c: char| c.is_alphanumeric() || c == '_').len()..];
+        if !matches!(kind, "data" | "inline" | "value") {
+            continue;
+        }
+        let mut i = skip_ws(at + 5);
+        let name = word_end(i);
+        if name == i {
+            continue;
+        }
+        i = skip_ws(name);
+        if b.get(i) == Some(&b'<') {
+            let mut depth = 0;
+            while i < b.len() {
+                match b[i] {
+                    b'<' => depth += 1,
+                    b'>' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+                i += 1;
+            }
+            i = skip_ws(i + 1);
+        }
+        loop {
+            let end = word_end(i);
+            if matches!(&text[i..end], "private" | "protected" | "internal" | "public" | "constructor") {
+                i = skip_ws(end);
+            } else {
+                break;
+            }
+        }
+        if b.get(i) == Some(&b'(') {
+            list = Some(i + 1);
+        }
+    }
+    let list = list?;
+    // The parameter being written: from the last top-level comma.
+    let (mut i, mut start, mut depth, mut angle, mut bad) = (list, list, 0i32, 0i32, false);
+    while i < b.len() {
+        if text[i..].starts_with("//") {
+            i += text[i..].find('\n').unwrap_or(b.len() - i);
+            continue;
+        }
+        if text[i..].starts_with("/*") {
+            i += text[i + 2..].find("*/").map_or(b.len() - i, |n| n + 4);
+            continue;
+        }
+        match b[i] {
+            b'"' => {
+                i += 1;
+                while i < b.len() && b[i] != b'"' {
+                    i += if b[i] == b'\\' { 2 } else { 1 };
+                }
+            }
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' if depth > 0 => depth -= 1,
+            b')' => return None,
+            b'<' if depth == 0 => angle += 1,
+            b'>' if depth == 0 && i > 0 && b[i - 1] != b'-' => {
+                angle -= 1;
+                bad |= angle < 0;
+            }
+            b',' if depth == 0 && angle == 0 => {
+                start = i + 1;
+                bad = false;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    if depth != 0 || angle != 0 || bad {
+        return None;
+    }
+    // Past comments, annotations and modifiers to the name.
+    let skip = |mut i: usize| loop {
+        i = skip_ws(i);
+        if text[i..].starts_with("/*") {
+            i += text[i + 2..].find("*/").map_or(b.len() - i, |n| n + 4);
+        } else if text[i..].starts_with("//") {
+            i += text[i..].find('\n').unwrap_or(b.len() - i);
+        } else {
+            return i;
+        }
+    };
+    let mut i = skip(start);
+    loop {
+        if b.get(i) == Some(&b'@') {
+            i = word_end(i + 1);
+            while b.get(i) == Some(&b'.') || b.get(i) == Some(&b':') {
+                i = word_end(i + 1);
+            }
+            if b.get(i) == Some(&b'(') {
+                i += text[i..].find(')')? + 1;
+            }
+            i = skip(i);
+            continue;
+        }
+        let end = word_end(i);
+        match &text[i..end] {
+            "val" | "var" => return None,
+            "private" | "protected" | "internal" | "public" | "override" | "open" | "final" | "vararg" | "noinline" | "crossinline" if end < b.len() && b[end].is_ascii_whitespace() => i = skip(end),
+            _ => break,
+        }
+    }
+    let name_at = i;
+    let name_end = if b.get(i) == Some(&b'`') { i + 1 + text[i + 1..].find('`')? + 1 } else { word_end(i) };
+    if name_end == name_at {
+        return None;
+    }
+    let colon = skip(name_end);
+    if b.get(colon) != Some(&b':') {
+        return None;
+    }
+    (skip(colon + 1) < b.len()).then_some(name_at)
 }

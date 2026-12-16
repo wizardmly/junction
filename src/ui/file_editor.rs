@@ -4354,6 +4354,7 @@ fn apply_smart_keys(state: &mut EditorState, view: &crate::settings::DiffSetting
     state.set_surround_selection(view.surround_selection);
     state.set_tab_out(view.tab_out);
     state.set_insert_pair_brace(view.insert_pair_brace);
+    state.set_kotlin_data_class_val(view.kotlin_data_class_val);
     state.set_smart_backspace(match view.unindent_on_backspace {
         crate::settings::BackspaceUnindent::Off => gpui_kit::component::input::SmartBackspace::Off,
         crate::settings::BackspaceUnindent::Indent => gpui_kit::component::input::SmartBackspace::Indent,
