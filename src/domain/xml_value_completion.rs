@@ -174,7 +174,10 @@ pub fn own_values(site: &ValueSite, info: Option<&AttrInfo>, offset: usize) -> V
 /// value), the project's or, after `@android:`, the framework's.
 pub fn references<'a>(site: &ValueSite, kinds: Option<&[&str]>, framework: bool, resources: impl Iterator<Item = (&'a str, &'a str, Option<String>)>, offset: usize) -> Vec<Item> {
     let typed = site.typed.as_str();
-    if !typed.starts_with('@') {
+    // An empty value lists the project's resources of the attribute's
+    // types, as Android Studio does right after `android:text="`.
+    let empty = typed.is_empty() && !framework && kinds.is_some_and(|k| !k.is_empty());
+    if !typed.starts_with('@') && !empty {
         return Vec::new();
     }
     let prefix = if framework { "@android:" } else { "@" };
@@ -264,6 +267,10 @@ pub struct NameSite {
     pub present: Vec<String>,
     /// An `=` follows the caret's name already.
     pub has_value: bool,
+    /// Something other than a blank, `/` or `>` follows the caret, so an
+    /// inserted `name=""` needs a space after it (IntelliJ's
+    /// `XmlAttributeInsertHandler`).
+    pub space_after: bool,
 }
 
 /// Where the caret at `offset` is when it starts or types an attribute's
@@ -307,6 +314,7 @@ pub fn name_site(text: &str, offset: usize) -> Option<NameSite> {
     let rest = &text[offset..];
     let name_rest = rest.chars().take_while(|&c| c.is_alphanumeric() || matches!(c, '_' | ':' | '-' | '.')).map(char::len_utf8).sum::<usize>();
     let has_value = rest[name_rest..].trim_start_matches([' ', '\t']).starts_with('=');
+    let space_after = rest.chars().next().is_some_and(|c| !(c.is_whitespace() || c == '/' || c == '>'));
     // The element the tag is in: the innermost one open before it.
     let mut open: Vec<&str> = Vec::new();
     for c in TAG.captures_iter(&text[..lt]) {
@@ -320,7 +328,7 @@ pub fn name_site(text: &str, offset: usize) -> Option<NameSite> {
         }
     }
     let parent = open.last().map(|p| (*p).to_owned());
-    Some(NameSite { typed: before[start..].to_owned(), start, tag, parent, present, has_value })
+    Some(NameSite { typed: before[start..].to_owned(), start, tag, parent, present, has_value, space_after })
 }
 
 /// The `android:` attributes the tag at `site` takes: its class's and its
@@ -347,7 +355,11 @@ pub fn attribute_names(site: &NameSite, styleables: &HashMap<String, Vec<String>
             let typed = site.typed.as_str();
             let score = super::completion::match_score(typed, &full).or_else(|| super::completion::match_score(typed, attr).map(|s| s - 1));
             let Some(score) = score else { continue };
-            let snippet = if site.has_value { full.clone() } else { format!("{full}=\"$0\"") };
+            let snippet = match (site.has_value, site.space_after) {
+                (true, _) => full.clone(),
+                (false, false) => format!("{full}=\"$0\""),
+                (false, true) => format!("{full}=\"$0\" "),
+            };
             out.push((Item { text: full, replace: site.start..offset, detail: None, score }, snippet));
         }
     }
@@ -482,6 +494,10 @@ mod tests {
         assert_eq!(texts(&refs("<a android:id=\"@+|\"", None)), vec!["@+id/button"]);
         // No `@`, no references.
         assert!(refs("<a android:text=\"a|\"", None).is_empty());
+        // An empty value lists the attribute's types, when it has some.
+        assert_eq!(texts(&refs("<a android:text=\"|\"", Some(&["string"]))), vec!["@string/app_name", "@string/title"]);
+        assert!(refs("<a android:src=\"|\"", None).is_empty());
+        assert!(refs("<a android:orientation=\"|\"", Some(&[])).is_empty());
     }
 
     #[test]
@@ -576,6 +592,15 @@ mod name_tests {
         // The snippet adds the quotes unless `=` follows.
         let items = attribute_names(&name_site("<View i", 7).unwrap(), &parse_styleables(ATTRS), 7);
         assert_eq!(items.iter().find(|(i, _)| i.text == "android:id").map(|(_, s)| s.as_str()), Some("android:id=\"$0\""));
+        // A space keeps it apart from what follows, unless that ends the tag.
+        let snippet = |text: &str, offset| {
+            let items = attribute_names(&name_site(text, offset).unwrap(), &parse_styleables(ATTRS), offset);
+            items.into_iter().find(|(i, _)| i.text == "android:id").map(|(_, s)| s)
+        };
+        assert_eq!(snippet("<View i\"a\"/>", 7).as_deref(), Some("android:id=\"$0\" "));
+        assert_eq!(snippet("<View i/>", 7).as_deref(), Some("android:id=\"$0\""));
+        assert_eq!(snippet("<View i>", 7).as_deref(), Some("android:id=\"$0\""));
+        assert_eq!(snippet("<View i\n", 7).as_deref(), Some("android:id=\"$0\""));
     }
 
     trait TapSorted {

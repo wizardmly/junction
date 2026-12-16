@@ -320,6 +320,11 @@ fn named_argument_items(targets: crate::index::service::Nav, root: Option<std::p
 /// picked (its auto-import); the editor runs it with the item as JSON.
 pub const RESOLVE_COMMAND: &str = "junction.resolveCompletion";
 
+/// The command an XML attribute name's completion carries when it adds
+/// `=""`: the editor then pops up the value's completions, as IntelliJ's
+/// `XmlAttributeInsertHandler` schedules the auto-popup.
+pub const VALUE_POPUP_COMMAND: &str = "junction.xmlValuePopup";
+
 /// A language server's completions as the popup lists them: those matching
 /// the typed word in IntelliJ's order (see `order_server`), their edits in
 /// the editor's positions, `name()` for a call with the caret inside, the
@@ -526,6 +531,7 @@ fn xml_value_completions(index: &Entity<CodeIndex>, path: &str, text: &str, offs
         return names
             .into_iter()
             .map(|(item, snippet)| {
+                let quotes = snippet.contains("$0");
                 let range = lsp_types::Range { start: rope.offset_to_position(item.replace.start), end: rope.offset_to_position(item.replace.end) };
                 // The popup highlights this many leading characters: none
                 // when the typed text matched the local name (`te`).
@@ -537,6 +543,7 @@ fn xml_value_completions(index: &Entity<CodeIndex>, path: &str, text: &str, offs
                     kind: Some(CompletionItemKind::PROPERTY),
                     insert_text_format: Some(InsertTextFormat::SNIPPET),
                     text_edit: Some(CompletionTextEdit::Edit(TextEdit { range, new_text: snippet })),
+                    command: quotes.then(|| lsp_types::Command { title: String::new(), command: VALUE_POPUP_COMMAND.to_owned(), arguments: None }),
                     ..Default::default()
                 }
             })
@@ -546,7 +553,7 @@ fn xml_value_completions(index: &Entity<CodeIndex>, path: &str, text: &str, offs
     let mut items = xv::own_values(&site, info, offset);
     items.sort_by_key(|i| std::cmp::Reverse(i.score));
     let own = items.len();
-    if site.typed.starts_with('@') {
+    if site.typed.starts_with('@') || site.typed.is_empty() {
         let kinds = xv::reference_kinds(info);
         let in_framework = site.typed.starts_with("@android:");
         let resources = code.resources.clone();
