@@ -1985,6 +1985,23 @@ impl<M: InputModeKind> InputBaseState<M> {
                             return current_indent;
                         }
                     }
+                    // A control statement split before its body: the body a
+                    // level in, a condition a continuation in (IntelliJ's
+                    // formatter for an unbraced body / a wrapped condition).
+                    if !line_after.trim().is_empty() && matches!(self.mode.language_name().as_ref(), "kotlin" | "java") {
+                        let after = line_after.trim_start();
+                        match control_header_before(line_before.trim_end()) {
+                            Some(ControlHeader::Keyword) if after.starts_with('(') => {
+                                current_indent.push_str(continuation);
+                                return current_indent;
+                            }
+                            Some(ControlHeader::Complete) if !after.starts_with(['{', '/']) => {
+                                self.push_indent_unit(&mut current_indent);
+                                return current_indent;
+                            }
+                            _ => {}
+                        }
+                    }
                     if line_after.trim().is_empty() && continues_statement(line_before.trim(), above.as_deref().map(str::trim)) {
                         current_indent.push_str(continuation);
                         return current_indent;
@@ -12694,6 +12711,40 @@ mod tests {
     }
 
     #[gpui::test]
+    fn test_enter_splits_a_control_statement_like_intellij(cx: &mut TestAppContext) {
+        let press = |cx: &mut TestAppContext, language: &'static str, text: &str, expected: &str| {
+            let view = InputView::<EditorMode>::build_with(cx, move |window, cx| {
+                crate::input::EditorState::new(window, cx).language(language)
+            });
+            let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+            setup_cursors(&mut cx, &view.input, text);
+            cx.update(|window, cx| {
+                set_test_syntax_provider(Rc::new(CStyleComments), cx);
+                view.input.update(cx, |state, cx| {
+                    state.set_tab_size(crate::input::TabSize { tab_size: 4, hard_tabs: false }, cx);
+                    state.set_code_continuation(Some("        ".into()));
+                    state.enter(&Enter { secondary: false, shift: false }, window, cx);
+                });
+            });
+            assert_cursors(&mut cx, &view.input, expected);
+        };
+        // Kotlin EnterHandler testData controlFlowConstructions: an unbraced
+        // body goes a level in (Do2, ElseIf, While2).
+        press(cx, "kotlin", "fun some() {\n    do| println() while (true)\n}", "fun some() {\n    do\n        |println() while (true)\n}");
+        press(cx, "kotlin", "fun some() {\n    if (true)\n        true\n    else| if (false)\n        false\n}", "fun some() {\n    if (true)\n        true\n    else\n        |if (false)\n        false\n}");
+        press(cx, "kotlin", "fun some() {\n    while (t > 0)| println(true)\n}", "fun some() {\n    while (t > 0)\n        |println(true)\n}");
+        press(cx, "java", "class A {\n    void m() {\n        if (a)| b();\n    }\n}", "class A {\n    void m() {\n        if (a)\n            |b();\n    }\n}");
+        // A condition a continuation in (IfBeforeCondition, WhileWithCondition).
+        press(cx, "kotlin", "fun some() {\n    if |(3 > 5) {\n    }\n}", "fun some() {\n    if \n            |(3 > 5) {\n    }\n}");
+        press(cx, "kotlin", "fun some() {\n    for |(i in 1..10) {\n    }\n}", "fun some() {\n    for \n            |(i in 1..10) {\n    }\n}");
+        // Before a `{` or a comment (ElseWithBraceAndComment), or not a
+        // control statement: as before.
+        press(cx, "kotlin", "fun some() {\n    else| // smth\n    {\n    }\n}", "fun some() {\n    else\n    |// smth\n    {\n    }\n}");
+        press(cx, "kotlin", "fun some() {\n    if (a) |{\n    }\n}", "fun some() {\n    if (a) \n    |{\n    }\n}");
+        press(cx, "kotlin", "fun some() {\n    foo(a)| bar()\n}", "fun some() {\n    foo(a)\n    |bar()\n}");
+    }
+
+    #[gpui::test]
     fn test_enter_after_java_enter_action_cases(cx: &mut TestAppContext) {
         let press = |cx: &mut TestAppContext, language: &'static str, text: &str, expected: &str| {
             let view = InputView::<EditorMode>::build_with(cx, move |window, cx| {
@@ -16106,6 +16157,48 @@ fn java_line_leaves_literal_open(line: &str) -> bool {
         i += 1;
     }
     false
+}
+
+/// Junction: what a line before the caret ends with, when it is a control
+/// statement waiting for what follows: its keyword alone (`if`, `while`,
+/// `for`), or a complete header (`if (a)`, `while (b)`, `for (…)`, `else`,
+/// `do`) whose body comes next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ControlHeader {
+    Keyword,
+    Complete,
+}
+
+fn control_header_before(before: &str) -> Option<ControlHeader> {
+    fn last_word(s: &str) -> Option<&str> {
+        let word = &s[s.trim_end_matches(|c: char| c.is_alphanumeric() || c == '_').len()..];
+        let head = s[..s.len() - word.len()].trim_end();
+        // A word on its own, not a member such as `x.do`.
+        (!head.ends_with('.')).then_some(word)
+    }
+    match last_word(before)? {
+        "if" | "while" | "for" => return Some(ControlHeader::Keyword),
+        "else" | "do" => return Some(ControlHeader::Complete),
+        _ => {}
+    }
+    if !before.ends_with(')') {
+        return None;
+    }
+    let mut depth = 0usize;
+    let open = before.char_indices().rev().find_map(|(i, c)| {
+        match c {
+            ')' => depth += 1,
+            '(' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+        None
+    })?;
+    matches!(last_word(before[..open].trim_end())?, "if" | "while" | "for").then_some(ControlHeader::Complete)
 }
 
 fn strip_c_comments(text: &str) -> String {
