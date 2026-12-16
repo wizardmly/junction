@@ -230,6 +230,12 @@ impl TreeSitterSyntaxContext {
                         current = n.parent();
                         continue;
                     }
+                    // Inserting before a comment is outside it, as IntelliJ's
+                    // lexer iterator sees the comment start after the caret.
+                    if context == gpui_base::input::SyntaxContext::Comment && offset == n.start_byte() {
+                        current = n.parent();
+                        continue;
+                    }
                     // String delimiters delimit the scope: inserting at its start
                     // is outside, while inserting before its end is inside.
                     if context == gpui_base::input::SyntaxContext::String

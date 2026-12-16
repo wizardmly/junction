@@ -2511,7 +2511,9 @@ impl<M: InputModeKind> InputBaseState<M> {
                 .then(|| (caret..caret + gap, format!("\n{indent}"), caret + 1 + indent.len()));
         }
         let starts: Vec<usize> = before.match_indices("//").map(|(i, _)| line_start + i).collect();
-        let contexts = self.mode.syntax_contexts_at(&self.text, &starts);
+        // Asked inside the `//`: a caret before a comment is outside it.
+        let inside: Vec<usize> = starts.iter().map(|s| s + 1).collect();
+        let contexts = self.mode.syntax_contexts_at(&self.text, &inside);
         let start = starts
             .iter()
             .zip(contexts)
@@ -3151,10 +3153,114 @@ impl<M: InputModeKind> InputBaseState<M> {
                 let open = at - 2;
                 (open == 0 || code(open - 1)).then_some(Some((3, "\"\"\"".into())))
             }
+            // TypedParenImpl.afterLParenTyped closes `(` and `[` only before the
+            // tokens KotlinPairMatcher / JavaBraceMatcher allow.
+            "(" | "[" if self.pair_brackets => {
+                if !code(at) {
+                    return Some(None);
+                }
+                let mut after = self.text.chars_at(at);
+                let paired = match (after.next(), after.next()) {
+                    (None, _) => true,
+                    (Some(c), _) if c.is_whitespace() => true,
+                    (Some('/'), next) => matches!(next, Some('/' | '*')),
+                    (Some(';' | ',' | ')' | ']' | '}' | '{'), _) => true,
+                    (Some(':'), next) => kotlin && next != Some(':'),
+                    // Not `...` or a literal like `.5`.
+                    (Some('.'), next) => !kotlin && !next.is_some_and(|c| c == '.' || c.is_ascii_digit()),
+                    _ => false,
+                };
+                let paired = paired && !self.typed_bracket_has_match(at, text.as_bytes()[0]);
+                Some(paired.then(|| (1, if text == "(" { ")" } else { "]" }.into())))
+            }
             "{" if kotlin && self.pair_brackets => self.kotlin_brace_wraps_body(at).then_some(None),
             "{" if self.pair_brackets => self.java_brace_pair(at),
             _ => None,
         }
+    }
+
+    /// Junction: whether a `(` or `[` typed at `at` would already have a
+    /// match, as IntelliJ's `TypedParenImpl.afterLParenTyped` decides:
+    /// from the leftmost unmatched bracket of the same kind in the run that
+    /// ends with the typed one (`BraceMatchingUtil.findLeftmostLParen`),
+    /// a strict forward match (`matchBrace`). Brackets in strings and
+    /// comments don't count. The search stays within 8 KiB (about 200
+    /// lines) either way: each bracket's context costs a tree lookup, and the
+    /// whole window takes about 1.5 ms in a large Kotlin file.
+    fn typed_bracket_has_match(&self, at: usize, open: u8) -> bool {
+        const WINDOW: usize = 8192;
+        let pair = |o: u8| match o {
+            b'(' => b')',
+            b'[' => b']',
+            _ => b'}',
+        };
+        // Calls `f` with the code brackets of `range`, in the given direction,
+        // until it returns false. Their contexts are asked about in batches,
+        // since the deciding bracket is usually close by.
+        let scan = |range: Range<usize>, forward: bool, f: &mut dyn FnMut(usize, u8) -> bool| {
+            let bytes = self.text.slice(range.clone()).to_string().into_bytes();
+            let mut found: Vec<usize> = (0..bytes.len())
+                .filter(|&i| matches!(bytes[i], b'(' | b')' | b'[' | b']' | b'{' | b'}'))
+                .collect();
+            if !forward {
+                found.reverse();
+            }
+            for batch in found.chunks(32) {
+                let offsets: Vec<usize> = batch.iter().map(|&i| range.start + i).collect();
+                let contexts = self.mode.syntax_contexts_at(&self.text, &offsets);
+                for (&i, context) in batch.iter().zip(contexts) {
+                    if context == crate::input::SyntaxContext::Code && !f(range.start + i, bytes[i]) {
+                        return;
+                    }
+                }
+            }
+        };
+        let char_floor = |mut i: usize| {
+            while !self.text.is_char_boundary(i) {
+                i -= 1;
+            }
+            i
+        };
+        let mut leftmost = at;
+        let mut closers = Vec::new();
+        scan(char_floor(at.saturating_sub(WINDOW))..at, false, &mut |i, c| {
+            if matches!(c, b')' | b']' | b'}') {
+                closers.push(c);
+                true
+            } else if let Some(closer) = closers.pop() {
+                pair(c) == closer
+            } else if c == open {
+                leftmost = i;
+                true
+            } else {
+                false
+            }
+        });
+        // None while undecided.
+        let mut stack = vec![open];
+        let matched = std::cell::Cell::new(None);
+        let mut step = |_: usize, c: u8| {
+            if matches!(c, b'(' | b'[' | b'{') {
+                stack.push(c);
+                return true;
+            }
+            if stack.pop().is_none_or(|top| pair(top) != c) {
+                matched.set(Some(false));
+            } else if stack.is_empty() {
+                matched.set(Some(true));
+            }
+            matched.get().is_none()
+        };
+        if leftmost < at {
+            scan(leftmost + 1..at, true, &mut step);
+            if matched.get().is_none() {
+                step(at, open);
+            }
+        }
+        if matched.get().is_none() {
+            scan(at..char_floor((at + WINDOW).min(self.text.len())), true, &mut step);
+        }
+        matched.get() == Some(true)
     }
 
     /// Junction: whether a Kotlin `{` typed at `at` follows a control-flow
@@ -11754,7 +11860,10 @@ mod tests {
                     i += 1;
                     continue;
                 };
-                if offset >= i && offset < end {
+                // Like the tree-sitter provider, a caret before a comment is
+                // outside it.
+                let start = if context == SyntaxContext::Comment { i + 1 } else { i };
+                if offset >= start && offset < end {
                     return context;
                 }
                 i = end;
@@ -12160,6 +12269,77 @@ mod tests {
         typing(cx, &sw("      case 1 -> |\n          a();\n          b();"), "{", &sw("      case 1 -> {|\n          a();\n          b();\n      }"));
         typing(cx, &sw("      case 1 -> | a();"), "{", &sw("      case 1 -> {|\n          a();\n      }"));
         typing(cx, &sw("      case 1 -> |"), "{", &sw("      case 1 -> {|}"));
+    }
+
+    #[gpui::test]
+    fn test_paren_pairs_before_tokens_like_intellij(cx: &mut TestAppContext) {
+        let typing = |cx: &mut TestAppContext, language: &'static str, text: &str, typed: &str, expected: &str| {
+            let view = InputView::<EditorMode>::build_with(cx, move |window, cx| {
+                crate::input::EditorState::new(window, cx).language(language)
+            });
+            let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+            setup_cursors(&mut cx, &view.input, text);
+            cx.update(|window, cx| {
+                set_test_syntax_provider(Rc::new(CStyleComments), cx);
+                view.input.update(cx, |state, cx| {
+                    for ch in typed.chars() {
+                        state.replace_text_in_range(None, &ch.to_string(), window, cx);
+                    }
+                });
+            });
+            assert_cursors(&mut cx, &view.input, expected);
+        };
+        // KotlinPairMatcher.isPairedBracesAllowedBeforeType: whitespace,
+        // comments, `:` `;` `,` `)` `]` `}` `{`.
+        for (text, expected) in [
+            ("foo|", "foo(|)"),
+            ("foo| // x", "foo(|) // x"),
+            ("foo|// x", "foo(|)// x"),
+            ("foo|/* x */", "foo(|)/* x */"),
+            ("foo| {}", "foo(|) {}"),
+            ("foo|{}", "foo(|){}"),
+            ("foo|, 1", "foo(|), 1"),
+            ("foo|;", "foo(|);"),
+            ("foo|: Int", "foo(|): Int"),
+            ("foo|.bar", "foo(|.bar"),
+            ("a|::b", "a(|::b"),
+            ("a|= 1", "a(|= 1"),
+            ("a|> b", "a(|> b"),
+            ("a|bc", "a(|bc"),
+            ("a|/ b", "a(|/ b"),
+            ("\"s|\"", "\"s(|\""),
+            ("// a|", "// a(|"),
+        ] {
+            typing(cx, "kotlin", text, "(", expected);
+        }
+        // Only when the new bracket has no match yet (BraceMatchingUtil.matchBrace).
+        typing(cx, "kotlin", "foo|)", "(", "foo(|)");
+        typing(cx, "kotlin", "f(a, g|)", "(", "f(a, g(|))");
+        typing(cx, "kotlin", "if (x|) {}", "(", "if (x(|)) {}");
+        typing(cx, "kotlin", "val s = \"(\"\nfoo|)", "(", "val s = \"(\"\nfoo(|)");
+        typing(cx, "kotlin", "val s = \")\"\nfoo|", "(", "val s = \")\"\nfoo(|)");
+        typing(cx, "java", "a[i|]", "[", "a[i[|]]");
+        typing(cx, "java", "{ a[|}", "[", "{ a[[|]}");
+        typing(cx, "kotlin", "a|{}", "[", "a[|]{}");
+        typing(cx, "kotlin", "a|.b", "[", "a[|.b");
+        // JavaBraceMatcher: whitespace, comments, `;` `,` `)` `]` `}` `{` `.`.
+        for (text, expected) in [
+            ("foo|", "foo(|)"),
+            ("foo|// x", "foo(|)// x"),
+            ("foo|{", "foo(|){"),
+            ("foo|.bar()", "foo(|).bar()"),
+            ("foo|, 1", "foo(|), 1"),
+            ("a|: b", "a(|: b"),
+            ("a|= 1", "a(|= 1"),
+            ("a|.5", "a(|.5"),
+            ("a|...", "a(|..."),
+        ] {
+            typing(cx, "java", text, "(", expected);
+        }
+        typing(cx, "java", "a|.b", "[", "a[|].b");
+        // Other languages keep the generic rule.
+        typing(cx, "rust", "a|= 1", "(", "a(|)= 1");
+        typing(cx, "rust", "a|{", "(", "a(|{");
     }
 
     #[gpui::test]

@@ -457,14 +457,14 @@ fn syntax_context_across_languages() {
 
     crate::ui::file_editor::register_grammars();
     let samples: &[(&str, &str)] = &[
-        ("kotlin", "val a = \"\"\"x§S ${b§C} §S\"\"\"\nval c = '§Sx'\nval d = §C'x'\n// §M\n"),
-        ("java", "class A { String a = \"x§S\"; char c = '§Sx'; /* §M */ void f() { g(§C); } }\n"),
+        ("kotlin", "val a = \"\"\"x§S ${b§C} §S\"\"\"\nval c = '§Sx'\nval d = §C'x'\n// §M\nf(§C// x\n§C/* y */)\n/** §M */\n"),
+        ("java", "class A { String a = \"x§S\"; char c = '§Sx'; §C/* §M */ void f() { g(§C); } §C// §M\n}\n"),
         ("groovy", "def a = \"x ${b§C} §S\"\ndef c = 'x§S'\ndef e = \"\"\"x ${f§C} y§S\"\"\"\nplugins { id 'java§S' }\n// §M\n"),
         ("swift", "let a = \"x \\(b§C) §S\"\n// §M\n"),
-        ("rust", "let c = 'x§S'; // §M\n"),
+        ("rust", "let c = 'x§S'; §C// §M\n"),
         ("c", "char c = 'x§S'; int f(§C); // §M\n"),
-        ("xml", "<a b=\"x§S\">te§Cxt<!-- §M --></a>\n"),
-        ("yaml", "a: \"x§S\" # §M\nb: 'y§S'\n"),
+        ("xml", "<a b=\"x§S\">te§Cxt§C<!-- §M --></a>\n"),
+        ("yaml", "a: \"x§S\" §C# §M\nb: 'y§S'\n"),
         ("bash", "a=\"x $(b§C) §S\" # §M\n"),
     ];
     for (language, sample) in samples {
