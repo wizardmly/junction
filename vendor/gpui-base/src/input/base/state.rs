@@ -3146,12 +3146,34 @@ impl<M: InputModeKind> InputBaseState<M> {
                 let after_dot = !kotlin && head.ends_with('.');
                 Some((class_like || after_fun || after_dot).then(|| (1, ">".into())))
             }
-            "\"" if kotlin && self.pair_quotes => {
-                if !head.ends_with("\"\"") || head.ends_with("\"\"\"") || next == Some('"') || self.is_escaped_at(at - 2) {
-                    return None;
-                }
+            "\"" if kotlin
+                && self.pair_quotes
+                && head.ends_with("\"\"")
+                && !head.ends_with("\"\"\"")
+                && next != Some('"')
+                && !self.is_escaped_at(at - 2) =>
+            {
                 let open = at - 2;
                 (open == 0 || code(open - 1)).then_some(Some((3, "\"\"\"".into())))
+            }
+            // TypedQuoteImpl.handleQuote: an opening quote is closed whatever
+            // comes before it, unless an identifier character follows; in
+            // Java only before the tokens JavaQuoteHandler's
+            // isAppropriateElementTypeForLiteral allows.
+            "\"" | "'" if self.pair_quotes => {
+                if self.is_escaped_at(at) || !code(at) {
+                    return None;
+                }
+                let mut after = self.text.chars_at(at);
+                let paired = match (after.next(), after.next()) {
+                    (None, _) => true,
+                    (Some(c), _) if is_word(c) => false,
+                    _ if kotlin => true,
+                    (Some(c), _) if c.is_whitespace() => true,
+                    (Some('/'), next) => matches!(next, Some('/' | '*')),
+                    (Some(c), _) => matches!(c, ';' | ',' | ')' | ']' | '}' | '"' | '\''),
+                };
+                Some(paired.then(|| (1, text.to_owned().into())))
             }
             // TypedParenImpl.afterLParenTyped closes `(` and `[` only before the
             // tokens KotlinPairMatcher / JavaBraceMatcher allow.
@@ -12340,6 +12362,60 @@ mod tests {
         // Other languages keep the generic rule.
         typing(cx, "rust", "a|= 1", "(", "a(|)= 1");
         typing(cx, "rust", "a|{", "(", "a(|{");
+    }
+
+    #[gpui::test]
+    fn test_quote_pairs_like_intellij(cx: &mut TestAppContext) {
+        let typing = |cx: &mut TestAppContext, language: &'static str, text: &str, typed: &str, expected: &str| {
+            let view = InputView::<EditorMode>::build_with(cx, move |window, cx| {
+                crate::input::EditorState::new(window, cx).language(language)
+            });
+            let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+            setup_cursors(&mut cx, &view.input, text);
+            cx.update(|window, cx| {
+                set_test_syntax_provider(Rc::new(CStyleComments), cx);
+                view.input.update(cx, |state, cx| {
+                    for ch in typed.chars() {
+                        state.replace_text_in_range(None, &ch.to_string(), window, cx);
+                    }
+                });
+            });
+            assert_cursors(&mut cx, &view.input, expected);
+        };
+        // KotlinQuoteHandler: an opening quote is closed unless an
+        // identifier character follows; what comes before doesn't matter.
+        for (text, expected) in [
+            ("foo(|)", "foo(\"|\")"),
+            ("a + |", "a + \"|\""),
+            ("|+ b", "\"|\"+ b"),
+            ("|.x", "\"|\".x"),
+            ("x|", "x\"|\""),
+            ("|abc", "\"|abc"),
+            ("|_a", "\"|_a"),
+            ("// a|", "// a\"|"),
+        ] {
+            typing(cx, "kotlin", text, "\"", expected);
+        }
+        typing(cx, "kotlin", "c = |)", "'", "c = '|')");
+        typing(cx, "kotlin", "c = |a", "'", "c = '|a");
+        // JavaQuoteHandler.isAppropriateElementTypeForLiteral: only before
+        // whitespace, a comment, a literal, `;` `,` `)` `]` `}`.
+        for (text, expected) in [
+            ("foo(|)", "foo(\"|\")"),
+            ("a = |;", "a = \"|\";"),
+            ("x|", "x\"|\""),
+            ("|// c", "\"|\"// c"),
+            ("|+ b", "\"|+ b"),
+            ("|.x", "\"|.x"),
+            ("|abc", "\"|abc"),
+            ("|= 1", "\"|= 1"),
+        ] {
+            typing(cx, "java", text, "\"", expected);
+        }
+        typing(cx, "java", "c = |;", "'", "c = '|';");
+        // Other languages keep the generic rule.
+        typing(cx, "rust", "x|", "\"", "x\"|");
+        typing(cx, "rust", "|+ b", "\"", "\"|+ b");
     }
 
     #[gpui::test]
