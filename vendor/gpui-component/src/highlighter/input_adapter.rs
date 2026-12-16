@@ -30,6 +30,9 @@ pub(crate) fn input_highlighter_factory() -> InputHighlighterFactory {
 const SYNC_PARSE_TIMEOUT: Duration = Duration::from_millis(2);
 const SYNC_PARSE_MAX_BYTES: usize = 256 * 1024;
 const PARSE_DEBOUNCE: Duration = Duration::from_millis(150);
+/// Junction: how long an editing-context query may spend reparsing a tree
+/// that only followed the edits; the provider it replaces had as long.
+const CONTEXT_REPARSE_BUDGET: Duration = Duration::from_millis(5);
 
 struct TreeSitterInputHighlighter {
     inner: Rc<RefCell<SyntaxHighlighter>>,
@@ -189,6 +192,17 @@ impl InputHighlighter for TreeSitterInputHighlighter {
             }
         };
         self.finish_update(completed, text, folding, window, cx);
+    }
+
+    fn syntax_contexts(
+        &self,
+        text: &Rope,
+        offsets: &[usize],
+    ) -> Option<Vec<gpui_base::input::SyntaxContext>> {
+        self.inner
+            .try_borrow_mut()
+            .ok()?
+            .syntax_contexts(text, offsets, CONTEXT_REPARSE_BUDGET)
     }
 
     fn styles(

@@ -15,6 +15,8 @@ pub(crate) mod popovers;
 pub use popovers::CompletionKindIcons;
 mod search;
 mod syntax_context;
+#[cfg(feature = "tree-sitter")]
+pub(crate) use syntax_context::syntax_context_in_tree;
 
 pub(crate) use clear_button::*;
 pub use content_type::*;

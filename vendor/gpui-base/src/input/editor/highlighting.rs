@@ -57,6 +57,15 @@ pub trait InputHighlighter {
         }
     }
 
+    /// Junction: the syntax context at each of `offsets` of `text`, answered
+    /// from the highlighter's own parse, which already follows every edit.
+    /// `None` when that parse is not of `text`; the language's
+    /// [`SyntaxContextProvider`] answers then.
+    fn syntax_contexts(&self, text: &Rope, offsets: &[usize]) -> Option<Vec<SyntaxContext>> {
+        let _ = (text, offsets);
+        None
+    }
+
     /// Return ordered, non-overlapping style runs that fully cover `range`.
     /// Use [`HighlightStyle::default`] for text without a semantic style.
     fn styles(

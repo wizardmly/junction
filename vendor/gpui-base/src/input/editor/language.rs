@@ -133,11 +133,7 @@ impl EditorLanguage {
         configured.unwrap_or_else(|| source.config(&name))
     }
 
-    pub(crate) fn context_at(&self, text: &Rope, offset: usize) -> SyntaxContext {
-        self.contexts_at(text, &[offset])[0]
-    }
-
-    /// Junction: [`Self::context_at`] for many offsets of one text.
+    /// Junction: the syntax context at each of `offsets` of `text`.
     pub(crate) fn contexts_at(&self, text: &Rope, offsets: &[usize]) -> Vec<SyntaxContext> {
         let source = self.languages.0.borrow().provider.clone();
         let mut syntax = self.syntax.borrow_mut();
