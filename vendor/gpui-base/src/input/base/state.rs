@@ -463,6 +463,10 @@ pub struct InputBaseState<M: InputModeKind> {
     /// Junction: the continuation indent Enter adds after a line that
     /// leaves its statement unfinished (Java / Kotlin); `None` adds none.
     pub(super) code_continuation: Option<String>,
+    /// Junction: where the last keystroke typed a `$` inside a Kotlin
+    /// string, so a `{` right after it closes the template even before an
+    /// identifier (KotlinTypedHandler's `PREVIOUS_IN_STRING_DOLLAR_TYPED_OFFSET_KEY`).
+    pub(super) kotlin_typed_dollar: Option<usize>,
     /// Junction: whether a declaration's parameters, and a record header's
     /// components, line up with the first one (ALIGN_MULTILINE_PARAMETERS /
     /// ALIGN_MULTILINE_RECORDS).
@@ -884,6 +888,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             last_press_created_caret: false,
             markup_continuation: None,
             code_continuation: None,
+            kotlin_typed_dollar: None,
             align_parameters: [false; 2],
             parameter_indent: None,
             align_arguments: false,
@@ -2916,7 +2921,8 @@ impl<M: InputModeKind> InputBaseState<M> {
             && self.text_before_matches(range.start, "$")
             && !self.is_escaped_at(range.start - 1)
             && M::editing_syntax_context(self, range.start - 1) == crate::input::SyntaxContext::String
-            && !self.text.chars_at(range.start).next().is_some_and(|c| c.is_alphanumeric() || c == '_')
+            && (!self.text.chars_at(range.start).next().is_some_and(|c| c.is_alphanumeric() || c == '_')
+                || self.kotlin_template_wraps_more_than_a_name(range.start))
         {
             return Some((1, "}".into()));
         }
@@ -3268,6 +3274,20 @@ impl<M: InputModeKind> InputBaseState<M> {
             && !self.text_before_matches(at, "\"\"\"")
             && !self.is_escaped_at(at - 2)
             && M::editing_syntax_context(self, at - 2) == crate::input::SyntaxContext::Code
+    }
+
+    /// Junction: a Kotlin `{` typed at `at` after a `$` typed just before it,
+    /// with a name after the caret, still gets its `}` unless the template
+    /// would be just `${name}` (KotlinTypedHandler's
+    /// `isSimpleLongTemplateEntry` and `isAfterTypedDollar`).
+    fn kotlin_template_wraps_more_than_a_name(&self, at: usize) -> bool {
+        if self.kotlin_typed_dollar != Some(at - 1) {
+            return false;
+        }
+        let row = self.text.offset_to_point(at).row;
+        let rest = self.text.slice(at..self.text.line_end_offset(row)).to_string();
+        let after = rest.trim_start_matches(|c: char| c.is_alphanumeric() || c == '_');
+        !after.starts_with('}')
     }
 
     /// Junction: whether a `(` or `[` typed at `at` would already have a
@@ -6830,6 +6850,11 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
                 if let Some(intent) = requested_intent {
                     self.undo_manager.set_pending_intent(intent);
                 }
+                let typed_dollar = (new_text == "$"
+                    && range.is_empty()
+                    && self.mode.language_name() == "kotlin"
+                    && M::editing_syntax_context(self, range.start) == crate::input::SyntaxContext::String)
+                    .then_some(range.start);
                 if let Some(text) = self.surround_target(&range, new_text) {
                     // The selection stays on what it was, now between the
                     // delimiters, facing the same way.
@@ -6891,6 +6916,7 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
                         cx,
                     );
                 }
+                self.kotlin_typed_dollar = typed_dollar;
             }
             if ends_composition {
                 self.undo_manager.commit_transaction();
@@ -12556,6 +12582,35 @@ mod tests {
             });
         });
         assert_cursors(&mut cx, &view.input, "val s = \"${a}|\"");
+    }
+
+    #[gpui::test]
+    fn test_kotlin_typed_template_start_before_a_name(cx: &mut TestAppContext) {
+        let typing = |cx: &mut TestAppContext, text: &str, typed: &str, expected: &str| {
+            let view = InputView::<EditorMode>::build_with(cx, |window, cx| {
+                crate::input::EditorState::new(window, cx).language("kotlin")
+            });
+            let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+            setup_cursors(&mut cx, &view.input, text);
+            cx.update(|window, cx| {
+                set_test_syntax_provider(Rc::new(CStyleComments), cx);
+                view.input.update(cx, |state, cx| {
+                    for ch in typed.chars() {
+                        state.replace_text_in_range(None, &ch.to_string(), window, cx);
+                    }
+                });
+            });
+            assert_cursors(&mut cx, &view.input, expected);
+        };
+        // KotlinTypedHandlerTest.testTypeStringTemplateStart*: a `$` typed
+        // just before closes the template, unless it is just `${name}`.
+        typing(cx, "fun foo() { \"|something\" }", "${", "fun foo() { \"${|}something\" }");
+        typing(cx, "val test = \"{ code |other }\"", "${", "val test = \"{ code ${|}other }\"");
+        typing(cx, "val a = \"|bar + more}foo\"", "${", "val a = \"${|}bar + more}foo\"");
+        typing(cx, "val a = \"|bar}foo\"", "${", "val a = \"${|bar}foo\"");
+        // A `$` that was already there.
+        typing(cx, "fun foo() { \"$|something\" }", "{", "fun foo() { \"${|something\" }");
+        typing(cx, "fun foo() { \"$|\" }", "{", "fun foo() { \"${|}\" }");
     }
 
     #[gpui::test]
