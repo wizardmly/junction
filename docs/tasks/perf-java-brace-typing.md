@@ -5,7 +5,7 @@ features: 49. 编辑器基础操作
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/perf-java-brace-typing
-pr:
+pr: 597
 claimed: 2026-12-16
 files: vendor/gpui-base/src/input/base/state.rs, vendor/gpui-component/src/highlighter/highlighter.rs, vendor/gpui-component/src/input/syntax_context.rs
 ---
