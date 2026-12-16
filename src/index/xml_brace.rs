@@ -186,6 +186,12 @@ impl XmlBraces {
         self.scripts.get(i).filter(|r| r.start <= offset).cloned()
     }
 
+    /// The range of the brace paired with the one that starts at `at`.
+    pub fn paired_with(&self, at: usize) -> Option<Range<usize>> {
+        let i = self.at(at).filter(|&i| self.braces[i].range.start == at)?;
+        Some(self.braces[self.braces[i].pair?].range.clone())
+    }
+
     /// Whether an opening brace starts at `at` and has its pair.
     pub fn is_paired(&self, at: usize) -> bool {
         self.at(at).is_some_and(|i| self.braces[i].range.start == at && self.braces[i].open && self.braces[i].pair.is_some())

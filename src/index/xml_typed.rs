@@ -16,9 +16,14 @@
 //!   "Add quotes for attribute value on typing '='" on; a `"` typed right
 //!   after them is dropped ([`drops_quote`]), so typing `="` gives the same.
 //!
+//! - A start tag's name and its end tag's change together while either is
+//!   edited ([`linked_tag_names`]), as IntelliJ's XmlTagNameSynchronizer.
+//!
 //! In HTML too, where tag names match in any case, an empty element
 //! (`<br>`, `<img>`…) gets no end tag and is never open, and a `<script>`
 //! or `<style>` holds no tags (IntelliJ's `HtmlUtil.isSingleHtmlTag`).
+
+use std::ops::Range;
 
 use super::xml_brace::{XmlBraces, is_html_raw_text, is_html_void, raw_text_end, same_name};
 
@@ -182,8 +187,69 @@ pub struct Options {
     /// "Add quotes for attribute value on typing '=' and attribute
     /// completion": `=` after an attribute's name adds `""`.
     pub attribute_quotes: bool,
+    /// "Simultaneous '<tag></tag>' editing": see [`linked_tag_names`].
+    pub sync_tags: bool,
     /// The text is HTML, not XML.
     pub html: bool,
+}
+
+/// A character a tag name may hold (IntelliJ's `XmlUtil.isValidTagNameChar`).
+pub fn is_tag_name_char(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, ':' | '_' | '-' | '.')
+}
+
+/// The name of the tag the caret at `caret` is in the name of, and the
+/// name of the tag's other side, when both read the same: a start tag's
+/// end tag, an end tag's start tag. As IntelliJ's
+/// `XmlTagNameSynchronizerImpl.createTagNameMarker`, the name is looked
+/// for within 50 characters each way, and a second `:` ends it.
+pub fn linked_tag_names(text: &str, caret: usize, html: bool) -> Option<(Range<usize>, Range<usize>)> {
+    let mut start = None;
+    let mut seen_colon = false;
+    for (i, c) in text[..caret].char_indices().rev().take(50) {
+        if c == '<' || c == '/' && text[..i].ends_with('<') {
+            start = Some(i + 1);
+            break;
+        }
+        if !is_tag_name_char(c) {
+            return None;
+        }
+        seen_colon |= c == ':';
+    }
+    let start = start?;
+    let mut end = None;
+    for (i, c) in text[caret..].char_indices().take(50) {
+        if !is_tag_name_char(c) || seen_colon && c == ':' {
+            end = Some(caret + i);
+            break;
+        }
+        seen_colon |= c == ':';
+    }
+    let end = end?;
+    let b = text.as_bytes();
+    let name_end = |from: usize| from + b[from..].iter().take_while(|&&c| is_name_char(c)).count();
+    if start == end || name_end(start) != end {
+        return None;
+    }
+    let braces = if html { XmlBraces::html(text) } else { XmlBraces::new(text) };
+    let support = if text[..start].ends_with("</") {
+        // An end tag: its `>` pairs with the start tag's `<`.
+        let gt = end + b[end..].iter().take_while(|c| c.is_ascii_whitespace()).count();
+        if b.get(gt) != Some(&b'>') {
+            return None;
+        }
+        let lt = braces.paired_with(gt)?.start;
+        lt + 1..name_end(lt + 1)
+    } else {
+        // A start tag: its `<` pairs with its end tag's `>`, or its `/>`.
+        let gt = braces.paired_with(start - 1)?;
+        if text[gt.start..].starts_with("/>") {
+            return None;
+        }
+        let lt = text[..gt.start].rfind("</")?;
+        lt + 2..name_end(lt + 2)
+    };
+    (text[start..end] == text[support.clone()]).then_some((start..end, support))
 }
 
 /// Whether `=` typed at `caret` ends an attribute's name in a start tag,
@@ -313,7 +379,7 @@ mod tests {
     /// `|` marks the caret; the text after typing `c` there, `|` at the
     /// caret again.
     fn type_in(text: &str, c: &str) -> String {
-        type_with(text, c, Options { closing_tag: true, auto_close: true, attribute_quotes: true, html: false })
+        type_with(text, c, Options { closing_tag: true, auto_close: true, attribute_quotes: true, sync_tags: true, html: false })
     }
 
 
@@ -326,7 +392,7 @@ mod tests {
     }
 
     fn type_html(text: &str, c: &str) -> String {
-        type_with(text, c, Options { closing_tag: true, auto_close: true, attribute_quotes: true, html: true })
+        type_with(text, c, Options { closing_tag: true, auto_close: true, attribute_quotes: true, sync_tags: true, html: true })
     }
 
     #[test]
@@ -391,11 +457,11 @@ mod tests {
 
     #[test]
     fn smart_keys_turn_the_handlers_off() {
-        let no_closing = Options { closing_tag: false, auto_close: true, attribute_quotes: true, html: false };
+        let no_closing = Options { closing_tag: false, auto_close: true, attribute_quotes: true, sync_tags: true, html: false };
         assert_eq!(type_with("<a|", ">", no_closing), "<a>|");
         assert_eq!(type_with("<a|>", ">", no_closing), "<a>|>");
         assert_eq!(type_with("<a>\n<|", "/", no_closing), "<a>\n</a>|");
-        let no_auto_close = Options { closing_tag: true, auto_close: false, attribute_quotes: true, html: false };
+        let no_auto_close = Options { closing_tag: true, auto_close: false, attribute_quotes: true, sync_tags: true, html: false };
         assert_eq!(type_with("<a>\n<|", "/", no_auto_close), "<a>\n</|");
         assert_eq!(type_with("<a x=\"1\"|", "/", no_auto_close), "<a x=\"1\"/|");
         // IntelliJ's beforeCharTyped still steps over `/>`.
@@ -421,7 +487,7 @@ mod tests {
         assert_eq!(type_in("<a x| =\"1\">", "="), "<a x=| =\"1\">");
         assert_eq!(type_html("<div class=a|>", "="), "<div class=a=|>");
         // Turned off.
-        let off = Options { closing_tag: true, auto_close: true, attribute_quotes: false, html: false };
+        let off = Options { closing_tag: true, auto_close: true, attribute_quotes: false, sync_tags: true, html: false };
         assert_eq!(type_with("<a x|", "=", off), "<a x=|");
         // A quote typed right after them is dropped, once.
         assert!(drops_quote(Some('"'), Some('"'), 12, "\"", Some(12)));
@@ -429,5 +495,39 @@ mod tests {
         assert!(!drops_quote(Some('"'), Some('"'), 13, "\"", Some(12)));
         assert!(!drops_quote(Some('"'), Some('"'), 12, "'", Some(12)));
         assert!(!drops_quote(Some('a'), Some('"'), 12, "\"", Some(12)));
+    }
+
+    #[test]
+    fn finds_a_tags_two_names() {
+        let at = |text: &str, html: bool| {
+            let caret = text.find('|').unwrap();
+            let text = text.replacen('|', "", 1);
+            linked_tag_names(&text, caret, html).map(|(a, b)| (text[a.clone()].to_owned(), a, b))
+        };
+        assert_eq!(at("<div|></div>", false), Some(("div".into(), 1..4, 7..10)));
+        assert_eq!(at("<d|iv></div>", false), Some(("div".into(), 1..4, 7..10)));
+        assert_eq!(at("<div></div|>", false), Some(("div".into(), 7..10, 1..4)));
+        assert_eq!(at("<div></di|v >", false), Some(("div".into(), 7..10, 1..4)));
+        // Attributes, nesting, a namespace, lines between.
+        assert_eq!(
+            at("<LinearLayout|\n    android:id=\"@+id/a\">\n    <LinearLayout></LinearLayout>\n</LinearLayout>", false).map(|(n, _, b)| (n, b)),
+            Some(("LinearLayout".into(), 75..87))
+        );
+        assert_eq!(at("<a:b|></a:b>", false), Some(("a:b".into(), 1..4, 7..10)));
+        assert_eq!(at("<com.example.View|></com.example.View>", false).map(|(n, ..)| n), Some("com.example.View".into()));
+        // HTML pairs `<DIV>` with `</div>`, but only names that read the
+        // same are linked (IntelliJ's isSupportRangeValid).
+        assert_eq!(at("<div|></div>", true), Some(("div".into(), 1..4, 7..10)));
+        assert_eq!(at("<DIV|></div>", true), None);
+        // No other side: an empty element, an unclosed tag, names that
+        // differ, an attribute, text, a comment.
+        assert_eq!(at("<a|/>", false), None);
+        assert_eq!(at("<a| x=\"1\" />", false), None);
+        assert_eq!(at("<a|>", false), None);
+        assert_eq!(at("<ab|></a>", false), None);
+        assert_eq!(at("<a x|=\"1\"></a>", false), None);
+        assert_eq!(at("<a>te|xt</a>", false), None);
+        assert_eq!(at("<!-- <a|></a> -->", false), None);
+        assert_eq!(at("<|a></a>", false), Some(("a".into(), 1..2, 5..6)));
     }
 }
