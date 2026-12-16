@@ -5,7 +5,7 @@ features: 19. Android 资源、49. 编辑器基础操作
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-xml-attribute-names
-pr:
+pr: #610
 claimed: 2026-12-16
 files: src/domain/xml_value_completion.rs, src/ui/completion.rs
 ---
