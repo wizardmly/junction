@@ -1056,6 +1056,14 @@ impl FileEditor {
                 InputEvent::CompletionCommand { command, .. } if command == crate::ui::completion::VALUE_POPUP_COMMAND => {
                     this.state.update(cx, |state, cx| state.trigger_completion(window, cx));
                 }
+                // A layout tag's required attributes, filled in one by one.
+                InputEvent::CompletionCommand { command, argument } if command == crate::ui::completion::TAG_TAIL_COMMAND => {
+                    if let Some(tail) = argument.as_deref().and_then(|a| serde_json::from_str::<serde_json::Value>(a).ok()) {
+                        let text = tail["text"].as_str().unwrap_or_default().to_owned();
+                        let values = tail["values"].as_array().into_iter().flatten().filter_map(|v| Some(v[0].as_u64()? as usize..v[1].as_u64()? as usize)).collect();
+                        this.insert_tag_tail(text, values, window, cx);
+                    }
+                }
                 // A server completion's auto-import, computed once picked.
                 InputEvent::CompletionCommand { command, argument } if command == crate::ui::completion::RESOLVE_COMMAND => {
                     if let Some(item) = argument.as_deref().and_then(|a| serde_json::from_str(a).ok()) {

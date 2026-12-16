@@ -274,7 +274,7 @@ impl CompletionProvider for IndexCompletion {
         let xml = self.path.ends_with(".xml");
         let mut chars = new_text.chars();
         match (chars.next(), chars.next()) {
-            (Some(c), None) => c.is_alphanumeric() || c == '_' || c == '.' || c == '$' || xml && matches!(c, '=' | '"' | '\'' | '@' | '/' | ':' | '+' | '|'),
+            (Some(c), None) => c.is_alphanumeric() || c == '_' || c == '.' || c == '$' || xml && matches!(c, '<' | '=' | '"' | '\'' | '@' | '/' | ':' | '+' | '|'),
             _ => false,
         }
     }
@@ -522,9 +522,15 @@ fn xml_value_completions(index: &Entity<CodeIndex>, path: &str, text: &str, offs
     let framework = code.framework.read().ok().and_then(|f| f.clone());
     let attrs = framework.as_ref().map(|(dir, _)| framework_attrs(dir));
     let Some(site) = xv::value_site(text, offset) else {
-        // A layout's attribute names (AS's `AndroidDomExtender`).
+        // A layout's tag and attribute names (AS's `AndroidDomExtender`).
         let in_layout = path.split('/').rev().nth(1).is_some_and(|folder| folder == "layout" || folder.starts_with("layout-"));
-        let (Some(attrs), true) = (attrs, in_layout) else { return Vec::new() };
+        if !in_layout {
+            return Vec::new();
+        }
+        if let Some(site) = xv::tag_site(text, offset) {
+            return tag_name_completions(&code, &site, text, offset, rope);
+        }
+        let Some(attrs) = attrs else { return Vec::new() };
         let Some(site) = xv::name_site(text, offset) else { return Vec::new() };
         let mut names = xv::attribute_names(&site, &attrs.1, offset);
         names.sort_by(|a, b| b.0.score.cmp(&a.0.score).then_with(|| a.0.text.cmp(&b.0.text)));
@@ -592,6 +598,79 @@ fn xml_value_completions(index: &Entity<CodeIndex>, path: &str, text: &str, offs
             }
         })
         .collect()
+}
+
+/// The command a layout tag's completion carries when the tag is still
+/// unfinished: the editor adds its required attributes (the argument, as
+/// JSON `{"text", "values"}`) and fills in their values one by one, as
+/// IntelliJ's `XmlTagInsertHandler` runs its template.
+pub const TAG_TAIL_COMMAND: &str = "junction.xmlTagTail";
+
+/// A layout's tag names at `site`: the framework's views, the special
+/// tags and the project's views (`project_views`), each with its tail.
+fn tag_name_completions(code: &CodeIndex, site: &crate::domain::xml_value_completion::TagSite, text: &str, offset: usize, rope: &Rope) -> Vec<CompletionItem> {
+    use crate::domain::xml_value_completion as xv;
+    let views = project_views(code);
+    let unit = crate::domain::surround::indent_unit(text);
+    let mut names = xv::tag_names(site, &views, &unit, offset);
+    names.sort_by(|a, b| b.0.score.cmp(&a.0.score).then_with(|| a.0.text.cmp(&b.0.text)));
+    names
+        .into_iter()
+        .map(|(item, tail)| {
+            let range = lsp_types::Range { start: rope.offset_to_position(item.replace.start), end: rope.offset_to_position(item.replace.end) };
+            let typed = &text[item.replace.clone()];
+            let lead = if item.text.to_lowercase().starts_with(&typed.to_lowercase()) { typed.to_owned() } else { String::new() };
+            let command = tail.map(|t| {
+                let values: Vec<[usize; 2]> = t.values.iter().map(|r| [r.start, r.end]).collect();
+                lsp_types::Command { title: String::new(), command: TAG_TAIL_COMMAND.to_owned(), arguments: Some(vec![serde_json::Value::String(serde_json::json!({ "text": t.text, "values": values }).to_string())]) }
+            });
+            CompletionItem {
+                label: item.text.clone(),
+                filter_text: Some(lead),
+                kind: Some(CompletionItemKind::CLASS),
+                text_edit: Some(CompletionTextEdit::Edit(TextEdit { range, new_text: item.text })),
+                command,
+                ..Default::default()
+            }
+        })
+        .collect()
+}
+
+/// The project's views (and those of library sources it indexed): the
+/// concrete classes extending a framework view at any depth, qualified,
+/// at most 300.
+fn project_views(code: &CodeIndex) -> Vec<String> {
+    use crate::index::store::ProjectIndex;
+    use crate::index::symbols::SymbolKind;
+    const LIMIT: usize = 300;
+    let Ok(store) = code.index.read() else { return Vec::new() };
+    let root = code.root().map(|r| r.to_path_buf()).unwrap_or_default();
+    let mut queue: std::collections::VecDeque<String> = crate::domain::xml_value_completion::framework_views().into_iter().chain(["ViewGroup", "AdapterView", "AbsListView", "AbsSpinner", "AbsSeekBar", "CompoundButton"]).map(str::to_owned).collect();
+    let mut seen: std::collections::HashSet<String> = queue.iter().cloned().collect();
+    let mut texts: std::collections::HashMap<String, Option<String>> = std::collections::HashMap::new();
+    let mut out = Vec::new();
+    while let Some(parent) = queue.pop_front() {
+        for (path, _, symbol) in store.subtypes_of(&parent) {
+            if symbol.kind != SymbolKind::Class || !seen.insert(symbol.name.clone()) {
+                continue;
+            }
+            queue.push_back(symbol.name.clone());
+            let text = texts.entry(path.to_owned()).or_insert_with(|| std::fs::read_to_string(if ProjectIndex::is_external(path) { std::path::PathBuf::from(path) } else { root.join(path) }).ok());
+            let Some(text) = text.as_deref() else { continue };
+            // Not an abstract (or sealed) class.
+            let line = text.lines().nth(symbol.line as usize).unwrap_or_default();
+            let head = line.find(&format!("class {}", symbol.name)).map_or(line, |i| &line[..i]);
+            if head.split(|c: char| !c.is_alphanumeric()).any(|w| w == "abstract" || w == "sealed") {
+                continue;
+            }
+            let package = crate::domain::debugger::package_of(text);
+            out.push(if package.is_empty() { symbol.name.clone() } else { format!("{package}.{}", symbol.name) });
+            if out.len() == LIMIT {
+                return out;
+            }
+        }
+    }
+    out
 }
 
 fn catalog_completions(catalogs: &[crate::domain::version_catalog::Catalog], path: &str, text: &str, offset: usize, rope: &Rope) -> Option<Vec<CompletionItem>> {
