@@ -916,13 +916,27 @@ impl FileEditor {
         let xml_options = std::rc::Rc::new(std::cell::Cell::new(xml_typed_options(&view, html)));
         state.update(cx, |state, cx| apply_smart_keys(state, &view, window, cx));
         if revision.is_none() && !external && markup.is_some() {
-            // IntelliJ's closing tags on `>` and `</`, in XML and HTML.
+            // IntelliJ's closing tags on `>` and `</`, and an attribute's
+            // quotes on `=`, in XML and HTML.
             let options = xml_options.clone();
+            // Where `=` last left the caret between the quotes it added.
+            let quoted_at = std::rc::Rc::new(std::cell::Cell::new(None::<usize>));
             let hook: gpui_kit::component::input::TypedHook = std::rc::Rc::new(move |text, caret, typed| {
-                if typed != ">" && typed != "/" {
+                let inserted_at = quoted_at.take();
+                if typed == "\"" {
+                    let before = caret.checked_sub(1).and_then(|at| text.get_char(at).ok());
+                    let after = text.get_char(caret).ok();
+                    let drop = crate::index::xml_typed::drops_quote(before, after, caret, typed, inserted_at);
+                    return drop.then(|| gpui_kit::component::input::TypedEdit { before: 0, text: String::new(), replaces: 0, caret: 0 });
+                }
+                if typed != ">" && typed != "/" && typed != "=" {
                     return None;
                 }
-                crate::index::xml_typed::typed(&text.to_string(), caret, typed, options.get()).map(|t| gpui_kit::component::input::TypedEdit { before: t.before, text: t.text, replaces: t.replaces, caret: t.caret })
+                let t = crate::index::xml_typed::typed(&text.to_string(), caret, typed, options.get())?;
+                if typed == "=" {
+                    quoted_at.set(Some(caret + t.caret));
+                }
+                Some(gpui_kit::component::input::TypedEdit { before: t.before, text: t.text, replaces: t.replaces, caret: t.caret })
             });
             state.update(cx, |state, _| state.set_typed_hook(Some(hook)));
         }
@@ -4341,7 +4355,7 @@ fn imports_count(n: usize) -> String {
 
 /// Smart Keys › HTML/CSS for the XML typing handlers.
 fn xml_typed_options(view: &crate::settings::DiffSettings, html: bool) -> crate::index::xml_typed::Options {
-    crate::index::xml_typed::Options { closing_tag: view.xml_closing_tag, auto_close: view.xml_auto_close_tag, html }
+    crate::index::xml_typed::Options { closing_tag: view.xml_closing_tag, auto_close: view.xml_auto_close_tag, attribute_quotes: view.xml_attribute_quotes, html }
 }
 
 /// Smart Keys' Home, End on a blank line, paired brackets / quotes, surrounding the selection,

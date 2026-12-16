@@ -6843,6 +6843,16 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
             && self.active_selection().is_empty()
         {
             if let Some(target) = self.skip_over_target(new_text) {
+                // Junction: the app's hook may take the keystroke instead, as
+                // IntelliJ's XmlEqTypedHandler drops a `"` typed right after
+                // the quotes `=` added, before any quote handler runs.
+                if self
+                    .typed_edit(&range, new_text)
+                    .is_some_and(|edit| edit.text.is_empty() && edit.before == 0 && edit.replaces == 0)
+                {
+                    cx.notify();
+                    return;
+                }
                 self.set_cursor_to(target);
                 self.update_preferred_column();
                 if let Some(at) = val_at {
@@ -12882,6 +12892,32 @@ mod tests {
         // Selection must be collapsed, not covering blank space.
         view.input.read_with(&cx, |state, _| {
             assert!(state.active_selection().is_empty());
+        });
+    }
+
+    /// Junction: a hook that drops the keystroke wins over stepping over
+    /// the closer, as IntelliJ's XmlEqTypedHandler drops a `"` typed right
+    /// after the quotes `=` added.
+    #[gpui::test]
+    fn test_typed_hook_drops_a_closer_before_step_over(cx: &mut TestAppContext) {
+        let view = InputView::<EditorMode>::new(cx);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        setup_cursors(&mut cx, &view.input, "f(|) g()");
+        cx.update(|window, cx| {
+            view.input.update(cx, |state, cx| {
+                let hook: TypedHook = std::rc::Rc::new(|_: &Rope, caret: usize, typed: &str| {
+                    (typed == ")" && caret == 2).then(|| TypedEdit { before: 0, text: String::new(), replaces: 0, caret: 0 })
+                });
+                state.set_typed_hook(Some(hook));
+                state.replace_text_in_range(None, ")", window, cx);
+                assert_eq!(state.value(), "f() g()\n");
+                assert_eq!(state.cursor(), 2);
+                // Elsewhere the closer steps over as before.
+                state.set_cursor_to(6);
+                state.replace_text_in_range(None, ")", window, cx);
+                assert_eq!(state.value(), "f() g()\n");
+                assert_eq!(state.cursor(), 7);
+            });
         });
     }
 

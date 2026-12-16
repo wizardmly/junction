@@ -11,6 +11,11 @@
 //!   start tag's `/>` steps over it; `/` in an empty `<a|></a>` makes it
 //!   `<a/>`.
 //!
+//! - `=` right after the name of an attribute that has no value yet adds
+//!   its quotes (`android:text="|"`), as IntelliJ's XmlEqTypedHandler with
+//!   "Add quotes for attribute value on typing '='" on; a `"` typed right
+//!   after them is dropped ([`drops_quote`]), so typing `="` gives the same.
+//!
 //! In HTML too, where tag names match in any case, an empty element
 //! (`<br>`, `<img>`…) gets no end tag and is never open, and a `<script>`
 //! or `<style>` holds no tags (IntelliJ's `HtmlUtil.isSingleHtmlTag`).
@@ -174,8 +179,39 @@ pub struct Options {
     /// "Auto-close tag on typing '</'": `</` completing the end tag and `/`
     /// ending an unfinished start tag (stepping over `/>` stays).
     pub auto_close: bool,
+    /// "Add quotes for attribute value on typing '=' and attribute
+    /// completion": `=` after an attribute's name adds `""`.
+    pub attribute_quotes: bool,
     /// The text is HTML, not XML.
     pub html: bool,
+}
+
+/// Whether `=` typed at `caret` ends an attribute's name in a start tag,
+/// the attribute having no value yet (IntelliJ's `XmlAttribute` with no
+/// value element): not the tag's own name, not in a value, not an HTML
+/// unquoted value (`a=b|`).
+fn ends_attribute_name(text: &str, caret: usize, html: bool) -> bool {
+    let b = text.as_bytes();
+    let (At::StartTag { start, name_end, quoted: false }, _) = context(text, caret, html) else { return false };
+    let name_start = caret - b[..caret].iter().rev().take_while(|&&c| is_name_char(c)).count();
+    if name_start == caret || name_start <= start + 1 || name_start < name_end {
+        return false;
+    }
+    let before = text[..name_start].trim_end_matches(|c: char| c.is_ascii_whitespace());
+    if before.ends_with('=') {
+        return false;
+    }
+    let rest = &b[caret..];
+    let name_rest = rest.iter().take_while(|&&c| is_name_char(c)).count();
+    let value_follows = rest[name_rest..].iter().find(|c| !c.is_ascii_whitespace()) == Some(&b'=');
+    !value_follows
+}
+
+/// Whether a `"` typed at `caret` is dropped: the caret is still where `=`
+/// left it between the quotes it added (`inserted_at`), as IntelliJ's
+/// XmlEqTypedHandler stops a quote typed there.
+pub fn drops_quote(before: Option<char>, after: Option<char>, caret: usize, typed: &str, inserted_at: Option<usize>) -> bool {
+    typed == "\"" && inserted_at == Some(caret) && before == Some('"') && after == Some('"')
 }
 
 /// The edit for `typed` typed at `caret` in an XML `text`, if IntelliJ
@@ -260,6 +296,12 @@ pub fn typed(text: &str, caret: usize, typed: &str, options: Options) -> Option<
             }
             simple("/>", 0, 1)
         }
+        "=" => {
+            if !options.attribute_quotes || !ends_attribute_name(text, caret, options.html) {
+                return None;
+            }
+            simple("=\"\"", 0, 2)
+        }
         _ => None,
     }
 }
@@ -271,7 +313,7 @@ mod tests {
     /// `|` marks the caret; the text after typing `c` there, `|` at the
     /// caret again.
     fn type_in(text: &str, c: &str) -> String {
-        type_with(text, c, Options { closing_tag: true, auto_close: true, html: false })
+        type_with(text, c, Options { closing_tag: true, auto_close: true, attribute_quotes: true, html: false })
     }
 
 
@@ -284,7 +326,7 @@ mod tests {
     }
 
     fn type_html(text: &str, c: &str) -> String {
-        type_with(text, c, Options { closing_tag: true, auto_close: true, html: true })
+        type_with(text, c, Options { closing_tag: true, auto_close: true, attribute_quotes: true, html: true })
     }
 
     #[test]
@@ -349,15 +391,43 @@ mod tests {
 
     #[test]
     fn smart_keys_turn_the_handlers_off() {
-        let no_closing = Options { closing_tag: false, auto_close: true, html: false };
+        let no_closing = Options { closing_tag: false, auto_close: true, attribute_quotes: true, html: false };
         assert_eq!(type_with("<a|", ">", no_closing), "<a>|");
         assert_eq!(type_with("<a|>", ">", no_closing), "<a>|>");
         assert_eq!(type_with("<a>\n<|", "/", no_closing), "<a>\n</a>|");
-        let no_auto_close = Options { closing_tag: true, auto_close: false, html: false };
+        let no_auto_close = Options { closing_tag: true, auto_close: false, attribute_quotes: true, html: false };
         assert_eq!(type_with("<a>\n<|", "/", no_auto_close), "<a>\n</|");
         assert_eq!(type_with("<a x=\"1\"|", "/", no_auto_close), "<a x=\"1\"/|");
         // IntelliJ's beforeCharTyped still steps over `/>`.
         assert_eq!(type_with("<a |/>", "/", no_auto_close), "<a /|>");
         assert_eq!(type_with("<a|", ">", no_auto_close), "<a>|</a>");
+    }
+
+    #[test]
+    fn equals_after_an_attribute_name_adds_quotes() {
+        // XmlEqTypedHandler: an attribute with no value yet.
+        assert_eq!(type_in("<TextView android:text|", "="), "<TextView android:text=\"|\"");
+        assert_eq!(type_in("<TextView\n    android:text|\n    android:id=\"@+id/a\" />", "="), "<TextView\n    android:text=\"|\"\n    android:id=\"@+id/a\" />");
+        assert_eq!(type_in("<a x=\"1\" y|>", "="), "<a x=\"1\" y=\"|\">");
+        assert_eq!(type_in("<a x|/>", "="), "<a x=\"|\"/>");
+        assert_eq!(type_html("<div class|>", "="), "<div class=\"|\">");
+        // The tag's own name, a value, text, a comment, an attribute that
+        // has a value, an HTML unquoted value: only the `=`.
+        assert_eq!(type_in("<a|", "="), "<a=|");
+        assert_eq!(type_in("<a x=\"y|\">", "="), "<a x=\"y=|\">");
+        assert_eq!(type_in("<a x=\"1\"|>", "="), "<a x=\"1\"=|>");
+        assert_eq!(type_in("<a>x|</a>", "="), "<a>x=|</a>");
+        assert_eq!(type_in("<!-- <a x| -->", "="), "<!-- <a x=| -->");
+        assert_eq!(type_in("<a x| =\"1\">", "="), "<a x=| =\"1\">");
+        assert_eq!(type_html("<div class=a|>", "="), "<div class=a=|>");
+        // Turned off.
+        let off = Options { closing_tag: true, auto_close: true, attribute_quotes: false, html: false };
+        assert_eq!(type_with("<a x|", "=", off), "<a x=|");
+        // A quote typed right after them is dropped, once.
+        assert!(drops_quote(Some('"'), Some('"'), 12, "\"", Some(12)));
+        assert!(!drops_quote(Some('"'), Some('"'), 12, "\"", None));
+        assert!(!drops_quote(Some('"'), Some('"'), 13, "\"", Some(12)));
+        assert!(!drops_quote(Some('"'), Some('"'), 12, "'", Some(12)));
+        assert!(!drops_quote(Some('a'), Some('"'), 12, "\"", Some(12)));
     }
 }
