@@ -2,7 +2,8 @@
 //! `AndroidUnknownAttributeInspection` (an `android:` attribute the SDK
 //! doesn't define) and IntelliJ's `RequiredAttributesInspection` with
 //! `layout_width` / `layout_height` required of a view, as
-//! `AndroidDomExtender` marks them.
+//! `AndroidDomExtender` marks them; and Lint's `HardcodedText`, which
+//! Android Studio runs as you type.
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -66,6 +67,22 @@ pub fn check(text: &str, known: &HashMap<String, AttrInfo>) -> Vec<Finding> {
                     }
                 }
             }
+        }
+        // Lint's HardcodedText: a literal where a string resource belongs.
+        for (attr, _, whole) in &present {
+            let Some(local) = attr.strip_prefix("android:") else { continue };
+            if !matches!(local, "text" | "contentDescription" | "hint" | "label" | "prompt" | "title") {
+                continue;
+            }
+            let quoted = &text[whole.clone()];
+            let Some(open) = quoted.find(['"', '\'']) else { continue };
+            let value = &quoted[open + 1..quoted.len() - 1];
+            if value.is_empty() || value.starts_with(['@', '?']) {
+                continue;
+            }
+            let start = whole.start + open + 1;
+            let message = format!("Hardcoded string \"{value}\", should use @string resource");
+            out.push(Finding { range: start..start + value.len(), severity: Severity::Warning, message, fix: None });
         }
         // A view: a class name (`TextView`, `com.example.Chart`), not
         // `include`, `merge`, `requestFocus` or data binding's tags.
@@ -181,6 +198,16 @@ mod tests {
         assert_eq!(messages("<?xml version=\"1.0\"?>\n<!-- <TextView /> -->\n<com.example.Chart android:layout_width=\"1dp\" />"), ["Element com.example.Chart doesn't have required attribute android:layout_height"]);
         // A sibling after a closed table is checked again.
         assert_eq!(messages("<A android:layout_width=\"1dp\" android:layout_height=\"1dp\"><TableRow android:layout_width=\"1dp\" android:layout_height=\"1dp\"></TableRow><B android:layout_width=\"1dp\" /></A>").len(), 1);
+    }
+
+    #[test]
+    fn reports_hardcoded_text() {
+        let sized = "android:layout_width=\"1dp\" android:layout_height=\"1dp\"";
+        let text = format!("<Button {sized} android:text=\"Hello\" android:hint='Name'\n    android:contentDescription=\"@string/d\" android:title=\"?attr/t\" android:label=\"\" tools:text=\"Preview\" android:tag=\"x\" />");
+        let found = check(&text, &HashMap::new());
+        assert_eq!(found.iter().map(|f| f.message.as_str()).collect::<Vec<_>>(), ["Hardcoded string \"Hello\", should use @string resource", "Hardcoded string \"Name\", should use @string resource"]);
+        assert_eq!((&text[found[0].range.clone()], &text[found[1].range.clone()]), ("Hello", "Name"));
+        assert!(found.iter().all(|f| f.severity == Severity::Warning));
     }
 
     #[test]
