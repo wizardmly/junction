@@ -442,8 +442,22 @@ impl<M: InputModeKind> InputBaseState<M> {
                 display: true,
             })
         });
-        self.token_layout_cache = None;
-        self.display_map.set_inline_metrics(std::rc::Rc::from([]), cx);
+        // Junction: a fold's width doesn't depend on where it is, so the
+        // measured widths stay (unfolding the caret's line re-measured all
+        // 2,500 of a long layout's folded strings: 60 ms); the stale
+        // revision lays the folds out again at their new places.
+        let metrics = match self.token_layout_cache.as_mut() {
+            Some(cache) => {
+                cache.revision = u64::MAX;
+                let spans = self.inline_tokens.as_ref().map_or(&[][..], |store| &store.spans[..]);
+                spans
+                    .iter()
+                    .filter_map(|span| cache.widths.get(&span.token).map(|width| (span.range.clone(), *width)))
+                    .collect()
+            }
+            None => std::rc::Rc::from([]),
+        };
+        self.display_map.set_inline_metrics(metrics, cx);
         cx.notify();
     }
     /// Junction: the display folds set by [`Self::set_display_folds`].
