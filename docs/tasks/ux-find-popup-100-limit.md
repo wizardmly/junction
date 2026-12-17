@@ -5,7 +5,7 @@ features: [M8]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-find-popup-100-limit
-pr:
+pr: 627
 claimed: 2026-12-17
 files: [src/ui/find_popup.rs, src/index/text_search.rs]
 ---
