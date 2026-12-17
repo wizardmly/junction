@@ -5,7 +5,7 @@ features: 19. Android 资源、M7 Quick Documentation
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-xml-attribute-doc
-pr:
+pr: #615
 claimed: 2026-12-17
 files: src/domain/xml_value_completion.rs, src/ui/completion.rs, src/ui/file_editor.rs
 ---
