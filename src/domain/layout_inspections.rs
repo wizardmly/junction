@@ -49,11 +49,14 @@ pub enum Then {
     ExtractString,
 }
 
+/// A tag (its `/`, name, attributes and `/` of an empty one), skipping
+/// comments, CDATA, declarations and processing instructions.
+static TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"<!--(?s:.*?)-->|<!\[CDATA\[(?s:.*?)\]\]>|<[?!][^>]*>|<(/?)([\w:.-]+)((?:"[^"]*"|'[^']*'|[^>"'])*?)(/?)>"#).unwrap());
+static ATTR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"([\w:.-]+)\s*=\s*(?:"[^"]*"|'[^']*')"#).unwrap());
+
 /// The layout's findings. `known` is the SDK's attributes (local names);
 /// empty, no attribute is called unknown.
 pub fn check(text: &str, known: &HashMap<String, AttrInfo>) -> Vec<Finding> {
-    static TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"<!--(?s:.*?)-->|<!\[CDATA\[(?s:.*?)\]\]>|<[?!][^>]*>|<(/?)([\w:.-]+)((?:"[^"]*"|'[^']*'|[^>"'])*?)(/?)>"#).unwrap());
-    static ATTR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"([\w:.-]+)\s*=\s*(?:"[^"]*"|'[^']*')"#).unwrap());
     let mut out = Vec::new();
     // The open elements: each tag and the Lint issues its `tools:ignore`
     // names.
@@ -67,14 +70,7 @@ pub fn check(text: &str, known: &HashMap<String, AttrInfo>) -> Vec<Finding> {
             }
             continue;
         }
-        // Each attribute: its name, the name's range and the whole one's.
-        let present: Vec<(&str, Range<usize>, Range<usize>)> = ATTR
-            .captures_iter(attrs.as_str())
-            .map(|a| {
-                let (whole, name) = (a.get(0).unwrap(), a.get(1).unwrap());
-                (name.as_str(), attrs.start() + name.start()..attrs.start() + name.end(), attrs.start() + whole.start()..attrs.start() + whole.end())
-            })
-            .collect();
+        let present = attributes(attrs);
         if !known.is_empty() {
             for (k, (attr, range, whole)) in present.iter().enumerate() {
                 if let Some(local) = attr.strip_prefix("android:") {
@@ -86,11 +82,7 @@ pub fn check(text: &str, known: &HashMap<String, AttrInfo>) -> Vec<Finding> {
                 }
             }
         }
-        let ignores: Vec<String> = present
-            .iter()
-            .find(|(a, _, _)| *a == "tools:ignore")
-            .map(|(_, _, whole)| value_of(text, whole.clone()).1.split(',').map(|i| i.trim().to_owned()).collect())
-            .unwrap_or_default();
+        let ignores = ignores_of(text, &present);
         // Lint's `tools:ignore`, here or on an element around it.
         let lint = |issue: &str| !ignores.iter().chain(open.iter().flat_map(|(_, i)| i)).any(|i| i == issue || i == "all");
         let first = out.len();
@@ -163,32 +155,98 @@ fn value_of(text: &str, whole: Range<usize>) -> (usize, &str) {
     (whole.start + open, &quoted[open..end])
 }
 
-/// Lint's checks of dimension units: SpUsage (a text size in dp),
-/// SmallSp (one under 12sp) and PxUsage (px but for 0px and 1px).
+/// Lint's checks of dimension units on each `android:` attribute.
 fn units(text: &str, present: &[(&str, Range<usize>, Range<usize>)], lint: &dyn Fn(&str) -> bool, out: &mut Vec<Finding>) {
+    for (attr, _, whole) in present.iter().filter(|(a, _, _)| a.starts_with("android:")) {
+        let (start, value) = value_of(text, whole.clone());
+        unit_check(attr, start, value, lint, out);
+    }
+}
+
+/// Lint's checks of a dimension's unit, the value of `attr` at `start`:
+/// SpUsage (a text size in dp), SmallSp (one under 12sp) and PxUsage (px
+/// but for 0px and 1px).
+fn unit_check(attr: &str, start: usize, value: &str, lint: &dyn Fn(&str) -> bool, out: &mut Vec<Finding>) {
     static DIMEN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(-?\d+(?:\.\d+)?)(dp|dip|sp|px)$").unwrap());
-    for (attr, _, whole) in present {
-        if !attr.starts_with("android:") {
+    let Some(c) = DIMEN.captures(value) else { return };
+    let (number, unit) = (&c[1], &c[2]);
+    let unit_range = start + c.get(2).unwrap().start()..start + value.len();
+    let text_size = attr == "android:textSize";
+    let replace = |to: &str| QuickFix { edit: Intention { title: format!("Replace with {to}"), range: unit_range.clone(), replacement: to.to_owned(), caret: unit_range.start + to.len() }, then: Then::Nothing };
+    let range = start..start + value.len();
+    if text_size && matches!(unit, "dp" | "dip") && lint("SpUsage") {
+        out.push(Finding { range: range.clone(), severity: Severity::Warning, message: format!("Should use \"sp\" instead of \"{unit}\" for text sizes"), fixes: vec![replace("sp")], lint: Some("SpUsage") });
+    }
+    if text_size && unit == "sp" && lint("SmallSp") && number.parse::<f64>().is_ok_and(|n| n > 0.0 && n < 12.0) {
+        out.push(Finding { range: range.clone(), severity: Severity::Warning, message: format!("Avoid using sizes smaller than 12sp: {value}"), fixes: Vec::new(), lint: Some("SmallSp") });
+    }
+    if unit == "px" && !matches!(number, "0" | "1") && lint("PxUsage") {
+        let to = if text_size { "sp" } else { "dp" };
+        out.push(Finding { range, severity: Severity::Warning, message: format!("Avoid using \"px\" as units; use \"{to}\" instead"), fixes: vec![replace(to)], lint: Some("PxUsage") });
+    }
+}
+
+/// A values file's Lint findings: the units of its `<dimen>`s and of its
+/// styles' `<item>`s (`android:textSize`'s as a text size), each quiet
+/// under a `tools:ignore` naming it and with its Suppress fix.
+pub fn check_values(text: &str) -> Vec<Finding> {
+    let mut out = Vec::new();
+    let mut open: Vec<(String, Vec<String>)> = Vec::new();
+    for c in TAG.captures_iter(text) {
+        let (Some(slash), Some(name), Some(attrs), Some(empty)) = (c.get(1), c.get(2), c.get(3), c.get(4)) else { continue };
+        let tag = name.as_str();
+        if !slash.as_str().is_empty() {
+            if let Some(k) = open.iter().rposition(|(n, _)| n == tag) {
+                open.truncate(k);
+            }
             continue;
         }
-        let (start, value) = value_of(text, whole.clone());
-        let Some(c) = DIMEN.captures(value) else { continue };
-        let (number, unit) = (&c[1], &c[2]);
-        let unit_range = start + c.get(2).unwrap().start()..start + value.len();
-        let text_size = *attr == "android:textSize";
-        let replace = |to: &str| QuickFix { edit: Intention { title: format!("Replace with {to}"), range: unit_range.clone(), replacement: to.to_owned(), caret: unit_range.start + to.len() }, then: Then::Nothing };
-        let range = start..start + value.len();
-        if text_size && matches!(unit, "dp" | "dip") && lint("SpUsage") {
-            out.push(Finding { range: range.clone(), severity: Severity::Warning, message: format!("Should use \"sp\" instead of \"{unit}\" for text sizes"), fixes: vec![replace("sp")], lint: Some("SpUsage") });
+        let present = attributes(attrs);
+        let ignores = ignores_of(text, &present);
+        if !empty.as_str().is_empty() {
+            continue;
         }
-        if text_size && unit == "sp" && lint("SmallSp") && number.parse::<f64>().is_ok_and(|n| n > 0.0 && n < 12.0) {
-            out.push(Finding { range: range.clone(), severity: Severity::Warning, message: format!("Avoid using sizes smaller than 12sp: {value}"), fixes: Vec::new(), lint: Some("SmallSp") });
+        if matches!(tag, "dimen" | "item") {
+            let lint = |issue: &str| !ignores.iter().chain(open.iter().flat_map(|(_, i)| i)).any(|i| i == issue || i == "all");
+            let content = c.get(0).unwrap().end();
+            let raw = &text[content..content + text[content..].find('<').unwrap_or(text.len() - content)];
+            let value = raw.trim();
+            let start = content + (raw.len() - raw.trim_start().len());
+            let attr = match tag {
+                "item" => present.iter().find(|(a, _, _)| *a == "name").map(|(_, _, w)| value_of(text, w.clone()).1).unwrap_or(""),
+                _ => "dimen",
+            };
+            let first = out.len();
+            unit_check(attr, start, value, &lint, &mut out);
+            for f in out[first..].iter_mut() {
+                if let Some(issue) = f.lint {
+                    f.fixes.push(suppress(text, issue, name.end(), &present));
+                }
+            }
         }
-        if unit == "px" && !matches!(number, "0" | "1") && lint("PxUsage") {
-            let to = if text_size { "sp" } else { "dp" };
-            out.push(Finding { range, severity: Severity::Warning, message: format!("Avoid using \"px\" as units; use \"{to}\" instead"), fixes: vec![replace(to)], lint: Some("PxUsage") });
-        }
+        open.push((tag.to_owned(), ignores));
     }
+    out
+}
+
+/// An element's attributes: each name, the name's range and the whole
+/// attribute's.
+fn attributes<'t>(attrs: regex::Match<'t>) -> Vec<(&'t str, Range<usize>, Range<usize>)> {
+    ATTR.captures_iter(attrs.as_str())
+        .map(|a| {
+            let (whole, name) = (a.get(0).unwrap(), a.get(1).unwrap());
+            (name.as_str(), attrs.start() + name.start()..attrs.start() + name.end(), attrs.start() + whole.start()..attrs.start() + whole.end())
+        })
+        .collect()
+}
+
+/// The Lint issues an element's `tools:ignore` names.
+fn ignores_of(text: &str, present: &[(&str, Range<usize>, Range<usize>)]) -> Vec<String> {
+    present
+        .iter()
+        .find(|(a, _, _)| *a == "tools:ignore")
+        .map(|(_, _, whole)| value_of(text, whole.clone()).1.split(',').map(|i| i.trim().to_owned()).collect())
+        .unwrap_or_default()
 }
 
 const TOOLS_URI: &str = "http://schemas.android.com/tools";
@@ -427,6 +485,17 @@ mod tests {
         // Not for the XML checks.
         let text = "<Button android:layout_width=\"1dp\" />";
         assert_eq!(fixes_at(text, check(text, &known()), 2).len(), 1);
+    }
+
+    #[test]
+    fn checks_units_in_values_files() {
+        let text = "<resources xmlns:tools=\"http://schemas.android.com/tools\">\n    <dimen name=\"gap\">8px</dimen>\n    <dimen name=\"line\">1px</dimen>\n    <style name=\"Title\">\n        <item name=\"android:textSize\"> 14dp </item>\n        <item name=\"android:padding\">4dp</item>\n    </style>\n    <style name=\"Small\" tools:ignore=\"SmallSp\">\n        <item name=\"android:textSize\">10sp</item>\n    </style>\n    <dimen name=\"tiny\" tools:ignore=\"PxUsage\">3px</dimen>\n</resources>\n";
+        let found = check_values(text);
+        assert_eq!(found.iter().map(|f| f.message.as_str()).collect::<Vec<_>>(), ["Avoid using \"px\" as units; use \"dp\" instead", "Should use \"sp\" instead of \"dp\" for text sizes"]);
+        assert_eq!((&text[found[0].range.clone()], &text[found[1].range.clone()]), ("8px", "14dp"));
+        assert_eq!(found[1].fixes.iter().map(|f| f.edit.title.as_str()).collect::<Vec<_>>(), ["Replace with sp", "Suppress: Add tools:ignore=\"SpUsage\" attribute"]);
+        let out = apply(text, &found[1].fixes[1]);
+        assert!(out.contains("<item name=\"android:textSize\" tools:ignore=\"SpUsage\"|>"), "{out}");
     }
 
     #[test]
