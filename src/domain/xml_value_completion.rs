@@ -388,11 +388,27 @@ pub fn attribute_names(site: &NameSite, styleables: &HashMap<String, Vec<String>
         groups.extend(class_chain(&simple(parent)).into_iter().map(|c| format!("{c}_Layout")));
     }
     groups.extend(["ViewGroup_MarginLayout".to_owned(), "ViewGroup_Layout".to_owned()]);
+    named_attributes(site, &groups, styleables, "android", offset)
+}
+
+/// The project's attributes for the tag at `site` (`app:barWidth`): those
+/// of the styleables named like its class and the classes it extends
+/// (`chain`, nearest first), then the layout params of the element it is
+/// in (`{parent}_Layout` along `parent_chain`), with the file's res-auto
+/// `prefix`.
+pub fn app_attribute_names(site: &NameSite, chain: &[String], parent_chain: &[String], styleables: &HashMap<String, Vec<String>>, prefix: &str, offset: usize) -> Vec<(Item, String)> {
+    let groups: Vec<String> = chain.iter().cloned().chain(parent_chain.iter().map(|c| format!("{c}_Layout"))).collect();
+    named_attributes(site, &groups, styleables, prefix, offset)
+}
+
+/// The attributes of `groups`' styleables, each once, as `prefix:name`,
+/// matched by the full or the local name.
+fn named_attributes(site: &NameSite, groups: &[String], styleables: &HashMap<String, Vec<String>>, prefix: &str, offset: usize) -> Vec<(Item, String)> {
     let mut seen: Vec<&str> = Vec::new();
     let mut out = Vec::new();
-    for group in &groups {
+    for group in groups {
         for attr in styleables.get(group).into_iter().flatten() {
-            let full = format!("android:{attr}");
+            let full = format!("{prefix}:{attr}");
             if seen.contains(&attr.as_str()) || site.present.contains(&full) {
                 continue;
             }
@@ -409,6 +425,49 @@ pub fn attribute_names(site: &NameSite, styleables: &HashMap<String, Vec<String>
         }
     }
     out
+}
+
+/// The namespace URI of the project's own attributes.
+pub const RES_AUTO: &str = "http://schemas.android.com/apk/res-auto";
+
+/// The prefix the file declares for [`RES_AUTO`], if any.
+pub fn res_auto_prefix(text: &str) -> Option<String> {
+    static XMLNS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"xmlns:([\w.-]+)\s*=\s*["']http://schemas\.android\.com/apk/res-auto["']"#).unwrap());
+    XMLNS.captures(text).map(|c| c[1].to_owned())
+}
+
+/// Where and what to insert to declare `xmlns:{prefix}` for [`RES_AUTO`]
+/// on the root tag: after its last `xmlns:` attribute (else its name), on
+/// a line of its own when the tag is wrapped, as Android Studio adds it.
+pub fn xmlns_insertion(text: &str, prefix: &str) -> Option<(usize, String)> {
+    static ROOT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"<([\w:.-]+)(?:"[^"]*"|'[^']*'|[^>"'])*>"#).unwrap());
+    static XMLNS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"xmlns(?::[\w.-]+)?\s*=\s*(?:"[^"]*"|'[^']*')"#).unwrap());
+    // Past the declaration, comments and a doctype.
+    let mut at = 0;
+    let root = loop {
+        at += text[at..].find('<')?;
+        let rest = &text[at..];
+        if rest.starts_with("<!--") {
+            at += rest.find("-->")? + 3;
+        } else if rest.starts_with("<?") || rest.starts_with("<!") {
+            at += rest.find('>')? + 1;
+        } else {
+            break ROOT.find_at(text, at).filter(|m| m.start() == at)?;
+        }
+    };
+    let tag = &text[root.range()];
+    let name_end = root.start() + 1 + tag[1..].find(|c: char| c.is_whitespace() || c == '>' || c == '/').unwrap_or(tag.len() - 1);
+    let at = XMLNS.find_iter(tag).last().map_or(name_end, |m| root.start() + m.end());
+    let decl = format!("xmlns:{prefix}=\"{RES_AUTO}\"");
+    // A tag wrapped one attribute a line (Android's layout style) gets
+    // it on a line of its own, indented as its other attributes.
+    match tag.find('\n') {
+        Some(nl) => {
+            let indent: String = tag[nl + 1..].chars().take_while(|&c| c == ' ' || c == '\t').collect();
+            Some((at, format!("\n{indent}{decl}")))
+        }
+        None => Some((at, format!(" {decl}"))),
+    }
 }
 
 /// The caret typing a tag's name after `<` (`<Tex|`).
@@ -833,5 +892,43 @@ mod tag_tests {
         // Nothing to add to a tag written already.
         let site = tag_site("<Te />", 3).unwrap();
         assert!(tag_names(&site, &[], "    ", 3).iter().all(|(_, t)| t.is_none()));
+    }
+}
+
+#[cfg(test)]
+mod app_tests {
+    use super::*;
+
+    #[test]
+    fn lists_the_projects_attributes_with_its_prefix() {
+        let styleables = parse_styleables(r#"<resources>
+    <declare-styleable name="Chart"><attr name="barWidth" format="dimension" /></declare-styleable>
+    <declare-styleable name="BaseChart"><attr name="barWidth" /><attr name="axisColor" format="color" /></declare-styleable>
+    <declare-styleable name="FlowLayout_Layout"><attr name="layout_newLine" format="boolean" /></declare-styleable>
+</resources>"#);
+        let text = "<com.example.FlowLayout xmlns:custom=\"http://schemas.android.com/apk/res-auto\">\n<com.example.Chart custom:axisColor=\"#fff\" ";
+        let site = name_site(text, text.len()).unwrap();
+        let chain = ["Chart".to_owned(), "BaseChart".to_owned()];
+        let names: Vec<String> = app_attribute_names(&site, &chain, &["FlowLayout".to_owned()], &styleables, "custom", text.len()).into_iter().map(|(i, _)| i.text).collect();
+        assert_eq!(names, ["custom:barWidth", "custom:layout_newLine"]);
+        assert_eq!(res_auto_prefix(text).as_deref(), Some("custom"));
+        assert_eq!(res_auto_prefix("<a xmlns:android=\"http://schemas.android.com/apk/res/android\">"), None);
+    }
+
+    #[test]
+    fn declares_the_namespace_on_the_root_tag() {
+        let decl = "xmlns:app=\"http://schemas.android.com/apk/res-auto\"";
+        // After xmlns:android, on its own line as that one is.
+        let text = "<?xml version=\"1.0\"?>\n<!-- <x> -->\n<LinearLayout xmlns:android=\"http://schemas.android.com/apk/res/android\"\n    android:orientation=\"vertical\">";
+        let (at, insert) = xmlns_insertion(text, "app").unwrap();
+        assert_eq!(&text[..at], "<?xml version=\"1.0\"?>\n<!-- <x> -->\n<LinearLayout xmlns:android=\"http://schemas.android.com/apk/res/android\"");
+        assert_eq!(insert, format!("\n    {decl}"));
+        let text = "<LinearLayout\n    xmlns:android=\"a\"\n    android:orientation=\"vertical\">";
+        let (at, insert) = xmlns_insertion(text, "app").unwrap();
+        assert_eq!(&text[..at], "<LinearLayout\n    xmlns:android=\"a\"");
+        assert_eq!(insert, format!("\n    {decl}"));
+        // No namespace yet: after the name.
+        let (at, insert) = xmlns_insertion("<FrameLayout>", "app").unwrap();
+        assert_eq!((at, insert), (12, format!(" {decl}")));
     }
 }
