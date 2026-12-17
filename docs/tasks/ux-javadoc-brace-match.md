@@ -5,7 +5,7 @@ features: [M9]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-javadoc-brace-match
-pr:
+pr: 629
 claimed: 2026-12-17
 files: [src/index/brace_match.rs]
 ---
