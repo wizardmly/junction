@@ -2,8 +2,9 @@
 //! `AndroidUnknownAttributeInspection` (an `android:` attribute the SDK
 //! doesn't define) and IntelliJ's `RequiredAttributesInspection` with
 //! `layout_width` / `layout_height` required of a view, as
-//! `AndroidDomExtender` marks them; and Lint's `HardcodedText`, which
-//! Android Studio runs as you type.
+//! `AndroidDomExtender` marks them; and the Lint checks Android Studio
+//! runs as you type: `HardcodedText`, `ContentDescription`, `SpUsage`,
+//! `SmallSp` and `PxUsage`, each quiet under a `tools:ignore` naming it.
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -50,12 +51,14 @@ pub fn check(text: &str, known: &HashMap<String, AttrInfo>) -> Vec<Finding> {
     static TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"<!--(?s:.*?)-->|<!\[CDATA\[(?s:.*?)\]\]>|<[?!][^>]*>|<(/?)([\w:.-]+)((?:"[^"]*"|'[^']*'|[^>"'])*?)(/?)>"#).unwrap());
     static ATTR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"([\w:.-]+)\s*=\s*(?:"[^"]*"|'[^']*')"#).unwrap());
     let mut out = Vec::new();
-    let mut open: Vec<String> = Vec::new();
+    // The open elements: each tag and the Lint issues its `tools:ignore`
+    // names.
+    let mut open: Vec<(String, Vec<String>)> = Vec::new();
     for c in TAG.captures_iter(text) {
         let (Some(slash), Some(name), Some(attrs), Some(empty)) = (c.get(1), c.get(2), c.get(3), c.get(4)) else { continue };
         let tag = name.as_str();
         if !slash.as_str().is_empty() {
-            if let Some(k) = open.iter().rposition(|n| n == tag) {
+            if let Some(k) = open.iter().rposition(|(n, _)| n == tag) {
                 open.truncate(k);
             }
             continue;
@@ -79,29 +82,52 @@ pub fn check(text: &str, known: &HashMap<String, AttrInfo>) -> Vec<Finding> {
                 }
             }
         }
+        let ignores: Vec<String> = present
+            .iter()
+            .find(|(a, _, _)| *a == "tools:ignore")
+            .map(|(_, _, whole)| value_of(text, whole.clone()).1.split(',').map(|i| i.trim().to_owned()).collect())
+            .unwrap_or_default();
+        // Lint's `tools:ignore`, here or on an element around it.
+        let lint = |issue: &str| !ignores.iter().chain(open.iter().flat_map(|(_, i)| i)).any(|i| i == issue || i == "all");
         // Lint's HardcodedText: a literal where a string resource belongs.
-        for (attr, _, whole) in &present {
+        for (attr, _, whole) in present.iter().filter(|_| lint("HardcodedText")) {
             let Some(local) = attr.strip_prefix("android:") else { continue };
             if !matches!(local, "text" | "contentDescription" | "hint" | "label" | "prompt" | "title") {
                 continue;
             }
-            let quoted = &text[whole.clone()];
-            let Some(open) = quoted.find(['"', '\'']) else { continue };
-            let value = &quoted[open + 1..quoted.len() - 1];
+            let (start, value) = value_of(text, whole.clone());
             if value.is_empty() || value.starts_with(['@', '?']) {
                 continue;
             }
-            let start = whole.start + open + 1;
             let message = format!("Hardcoded string \"{value}\", should use @string resource");
             let range = start..start + value.len();
             let fix = QuickFix { edit: Intention { title: "Extract string resource".into(), range: range.clone(), replacement: String::new(), caret: start }, then: Then::ExtractString };
             out.push(Finding { range, severity: Severity::Warning, message, fix: Some(fix) });
         }
+        units(text, &present, &lint, &mut out);
+        // Lint's ContentDescription: an image without words for TalkBack.
+        if matches!(tag, "ImageView" | "ImageButton") && lint("ContentDescription") {
+            let attr = |n: &str| present.iter().find(|(a, _, _)| *a == n).map(|(_, _, w)| value_of(text, w.clone()));
+            match attr("android:contentDescription") {
+                _ if attr("android:importantForAccessibility").is_some_and(|(_, v)| v == "no") => {}
+                None => {
+                    let after = present.last().map(|(_, _, w)| w.clone());
+                    let mut fix = insert_attribute(text, "android:contentDescription", name.end(), after);
+                    fix.edit.title = "Set contentDescription".into();
+                    out.push(Finding { range: name.range(), severity: Severity::Warning, message: "Missing contentDescription attribute on image".into(), fix: Some(fix) });
+                }
+                Some((_, "")) => {
+                    let name = present.iter().find(|(a, _, _)| *a == "android:contentDescription").map(|(_, r, _)| r.clone()).unwrap_or(name.range());
+                    out.push(Finding { range: name, severity: Severity::Warning, message: "Empty contentDescription attribute on image".into(), fix: None });
+                }
+                Some(_) => {}
+            }
+        }
         // A view: a class name (`TextView`, `com.example.Chart`), not
         // `include`, `merge`, `requestFocus` or data binding's tags.
         let view = tag.starts_with(|c: char| c.is_ascii_uppercase()) || tag.contains('.');
         let styled = present.iter().any(|(a, _, _)| *a == "style");
-        let in_table = open.last().is_some_and(|p| matches!(p.rsplit('.').next(), Some("TableRow" | "TableLayout")));
+        let in_table = open.last().is_some_and(|(p, _)| matches!(p.rsplit('.').next(), Some("TableRow" | "TableLayout")));
         if view && !styled && !in_table {
             for required in ["android:layout_width", "android:layout_height"] {
                 if !present.iter().any(|(a, _, _)| *a == required) {
@@ -112,10 +138,46 @@ pub fn check(text: &str, known: &HashMap<String, AttrInfo>) -> Vec<Finding> {
             }
         }
         if empty.as_str().is_empty() {
-            open.push(tag.to_owned());
+            open.push((tag.to_owned(), ignores));
         }
     }
     out
+}
+
+/// An attribute's value (inside the quotes) and where it starts.
+fn value_of(text: &str, whole: Range<usize>) -> (usize, &str) {
+    let quoted = &text[whole.clone()];
+    let open = quoted.find(['"', '\'']).map_or(quoted.len(), |i| i + 1);
+    let end = quoted.len().saturating_sub(1).max(open);
+    (whole.start + open, &quoted[open..end])
+}
+
+/// Lint's checks of dimension units: SpUsage (a text size in dp),
+/// SmallSp (one under 12sp) and PxUsage (px but for 0px and 1px).
+fn units(text: &str, present: &[(&str, Range<usize>, Range<usize>)], lint: &dyn Fn(&str) -> bool, out: &mut Vec<Finding>) {
+    static DIMEN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(-?\d+(?:\.\d+)?)(dp|dip|sp|px)$").unwrap());
+    for (attr, _, whole) in present {
+        if !attr.starts_with("android:") {
+            continue;
+        }
+        let (start, value) = value_of(text, whole.clone());
+        let Some(c) = DIMEN.captures(value) else { continue };
+        let (number, unit) = (&c[1], &c[2]);
+        let unit_range = start + c.get(2).unwrap().start()..start + value.len();
+        let text_size = *attr == "android:textSize";
+        let replace = |to: &str| QuickFix { edit: Intention { title: format!("Replace with {to}"), range: unit_range.clone(), replacement: to.to_owned(), caret: unit_range.start + to.len() }, then: Then::Nothing };
+        let range = start..start + value.len();
+        if text_size && matches!(unit, "dp" | "dip") && lint("SpUsage") {
+            out.push(Finding { range: range.clone(), severity: Severity::Warning, message: format!("Should use \"sp\" instead of \"{unit}\" for text sizes"), fix: Some(replace("sp")) });
+        }
+        if text_size && unit == "sp" && lint("SmallSp") && number.parse::<f64>().is_ok_and(|n| n > 0.0 && n < 12.0) {
+            out.push(Finding { range: range.clone(), severity: Severity::Warning, message: format!("Avoid using sizes smaller than 12sp: {value}"), fix: None });
+        }
+        if unit == "px" && !matches!(number, "0" | "1") && lint("PxUsage") {
+            let to = if text_size { "sp" } else { "dp" };
+            out.push(Finding { range, severity: Severity::Warning, message: format!("Avoid using \"px\" as units; use \"{to}\" instead"), fix: Some(replace(to)) });
+        }
+    }
 }
 
 /// IntelliJ's `RemoveAttributeIntentionFix`: the attribute goes, with the
@@ -261,6 +323,43 @@ mod tests {
         assert_eq!(resource_name("Hello, World 2"), "hello_world_2");
         assert_eq!(resource_name("The quick brown fox jumps over the lazy dog"), "the_quick_brown_fox_jumps_over");
         assert_eq!(resource_name("你好"), "");
+    }
+
+    #[test]
+    fn checks_images_and_units_as_lint_does() {
+        let sized = "android:layout_width=\"1dp\" android:layout_height=\"1dp\"";
+        let text = format!("<LinearLayout {sized}>\n<ImageView {sized} />\n<ImageButton {sized} android:contentDescription=\"\" />\n<ImageView {sized} android:importantForAccessibility=\"no\" />\n<TextView {sized} android:textSize=\"14dp\" android:padding=\"8px\" android:minHeight=\"1px\" />\n<TextView {sized} android:textSize=\"10sp\" />\n<TextView {sized} android:textSize=\"16px\" />\n</LinearLayout>");
+        let found = check(&text, &HashMap::new());
+        assert_eq!(
+            found.iter().map(|f| f.message.as_str()).collect::<Vec<_>>(),
+            [
+                "Missing contentDescription attribute on image",
+                "Empty contentDescription attribute on image",
+                "Should use \"sp\" instead of \"dp\" for text sizes",
+                "Avoid using \"px\" as units; use \"dp\" instead",
+                "Avoid using sizes smaller than 12sp: 10sp",
+                "Avoid using \"px\" as units; use \"sp\" instead",
+            ]
+        );
+        assert_eq!(&text[found[0].range.clone()], "ImageView");
+        let set = found[0].fix.as_ref().unwrap();
+        assert_eq!((set.edit.title.as_str(), set.then), ("Set contentDescription", Then::Complete));
+        let sp = found[2].fix.as_ref().unwrap();
+        assert_eq!(&text[found[1].range.clone()], "android:contentDescription");
+        assert_eq!(&text[found[2].range.clone()], "14dp");
+        let mut fixed = text.clone();
+        fixed.replace_range(sp.edit.range.clone(), &sp.edit.replacement);
+        assert!(fixed.contains("android:textSize=\"14sp\""));
+        assert_eq!(found[3].fix.as_ref().unwrap().edit.title, "Replace with dp");
+    }
+
+    #[test]
+    fn keeps_quiet_where_tools_ignore_says() {
+        let sized = "android:layout_width=\"1dp\" android:layout_height=\"1dp\"";
+        let text = format!("<A {sized} tools:ignore=\"HardcodedText, SpUsage\">\n<TextView {sized} android:text=\"Hi\" android:textSize=\"14dp\" />\n</A>\n<B {sized}><ImageView {sized} tools:ignore=\"all\" /><TextView {sized} android:text=\"Hi\" /></B>");
+        let found = check(&text, &HashMap::new());
+        assert_eq!(found.iter().map(|f| f.message.as_str()).collect::<Vec<_>>(), ["Hardcoded string \"Hi\", should use @string resource"]);
+        assert!(found[0].range.start > text.find("<B").unwrap());
     }
 
     #[test]
