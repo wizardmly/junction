@@ -513,6 +513,16 @@ pub fn matching_files(root: &Path, files: &[String], query: &TextQuery, re: &Reg
     paths
 }
 
+/// Every occurrence in `files` and the files they are in, as Replace All
+/// asks about them.
+pub fn count(root: &Path, files: &[String], query: &TextQuery, re: &Regex) -> (usize, usize) {
+    let per_file = scan_files(root, files, query, || false, |path, text| {
+        let n = occurrences(path, text, re, query.context).count();
+        (n > 0).then_some(n)
+    });
+    (per_file.iter().map(|(_, n)| n).sum(), per_file.len())
+}
+
 /// Searches `files` (relative to `root`) in order, in parallel. Stops after
 /// `limit` lines or when `cancel` is set.
 pub fn search(root: &Path, files: &[String], query: &TextQuery, re: &Regex, limit: usize, cancel: &AtomicBool) -> SearchResult {
@@ -831,6 +841,8 @@ mod tests {
         assert_eq!((r.files, r.occurrences, r.matches.len(), r.truncated), (1, 2, 2, false));
         let r = search(&dir, single, &query, &re, 0, &cancel);
         assert!(r.truncated && r.matches.is_empty());
+        assert_eq!(count(&dir, &files, &query, &re), (3, 2));
+        assert_eq!(count(&dir, &files, &masked, &re), (1, 1));
         std::fs::remove_dir_all(&dir).ok();
     }
 }
