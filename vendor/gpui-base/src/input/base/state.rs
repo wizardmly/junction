@@ -5423,12 +5423,23 @@ impl<M: InputModeKind> InputBaseState<M> {
     }
 
     pub(super) fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
+        self.paste_clipboard(false, window, cx);
+    }
+
+    /// Junction: IntelliJ's Paste as Plain Text (`SimplePasteAction`): the
+    /// clipboard goes in as `Paste` puts it (carets, whole lines) but the
+    /// [`PasteHook`] is skipped, so nothing is reindented or imported.
+    pub fn paste_plain(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.paste_clipboard(true, window, cx);
+    }
+
+    fn paste_clipboard(&mut self, plain: bool, window: &mut Window, cx: &mut Context<Self>) {
         if !self.is_editable() {
             self.reject_readonly_edit(cx);
             return;
         }
         if let Some(clipboard) = cx.read_from_clipboard() {
-            self.insert_clipboard(clipboard, window, cx);
+            self.insert_clipboard(clipboard, plain, window, cx);
             return;
         }
         // The synchronous read is empty on platforms whose clipboard is
@@ -5450,7 +5461,7 @@ impl<M: InputModeKind> InputBaseState<M> {
                         && this.focus_handle.is_focused(window)
                         && this.paste_target() == target
                     {
-                        this.insert_clipboard(clipboard, window, cx);
+                        this.insert_clipboard(clipboard, plain, window, cx);
                     }
                 })
                 .ok();
@@ -5475,10 +5486,11 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// newlines dropped on a single-line input, one line per selection when
     /// the counts match on a multi-line one. A clipboard without text (an
     /// image, say) is left alone rather than replacing the selection with
-    /// nothing.
+    /// nothing. `plain` skips the [`PasteHook`].
     fn insert_clipboard(
         &mut self,
         clipboard: ClipboardItem,
+        plain: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -5488,7 +5500,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         let hook = self
             .paste_hook
             .clone()
-            .filter(|_| self.is_code_editor() && self.selections.is_single() && new_text.contains('\n'));
+            .filter(|_| !plain && self.is_code_editor() && self.selections.is_single() && new_text.contains('\n'));
         let Some(hook) = hook else {
             self.paste_text(new_text, window, cx);
             return;
@@ -15166,6 +15178,29 @@ mod tests {
         });
         // One clipboard line per cursor.
         assert_cursors(&mut cx, &input, "x|1\ny|2\nz|3");
+    }
+
+    #[gpui::test]
+    fn test_paste_plain_skips_the_paste_hook(cx: &mut TestAppContext) {
+        let view = InputView::build_editor(cx, |state| state);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        let input = view.input;
+
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                // A hook that marks every pasted range it is handed.
+                state.set_paste_hook(Some(Rc::new(|_, pasted: Range<usize>| vec![(pasted.start..pasted.start, "#".into())])));
+                cx.write_to_clipboard(ClipboardItem::new_string("a\n  b".to_string()));
+
+                state.paste(&Paste, window, cx);
+                assert_eq!(state.value(), "#a\n  b");
+
+                state.set_value("", window, cx);
+                state.paste_plain(window, cx);
+                assert_eq!(state.value(), "a\n  b");
+                assert_eq!(state.cursor(), 5);
+            });
+        });
     }
 
     #[gpui::test]
