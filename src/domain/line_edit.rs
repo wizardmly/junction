@@ -172,6 +172,48 @@ fn each_in(text: &str, selections: &[Range<usize>], ascending: bool, per_line: b
     Some((out, done.into_iter().map(|(_, r)| r).collect()))
 }
 
+/// Join Lines at every caret, as IntelliJ's `JoinLinesHandler` runs once
+/// per caret from the first: a caret on a line an earlier one already
+/// joined joins that line again, and the other carets and selections move
+/// with the text. The selections come back in their given order; `None`
+/// when nothing changed.
+pub fn each_join(text: &str, selections: &[Range<usize>], edit: impl Fn(&str, Range<usize>) -> Option<Edited>) -> Option<(String, Vec<Range<usize>>)> {
+    let mut order: Vec<usize> = (0..selections.len()).collect();
+    order.sort_by_key(|&i| selections[i].start);
+    let mut out = text.to_owned();
+    let mut sels = selections.to_vec();
+    for i in order {
+        let Some(edited) = edit(&out, sels[i].clone()) else { continue };
+        let map = offset_map(&out, &edited.text);
+        for (j, s) in sels.iter_mut().enumerate() {
+            if j != i {
+                *s = map(s.start)..map(s.end);
+            }
+        }
+        sels[i] = edited.selection;
+        out = edited.text;
+    }
+    (out != text).then_some((out, sels))
+}
+
+/// Where an offset of `old` lands in `new` when one stretch of it changed:
+/// offsets before and after the stretch stay with their text, ones inside
+/// it go to its start (as a range marker in a deleted range).
+fn offset_map(old: &str, new: &str) -> impl Fn(usize) -> usize + use<> {
+    let mut prefix = old.bytes().zip(new.bytes()).take_while(|(a, b)| a == b).count();
+    while !(old.is_char_boundary(prefix) && new.is_char_boundary(prefix)) {
+        prefix -= 1;
+    }
+    let most = old.len().min(new.len()) - prefix;
+    let mut suffix = old.bytes().rev().zip(new.bytes().rev()).take(most).take_while(|(a, b)| a == b).count();
+    while !(old.is_char_boundary(old.len() - suffix) && new.is_char_boundary(new.len() - suffix)) {
+        suffix -= 1;
+    }
+    let old_end = old.len() - suffix;
+    let new_end = new.len() - suffix;
+    move |at| if at <= prefix { at } else if at >= old_end { at - old_end + new_end } else { prefix }
+}
+
 /// Ctrl+D: the caret's line copied below it (the caret goes along), or
 /// the selection copied after itself and selected.
 pub fn duplicate(text: &str, sel: Range<usize>) -> Edited {
@@ -862,7 +904,10 @@ fn in_function_body(before: &str) -> bool {
 }
 
 /// Ctrl+Shift+J: the next line (or the selected lines) joined to the
-/// caret's with a single space, its indent removed; the caret at the join.
+/// caret's with a single space, its indent removed; the caret at the join,
+/// or a selection kept with the caret at its end. A selection within one
+/// line joins nothing (IntelliJ's `JoinLinesHandler` joins the lines from
+/// the selection's first to its last).
 #[cfg(test)]
 pub fn join_lines(text: &str, sel: Range<usize>) -> Option<Edited> {
     join_lines_in(text, sel, JoinSyntax::default())
@@ -873,8 +918,11 @@ pub fn join_lines(text: &str, sel: Range<usize>) -> Option<Edited> {
 /// Java a declaration takes the assignment below it as its initializer.
 pub fn join_lines_in(text: &str, sel: Range<usize>, syntax: JoinSyntax) -> Option<Edited> {
     let lines = lines_of(text, &sel);
+    if !sel.is_empty() && !text[lines.clone()].contains('\n') {
+        return None;
+    }
     let mut out = text.to_owned();
-    let mut end = if sel.is_empty() || !text[lines.clone()].contains('\n') { lines.end } else { line_start(text, lines.end).saturating_sub(1) };
+    let mut end = if sel.is_empty() { lines.end } else { line_start(text, lines.end).saturating_sub(1) };
     if end >= out.len() {
         return None;
     }
@@ -947,6 +995,10 @@ pub fn join_lines_in(text: &str, sel: Range<usize>, syntax: JoinSyntax) -> Optio
         if sel.is_empty() {
             break;
         }
+    }
+    if !sel.is_empty() {
+        let map = offset_map(text, &out);
+        return Some(Edited { selection: map(sel.start)..map(sel.end), text: out });
     }
     Some(Edited { text: out, selection: caret..caret })
 }
@@ -1887,6 +1939,30 @@ mod tests {
         let text = "a\n  b\nc\n  d\n";
         let (out, _) = super::each(text, &[0..0, 7..7], true, super::join_lines).unwrap();
         assert_eq!(out, "a b\nc d\n");
+    }
+
+    #[test]
+    fn joins_from_the_first_caret_as_intellij() {
+        // IntelliJ's multiCaret/EditorJoinLines: a selection within a line
+        // joins nothing, one across lines stays selected, and the caret on
+        // a line the selection joined joins it again.
+        let text = "line1\nline2\nline3\nline4\nline5\nline6\nline7";
+        let (out, sels) = super::each_join(text, &[3..3, 12..17, 20..26, 28..28], super::join_lines).unwrap();
+        assert_eq!(out, "line1 line2\nline3\nline4 line5 line6\nline7");
+        assert_eq!(sels, vec![5..5, 12..17, 20..26, 29..29]);
+        // Two carets on a line join twice.
+        let (out, sels) = super::each_join("a\nb\nc", &[0..0, 1..1], super::join_lines).unwrap();
+        assert_eq!(out, "a b c");
+        assert_eq!(sels, vec![1..1, 3..3]);
+        assert_eq!(super::each_join("a b\nc", &[0..1, 2..3], super::join_lines), None);
+    }
+
+    #[test]
+    fn keeps_offsets_around_a_change() {
+        let map = super::offset_map("ab\n  cd", "ab cd");
+        assert_eq!((map(1), map(2), map(4), map(6), map(7)), (1, 2, 2, 4, 5));
+        let map = super::offset_map("é\nè", "é è");
+        assert_eq!((map(2), map(3), map(5)), (2, 3, 5));
     }
 
     #[test]
