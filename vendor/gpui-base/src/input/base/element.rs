@@ -1749,9 +1749,11 @@ impl<M: InputModeKind> TextElement<M> {
         }
         let revision = state.document_revision;
         let cache = state.token_layout_cache.as_ref();
+        // Junction: an edit moves tokens but leaves their widths, so only
+        // the visible ones and those not measured yet are laid out again
+        // (all 2,500 of a long layout's folded strings cost 1 ms a keystroke).
         let all = cache.is_none_or(|cache| {
             cache.key.as_ref() != Some(&key)
-                || cache.revision != revision
                 || state
                     .token_spans()
                     .iter()
