@@ -4182,10 +4182,52 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.delete_selections(
             true,
             EditIntent::Atomic,
-            |s, offset| s.previous_start_of_word_at(offset)..offset,
+            |s, offset| {
+                let start = s.previous_start_of_word_at(offset);
+                s.word_delete_line_stops(offset, start, false)..offset
+            },
             window,
             cx,
         );
+    }
+
+    /// Junction: in a multi-line input, IntelliJ's line stops for Delete
+    /// to Word Start / End (`EditorActionUtil.getRangeToWordStart` /
+    /// `getRangeToWordEnd`, both with `CaretStop.BOTH` lines): at a line's
+    /// start (end) only its line break goes; otherwise no further than the
+    /// line's start (end). Forwards over blanks it stops where the next
+    /// word starts (IDEA-211756). `to` is the word boundary found.
+    fn word_delete_line_stops(&self, offset: usize, to: usize, forward: bool) -> usize {
+        if !self.is_multi_line() {
+            return to;
+        }
+        let row = self.text.offset_to_point(offset).row;
+        if forward {
+            let mut line_end = self.text.line_end_offset(row);
+            // A CRLF line break goes as one.
+            let break_end = (line_end + 1).min(self.text.len());
+            if line_end > 0 && self.text.char_at(line_end - 1) == Some('\r') {
+                line_end -= 1;
+            }
+            if offset >= line_end {
+                return break_end.max(offset);
+            }
+            let mut end = offset;
+            while end < line_end && self.text.char_at(end).is_some_and(|c| c == ' ' || c == '\t') {
+                end += 1;
+            }
+            if end > offset {
+                return end;
+            }
+            to.min(line_end)
+        } else {
+            let line_start = self.text.line_start_offset(row);
+            if offset <= line_start {
+                let crlf = offset >= 2 && self.text.char_at(offset - 2) == Some('\r');
+                return offset.saturating_sub(if crlf { 2 } else { 1 });
+            }
+            to.max(line_start)
+        }
     }
 
     pub(super) fn delete_next_word(
@@ -4197,7 +4239,10 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.delete_selections(
             true,
             EditIntent::Atomic,
-            |s, offset| offset..s.next_end_of_word_at(offset),
+            |s, offset| {
+                let end = s.next_end_of_word_at(offset);
+                offset..s.word_delete_line_stops(offset, end, true)
+            },
             window,
             cx,
         );
@@ -11865,6 +11910,43 @@ mod tests {
                 assert_eq!(state.selected_range(), 5..5);
             });
         });
+    }
+
+    #[gpui::test]
+    fn test_word_deletes_stop_at_lines_and_blanks(cx: &mut TestAppContext) {
+        // IntelliJ's DeleteToWordBoundaryHandler (EditorDeleteToWord*.txt).
+        let view = multi_line(cx);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        let cases = [
+            // Delete to Word End.
+            (true, "s|ome text", "s| text"),
+            (true, "text|\nother", "text|other"),
+            (true, "foo|   bar", "foo|bar"),
+            (true, "x  \n|  b", "x  \n|b"),
+            (true, "foo|   \nbar", "foo|\nbar"),
+            (true, "a|, b", "a| b"),
+            (true, "ab|\r\ncd", "ab|cd"),
+            (false, "ab\r\n|cd", "ab|cd"),
+            // Delete to Word Start.
+            (false, "some t|ext", "some |ext"),
+            (false, "text\n|other", "text|other"),
+            (false, "x\n  |b", "x\n|b"),
+            (false, "x  \n|  b", "x  |  b"),
+            (false, "foo   |bar", "|bar"),
+        ];
+        for (forward, before, after) in cases {
+            setup_cursors(&mut cx, &view.input, before);
+            cx.update(|window, cx| {
+                view.input.update(cx, |state, cx| {
+                    if forward {
+                        state.delete_next_word(&DeleteToNextWordEnd, window, cx);
+                    } else {
+                        state.delete_previous_word(&DeleteToPreviousWordStart, window, cx);
+                    }
+                });
+            });
+            assert_cursors(&mut cx, &view.input, after);
+        }
     }
 
     #[gpui::test]
