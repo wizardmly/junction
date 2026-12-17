@@ -2,7 +2,7 @@
 id: ux-values-lint-units
 title: values 文件里的单位 Lint 提示（dimens、styles）
 features: 19. Android 资源、M7 编辑器问题高亮
-status: claimed
+status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-values-lint-units
 pr:
@@ -19,3 +19,5 @@ files: src/domain/layout_inspections.rs, src/ui/file_editor/problems.rs
 - 认 `tools:ignore`（元素自己、`<style>`、`<resources>` 上），每条都有 Suppress: Add tools:ignore 修复。
 
 ## 进度
+
+- 2026-12-17：做完。`src/domain/layout_inspections.rs`：`TAG` / `ATTR` 提到模块级，抽出 `attributes`、`ignores_of`；`units` 拆出 `unit_check(attr, start, value, …)`；新 `check_values(text)` 走同样的标签循环，`<dimen>` / `<item>` 的内容（去掉首尾空白）交给 `unit_check`（item 用 `name` 属性当属性名），再给每条加 Suppress。`src/ui/file_editor/problems.rs`：`in_values`，`update_inspections` 和 `layout_fixes` 对 values 文件走 `check_values`。新单测 `checks_units_in_values_files`。
