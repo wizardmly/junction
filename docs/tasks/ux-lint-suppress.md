@@ -5,7 +5,7 @@ features: 19. Android 资源、M7 编辑器问题高亮
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-lint-suppress
-pr:
+pr: 623
 claimed: 2026-12-17
 files: src/domain/layout_inspections.rs, src/domain/xml_value_completion.rs
 ---
