@@ -2,7 +2,7 @@
 id: ux-angle-brace-type-tokens
 title: 尖括号只在像类型参数时才配对（比较运算的 < > 不再高亮）
 features: [M9]
-status: claimed
+status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-angle-brace-type-tokens
 pr:
@@ -19,3 +19,8 @@ files: [src/index/brace_match.rs]
 - 中间的 `<` `>` 计层数，遇到别的记号（运算符、字面量、其他关键字、字符串）就不算括号。
 
 ## 进度
+
+- 2026-12-17：`src/index/brace_match.rs` 的 `Code::lex` 切完括号后，用 `angle_pairs` 照 `PairedBraceAndAnglesMatcher.isBrace` 检查每个 `<` / `>`：从它往里（`<` 往后、`>` 往前）一个记号一个记号地走，遇到同向的尖括号层数加一、反向的减一，减到 0 才算括号；空白和注释跳过，字符串、数字、不在上面列表里的关键字（`type_word`）和其他符号一遇到就不算。不算括号的尖括号直接从括号列表里去掉，和 IntelliJ 的 `isLBraceToken` 返回 false 一样，不进配对的栈、Move Caret to Matching Brace 也不停在上面。
+  - 单测加在 `angle_brackets_pair_in_java_and_kotlin`：IntelliJ 的 `JavaBraceMatcherTest`（`ArrayList<? extends @Anno String[]>` 配、`ArrayList<String` 不配、`3 < 4 ? 5 > 6` 不配）和 `KotlinBraceMatcherTest`（`A<in T, out F, *>`、`A<T : List<@Ann(B::class) Int>>` 配）的例子，加上 `if (a < b && c > d)`、`List<String?>`、`Map<String, () -> Unit>` 不配。
+  - Xvfb 实测（Ang.kt）：光标在 `if (a < b && c > d)` 的 `<` 前不再高亮；光标在 `Map<` 后面时 `<` 和最外层的 `>` 高亮。
+  - 顺便在 nowinandroid 里量了常用操作的主线程 CPU（打开文件、输入带补全、格式化、撤销、文件结构、Go to Class、Find in Files），并在输入补全时用 gdb 采样：忙的都在 Xvfb 软件渲染的 Vulkan 驱动里，应用逻辑没有热点。
