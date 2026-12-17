@@ -86,6 +86,57 @@ pub fn line_end(text: &str, at: usize) -> usize {
     text[at..].find('\n').map_or(text.len(), |i| at + i)
 }
 
+/// Cut up to Line End (IntelliJ's `CutLineEndAction`) at every caret: from
+/// the caret to its line's end, and the line break too when only blanks
+/// are left before it (so at a line's end the break goes). Gives what goes
+/// to the clipboard (the pieces in caret order, joined by line breaks),
+/// the new text and where each caret ends up; `None` when nothing is cut.
+pub fn cut_line_ends(text: &str, carets: &[usize]) -> Option<(String, String, Vec<usize>)> {
+    let ranges: Vec<Range<usize>> = carets
+        .iter()
+        .map(|&caret| {
+            let end = line_end(text, caret);
+            let blank = text[caret..end].bytes().all(|b| b == b' ' || b == b'\t');
+            if blank && end < text.len() { caret..end + 1 } else { caret..end }
+        })
+        .collect();
+    if ranges.iter().all(|r| r.is_empty()) {
+        return None;
+    }
+    let clip = ranges.iter().map(|r| &text[r.clone()]).collect::<Vec<_>>().join("\n");
+    let mut sorted = ranges;
+    sorted.sort_by_key(|r| r.start);
+    // Carets on one line cut overlapping ranges: their union goes.
+    let mut cut: Vec<Range<usize>> = Vec::new();
+    for range in sorted {
+        match cut.last_mut() {
+            Some(last) if range.start <= last.end => last.end = last.end.max(range.end),
+            _ => cut.push(range),
+        }
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    for range in &cut {
+        out.push_str(&text[at..range.start]);
+        at = range.end;
+    }
+    out.push_str(&text[at..]);
+    let moved = |caret: usize| {
+        let mut removed = 0;
+        for range in &cut {
+            if range.end <= caret {
+                removed += range.len();
+            } else if range.start < caret {
+                return range.start - removed;
+            } else {
+                break;
+            }
+        }
+        caret - removed
+    };
+    Some((clip, out, carets.iter().map(|&c| moved(c)).collect()))
+}
+
 /// What deleting a declaration at `range` removes: its whole lines, and
 /// the blank line after it when the line before is blank or opens the
 /// block, so no double blank line or blank line after `{` is left.
@@ -1939,6 +1990,23 @@ mod tests {
         let text = "a\n  b\nc\n  d\n";
         let (out, _) = super::each(text, &[0..0, 7..7], true, super::join_lines).unwrap();
         assert_eq!(out, "a b\nc d\n");
+    }
+
+    #[test]
+    fn cuts_to_line_ends() {
+        // IntelliJ's multiCaret/EditorCutLineEnd: the selection is left
+        // out, each caret cuts from where it is.
+        let (clip, out, carets) = super::cut_line_ends("line1\nline2", &[2, 10]).unwrap();
+        assert_eq!((clip.as_str(), out.as_str(), carets), ("ne1\n2", "li\nline", vec![2, 7]));
+        // Only blanks left, or at the line's end: the line break goes too.
+        assert_eq!(super::cut_line_ends("a  \nb", &[1]).unwrap().1, "ab");
+        assert_eq!(super::cut_line_ends("a\nb", &[1]).unwrap(), ("\n".into(), "ab".into(), vec![1]));
+        // Not at the end of the text.
+        assert_eq!(super::cut_line_ends("a\nb  ", &[3]).unwrap().1, "a\nb");
+        assert_eq!(super::cut_line_ends("a\nb", &[3]), None);
+        // Two carets on a line cut the line's rest once.
+        let (clip, out, carets) = super::cut_line_ends("abcd\nx", &[1, 3]).unwrap();
+        assert_eq!((clip.as_str(), out.as_str(), carets), ("bcd\nd", "a\nx", vec![1, 1]));
     }
 
     #[test]

@@ -22,7 +22,7 @@ actions!(
     editing,
     [ExpandToLevel1, ExpandToLevel2, ExpandToLevel3, ExpandToLevel4, ExpandToLevel5, ExpandAllToLevel1, ExpandAllToLevel2, ExpandAllToLevel3, ExpandAllToLevel4, ExpandAllToLevel5]
 );
-actions!(editing, [DuplicateLine, CommentLine, CommentBlock, MoveLineUp, MoveLineDown, MoveStatementUp, MoveStatementDown, MoveElementLeft, MoveElementRight, Inline, UnwrapRemove, SafeDelete, CollapseRegion, ExpandRegion, CollapseAllRegions, ExpandAllRegions, CollapseRegionRecursively, ExpandRegionRecursively, ExtendSelection, ShrinkSelection, JoinLines, SplitLine, AddCaretPerSelectedLine, StartNewLine, StartNewLineBefore, CompleteStatement, ToggleCase, ToggleColumnMode, FillParagraph, SortLines, ReverseLines, Transpose, SelectNextOccurrence, UnselectOccurrence, SelectAllOccurrences]);
+actions!(editing, [DuplicateLine, CommentLine, CommentBlock, MoveLineUp, MoveLineDown, MoveStatementUp, MoveStatementDown, MoveElementLeft, MoveElementRight, Inline, UnwrapRemove, SafeDelete, CollapseRegion, ExpandRegion, CollapseAllRegions, ExpandAllRegions, CollapseRegionRecursively, ExpandRegionRecursively, ExtendSelection, ShrinkSelection, JoinLines, SplitLine, AddCaretPerSelectedLine, StartNewLine, StartNewLineBefore, CompleteStatement, ToggleCase, ToggleColumnMode, FillParagraph, SortLines, ReverseLines, Transpose, CutLineEnd, SelectNextOccurrence, UnselectOccurrence, SelectAllOccurrences]);
 
 /// In the editor's input, over the input's own bindings for these keys.
 const INPUT: &str = "FileEditor > Input";
@@ -67,9 +67,9 @@ pub fn init(cx: &mut gpui_kit::App) {
         KeyBinding::new(if mac { "ctrl-shift-g" } else { "alt-shift-j" }, UnselectOccurrence, Some(INPUT)),
         KeyBinding::new(if mac { "ctrl-cmd-g" } else { "ctrl-alt-shift-j" }, SelectAllOccurrences, Some(INPUT)),
     ]);
-    // IntelliJ binds Transpose on macOS only.
+    // IntelliJ binds Transpose and Cut up to Line End on macOS only.
     if mac {
-        cx.bind_keys([KeyBinding::new("ctrl-t", Transpose, Some(INPUT))]);
+        cx.bind_keys([KeyBinding::new("ctrl-t", Transpose, Some(INPUT)), KeyBinding::new("ctrl-k", CutLineEnd, Some(INPUT))]);
     }
 }
 
@@ -419,6 +419,35 @@ impl FileEditor {
         );
     }
 
+    /// Cut up to Line End (⌃K on macOS), IntelliJ's `CutLineEndAction`:
+    /// `line_edit::cut_line_ends` at every caret, the selections left out.
+    /// With one caret, cuts in a row at the same place of an otherwise
+    /// unchanged file add up on the clipboard (IntelliJ's kill ring).
+    pub(super) fn cut_line_end(&mut self, _: &CutLineEnd, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only() {
+            return self.read_only_hint(window, cx);
+        }
+        let text = self.text(cx);
+        let carets: Vec<usize> = self.state.read(cx).selections_with_carets().into_iter().map(|(_, caret)| caret).collect();
+        let Some((mut clip, new, carets)) = line_edit::cut_line_ends(&text, &carets) else { return };
+        let kill = match carets[..] {
+            [caret] => {
+                let on_clipboard = cx.read_from_clipboard().and_then(|c| c.text());
+                let last = cx.try_global::<LastKill>().and_then(|k| k.0.as_ref());
+                if let Some(last) = last.filter(|k| k.path == self.path && k.at == caret && k.after == text_hash(&text) && on_clipboard.as_deref() == Some(&k.text)) {
+                    clip.insert_str(0, &last.text);
+                }
+                Some(Kill { path: self.path.clone(), at: caret, text: clip.clone(), after: text_hash(&new) })
+            }
+            _ => None,
+        };
+        cx.set_global(LastKill(kill));
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(clip));
+        self.replace_text(&text, &new, carets[0], window, cx);
+        self.state.update(cx, |state, cx| state.set_selection_ranges(carets.into_iter().map(|c| c..c).collect(), cx));
+        cx.notify();
+    }
+
     /// IntelliJ's `ToggleCaseAction`: one direction for all the carets
     /// (lower case when any has an upper-case letter); Java and Kotlin
     /// string escapes keep their case.
@@ -583,4 +612,25 @@ impl FileEditor {
         let previous = self.selection_steps.last().cloned().unwrap_or(current);
         self.restore_selection(previous, cx);
     }
+}
+
+/// The last Cut up to Line End with one caret, for the kill ring: where in
+/// which file, what the clipboard got and the text it left.
+struct Kill {
+    path: String,
+    at: usize,
+    text: String,
+    after: u64,
+}
+
+#[derive(Default)]
+struct LastKill(Option<Kill>);
+
+impl gpui_kit::Global for LastKill {}
+
+fn text_hash(text: &str) -> u64 {
+    use std::hash::{Hash as _, Hasher as _};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut hasher);
+    hasher.finish()
 }
