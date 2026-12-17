@@ -521,6 +521,12 @@ pub fn res_auto_prefix(text: &str) -> Option<String> {
 /// on the root tag: after its last `xmlns:` attribute (else its name), on
 /// a line of its own when the tag is wrapped, as Android Studio adds it.
 pub fn xmlns_insertion(text: &str, prefix: &str) -> Option<(usize, String)> {
+    namespace_insertion(text, prefix, RES_AUTO)
+}
+
+/// Where and what to insert to declare `xmlns:{prefix}` for `uri` on the
+/// root tag, placed as [`xmlns_insertion`] places it.
+pub fn namespace_insertion(text: &str, prefix: &str, uri: &str) -> Option<(usize, String)> {
     static ROOT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"<([\w:.-]+)(?:"[^"]*"|'[^']*'|[^>"'])*>"#).unwrap());
     static XMLNS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"xmlns(?::[\w.-]+)?\s*=\s*(?:"[^"]*"|'[^']*')"#).unwrap());
     // Past the declaration, comments and a doctype.
@@ -539,7 +545,7 @@ pub fn xmlns_insertion(text: &str, prefix: &str) -> Option<(usize, String)> {
     let tag = &text[root.range()];
     let name_end = root.start() + 1 + tag[1..].find(|c: char| c.is_whitespace() || c == '>' || c == '/').unwrap_or(tag.len() - 1);
     let at = XMLNS.find_iter(tag).last().map_or(name_end, |m| root.start() + m.end());
-    let decl = format!("xmlns:{prefix}=\"{RES_AUTO}\"");
+    let decl = format!("xmlns:{prefix}=\"{uri}\"");
     // A tag wrapped one attribute a line (Android's layout style) gets
     // it on a line of its own, indented as its other attributes.
     match tag.find('\n') {

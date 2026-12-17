@@ -17,13 +17,17 @@ use super::intentions::Intention;
 use super::xml_value_completion::AttrInfo;
 
 /// One finding: the byte range to underline, how bad, what it says, and
-/// Alt+Enter's fix.
+/// Alt+Enter's fixes.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Finding {
     pub range: Range<usize>,
     pub severity: Severity,
     pub message: String,
-    pub fix: Option<QuickFix>,
+    /// Alt+Enter's fixes, in Android Studio's order.
+    pub fixes: Vec<QuickFix>,
+    /// The Lint issue it reports (`HardcodedText`), which a
+    /// `tools:ignore` can suppress; None for the XML checks.
+    pub lint: Option<&'static str>,
 }
 
 /// A finding's quick fix: its edit, and what follows it.
@@ -77,7 +81,7 @@ pub fn check(text: &str, known: &HashMap<String, AttrInfo>) -> Vec<Finding> {
                     if !known.contains_key(local) {
                         let next = present.get(k + 1).map(|(_, _, w)| w.start);
                         let fix = remove_attribute(text, attr, whole.clone(), next);
-                        out.push(Finding { range: range.clone(), severity: Severity::Warning, message: format!("Unknown attribute {attr}"), fix: Some(fix) });
+                        out.push(Finding { range: range.clone(), severity: Severity::Warning, message: format!("Unknown attribute {attr}"), fixes: vec![fix], lint: None });
                     }
                 }
             }
@@ -89,6 +93,7 @@ pub fn check(text: &str, known: &HashMap<String, AttrInfo>) -> Vec<Finding> {
             .unwrap_or_default();
         // Lint's `tools:ignore`, here or on an element around it.
         let lint = |issue: &str| !ignores.iter().chain(open.iter().flat_map(|(_, i)| i)).any(|i| i == issue || i == "all");
+        let first = out.len();
         // Lint's HardcodedText: a literal where a string resource belongs.
         for (attr, _, whole) in present.iter().filter(|_| lint("HardcodedText")) {
             let Some(local) = attr.strip_prefix("android:") else { continue };
@@ -102,7 +107,7 @@ pub fn check(text: &str, known: &HashMap<String, AttrInfo>) -> Vec<Finding> {
             let message = format!("Hardcoded string \"{value}\", should use @string resource");
             let range = start..start + value.len();
             let fix = QuickFix { edit: Intention { title: "Extract string resource".into(), range: range.clone(), replacement: String::new(), caret: start }, then: Then::ExtractString };
-            out.push(Finding { range, severity: Severity::Warning, message, fix: Some(fix) });
+            out.push(Finding { range, severity: Severity::Warning, message, fixes: vec![fix], lint: Some("HardcodedText") });
         }
         units(text, &present, &lint, &mut out);
         // Lint's ContentDescription: an image without words for TalkBack.
@@ -114,13 +119,19 @@ pub fn check(text: &str, known: &HashMap<String, AttrInfo>) -> Vec<Finding> {
                     let after = present.last().map(|(_, _, w)| w.clone());
                     let mut fix = insert_attribute(text, "android:contentDescription", name.end(), after);
                     fix.edit.title = "Set contentDescription".into();
-                    out.push(Finding { range: name.range(), severity: Severity::Warning, message: "Missing contentDescription attribute on image".into(), fix: Some(fix) });
+                    out.push(Finding { range: name.range(), severity: Severity::Warning, message: "Missing contentDescription attribute on image".into(), fixes: vec![fix], lint: Some("ContentDescription") });
                 }
                 Some((_, "")) => {
                     let name = present.iter().find(|(a, _, _)| *a == "android:contentDescription").map(|(_, r, _)| r.clone()).unwrap_or(name.range());
-                    out.push(Finding { range: name, severity: Severity::Warning, message: "Empty contentDescription attribute on image".into(), fix: None });
+                    out.push(Finding { range: name, severity: Severity::Warning, message: "Empty contentDescription attribute on image".into(), fixes: Vec::new(), lint: Some("ContentDescription") });
                 }
                 Some(_) => {}
+            }
+        }
+        // Each Lint warning's Suppress: Add tools:ignore="…" attribute.
+        for f in out[first..].iter_mut() {
+            if let Some(issue) = f.lint {
+                f.fixes.push(suppress(text, issue, name.end(), &present));
             }
         }
         // A view: a class name (`TextView`, `com.example.Chart`), not
@@ -133,7 +144,7 @@ pub fn check(text: &str, known: &HashMap<String, AttrInfo>) -> Vec<Finding> {
                 if !present.iter().any(|(a, _, _)| *a == required) {
                     let after = present.last().map(|(_, _, w)| w.clone());
                     let fix = insert_attribute(text, required, name.end(), after);
-                    out.push(Finding { range: name.range(), severity: Severity::Error, message: format!("Element {tag} doesn't have required attribute {required}"), fix: Some(fix) });
+                    out.push(Finding { range: name.range(), severity: Severity::Error, message: format!("Element {tag} doesn't have required attribute {required}"), fixes: vec![fix], lint: None });
                 }
             }
         }
@@ -168,16 +179,55 @@ fn units(text: &str, present: &[(&str, Range<usize>, Range<usize>)], lint: &dyn 
         let replace = |to: &str| QuickFix { edit: Intention { title: format!("Replace with {to}"), range: unit_range.clone(), replacement: to.to_owned(), caret: unit_range.start + to.len() }, then: Then::Nothing };
         let range = start..start + value.len();
         if text_size && matches!(unit, "dp" | "dip") && lint("SpUsage") {
-            out.push(Finding { range: range.clone(), severity: Severity::Warning, message: format!("Should use \"sp\" instead of \"{unit}\" for text sizes"), fix: Some(replace("sp")) });
+            out.push(Finding { range: range.clone(), severity: Severity::Warning, message: format!("Should use \"sp\" instead of \"{unit}\" for text sizes"), fixes: vec![replace("sp")], lint: Some("SpUsage") });
         }
         if text_size && unit == "sp" && lint("SmallSp") && number.parse::<f64>().is_ok_and(|n| n > 0.0 && n < 12.0) {
-            out.push(Finding { range: range.clone(), severity: Severity::Warning, message: format!("Avoid using sizes smaller than 12sp: {value}"), fix: None });
+            out.push(Finding { range: range.clone(), severity: Severity::Warning, message: format!("Avoid using sizes smaller than 12sp: {value}"), fixes: Vec::new(), lint: Some("SmallSp") });
         }
         if unit == "px" && !matches!(number, "0" | "1") && lint("PxUsage") {
             let to = if text_size { "sp" } else { "dp" };
-            out.push(Finding { range, severity: Severity::Warning, message: format!("Avoid using \"px\" as units; use \"{to}\" instead"), fix: Some(replace(to)) });
+            out.push(Finding { range, severity: Severity::Warning, message: format!("Avoid using \"px\" as units; use \"{to}\" instead"), fixes: vec![replace(to)], lint: Some("PxUsage") });
         }
     }
+}
+
+const TOOLS_URI: &str = "http://schemas.android.com/tools";
+
+/// Lint's suppress fix: `issue` added to the element's `tools:ignore`
+/// (the attribute added after the last one when there's none), and the
+/// root tag's `xmlns:tools` when the file doesn't declare it.
+fn suppress(text: &str, issue: &str, tag_end: usize, present: &[(&str, Range<usize>, Range<usize>)]) -> QuickFix {
+    let mut edits: Vec<(usize, String)> = Vec::new();
+    match present.iter().find(|(a, _, _)| *a == "tools:ignore") {
+        Some((_, _, whole)) => {
+            let (start, value) = value_of(text, whole.clone());
+            let sep = if value.trim().is_empty() { "" } else { "," };
+            edits.push((start + value.len(), format!("{sep}{issue}")));
+        }
+        None => {
+            let mut insert = insert_attribute(text, "tools:ignore", tag_end, present.last().map(|(_, _, w)| w.clone()));
+            insert.edit.replacement.insert_str(insert.edit.replacement.len() - 1, issue);
+            edits.push((insert.edit.range.start, insert.edit.replacement));
+        }
+    }
+    static DECLARED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"xmlns:tools\s*=").unwrap());
+    if !DECLARED.is_match(text) {
+        if let Some(decl) = super::xml_value_completion::namespace_insertion(text, "tools", TOOLS_URI) {
+            edits.push(decl);
+        }
+    }
+    edits.sort_by_key(|(at, _)| *at);
+    // One edit over the span both insertions are in.
+    let (start, end) = (edits[0].0, edits[edits.len() - 1].0);
+    let mut replacement = String::new();
+    let mut at = start;
+    for (pos, insert) in &edits {
+        replacement.push_str(&text[at..*pos]);
+        replacement.push_str(insert);
+        at = *pos;
+    }
+    let caret = start + replacement.len();
+    QuickFix { edit: Intention { title: format!("Suppress: Add tools:ignore=\"{issue}\" attribute"), range: start..end, replacement, caret }, then: Then::Nothing }
 }
 
 /// IntelliJ's `RemoveAttributeIntentionFix`: the attribute goes, with the
@@ -245,7 +295,7 @@ pub fn fixes_at(text: &str, findings: Vec<Finding>, offset: usize) -> Vec<QuickF
     let line = |at: usize| text[..at].matches('\n').count();
     let mut on_line: Vec<Finding> = findings.into_iter().filter(|f| line(f.range.start) == line(offset)).collect();
     on_line.sort_by_key(|f| !(f.range.start <= offset && offset <= f.range.end));
-    on_line.into_iter().filter_map(|f| f.fix).collect()
+    on_line.into_iter().flat_map(|f| f.fixes).collect()
 }
 
 /// The findings as the editor's problems, in lines and character columns.
@@ -342,15 +392,15 @@ mod tests {
             ]
         );
         assert_eq!(&text[found[0].range.clone()], "ImageView");
-        let set = found[0].fix.as_ref().unwrap();
+        let set = &found[0].fixes[0];
         assert_eq!((set.edit.title.as_str(), set.then), ("Set contentDescription", Then::Complete));
-        let sp = found[2].fix.as_ref().unwrap();
+        let sp = &found[2].fixes[0];
         assert_eq!(&text[found[1].range.clone()], "android:contentDescription");
         assert_eq!(&text[found[2].range.clone()], "14dp");
         let mut fixed = text.clone();
         fixed.replace_range(sp.edit.range.clone(), &sp.edit.replacement);
         assert!(fixed.contains("android:textSize=\"14sp\""));
-        assert_eq!(found[3].fix.as_ref().unwrap().edit.title, "Replace with dp");
+        assert_eq!(found[3].fixes[0].edit.title, "Replace with dp");
     }
 
     #[test]
@@ -363,9 +413,26 @@ mod tests {
     }
 
     #[test]
+    fn suppresses_with_tools_ignore() {
+        // The attribute and the root's xmlns:tools.
+        let text = "<LinearLayout xmlns:android=\"http://schemas.android.com/apk/res/android\"\n    android:layout_width=\"1dp\"\n    android:layout_height=\"1dp\">\n    <TextView\n        android:layout_width=\"1dp\"\n        android:layout_height=\"1dp\"\n        android:text=\"Hi\" />\n</LinearLayout>";
+        let fixes = fixes_at(text, check(text, &known()), text.find("Hi").unwrap());
+        assert_eq!(fixes.iter().map(|f| f.edit.title.as_str()).collect::<Vec<_>>(), ["Extract string resource", "Suppress: Add tools:ignore=\"HardcodedText\" attribute"]);
+        let out = apply(text, &fixes[1]);
+        assert_eq!(out, "<LinearLayout xmlns:android=\"http://schemas.android.com/apk/res/android\"\n    xmlns:tools=\"http://schemas.android.com/tools\"\n    android:layout_width=\"1dp\"\n    android:layout_height=\"1dp\">\n    <TextView\n        android:layout_width=\"1dp\"\n        android:layout_height=\"1dp\"\n        android:text=\"Hi\"\n        tools:ignore=\"HardcodedText\"| />\n</LinearLayout>");
+        // Added to one there is, the namespace already declared.
+        let text = "<TextView xmlns:tools=\"http://schemas.android.com/tools\" android:layout_width=\"1dp\" android:layout_height=\"1dp\" tools:ignore=\"SpUsage\" android:text=\"Hi\" />";
+        let fixes = fixes_at(text, check(text, &known()), text.find("Hi").unwrap());
+        assert_eq!(apply(text, &fixes[1]), text.replace("\"SpUsage\"", "\"SpUsage,HardcodedText|\""));
+        // Not for the XML checks.
+        let text = "<Button android:layout_width=\"1dp\" />";
+        assert_eq!(fixes_at(text, check(text, &known()), 2).len(), 1);
+    }
+
+    #[test]
     fn places_problems_by_line_and_character() {
         let text = "<a>\n  <é android:x=\"1\" />";
-        let p = problems(text, vec![Finding { range: text.find("android:x").unwrap()..text.find("=").unwrap(), severity: Severity::Warning, message: String::new(), fix: None }]);
+        let p = problems(text, vec![Finding { range: text.find("android:x").unwrap()..text.find("=").unwrap(), severity: Severity::Warning, message: String::new(), fixes: Vec::new(), lint: None }]);
         assert_eq!((p[0].start, p[0].end), (Pos::new(1, 5), Pos::new(1, 14)));
     }
 
