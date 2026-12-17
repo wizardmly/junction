@@ -39,6 +39,31 @@ pub(super) struct ContextActions {
     caret: Option<std::ops::Range<usize>>,
 }
 
+/// An Android module: its `src/main/res` and the namespace its `R` is in.
+#[derive(Clone)]
+pub(super) struct AndroidModule {
+    res: std::path::PathBuf,
+    namespace: Option<String>,
+}
+
+/// The Android module a file is in: the nearest folder up with a Gradle
+/// build file and a `src/main/res`; its namespace from the build file,
+/// else the manifest's `package`.
+fn android_module(file: &std::path::Path) -> Option<AndroidModule> {
+    let module = file.ancestors().skip(1).find(|d| d.join("build.gradle").is_file() || d.join("build.gradle.kts").is_file())?;
+    let res = module.join("src/main/res");
+    if !res.is_dir() {
+        return None;
+    }
+    let build = std::fs::read_to_string(module.join("build.gradle.kts")).or_else(|_| std::fs::read_to_string(module.join("build.gradle"))).unwrap_or_default();
+    let namespace = crate::usecase::merged_manifest::build_values(&build).namespace.or_else(|| {
+        let manifest = std::fs::read_to_string(module.join("src/main/AndroidManifest.xml")).ok()?;
+        let at = manifest.find("package=\"")? + "package=\"".len();
+        manifest[at..].split('"').next().map(str::to_owned)
+    });
+    Some(AndroidModule { res, namespace })
+}
+
 #[derive(Clone)]
 pub(super) enum Choice {
     Fix(Fix),
@@ -61,6 +86,9 @@ pub(super) enum Choice {
     ImportMember(String),
     /// An intention: its edit.
     Intention(crate::domain::intentions::Intention),
+    /// Extract string resource on a Kotlin / Java literal, in the module
+    /// it's in.
+    ExtractString(crate::index::extract_string::Literal, AndroidModule),
     /// A layout inspection's quick fix (Remove attribute, Insert
     /// required attribute).
     LayoutFix(crate::domain::layout_inspections::QuickFix),
@@ -138,6 +166,13 @@ impl FileEditor {
             });
             if let Some(f) = found {
                 items.push((cursor..cursor, Choice::ImportFunction(f.title, f.qualified)));
+            }
+            // Extract string resource, in an Android module.
+            if let Some(module) = android_module(&self.absolute_path()) {
+                let classes = |n: &str| self.class_texts(n, false, cx);
+                if let Some(literal) = crate::index::extract_string::literal_at(lang, &text, cursor, &classes) {
+                    items.push((literal.range.clone(), Choice::ExtractString(literal, module)));
+                }
             }
             // Those Settings › Editor › Intentions turned off aren't offered.
             let kotlin = style == crate::domain::imports::ImportStyle::Kotlin;
@@ -440,6 +475,38 @@ impl FileEditor {
                     state.replace(&replacement, window, cx);
                     state.set_selected_range(intention.caret + shift..intention.caret + shift, cx);
                 });
+            }
+            Choice::ExtractString(literal, module) => {
+                let kotlin = self.jvm_style().is_some_and(|(_, style)| style == crate::domain::imports::ImportStyle::Kotlin);
+                let editor = cx.entity().downgrade();
+                let value = literal.value.clone();
+                crate::ui::extract_resource_dialog::open(
+                    module.res.clone(),
+                    value,
+                    move |name, window, cx| {
+                        let (literal, module) = (literal.clone(), module.clone());
+                        editor
+                            .update(cx, |this, cx| {
+                                // `getString(R.string.name)`, importing the module's R.
+                                let text = this.text(cx);
+                                let (with, select) = crate::index::extract_string::reference(kotlin, literal.receiver, &name);
+                                let imports: Vec<String> = module.namespace.iter().map(|ns| format!("{ns}.R")).collect();
+                                let style = if kotlin { crate::domain::imports::ImportStyle::Kotlin } else { crate::domain::imports::ImportStyle::Java };
+                                let (replaced, replacement, shift) = super::with_imports(style, &text, literal.range.clone(), &with, &imports);
+                                let start = literal.range.start + shift;
+                                let selection = select.map_or(start + with.len()..start + with.len(), |r| start + r.start..start + r.end);
+                                this.state.update(cx, |state, cx| {
+                                    state.set_selected_range(replaced, cx);
+                                    state.replace(&replacement, window, cx);
+                                    state.set_selected_range(selection, cx);
+                                });
+                                this.focus(window, cx);
+                            })
+                            .ok();
+                    },
+                    window,
+                    cx,
+                );
             }
             Choice::LayoutFix(fix) if fix.then == crate::domain::layout_inspections::Then::ExtractString => {
                 // The value becomes `@string/name` once the dialog wrote it.
@@ -814,6 +881,7 @@ impl FileEditor {
                 Choice::InPlace(plan, _) => (None, format!("Replace all {} occurrences", plan.occurrences)),
                 Choice::Catalog(fix, _) => (Some(icons::INTENTION_BULB), fix.title.clone()),
                 Choice::LayoutFix(fix) => (Some(icons::INTENTION_BULB), fix.edit.title.clone()),
+                Choice::ExtractString(..) => (Some(icons::INTENTION_BULB), "Extract string resource".to_owned()),
                 Choice::Unwrap(i) => (None, i.title.clone()),
                 Choice::Server(action) => (Some(icons::INTENTION_BULB), action.title.clone()),
                 Choice::Refactor(action, _) => (None, action.title.clone()),

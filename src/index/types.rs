@@ -80,7 +80,7 @@ pub fn supertypes(ty: &str, text: &str, classes: Classes) -> Option<Vec<String>>
 
 /// The types a class declaration extends and implements, as written
 /// (without type arguments).
-fn super_names(class: Node, text: &str) -> Vec<String> {
+pub(super) fn super_names(class: Node, text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut c = class.walk();
     for child in class.named_children(&mut c) {
