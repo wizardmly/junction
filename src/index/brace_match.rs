@@ -119,9 +119,124 @@ impl<'a> Code<'a> {
             i += 1;
         }
         out.extend(holes);
+        if angles {
+            // `PairedBraceAndAnglesMatcher`: an LT / GT is a brace only when
+            // what lies between it and its other half could be a type.
+            let angle_at: std::collections::HashSet<usize> = out.iter().filter(|t| t.kind == Kind::Angle).map(|t| t.at).collect();
+            let keep: Vec<bool> = out.iter().map(|t| t.kind != Kind::Angle || self.angle_pairs(lang, t.at, t.open, &angle_at)).collect();
+            let mut keep = keep.into_iter();
+            out.retain(|_| keep.next().unwrap_or(true));
+        }
         out
     }
 
+    /// `PairedBraceAndAnglesMatcher.isBrace`: from the angle at `at`,
+    /// walking the tokens away from it (forwards from a `<`), whether its
+    /// other half comes before a token a type can't hold (the Java and
+    /// Kotlin matchers' token sets). Nested angles count.
+    fn angle_pairs(&self, lang: Lang, at: usize, open: bool, angles: &std::collections::HashSet<usize>) -> bool {
+        let b = self.text;
+        let ident = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || c == b'$' || c >= 0x80;
+        let mut paired = 1usize;
+        // The token boundaries, walked one token at a time: `i` is the
+        // next byte forwards, or one past the next byte backwards.
+        let mut i = if open { at + 1 } else { at };
+        loop {
+            let c = if open {
+                match b.get(i) {
+                    Some(&c) => c,
+                    None => return false,
+                }
+            } else {
+                if i == 0 {
+                    return false;
+                }
+                b[i - 1]
+            };
+            let pos = if open { i } else { i - 1 };
+            // Comments are allowed, strings and characters aren't.
+            let run = self.skip.partition_point(|r| r.end <= pos);
+            if let Some(r) = self.skip.get(run).filter(|r| r.start <= pos) {
+                if !(b[r.start..].starts_with(b"//") || b[r.start..].starts_with(b"/*")) {
+                    return false;
+                }
+                i = if open { r.end } else { r.start };
+                continue;
+            }
+            if c.is_ascii_whitespace() {
+                i = if open { i + 1 } else { i - 1 };
+                continue;
+            }
+            if angles.contains(&pos) {
+                if (c == b'<') == open {
+                    paired += 1;
+                } else {
+                    paired -= 1;
+                    if paired == 0 {
+                        return true;
+                    }
+                }
+                i = if open { i + 1 } else { i - 1 };
+                continue;
+            }
+            if ident(c) || (lang == Lang::Kotlin && c == b'`') {
+                // The whole word (or `quoted` name), then what it is.
+                let (start, end) = if c == b'`' {
+                    let (s, e) = if open {
+                        (pos, b[pos + 1..].iter().position(|&c| c == b'`' || c == b'\n').map_or(b.len(), |n| pos + 2 + n))
+                    } else {
+                        (b[..pos].iter().rposition(|&c| c == b'`' || c == b'\n').unwrap_or(0), pos + 1)
+                    };
+                    (s, e)
+                } else {
+                    let mut s = pos;
+                    while s > 0 && ident(b[s - 1]) {
+                        s -= 1;
+                    }
+                    let mut e = pos + 1;
+                    while e < b.len() && ident(b[e]) {
+                        e += 1;
+                    }
+                    (s, e)
+                };
+                let word = &b[start..end];
+                if c != b'`' && (word[0].is_ascii_digit() || !type_word(lang, word)) {
+                    return false;
+                }
+                i = if open { end } else { start };
+                continue;
+            }
+            let around = |d: isize| b.get(pos.wrapping_add_signed(d)).copied().unwrap_or(0);
+            let ok = match (lang, c) {
+                (_, b',' | b'@' | b'[' | b']') => true,
+                (Lang::Java, b'?') => true,
+                // `::` or a lone `:`.
+                (Lang::Kotlin, b'*' | b'(' | b')' | b':') => true,
+                // A `.`, but not `..` or `?.`.
+                (Lang::Kotlin, b'.') => around(1) != b'.' && !matches!(around(-1), b'.' | b'?'),
+                _ => false,
+            };
+            if !ok {
+                return false;
+            }
+            i = if open { i + 1 } else { i - 1 };
+        }
+    }
+
+}
+
+/// Whether a word can stand in a type argument list: a name, or one of
+/// the keywords the language's matcher lets in (Java's `extends` /
+/// `super`, Kotlin's `in` / `class`; Kotlin's soft keywords are names).
+fn type_word(lang: Lang, word: &[u8]) -> bool {
+    const JAVA: &[&str] = &[
+        "abstract", "assert", "boolean", "break", "byte", "case", "catch", "char", "class", "const", "continue", "default", "do", "double", "else", "enum", "final", "finally", "float", "for", "goto", "if", "implements", "import", "instanceof", "int", "interface", "long", "native", "new", "package", "private", "protected", "public", "return", "short", "static", "strictfp", "switch", "synchronized", "this", "throw", "throws", "transient", "try", "void", "volatile", "while", "true", "false", "null",
+    ];
+    const KOTLIN: &[&str] = &[
+        "as", "break", "continue", "do", "else", "false", "for", "fun", "if", "interface", "is", "null", "object", "package", "return", "super", "this", "throw", "true", "try", "typealias", "typeof", "val", "var", "when", "while",
+    ];
+    let keywords = if lang == Lang::Java { JAVA } else { KOTLIN };
+    !keywords.iter().any(|k| k.as_bytes() == word)
 }
 
 /// The `{` `}` tokens of a Javadoc comment at `range` (none for other
@@ -441,6 +556,24 @@ mod tests {
         assert_eq!(highlighted("if (a <= b|) {}"), "if «(»a <= b«)» {}");
         assert_eq!(highlighted("{ x -> y }|"), "«{» x -> y «}»");
         assert_eq!(highlighted_in(Lang::Java, "x >>= 1; f(a|)"), "x >>= 1; f«(»a«)»");
+        // Only what could be a type argument list pairs
+        // (`JavaBraceMatcherTest.testBinaryStatement`).
+        assert_eq!(highlighted_in(Lang::Java, "int i = 3 <| 4 ? 5 > 6 : 1;"), "int i = 3 < 4 ? 5 > 6 : 1;");
+        assert_eq!(highlighted("if (a <| b && c > d) {}"), "if (a < b && c > d) {}");
+        assert_eq!(highlighted("if (a < b && c >| d) {}"), "if (a < b && c > d) {}");
+        assert_eq!(highlighted_in(Lang::Java, "for (int i = 0; i <| n; i++) {}"), "for (int i = 0; i < n; i++) {}");
+        assert_eq!(highlighted_in(Lang::Java, "ArrayList<|? extends @Anno String[]> f;"), "ArrayList«<»? extends @Anno String[]«>» f;");
+        assert_eq!(highlighted_in(Lang::Java, "Map<K, /* v */ V>| m;"), "Map«<»K, /* v */ V«>» m;");
+        assert_eq!(highlighted_in(Lang::Java, "ArrayList<|String"), "ArrayList<String");
+        // Kotlin lets in more: `in` / `out`, `*`, `:`, `::`, `()`, `.`.
+        assert_eq!(highlighted("class A<|in T, out F, *>"), "class A«<»in T, out F, *«>»");
+        assert_eq!(highlighted("class A<|T : List<@Ann(B::class) Int>>"), "class A«<»T : List<@Ann(B::class) Int>«>»");
+        assert_eq!(highlighted("val x: kotlin.collections.List<|kotlin.Int> = y"), "val x: kotlin.collections.List«<»kotlin.Int«>» = y");
+        assert_eq!(highlighted("listOf<|`my type`>()"), "listOf«<»`my type`«>»()");
+        // But not `?`, `->`, `..`, literals or strings.
+        assert_eq!(highlighted("val s: List<|String?> = x"), "val s: List<String?> = x");
+        assert_eq!(highlighted("val f: Map<|String, () -> Unit> = x"), "val f: Map<String, () -> Unit> = x");
+        assert_eq!(highlighted("if (a <| 1 || b > \"x\") {}"), "if (a < 1 || b > \"x\") {}");
         // Only Java and Kotlin have them.
         assert_eq!(highlighted_in(Lang::Rust, "Vec<u8>|"), "Vec<u8>");
     }
