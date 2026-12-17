@@ -506,6 +506,46 @@ pub fn thread_text(thread: &ThreadInfo) -> String {
 /// line, a changed or deleted line's breakpoint goes to where the change
 /// starts (the matching line of a replacement).
 pub fn follow_lines(old: &str, new: &str, lines: &[u32]) -> Vec<u32> {
+    // Only the lines between those both texts share at the start and the
+    // end are diffed, so a keystroke in a long file costs a comparison of
+    // its bytes, not a diff of all its lines (the diff strips them alike).
+    let (a, b) = (old.as_bytes(), new.as_bytes());
+    let prefix = a.iter().zip(b).take_while(|(x, y)| x == y).count();
+    let head = a[..prefix].iter().rposition(|&c| c == b'\n').map_or(0, |i| i + 1);
+    let room = a.len().min(b.len()) - head;
+    let suffix = a.iter().rev().zip(b.iter().rev()).take(room).take_while(|(x, y)| x == y).count();
+    let (mut old_end, mut new_end) = (a.len() - suffix, b.len() - suffix);
+    let line_start = |text: &[u8], at: usize| at == 0 || text[at - 1] == b'\n';
+    if !line_start(a, old_end) || !line_start(b, new_end) {
+        // The shared end starts mid-line: from the next line on.
+        let skip = a[old_end..].iter().position(|&c| c == b'\n').map_or(suffix, |i| i + 1);
+        old_end += skip;
+        new_end += skip;
+    }
+    let count = |text: &[u8]| text.iter().filter(|&&c| c == b'\n').count();
+    let head_lines = count(&a[..head]);
+    let (old_mid, new_mid) = (&old[head..old_end], &new[head..new_end]);
+    let (old_mid_lines, new_mid_lines) = (old_mid.lines().count(), new_mid.lines().count());
+    let in_mid = |line: usize| (head_lines..head_lines + old_mid_lines).contains(&line);
+    let mid: Vec<u32> = lines.iter().map(|&l| l as usize).filter(|&l| in_mid(l)).map(|l| (l - head_lines) as u32).collect();
+    let mut moved = diffed_lines(old_mid, new_mid, &mid).into_iter();
+    lines
+        .iter()
+        .map(|&line| {
+            let line = line as usize;
+            if line < head_lines {
+                line as u32
+            } else if in_mid(line) {
+                (head_lines + moved.next().unwrap_or_default() as usize) as u32
+            } else {
+                (line - old_mid_lines + new_mid_lines) as u32
+            }
+        })
+        .collect()
+}
+
+/// [`follow_lines`] by a diff of all the lines.
+fn diffed_lines(old: &str, new: &str, lines: &[u32]) -> Vec<u32> {
     use similar::{DiffOp, TextDiff};
     let diff = TextDiff::from_lines(old, new);
     let ops = diff.ops();
@@ -561,6 +601,73 @@ mod tests {
         assert_eq!(super::follow_lines(old, "a\ncall()\ne\nfun x() {\nb\nc\nd\n}\n", &[2, 4]), [5, 2]);
         // Deleted: to where the deletion was.
         assert_eq!(super::follow_lines(old, "a\ne\n", &[2, 4]), [1, 1]);
+    }
+
+    /// As range markers: lines above an edit keep their line, lines below
+    /// it move by the lines it adds or removes, lines in it stay in it.
+    #[test]
+    fn lines_follow_an_edit_as_markers() {
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        let words = ["a", "b", "c", "", "fun x() {", "}", "    c"];
+        let line_of = |text: &str, at: usize| text[..at].matches('\n').count() as u32;
+        for _ in 0..3000 {
+            let n = next(9);
+            // Lines that differ, so where one went is clear.
+            let mut old: String = (0..n).map(|i| format!("{}{i}\n", words[next(words.len())])).collect();
+            if next(3) == 0 {
+                old.pop();
+            }
+            // One edit: a few bytes replaced by a few others somewhere.
+            let mut new = old.clone();
+            let start = next(old.len() + 1);
+            let end = (start + next(4)).min(old.len());
+            let inserted: String = (0..next(4)).map(|_| ["\n", "a", "c", "}"][next(4)]).collect();
+            new.replace_range(start..end, &inserted);
+            let starts: Vec<usize> = std::iter::once(0).chain(old.match_indices('\n').map(|(i, _)| i + 1)).filter(|&o| o < old.len()).collect();
+            let lines: Vec<u32> = (0..starts.len() as u32).collect();
+            let moved = super::follow_lines(&old, &new, &lines);
+            let (old_texts, new_texts): (Vec<&str>, Vec<&str>) = (old.split('\n').collect(), new.split('\n').collect());
+            let mut last = 0;
+            for (&o, (&line, &to)) in starts.iter().zip(lines.iter().zip(&moved)) {
+                let untouched = line < line_of(&old, start)
+                    || o > end
+                    || o == end && (start + inserted.len() == 0 || new[..start + inserted.len()].ends_with('\n'));
+                if untouched {
+                    // Where the same text is (an edit among equal lines
+                    // can't say which of them it was).
+                    assert_eq!(new_texts.get(to as usize), old_texts.get(line as usize), "line {line} to {to}: {old:?} -> {new:?}");
+                    assert!(to >= last, "line {line} to {to}: {old:?} -> {new:?}");
+                    last = to;
+                } else {
+                    let (low, high) = (line_of(&new, start), line_of(&new, start + inserted.len()) + 1);
+                    assert!((low..=high).contains(&to), "line {line} to {to}: {old:?} -> {new:?}");
+                }
+            }
+        }
+    }
+
+    /// A keystroke in a long file costs a comparison, not a diff.
+    #[test]
+    #[ignore]
+    fn follows_a_keystroke_in_a_long_file_quickly() {
+        let old: String = (0..20000).map(|i| format!("        android:id=\"@+id/text{i}\"\n")).collect();
+        let at = old.len() / 2;
+        let new = format!("{}x{}", &old[..at], &old[at..]);
+        let lines: Vec<u32> = (0..50).map(|i| i * 400).collect();
+        let t = std::time::Instant::now();
+        let fast = super::follow_lines(&old, &new, &lines);
+        let fast_time = t.elapsed();
+        let t = std::time::Instant::now();
+        let full = super::diffed_lines(&old, &new, &lines);
+        let full_time = t.elapsed();
+        assert_eq!(fast, full);
+        println!("follow_lines {fast_time:?}, full diff {full_time:?}");
     }
 
     use super::*;
