@@ -43,6 +43,33 @@ impl FileEditor {
             return;
         }
         let text = self.text(cx);
+        // A layout: its attributes, against the SDK's when it is known.
+        let in_layout = self.path.ends_with(".xml") && self.path.split('/').rev().nth(1).is_some_and(|folder| folder == "layout" || folder.starts_with("layout-"));
+        if in_layout {
+            let sdk = self.code_index.as_ref().and_then(|index| index.read(cx).framework.read().ok().and_then(|f| f.as_ref().map(|(dir, _)| dir.clone())));
+            self.inspections_task = Some(cx.spawn(async move |this, cx| {
+                if debounce {
+                    cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
+                }
+                let problems = cx
+                    .background_spawn(async move {
+                        use crate::domain::layout_inspections as li;
+                        let attrs = sdk.map(|dir| crate::ui::completion::framework_attrs(&dir));
+                        let none = std::collections::HashMap::new();
+                        li::problems(&text, li::check(&text, attrs.as_ref().map_or(&none, |a| &a.0)))
+                    })
+                    .await;
+                // Shown again even when unchanged: an edit clears the
+                // editor's underlines, and no syntax check redraws them in
+                // XML.
+                this.update(cx, |this, cx| {
+                    this.inspection_problems = problems;
+                    this.show_problems(cx);
+                })
+                .ok();
+            }));
+            return;
+        }
         let others = buildsrc_sources(&self.path, &self.absolute_path());
         let sites = dependency_updates::sites_with(&self.path, &text, &others);
         if sites.is_empty() {
