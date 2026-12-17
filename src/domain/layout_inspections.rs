@@ -25,12 +25,23 @@ pub struct Finding {
     pub fix: Option<QuickFix>,
 }
 
-/// A finding's quick fix: its edit, and whether value completion opens
-/// at the caret after it (Insert required attribute's template).
+/// A finding's quick fix: its edit, and what follows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct QuickFix {
     pub edit: Intention,
-    pub complete: bool,
+    pub then: Then,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Then {
+    /// The edit is the fix.
+    Nothing,
+    /// Value completion opens at the caret (Insert required attribute's
+    /// template).
+    Complete,
+    /// Extract string resource: the Extract Resource dialog asks for the
+    /// name; the edit's range is the value it replaces with `@string/…`.
+    ExtractString,
 }
 
 /// The layout's findings. `known` is the SDK's attributes (local names);
@@ -82,7 +93,9 @@ pub fn check(text: &str, known: &HashMap<String, AttrInfo>) -> Vec<Finding> {
             }
             let start = whole.start + open + 1;
             let message = format!("Hardcoded string \"{value}\", should use @string resource");
-            out.push(Finding { range: start..start + value.len(), severity: Severity::Warning, message, fix: None });
+            let range = start..start + value.len();
+            let fix = QuickFix { edit: Intention { title: "Extract string resource".into(), range: range.clone(), replacement: String::new(), caret: start }, then: Then::ExtractString };
+            out.push(Finding { range, severity: Severity::Warning, message, fix: Some(fix) });
         }
         // A view: a class name (`TextView`, `com.example.Chart`), not
         // `include`, `merge`, `requestFocus` or data binding's tags.
@@ -120,7 +133,7 @@ fn remove_attribute(text: &str, attr: &str, whole: Range<usize>, next: Option<us
     };
     let removed = range.len();
     let caret = next.map_or(range.start, |n| n - removed);
-    QuickFix { edit: Intention { title: format!("Remove attribute {attr}"), range: range.clone(), replacement: String::new(), caret }, complete: false }
+    QuickFix { edit: Intention { title: format!("Remove attribute {attr}"), range: range.clone(), replacement: String::new(), caret }, then: Then::Nothing }
 }
 
 /// IntelliJ's `InsertRequiredAttributeFix`: `name=""` after the last
@@ -138,7 +151,30 @@ fn insert_attribute(text: &str, attr: &str, tag_end: usize, last: Option<Range<u
     };
     let replacement = format!("{lead}{attr}=\"\"");
     let caret = at + replacement.len() - 1;
-    QuickFix { edit: Intention { title: format!("Insert required attribute {attr}"), range: at..at, replacement, caret }, complete: true }
+    QuickFix { edit: Intention { title: format!("Insert required attribute {attr}"), range: at..at, replacement, caret }, then: Then::Complete }
+}
+
+/// An attribute value's text: XML's entities read.
+pub fn attribute_text(raw: &str) -> String {
+    raw.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&")
+}
+
+/// The Extract Resource dialog's name for a string: its words in lower
+/// case joined by `_` ("Sign in!" → `sign_in`), at most 30 characters
+/// cut at a word.
+pub fn resource_name(value: &str) -> String {
+    let mut out = String::new();
+    for word in value.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()) {
+        let word = word.to_ascii_lowercase();
+        if !out.is_empty() && out.len() + 1 + word.len() > 30 {
+            break;
+        }
+        if !out.is_empty() {
+            out.push('_');
+        }
+        out.push_str(&word[..word.len().min(30)]);
+    }
+    out
 }
 
 /// The fixes of the findings at `offset`: those whose range holds it
@@ -211,6 +247,23 @@ mod tests {
     }
 
     #[test]
+    fn offers_to_extract_hardcoded_text() {
+        let text = "<Button android:layout_width=\"1dp\" android:layout_height=\"1dp\" android:text=\"Tom &amp; Jerry\" />";
+        let f = fix(text, "Tom");
+        assert_eq!((f.edit.title.as_str(), f.then), ("Extract string resource", Then::ExtractString));
+        assert_eq!(&text[f.edit.range.clone()], "Tom &amp; Jerry");
+        assert_eq!(attribute_text(&text[f.edit.range.clone()]), "Tom & Jerry");
+    }
+
+    #[test]
+    fn names_a_resource_after_its_text() {
+        assert_eq!(resource_name("Sign in!"), "sign_in");
+        assert_eq!(resource_name("Hello, World 2"), "hello_world_2");
+        assert_eq!(resource_name("The quick brown fox jumps over the lazy dog"), "the_quick_brown_fox_jumps_over");
+        assert_eq!(resource_name("你好"), "");
+    }
+
+    #[test]
     fn places_problems_by_line_and_character() {
         let text = "<a>\n  <é android:x=\"1\" />";
         let p = problems(text, vec![Finding { range: text.find("android:x").unwrap()..text.find("=").unwrap(), severity: Severity::Warning, message: String::new(), fix: None }]);
@@ -236,7 +289,7 @@ mod tests {
         let text = format!("<TextView {sized}\n    android:txet=\"a\"\n    android:text=\"b\" />");
         let f = fix(&text, "txet");
         assert_eq!(f.edit.title, "Remove attribute android:txet");
-        assert!(!f.complete);
+        assert_eq!(f.then, Then::Nothing);
         assert_eq!(apply(&text, &f), format!("<TextView {sized}\n    |android:text=\"b\" />"));
         // Among others on a line: it and the space before it.
         let text = format!("<TextView {sized} android:txet = 'a' />");
@@ -249,7 +302,7 @@ mod tests {
         let text = "<Button\n    android:layout_width=\"wrap_content\"\n    />";
         let f = fix(text, "Button");
         assert_eq!(f.edit.title, "Insert required attribute android:layout_height");
-        assert!(f.complete);
+        assert_eq!(f.then, Then::Complete);
         assert_eq!(apply(text, &f), "<Button\n    android:layout_width=\"wrap_content\"\n    android:layout_height=\"|\"\n    />");
         // On the same line, or after the name when there are none.
         let text = "<Button android:layout_width=\"1dp\"/>";

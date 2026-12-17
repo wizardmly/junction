@@ -441,12 +441,37 @@ impl FileEditor {
                     state.set_selected_range(intention.caret + shift..intention.caret + shift, cx);
                 });
             }
+            Choice::LayoutFix(fix) if fix.then == crate::domain::layout_inspections::Then::ExtractString => {
+                // The value becomes `@string/name` once the dialog wrote it.
+                let text = self.text(cx);
+                let value = crate::domain::layout_inspections::attribute_text(&text[range.clone()]);
+                let res = self.absolute_path().parent().and_then(|layout| layout.parent()).map(std::path::Path::to_path_buf).unwrap_or_default();
+                let editor = cx.entity().downgrade();
+                crate::ui::extract_resource_dialog::open(
+                    res,
+                    value,
+                    move |name, window, cx| {
+                        let range = range.clone();
+                        editor
+                            .update(cx, |this, cx| {
+                                this.state.update(cx, |state, cx| {
+                                    state.set_selected_range(range.clone(), cx);
+                                    state.replace(&format!("@string/{name}"), window, cx);
+                                });
+                                this.focus(window, cx);
+                            })
+                            .ok();
+                    },
+                    window,
+                    cx,
+                );
+            }
             Choice::LayoutFix(fix) => self.state.update(cx, |state, cx| {
                 state.set_selected_range(fix.edit.range.clone(), cx);
                 state.replace(&fix.edit.replacement, window, cx);
                 state.set_selected_range(fix.edit.caret..fix.edit.caret, cx);
                 // Insert required attribute's template: the value's choices.
-                if fix.complete {
+                if fix.then == crate::domain::layout_inspections::Then::Complete {
                     state.trigger_completion(window, cx);
                 }
             }),
