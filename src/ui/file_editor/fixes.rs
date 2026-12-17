@@ -61,6 +61,9 @@ pub(super) enum Choice {
     ImportMember(String),
     /// An intention: its edit.
     Intention(crate::domain::intentions::Intention),
+    /// A layout inspection's quick fix (Remove attribute, Insert
+    /// required attribute).
+    LayoutFix(crate::domain::layout_inspections::QuickFix),
     /// An intention whose edit names classes to import.
     Typed(crate::domain::intentions::Intention, Vec<String>),
     /// In-place Introduce Variable's "Multiple occurrences found": this
@@ -114,6 +117,9 @@ impl FileEditor {
             if let Some(fix) = &p.fix {
                 items.push((offset_of(&text, p.start)..offset_of(&text, p.end), Choice::Fix(fix.clone())));
             }
+        }
+        for fix in self.layout_fixes(&text, cursor, cx) {
+            items.push((fix.edit.range.clone(), Choice::LayoutFix(fix)));
         }
         // Import class on a name the file doesn't see, then the intentions.
         if let (Some((lang, style)), Some(index)) = (self.jvm_style(), self.code_index.clone()) {
@@ -435,6 +441,15 @@ impl FileEditor {
                     state.set_selected_range(intention.caret + shift..intention.caret + shift, cx);
                 });
             }
+            Choice::LayoutFix(fix) => self.state.update(cx, |state, cx| {
+                state.set_selected_range(fix.edit.range.clone(), cx);
+                state.replace(&fix.edit.replacement, window, cx);
+                state.set_selected_range(fix.edit.caret..fix.edit.caret, cx);
+                // Insert required attribute's template: the value's choices.
+                if fix.complete {
+                    state.trigger_completion(window, cx);
+                }
+            }),
             Choice::Intention(intention) | Choice::Unwrap(intention) => self.state.update(cx, |state, cx| {
                 state.set_selected_range(intention.range.clone(), cx);
                 state.replace(&intention.replacement, window, cx);
@@ -773,6 +788,7 @@ impl FileEditor {
                 Choice::InPlace(plan, false) if plan.occurrences > 1 => (None, "Replace this occurrence only".to_owned()),
                 Choice::InPlace(plan, _) => (None, format!("Replace all {} occurrences", plan.occurrences)),
                 Choice::Catalog(fix, _) => (Some(icons::INTENTION_BULB), fix.title.clone()),
+                Choice::LayoutFix(fix) => (Some(icons::INTENTION_BULB), fix.edit.title.clone()),
                 Choice::Unwrap(i) => (None, i.title.clone()),
                 Choice::Server(action) => (Some(icons::INTENTION_BULB), action.title.clone()),
                 Choice::Refactor(action, _) => (None, action.title.clone()),

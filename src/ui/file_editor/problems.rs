@@ -4,7 +4,7 @@
 //! underlines with the message on hover.
 
 use gpui_kit::component::input::{Diagnostic, DiagnosticSeverity, RopeExt as _};
-use gpui_kit::{AppContext as _, Context};
+use gpui_kit::{App, AppContext as _, Context};
 
 use super::FileEditor;
 use crate::domain::diagnostics::{Origin, Problem, Severity};
@@ -36,6 +36,29 @@ impl FileEditor {
         }));
     }
 
+    /// A layout file: `res/layout*/x.xml`.
+    fn in_layout(&self) -> bool {
+        self.path.ends_with(".xml") && self.path.split('/').rev().nth(1).is_some_and(|folder| folder == "layout" || folder.starts_with("layout-"))
+    }
+
+    /// The SDK platform's `res` folder, once the index knows it.
+    fn layout_sdk(&self, cx: &App) -> Option<std::path::PathBuf> {
+        self.code_index.as_ref().and_then(|index| index.read(cx).framework.read().ok().and_then(|f| f.as_ref().map(|(dir, _)| dir.clone())))
+    }
+
+    /// Alt+Enter's fixes of a layout's findings at `offset` (none outside
+    /// a layout). The SDK's attributes are read by then: the check that
+    /// underlined them read them.
+    pub(super) fn layout_fixes(&self, text: &str, offset: usize, cx: &App) -> Vec<crate::domain::layout_inspections::QuickFix> {
+        use crate::domain::layout_inspections as li;
+        if !self.in_layout() {
+            return Vec::new();
+        }
+        let attrs = self.layout_sdk(cx).map(|dir| crate::ui::completion::framework_attrs(&dir));
+        let none = std::collections::HashMap::new();
+        li::fixes_at(text, li::check(text, attrs.as_ref().map_or(&none, |a| &a.0)), offset)
+    }
+
     /// Re-runs the inspections (after a pause when `debounce`): in a Gradle
     /// file, the newer-version check, whose lookups are cached for a day.
     pub(super) fn update_inspections(&mut self, debounce: bool, cx: &mut Context<Self>) {
@@ -44,9 +67,8 @@ impl FileEditor {
         }
         let text = self.text(cx);
         // A layout: its attributes, against the SDK's when it is known.
-        let in_layout = self.path.ends_with(".xml") && self.path.split('/').rev().nth(1).is_some_and(|folder| folder == "layout" || folder.starts_with("layout-"));
-        if in_layout {
-            let sdk = self.code_index.as_ref().and_then(|index| index.read(cx).framework.read().ok().and_then(|f| f.as_ref().map(|(dir, _)| dir.clone())));
+        if self.in_layout() {
+            let sdk = self.layout_sdk(cx);
             self.inspections_task = Some(cx.spawn(async move |this, cx| {
                 if debounce {
                     cx.background_executor().timer(std::time::Duration::from_millis(300)).await;

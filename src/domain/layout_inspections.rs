@@ -11,14 +11,25 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use super::diagnostics::{Origin, Pos, Problem, Severity};
+use super::intentions::Intention;
 use super::xml_value_completion::AttrInfo;
 
-/// One finding: the byte range to underline, how bad, and what it says.
+/// One finding: the byte range to underline, how bad, what it says, and
+/// Alt+Enter's fix.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Finding {
     pub range: Range<usize>,
     pub severity: Severity,
     pub message: String,
+    pub fix: Option<QuickFix>,
+}
+
+/// A finding's quick fix: its edit, and whether value completion opens
+/// at the caret after it (Insert required attribute's template).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QuickFix {
+    pub edit: Intention,
+    pub complete: bool,
 }
 
 /// The layout's findings. `known` is the SDK's attributes (local names);
@@ -37,12 +48,21 @@ pub fn check(text: &str, known: &HashMap<String, AttrInfo>) -> Vec<Finding> {
             }
             continue;
         }
-        let present: Vec<(&str, Range<usize>)> = ATTR.captures_iter(attrs.as_str()).map(|a| (a.get(1).unwrap().as_str(), attrs.start() + a.get(1).unwrap().start()..attrs.start() + a.get(1).unwrap().end())).collect();
+        // Each attribute: its name, the name's range and the whole one's.
+        let present: Vec<(&str, Range<usize>, Range<usize>)> = ATTR
+            .captures_iter(attrs.as_str())
+            .map(|a| {
+                let (whole, name) = (a.get(0).unwrap(), a.get(1).unwrap());
+                (name.as_str(), attrs.start() + name.start()..attrs.start() + name.end(), attrs.start() + whole.start()..attrs.start() + whole.end())
+            })
+            .collect();
         if !known.is_empty() {
-            for (attr, range) in &present {
+            for (k, (attr, range, whole)) in present.iter().enumerate() {
                 if let Some(local) = attr.strip_prefix("android:") {
                     if !known.contains_key(local) {
-                        out.push(Finding { range: range.clone(), severity: Severity::Warning, message: format!("Unknown attribute {attr}") });
+                        let next = present.get(k + 1).map(|(_, _, w)| w.start);
+                        let fix = remove_attribute(text, attr, whole.clone(), next);
+                        out.push(Finding { range: range.clone(), severity: Severity::Warning, message: format!("Unknown attribute {attr}"), fix: Some(fix) });
                     }
                 }
             }
@@ -50,12 +70,14 @@ pub fn check(text: &str, known: &HashMap<String, AttrInfo>) -> Vec<Finding> {
         // A view: a class name (`TextView`, `com.example.Chart`), not
         // `include`, `merge`, `requestFocus` or data binding's tags.
         let view = tag.starts_with(|c: char| c.is_ascii_uppercase()) || tag.contains('.');
-        let styled = present.iter().any(|(a, _)| *a == "style");
+        let styled = present.iter().any(|(a, _, _)| *a == "style");
         let in_table = open.last().is_some_and(|p| matches!(p.rsplit('.').next(), Some("TableRow" | "TableLayout")));
         if view && !styled && !in_table {
             for required in ["android:layout_width", "android:layout_height"] {
-                if !present.iter().any(|(a, _)| *a == required) {
-                    out.push(Finding { range: name.range(), severity: Severity::Error, message: format!("Element {tag} doesn't have required attribute {required}") });
+                if !present.iter().any(|(a, _, _)| *a == required) {
+                    let after = present.last().map(|(_, _, w)| w.clone());
+                    let fix = insert_attribute(text, required, name.end(), after);
+                    out.push(Finding { range: name.range(), severity: Severity::Error, message: format!("Element {tag} doesn't have required attribute {required}"), fix: Some(fix) });
                 }
             }
         }
@@ -64,6 +86,51 @@ pub fn check(text: &str, known: &HashMap<String, AttrInfo>) -> Vec<Finding> {
         }
     }
     out
+}
+
+/// IntelliJ's `RemoveAttributeIntentionFix`: the attribute goes, with the
+/// space before it (its whole line when it has one to itself); the caret
+/// goes to the next attribute.
+fn remove_attribute(text: &str, attr: &str, whole: Range<usize>, next: Option<usize>) -> QuickFix {
+    let line_start = text[..whole.start].rfind('\n').map_or(0, |i| i + 1);
+    let rest = &text[whole.end..];
+    let line_end = whole.end + rest.find('\n').unwrap_or(rest.len());
+    let alone = text[line_start..whole.start].trim().is_empty() && text[whole.end..line_end].trim().is_empty();
+    let range = if alone && line_start > 0 {
+        line_start - 1..line_end
+    } else {
+        whole.start - (text[..whole.start].len() - text[..whole.start].trim_end().len())..whole.end
+    };
+    let removed = range.len();
+    let caret = next.map_or(range.start, |n| n - removed);
+    QuickFix { edit: Intention { title: format!("Remove attribute {attr}"), range: range.clone(), replacement: String::new(), caret }, complete: false }
+}
+
+/// IntelliJ's `InsertRequiredAttributeFix`: `name=""` after the last
+/// attribute (on a line of its own, indented the same, when that one has
+/// a line to itself), the caret between the quotes.
+fn insert_attribute(text: &str, attr: &str, tag_end: usize, last: Option<Range<usize>>) -> QuickFix {
+    let at = last.as_ref().map_or(tag_end, |w| w.end);
+    let lead = match &last {
+        Some(w) => {
+            let line_start = text[..w.start].rfind('\n').map_or(0, |i| i + 1);
+            let indent = &text[line_start..w.start];
+            if line_start > 0 && indent.trim().is_empty() { format!("\n{indent}") } else { " ".to_owned() }
+        }
+        None => " ".to_owned(),
+    };
+    let replacement = format!("{lead}{attr}=\"\"");
+    let caret = at + replacement.len() - 1;
+    QuickFix { edit: Intention { title: format!("Insert required attribute {attr}"), range: at..at, replacement, caret }, complete: true }
+}
+
+/// The fixes of the findings at `offset`: those whose range holds it
+/// first, then the rest on its line.
+pub fn fixes_at(text: &str, findings: Vec<Finding>, offset: usize) -> Vec<QuickFix> {
+    let line = |at: usize| text[..at].matches('\n').count();
+    let mut on_line: Vec<Finding> = findings.into_iter().filter(|f| line(f.range.start) == line(offset)).collect();
+    on_line.sort_by_key(|f| !(f.range.start <= offset && offset <= f.range.end));
+    on_line.into_iter().filter_map(|f| f.fix).collect()
 }
 
 /// The findings as the editor's problems, in lines and character columns.
@@ -119,7 +186,50 @@ mod tests {
     #[test]
     fn places_problems_by_line_and_character() {
         let text = "<a>\n  <é android:x=\"1\" />";
-        let p = problems(text, vec![Finding { range: text.find("android:x").unwrap()..text.find("=").unwrap(), severity: Severity::Warning, message: String::new() }]);
+        let p = problems(text, vec![Finding { range: text.find("android:x").unwrap()..text.find("=").unwrap(), severity: Severity::Warning, message: String::new(), fix: None }]);
         assert_eq!((p[0].start, p[0].end), (Pos::new(1, 5), Pos::new(1, 14)));
+    }
+
+    fn apply(text: &str, fix: &QuickFix) -> String {
+        let mut out = text.to_owned();
+        out.replace_range(fix.edit.range.clone(), &fix.edit.replacement);
+        out.insert(fix.edit.caret, '|');
+        out
+    }
+
+    fn fix(text: &str, at: &str) -> QuickFix {
+        let offset = text.find(at).unwrap();
+        fixes_at(text, check(text, &known()), offset).into_iter().next().unwrap()
+    }
+
+    #[test]
+    fn removes_an_unknown_attribute() {
+        let sized = "android:layout_width=\"1dp\" android:layout_height=\"1dp\"";
+        // On its own line: the line goes, the caret to the next attribute.
+        let text = format!("<TextView {sized}\n    android:txet=\"a\"\n    android:text=\"b\" />");
+        let f = fix(&text, "txet");
+        assert_eq!(f.edit.title, "Remove attribute android:txet");
+        assert!(!f.complete);
+        assert_eq!(apply(&text, &f), format!("<TextView {sized}\n    |android:text=\"b\" />"));
+        // Among others on a line: it and the space before it.
+        let text = format!("<TextView {sized} android:txet = 'a' />");
+        assert_eq!(apply(&text, &fix(&text, "txet")), format!("<TextView {sized}| />"));
+    }
+
+    #[test]
+    fn inserts_a_required_attribute() {
+        // After the last attribute, on a line like it.
+        let text = "<Button\n    android:layout_width=\"wrap_content\"\n    />";
+        let f = fix(text, "Button");
+        assert_eq!(f.edit.title, "Insert required attribute android:layout_height");
+        assert!(f.complete);
+        assert_eq!(apply(text, &f), "<Button\n    android:layout_width=\"wrap_content\"\n    android:layout_height=\"|\"\n    />");
+        // On the same line, or after the name when there are none.
+        let text = "<Button android:layout_width=\"1dp\"/>";
+        assert_eq!(apply(text, &fix(text, "Button")), "<Button android:layout_width=\"1dp\" android:layout_height=\"|\"/>");
+        let text = "<Button>";
+        let fixes = fixes_at(text, check(text, &known()), 3);
+        assert_eq!(fixes.iter().map(|f| f.edit.title.as_str()).collect::<Vec<_>>(), ["Insert required attribute android:layout_width", "Insert required attribute android:layout_height"]);
+        assert_eq!(apply(text, &fixes[0]), "<Button android:layout_width=\"|\">");
     }
 }
