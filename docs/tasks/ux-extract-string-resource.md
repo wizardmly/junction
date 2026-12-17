@@ -5,7 +5,7 @@ features: 19. Android 资源
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-extract-string-resource
-pr:
+pr: 620
 claimed: 2026-12-17
 files: src/domain/layout_inspections.rs, src/usecase/translations.rs, src/ui/extract_resource_dialog.rs, src/ui/mod.rs, src/ui/file_editor/fixes.rs
 ---
