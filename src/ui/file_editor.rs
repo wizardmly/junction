@@ -4046,6 +4046,7 @@ impl Render for FileEditor {
             .on_action(cx.listener(Self::shrink_selection))
             .on_action(cx.listener(Self::join_lines))
             .on_action(cx.listener(Self::cut_line_end))
+            .on_action(cx.listener(Self::paste_plain))
             .on_action(cx.listener(Self::increase_font_size_global))
             .on_action(cx.listener(Self::decrease_font_size_global))
             .on_action(cx.listener(Self::toggle_column_mode))
@@ -4258,7 +4259,11 @@ impl Render for FileEditor {
                                 })
                                 .unwrap_or("Super Method");
                             let menu = menu
-                                .submenu("Copy / Paste Special", NativeMenu::new().menu("Copy Path/Reference…", Box::new(CopyPathReference)))
+                                .submenu("Copy / Paste Special", {
+                                    // IntelliJ's Copy.Paste.Special: Paste as Plain Text after the copies.
+                                    let special = NativeMenu::new().menu("Copy Path/Reference…", Box::new(CopyPathReference));
+                                    if read_only { special } else { special.menu("Paste as Plain Text", Box::new(editing::PastePlain)) }
+                                })
                                 .separator()
                                 .menu("Find Usages", Box::new(FindUsages))
                                 .submenu(
