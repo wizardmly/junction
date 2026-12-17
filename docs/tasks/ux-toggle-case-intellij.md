@@ -5,7 +5,7 @@ features: [M9]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-toggle-case-intellij
-pr:
+pr: 632
 claimed: 2026-12-17
 files: [src/domain/line_edit.rs, src/ui/file_editor/editing.rs]
 ---
