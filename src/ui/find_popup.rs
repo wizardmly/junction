@@ -108,7 +108,10 @@ pub enum FindEvent {
     FilesChanged(Vec<String>),
 }
 
-const POPUP_LIMIT: usize = 1000;
+/// IntelliJ's FindPopupPanel stops at `ShowUsagesAction.getUsagesPageSize()`
+/// (the `ide.usages.page.size` registry key, 100): "100+ matches", the rest
+/// in the Find window.
+const POPUP_LIMIT: usize = 100;
 
 pub struct FindPopup {
     index: Entity<CodeIndex>,
@@ -482,17 +485,37 @@ impl FindPopup {
 
     fn replace_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let request = self.request(cx);
-        let Some(replacement) = request.replacement.clone() else { return };
-        let (occurrences, files) = (self.result.occurrences, self.result.files);
-        if occurrences == 0 {
+        if request.replacement.is_none() || self.result.occurrences == 0 {
             return;
         }
-        let more = if self.result.truncated { "+" } else { "" };
+        if !self.result.truncated {
+            let (occurrences, files) = (self.result.occurrences, self.result.files);
+            self.confirm_replace_all(request, occurrences, files, window, cx);
+            return;
+        }
+        // The popup stops at its limit: count them all first, as IntelliJ
+        // asks about every occurrence.
+        let Some(root) = self.index.read(cx).root().map(|r| r.to_path_buf()) else { return };
+        let counting = request.clone();
+        let task = cx.background_spawn(async move {
+            let re = text_search::compile(&counting.query).ok()?;
+            let files = counting.scope.select(|| crate::index::store::list_files(&root));
+            Some(text_search::count(&root, &files, &counting.query, &re))
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Some((occurrences, files)) = task.await else { return };
+            if occurrences == 0 {
+                return;
+            }
+            this.update_in(cx, |this, window, cx| this.confirm_replace_all(request, occurrences, files, window, cx)).ok();
+        })
+        .detach();
+    }
+
+    fn confirm_replace_all(&mut self, request: FindRequest, occurrences: usize, files: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(replacement) = request.replacement.clone() else { return };
         let entity = cx.entity();
-        let message = format!(
-            "Replace {occurrences}{more} occurrences of '{}' with '{}' in {files}{more} files?",
-            request.query.text, replacement
-        );
+        let message = format!("Replace {occurrences} occurrences of '{}' with '{}' in {files} files?", request.query.text, replacement);
         window.open_dialog(cx, move |dialog, _, _| {
             let entity = entity.clone();
             let request = request.clone();
@@ -794,10 +817,12 @@ impl FindPopup {
             let plus = if self.result.truncated { "+" } else { "" };
             let s = |n: usize| if n == 1 { "" } else { "es" };
             let f = |n: usize| if n == 1 { "" } else { "s" };
+            // Stopped at the limit, as IntelliJ counts to it.
+            let occurrences = if self.result.truncated { self.result.occurrences.min(POPUP_LIMIT) } else { self.result.occurrences };
             format!(
                 "{}{plus} match{} in {}{plus} file{}",
-                self.result.occurrences,
-                s(self.result.occurrences),
+                occurrences,
+                s(occurrences),
                 self.result.files,
                 f(self.result.files)
             )
