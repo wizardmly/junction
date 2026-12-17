@@ -195,6 +195,50 @@ pub fn references<'a>(site: &ValueSite, kinds: Option<&[&str]>, framework: bool,
         .collect()
 }
 
+/// Theme attributes for a value typed from `?` (AS's
+/// `ResourceReferenceConverter`): the project's `attrs` as `?attr/name`,
+/// the framework's as `?android:attr/name`, only those whose format fits
+/// the attribute's (`info`): a format in common, `reference`, or none
+/// known. `?colorP` matches by the name alone.
+pub fn theme_attributes(site: &ValueSite, info: Option<&AttrInfo>, project: &[(String, AttrInfo)], framework: &HashMap<String, AttrInfo>, offset: usize) -> Vec<Item> {
+    let typed = site.typed.as_str();
+    if !typed.starts_with('?') {
+        return Vec::new();
+    }
+    let want: &[String] = info.map_or(&[], |i| &i.formats);
+    let fits = |have: &AttrInfo| want.is_empty() || have.formats.is_empty() || have.formats.iter().any(|f| f == "reference" || want.contains(f));
+    // What was typed of the name itself, past `?android:attr/`.
+    let name_typed = typed.rsplit(['?', ':', '/']).next().unwrap_or_default();
+    let only_framework = typed.starts_with("?android:");
+    let only_project = typed.starts_with("?attr/");
+    let score = |text: &str, name: &str| super::completion::match_score(typed, text).or_else(|| super::completion::match_score(name_typed, name).map(|s| s - 1));
+    let mut out = Vec::new();
+    if !only_framework {
+        let mut seen = std::collections::HashSet::new();
+        for (name, have) in project {
+            if !seen.insert(name) || !fits(have) {
+                continue;
+            }
+            let text = format!("?attr/{name}");
+            if let Some(score) = score(&text, name) {
+                out.push(Item { text, replace: site.start..offset, detail: None, score });
+            }
+        }
+    }
+    if !only_project {
+        for (name, have) in framework {
+            if !fits(have) {
+                continue;
+            }
+            let text = format!("?android:attr/{name}");
+            if let Some(score) = score(&text, name) {
+                out.push(Item { text, replace: site.start..offset, detail: None, score });
+            }
+        }
+    }
+    out
+}
+
 /// The attributes each `<declare-styleable>` of `attrs.xml` takes, by the
 /// styleable's name (`TextView`, `LinearLayout_Layout`), in order.
 pub fn parse_styleables(xml: &str) -> HashMap<String, Vec<String>> {
@@ -597,6 +641,31 @@ mod tests {
         assert_eq!(texts(&refs("<a android:text=\"|\"", Some(&["string"]))), vec!["@string/app_name", "@string/title"]);
         assert!(refs("<a android:src=\"|\"", None).is_empty());
         assert!(refs("<a android:orientation=\"|\"", Some(&[])).is_empty());
+    }
+
+    #[test]
+    fn completes_theme_attributes() {
+        let framework = parse_attrs(ATTRS);
+        let items = |text: &str, attr: Option<&str>| {
+            let (s, offset) = site(text);
+            let info = attr.and_then(|a| framework.get(a));
+            let color = AttrInfo { formats: vec!["color".to_owned()], ..Default::default() };
+            let project = [("colorAccent", color.clone()), ("colorPrimary", color.clone()), ("colorPrimary", color), ("barWidth", AttrInfo { formats: vec!["dimension".to_owned()], ..Default::default() })].map(|(n, i)| (n.to_owned(), i));
+            let mut items = theme_attributes(&s.unwrap(), info, &project, &framework, offset);
+            items.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.text.cmp(&b.text)));
+            items.into_iter().map(|i| i.text).collect::<Vec<_>>()
+        };
+        // The project's once each; the framework's after `?android:`.
+        assert_eq!(items("<a android:textColor=\"?attr/|\"", None), vec!["?attr/barWidth", "?attr/colorAccent", "?attr/colorPrimary"]);
+        assert_eq!(items("<a android:textColor=\"?attr/|\"", Some("textColor")), vec!["?attr/colorAccent", "?attr/colorPrimary"]);
+        assert_eq!(items("<a android:textColor=\"?colorP|\"", None), vec!["?attr/colorPrimary"]);
+        assert_eq!(items("<a android:textColor=\"?android:attr/colorF|\"", None), vec!["?android:attr/colorForeground"]);
+        // By format: a color fits a color, not a dimension.
+        let colors = items("<a android:background=\"?android:|\"", Some("textColor"));
+        assert!(colors.contains(&"?android:attr/colorForeground".to_owned()));
+        assert!(!colors.contains(&"?android:attr/layout_width".to_owned()));
+        // Only from `?`.
+        assert!(items("<a android:textColor=\"@|\"", None).is_empty());
     }
 
     #[test]

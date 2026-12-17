@@ -274,7 +274,7 @@ impl CompletionProvider for IndexCompletion {
         let xml = self.path.ends_with(".xml");
         let mut chars = new_text.chars();
         match (chars.next(), chars.next()) {
-            (Some(c), None) => c.is_alphanumeric() || c == '_' || c == '.' || c == '$' || xml && matches!(c, '<' | '=' | '"' | '\'' | '@' | '/' | ':' | '+' | '|'),
+            (Some(c), None) => c.is_alphanumeric() || c == '_' || c == '.' || c == '$' || xml && matches!(c, '<' | '?' | '=' | '"' | '\'' | '@' | '/' | ':' | '+' | '|'),
             _ => false,
         }
     }
@@ -499,6 +499,32 @@ fn framework_attrs(res_dir: &std::path::Path) -> FrameworkAttrs {
     attrs
 }
 
+/// The project's `<attr>`s with their formats, read from the files that
+/// declare them (each parsed once; a file over 512 KB, as a library's
+/// merged values can be, leaves its formats unknown).
+fn project_attr_formats(table: &crate::usecase::android_resources::ResourceTable, root: Option<&std::path::Path>) -> Vec<(String, crate::domain::xml_value_completion::AttrInfo)> {
+    use crate::domain::android_resources::ResourceRef;
+    use crate::domain::xml_value_completion as xv;
+    let mut parsed: std::collections::HashMap<String, Option<std::collections::HashMap<String, xv::AttrInfo>>> = std::collections::HashMap::new();
+    let mut out = Vec::new();
+    for r in table.resources().filter(|r| &*r.kind == "attr") {
+        let mut info = xv::AttrInfo::default();
+        for d in table.declarations(&ResourceRef::new("attr", &r.name)) {
+            let attrs = parsed.entry(d.path.to_string()).or_insert_with(|| {
+                let path = std::path::Path::new(&*d.path);
+                let path = if path.is_absolute() { path.to_path_buf() } else { root?.join(path) };
+                (std::fs::metadata(&path).ok()?.len() <= 512 * 1024).then(|| std::fs::read_to_string(&path).ok()).flatten().map(|t| xv::parse_attrs(&t))
+            });
+            if let Some(found) = attrs.as_ref().and_then(|a| a.get(&*r.name)).filter(|i| !i.formats.is_empty()) {
+                info = found.clone();
+                break;
+            }
+        }
+        out.push((r.name.to_string(), info));
+    }
+    out
+}
+
 /// A style's name as XML spells it (`Theme.App`), read where it is
 /// declared: the table keeps `R`'s spelling (`Theme_App`).
 fn style_xml_name(root: Option<&std::path::Path>, d: &crate::domain::android_resources::Declaration) -> Option<String> {
@@ -583,6 +609,16 @@ fn xml_value_completions(index: &Entity<CodeIndex>, path: &str, text: &str, offs
             items.extend(refs);
         }
     }
+    if site.typed.starts_with('?') {
+        let resources = code.resources.clone();
+        let project = resources.read().ok();
+        let none = std::collections::HashMap::new();
+        let project_attrs = project.as_deref().map(|t| project_attr_formats(t, code.root())).unwrap_or_default();
+        let mut attrs = xv::theme_attributes(&site, info, &project_attrs, attrs.as_ref().map_or(&none, |a| &a.0), offset);
+        attrs.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.text.cmp(&b.text)));
+        attrs.truncate(300);
+        items.extend(attrs);
+    }
     items
         .into_iter()
         .enumerate()
@@ -590,7 +626,8 @@ fn xml_value_completions(index: &Entity<CodeIndex>, path: &str, text: &str, offs
             let range = lsp_types::Range { start: rope.offset_to_position(item.replace.start), end: rope.offset_to_position(item.replace.end) };
             CompletionItem {
                 label: item.text.clone(),
-                filter_text: Some(text[item.replace.clone()].to_owned()),
+                // None highlighted when only the name matched (`?colorP`).
+                filter_text: Some(Some(&text[item.replace.clone()]).filter(|t| item.text.to_lowercase().starts_with(&t.to_lowercase())).unwrap_or_default().to_owned()),
                 kind: Some(if i < own { CompletionItemKind::ENUM_MEMBER } else { CompletionItemKind::REFERENCE }),
                 detail: item.detail,
                 text_edit: Some(CompletionTextEdit::Edit(TextEdit { range, new_text: item.text })),

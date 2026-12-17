@@ -2,7 +2,7 @@
 id: ux-xml-theme-attr-completion
 title: XML 属性值里 `?` 后补全主题属性（?attr/、?android:attr/）
 features: 19. Android 资源、49. 编辑器基础操作
-status: claimed
+status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-xml-theme-attr-completion
 pr:
@@ -20,3 +20,8 @@ files: src/domain/xml_value_completion.rs, src/ui/completion.rs
 - 输入 `?` 自动弹出。
 
 ## 进度
+
+- 2026-12-17：
+  - `src/domain/xml_value_completion.rs`：`theme_attributes(site, info, project, framework, offset)`，项目属性和框架属性都按 `fits`（格式有交集 / `reference` / 未知）过滤，名字匹配时减 1 分。测试 `completes_theme_attributes`。
+  - `src/ui/completion.rs`：值补全分支里 `?` 开头时调用它，排序后截到 300 个；`project_attr_formats` 从声明文件 `parse_attrs` 取项目属性的格式（每个文件只解析一次，超过 512 KB 不读）；值补全的高亮只在标签以输入开头时给；XML 补全触发字符加了 `?`。
+  - 没做：库（AAR）里没进资源表的属性；按主题实际定义过滤（AS 也不按主题过滤）。
