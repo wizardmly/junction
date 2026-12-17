@@ -3387,21 +3387,22 @@ impl FileEditor {
         cx.emit(FileEditorEvent::CreateGist { name, content });
     }
 
-    /// Delete Line (Ctrl+Y): the lines the selection touches.
+    /// Delete Line (Ctrl+Y) at every caret (`line_edit::delete_lines`,
+    /// IntelliJ's `DeleteLineAction`): folded code goes with its lines.
     fn delete_line(&mut self, _: &DeleteLine, window: &mut Window, cx: &mut Context<Self>) {
         if self.read_only() {
             return self.read_only_hint(window, cx);
         }
         let text = self.text(cx);
-        let (start, end) = self.selected_lines(cx);
-        let from = line_start(&text, start - 1);
-        let to = line_start(&text, end);
-        // The last line takes the newline before it instead.
-        let from = if to == text.len() && !text[from..].contains('\n') && from > 0 { from - 1 } else { from };
-        self.state.update(cx, |state, cx| {
-            state.set_selected_range(from..to, cx);
-            state.replace("", window, cx);
+        let state = self.state.read(cx);
+        let carets = state.selections_with_carets();
+        let (new, carets) = crate::domain::line_edit::delete_lines(&text, &carets, |start, end| {
+            state.visual_line_range(start).start..state.visual_line_range(end).end
         });
+        let first = carets.first().copied().unwrap_or(0);
+        self.replace_text(&text, &new, first, window, cx);
+        self.state.update(cx, |state, cx| state.set_selection_ranges(carets.into_iter().map(|c| c..c).collect(), cx));
+        cx.notify();
     }
 
     fn rollback_lines(&mut self, _: &RollbackLines, window: &mut Window, cx: &mut Context<Self>) {

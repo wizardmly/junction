@@ -1504,6 +1504,64 @@ pub fn line_ends_in(text: &str, sel: Range<usize>) -> Vec<usize> {
     }
 }
 
+/// Delete Line (Ctrl+Y) at every caret, as IntelliJ's `DeleteLineAction`:
+/// each selection's lines go with their line break (the last line takes
+/// the one before it; a selection ending at a line's start leaves that
+/// line), carets whose ranges overlap or touch delete once, and each caret
+/// keeps its column on the line that takes the deleted lines' place.
+/// `lines(start, end)` widens a range of offsets to the whole lines it
+/// covers (folded code with its lines), without the last line break.
+/// `carets` are each selection with its caret; returns the new text and
+/// the carets.
+pub fn delete_lines(text: &str, carets: &[(Range<usize>, usize)], lines: impl Fn(usize, usize) -> Range<usize>) -> (String, Vec<usize>) {
+    // `getRangeToDelete` for each caret, with its column.
+    let mut ranges: Vec<(Range<usize>, usize)> = carets
+        .iter()
+        .map(|(sel, caret)| {
+            let end = if sel.end > sel.start && sel.end > 0 { sel.end - 1 } else { sel.end };
+            let covered = lines(sel.start, end.max(sel.start));
+            let (mut start, mut end) = (covered.start, covered.end);
+            if end < text.len() {
+                end += 1;
+            } else if start > 0 {
+                start -= 1;
+            }
+            let column = text[line_start(text, *caret)..*caret].chars().count();
+            (start..end, column)
+        })
+        .collect();
+    ranges.sort_by_key(|(r, _)| r.start);
+    // Overlapping or touching ranges delete as one.
+    let mut groups: Vec<(Range<usize>, Vec<usize>)> = Vec::new();
+    for (range, column) in ranges {
+        match groups.last_mut() {
+            Some((last, columns)) if range.start <= last.end => {
+                last.end = last.end.max(range.end);
+                columns.push(column);
+            }
+            _ => groups.push((range, vec![column])),
+        }
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    let mut starts = Vec::with_capacity(groups.len());
+    for (range, _) in &groups {
+        out.push_str(&text[at..range.start]);
+        starts.push(out.len());
+        at = range.end;
+    }
+    out.push_str(&text[at..]);
+    let mut carets = Vec::new();
+    for ((_, columns), start) in groups.iter().zip(starts) {
+        let line = line_start(&out, start);
+        let end = line_end(&out, start);
+        for &column in columns {
+            carets.push(out[line..end].char_indices().nth(column).map_or(end, |(i, _)| line + i));
+        }
+    }
+    (out, carets)
+}
+
 /// What Toggle Case changes at a caret: the selection, or the word at the
 /// caret (`selectWordAtCaret`).
 pub fn toggle_case_range(text: &str, sel: Range<usize>) -> Range<usize> {
@@ -2039,6 +2097,28 @@ mod tests {
         assert_eq!(line_ends_in(text, 0..6), vec![2, 5]);
         assert_eq!(line_ends_in(text, 3..3), vec![5]);
         assert_eq!(line_ends_in("ab\n", 0..3), vec![2]);
+    }
+
+    #[test]
+    fn deletes_lines_at_every_caret() {
+        fn plain(t: &str) -> impl Fn(usize, usize) -> Range<usize> + '_ {
+            move |a, b| line_start(t, a)..line_end(t, b)
+        }
+        // EditorDeleteLine: carets keep their columns on the line below.
+        let text = "some text\nblah\nanother text\nanother line\nyet another line\nblah";
+        let at = |line: usize, col: usize| text.split_inclusive('\n').take(line).map(str::len).sum::<usize>() + col;
+        let carets = [(at(0, 0)..at(0, 5), at(0, 5)), (at(2, 12)..at(2, 12), at(2, 12)), (at(3, 4)..at(3, 4), at(3, 4)), (at(3, 6)..at(3, 6), at(3, 6))];
+        let (out, carets) = delete_lines(text, &carets, plain(text));
+        assert_eq!(out, "blah\nyet another line\nblah");
+        let line2 = out.find("yet").unwrap();
+        assert_eq!(carets, vec![4, line2 + 12, line2 + 4, line2 + 6]);
+        // The last line takes the line break before it; the caret goes up.
+        let text = "ab\ncdef";
+        assert_eq!(delete_lines(text, &[(5..5, 5)], plain(text)), ("ab".to_owned(), vec![2]));
+        // A selection ending at a line's start leaves that line.
+        let text = "a\nb\nc\n";
+        assert_eq!(delete_lines(text, &[(2..4, 4)], plain(text)).0, "a\nc\n");
+        assert_eq!(delete_lines(text, &[(2..5, 5)], plain(text)).0, "a\n");
     }
 
     #[test]
