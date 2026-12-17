@@ -499,6 +499,48 @@ fn framework_attrs(res_dir: &std::path::Path) -> FrameworkAttrs {
     attrs
 }
 
+/// The project's `<declare-styleable>`s (and those of library resources
+/// it read), by name, from the files declaring them (each parsed once,
+/// none over 512 KB).
+fn project_styleables(table: &crate::usecase::android_resources::ResourceTable, root: Option<&std::path::Path>) -> std::collections::HashMap<String, Vec<String>> {
+    use crate::domain::android_resources::ResourceRef;
+    let mut files = std::collections::HashSet::new();
+    let mut out = std::collections::HashMap::new();
+    for r in table.resources().filter(|r| &*r.kind == "styleable") {
+        for d in table.declarations(&ResourceRef::new("styleable", &r.name)) {
+            if !files.insert(d.path.to_string()) {
+                continue;
+            }
+            let path = std::path::Path::new(&*d.path);
+            let Some(path) = (if path.is_absolute() { Some(path.to_path_buf()) } else { root.map(|r| r.join(path)) }) else { continue };
+            if std::fs::metadata(&path).is_ok_and(|m| m.len() <= 512 * 1024) {
+                if let Ok(text) = std::fs::read_to_string(&path) {
+                    out.extend(crate::domain::xml_value_completion::parse_styleables(&text));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// A tag's class (simple name) and the classes it extends in the index,
+/// nearest first, for the styleables named after them.
+fn project_class_chain(code: &CodeIndex, tag: &str) -> Vec<String> {
+    use crate::index::symbols::SymbolKind;
+    let simple = |name: &str| name.split(['<', '(']).next().unwrap_or_default().rsplit('.').next().unwrap_or_default().trim().to_owned();
+    let mut chain = vec![simple(tag)];
+    let Ok(store) = code.index.read() else { return chain };
+    while chain.len() < 10 {
+        let current = chain.last().cloned().unwrap_or_default();
+        let parent = store.symbols_named(&current).find(|(_, _, s)| s.kind == SymbolKind::Class).and_then(|(_, _, s)| s.supers.first().map(|p| simple(p)));
+        match parent {
+            Some(p) if !p.is_empty() && !chain.contains(&p) => chain.push(p),
+            _ => break,
+        }
+    }
+    chain
+}
+
 /// The project's `<attr>`s with their formats, read from the files that
 /// declare them (each parsed once; a file over 512 KB, as a library's
 /// merged values can be, leaves its formats unknown).
@@ -556,13 +598,27 @@ fn xml_value_completions(index: &Entity<CodeIndex>, path: &str, text: &str, offs
         if let Some(site) = xv::tag_site(text, offset) {
             return tag_name_completions(&code, &site, text, offset, rope);
         }
-        let Some(attrs) = attrs else { return Vec::new() };
         let Some(site) = xv::name_site(text, offset) else { return Vec::new() };
-        let mut names = xv::attribute_names(&site, &attrs.1, offset);
+        let mut names: Vec<(xv::Item, String, bool)> = attrs.map(|a| xv::attribute_names(&site, &a.1, offset)).unwrap_or_default().into_iter().map(|(i, s)| (i, s, false)).collect();
+        // The project's own (`app:`), declaring their namespace if need be.
+        let resources = code.resources.clone();
+        let styleables = resources.read().ok().map(|t| project_styleables(&t, code.root())).unwrap_or_default();
+        let mut declare = None;
+        if !styleables.is_empty() {
+            let prefix = xv::res_auto_prefix(text);
+            if prefix.is_none() {
+                declare = xv::xmlns_insertion(text, "app");
+            }
+            let prefix = prefix.unwrap_or_else(|| "app".to_owned());
+            let chain = project_class_chain(&code, &site.tag);
+            let parent_chain = site.parent.as_deref().map(|p| project_class_chain(&code, p)).unwrap_or_default();
+            names.extend(xv::app_attribute_names(&site, &chain, &parent_chain, &styleables, &prefix, offset).into_iter().map(|(i, s)| (i, s, true)));
+        }
         names.sort_by(|a, b| b.0.score.cmp(&a.0.score).then_with(|| a.0.text.cmp(&b.0.text)));
+        let declaration = declare.map(|(at, insert)| TextEdit { range: lsp_types::Range { start: rope.offset_to_position(at), end: rope.offset_to_position(at) }, new_text: insert });
         return names
             .into_iter()
-            .map(|(item, snippet)| {
+            .map(|(item, snippet, own)| {
                 let quotes = snippet.contains("$0");
                 let range = lsp_types::Range { start: rope.offset_to_position(item.replace.start), end: rope.offset_to_position(item.replace.end) };
                 // The popup highlights this many leading characters: none
@@ -576,12 +632,18 @@ fn xml_value_completions(index: &Entity<CodeIndex>, path: &str, text: &str, offs
                     insert_text_format: Some(InsertTextFormat::SNIPPET),
                     text_edit: Some(CompletionTextEdit::Edit(TextEdit { range, new_text: snippet })),
                     command: quotes.then(|| lsp_types::Command { title: String::new(), command: VALUE_POPUP_COMMAND.to_owned(), arguments: None }),
+                    additional_text_edits: own.then(|| declaration.clone()).flatten().map(|e| vec![e]),
                     ..Default::default()
                 }
             })
             .collect();
     };
-    let info = site.android_name().and_then(|n| attrs.as_ref()?.0.get(n));
+    // A project attribute's (`app:barWidth`) formats and values.
+    let project_info = site.attribute.split_once(':').filter(|(p, _)| Some(*p) == xv::res_auto_prefix(text).as_deref()).and_then(|(_, name)| {
+        let table = code.resources.read().ok()?;
+        project_attr_formats(&table, code.root()).into_iter().find(|(n, _)| n == name).map(|(_, i)| i)
+    });
+    let info = site.android_name().and_then(|n| attrs.as_ref()?.0.get(n)).or(project_info.as_ref());
     let mut items = xv::own_values(&site, info, offset);
     items.sort_by_key(|i| std::cmp::Reverse(i.score));
     let own = items.len();
