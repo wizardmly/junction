@@ -480,11 +480,11 @@ fn groovy_completions(index: &crate::index::store::ProjectIndex, text: &str, off
 /// segments, as Gradle's generated accessors offer them.
 /// The `android:` attributes' formats and values, and each styleable's
 /// attributes.
-type FrameworkAttrs = std::sync::Arc<(std::collections::HashMap<String, crate::domain::xml_value_completion::AttrInfo>, std::collections::HashMap<String, Vec<String>>)>;
+pub(crate) type FrameworkAttrs = std::sync::Arc<(std::collections::HashMap<String, crate::domain::xml_value_completion::AttrInfo>, std::collections::HashMap<String, Vec<String>>)>;
 
 /// The SDK's `attrs.xml` read once per platform: the `android:`
 /// attributes' formats and values.
-fn framework_attrs(res_dir: &std::path::Path) -> FrameworkAttrs {
+pub(crate) fn framework_attrs(res_dir: &std::path::Path) -> FrameworkAttrs {
     use std::sync::{Arc, Mutex};
     type Attrs = FrameworkAttrs;
     static READ: Mutex<Option<(std::path::PathBuf, Attrs)>> = Mutex::new(None);

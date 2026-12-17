@@ -7,6 +7,7 @@
 
 pub mod android_view;
 pub mod android_resources;
+pub mod layout_inspections;
 pub mod xml_value_completion;
 pub mod modules;
 pub mod named_arguments;
