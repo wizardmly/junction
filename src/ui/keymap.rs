@@ -128,6 +128,8 @@ pub const ENTRIES: &[Entry] = &[
     entry(E, "Move Caret to Next Word", "input::MoveToNextWord", "EditorNextWord"),
     entry(E, "Page Up", "input::MovePageUp", "EditorPageUp"),
     entry(E, "Page Down", "input::MovePageDown", "EditorPageDown"),
+    entry(E, "Page Up with Selection", "input::SelectPageUp", "EditorPageUpWithSelection"),
+    entry(E, "Page Down with Selection", "input::SelectPageDown", "EditorPageDownWithSelection"),
     entry(E, "Left with Selection", "input::SelectLeft", "EditorLeftWithSelection"),
     entry(E, "Right with Selection", "input::SelectRight", "EditorRightWithSelection"),
     entry(E, "Up with Selection", "input::SelectUp", "EditorUpWithSelection"),

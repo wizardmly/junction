@@ -3,7 +3,7 @@ use gpui::{Context, Pixels, Point, Window, px};
 use sum_tree::Bias;
 
 use crate::input::{
-    InputBaseState, MoveDown, MoveEnd, MoveHome, MoveLeft, MovePageDown, MovePageUp, MoveRight,
+    InputBaseState, MoveDown, MoveEnd, MoveHome, MoveLeft, MovePageDown, MovePageUp, MoveRight, SelectPageDown, SelectPageUp,
     MoveToEnd, MoveToNextWord, MoveToPreviousWord, MoveToStart, MoveUp, RopeExt as _,
     cursor::CursorSelection,
 };
@@ -361,16 +361,7 @@ impl<M: InputModeKind> InputBaseState<M> {
     }
 
     pub(super) fn page_up(&mut self, _: &MovePageUp, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_single_line() {
-            return;
-        }
-
-        let Some(last_layout) = &self.last_layout else {
-            return;
-        };
-
-        let display_lines = (self.input_bounds.size.height / last_layout.line_height) as isize;
-        self.move_vertical(-display_lines, false, window, cx);
+        self.page(false, false, window, cx);
     }
 
     pub(super) fn page_down(
@@ -379,16 +370,57 @@ impl<M: InputModeKind> InputBaseState<M> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.page(true, false, window, cx);
+    }
+
+    pub(super) fn select_page_up(&mut self, _: &SelectPageUp, window: &mut Window, cx: &mut Context<Self>) {
+        self.page(false, true, window, cx);
+    }
+
+    pub(super) fn select_page_down(&mut self, _: &SelectPageDown, window: &mut Window, cx: &mut Context<Self>) {
+        self.page(true, true, window, cx);
+    }
+
+    /// Junction: IntelliJ's Page Up / Down (`EditorActionUtil.moveCaretPageUp`
+    /// / `moveCaretPageDown`): the view scrolls by the rows that fit in it,
+    /// to a row's top and not past the text, then every caret moves as many
+    /// rows, so it keeps its place on screen. `select` extends the
+    /// selections (Page Up / Down with Selection); in column mode the block
+    /// grows by the page.
+    pub(super) fn page(&mut self, down: bool, select: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_single_line() {
             return;
         }
-
-        let Some(last_layout) = &self.last_layout else {
+        let Some(line_height) = self.last_layout.as_ref().map(|l| l.line_height) else {
             return;
         };
-
-        let display_lines = (self.input_bounds.size.height / last_layout.line_height) as isize;
-        self.move_vertical(display_lines, false, window, cx);
+        let rows = (self.input_bounds.size.height / line_height).floor().max(1.) as isize;
+        let rows = if down { rows } else { -rows };
+        let mut offset = self
+            .deferred_scroll_offset
+            .take()
+            .unwrap_or_else(|| self.scroll_handle.offset());
+        let top = -offset.y + line_height * rows as f32;
+        offset.y = -(line_height * (top / line_height).floor());
+        self.update_scroll_offset(Some(offset), cx);
+        if !select {
+            return self.move_vertical(rows, false, window, cx);
+        }
+        if self.column_mode {
+            return self.grow_column_block(rows, 0, cx);
+        }
+        self.select_all_cursors_to_with_affinity(
+            |s, sel| {
+                s.vertical_selection_target(
+                    sel.cursor_offset(),
+                    sel.column_anchor,
+                    s.line_end_affinity_for(sel),
+                    rows,
+                )
+            },
+            true,
+            cx,
+        );
     }
 
     pub(super) fn home(&mut self, _: &MoveHome, window: &mut Window, cx: &mut Context<Self>) {

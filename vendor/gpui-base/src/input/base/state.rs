@@ -94,6 +94,8 @@ actions!(
         MoveEnd,
         MovePageUp,
         MovePageDown,
+        SelectPageUp,
+        SelectPageDown,
         AddCursorAbove,
         AddCursorBelow,
         SelectAll,
@@ -199,6 +201,8 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("right", MoveRight, Some(CONTEXT)),
         KeyBinding::new("pageup", MovePageUp, Some(CONTEXT)),
         KeyBinding::new("pagedown", MovePageDown, Some(CONTEXT)),
+        KeyBinding::new("shift-pageup", SelectPageUp, Some(CONTEXT)),
+        KeyBinding::new("shift-pagedown", SelectPageDown, Some(CONTEXT)),
         KeyBinding::new("tab", IndentInline, Some(CONTEXT)),
         KeyBinding::new("shift-tab", OutdentInline, Some(CONTEXT)),
         // Junction: no Indent / Outdent on Ctrl+] / Ctrl+[ (Cmd on macOS):
@@ -4902,7 +4906,7 @@ impl<M: InputModeKind> InputBaseState<M> {
 
     /// Junction: Shift+arrows in Column Selection Mode grow a block from the
     /// caret, a row or a column at a time, past short lines' ends too.
-    fn grow_column_block(&mut self, rows: isize, columns: isize, cx: &mut Context<Self>) {
+    pub(super) fn grow_column_block(&mut self, rows: isize, columns: isize, cx: &mut Context<Self>) {
         let (anchor, head) = self.column_block_ends();
         let last_row = self.display_map.display_row_count().saturating_sub(1);
         let head = (
@@ -7646,6 +7650,8 @@ impl<M: InputModeKind> Render for InputBaseState<M> {
                     .on_action(window.listener_for(&entity, InputBaseState::select_down))
                     .on_action(window.listener_for(&entity, InputBaseState::page_up))
                     .on_action(window.listener_for(&entity, InputBaseState::page_down))
+                    .on_action(window.listener_for(&entity, InputBaseState::select_page_up))
+                    .on_action(window.listener_for(&entity, InputBaseState::select_page_down))
                     .on_action(window.listener_for(&entity, InputBaseState::add_cursor_above))
                     .on_action(window.listener_for(&entity, InputBaseState::add_cursor_below))
             })
@@ -9311,6 +9317,71 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         assert_search_reveals_with_padding_after_manual_scroll(true, cx);
+    }
+
+    #[gpui::test]
+    fn test_page_up_and_down_scroll_a_page_and_keep_the_caret_on_screen(cx: &mut TestAppContext) {
+        let input_view = InputView::new(cx);
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+        let input = input_view.input;
+        let text = (0..300).map(|row| format!("line {row}")).collect::<Vec<_>>().join("\n");
+        let caret = text.find("line 3").unwrap() + 2;
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_value(text, window, cx);
+                state.move_to(caret, None, cx);
+            });
+        });
+        cx.run_until_parked();
+        let row_col = |state: &InputBaseState<EditorMode>| {
+            let p = state.text.offset_to_point(state.cursor());
+            (p.row, p.column)
+        };
+        let rows = input.read_with(&cx, |state, _| {
+            let line_height = state.last_layout.as_ref().unwrap().line_height;
+            (state.input_bounds.size.height / line_height).floor() as usize
+        });
+        assert!(rows > 4);
+
+        // Page Down: the view and the caret go down a page together.
+        cx.update(|window, cx| input.update(cx, |state, cx| state.page(true, false, window, cx)));
+        cx.run_until_parked();
+        input.read_with(&cx, |state, _| {
+            let line_height = state.last_layout.as_ref().unwrap().line_height;
+            assert_eq!(state.scroll_handle.offset().y, -(line_height * rows as f32));
+            assert_eq!(row_col(state), (3 + rows, 2));
+            assert!(state.active_selection().is_empty());
+        });
+
+        // With Shift the selection grows by a page; Page Up takes it back.
+        cx.update(|window, cx| input.update(cx, |state, cx| state.page(true, true, window, cx)));
+        cx.run_until_parked();
+        input.read_with(&cx, |state, _| {
+            assert_eq!(row_col(state), (3 + 2 * rows, 2));
+            let selected = state.active_selection();
+            assert_eq!(state.text.offset_to_point(selected.start).row, 3 + rows);
+        });
+        cx.update(|window, cx| input.update(cx, |state, cx| state.page(false, true, window, cx)));
+        cx.run_until_parked();
+        input.read_with(&cx, |state, _| {
+            let line_height = state.last_layout.as_ref().unwrap().line_height;
+            assert_eq!(state.scroll_handle.offset().y, -(line_height * rows as f32));
+            assert_eq!(row_col(state), (3 + rows, 2));
+            assert!(state.active_selection().is_empty());
+        });
+
+        // At the top the view stays and the caret still moves up.
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.page(false, false, window, cx);
+                state.page(false, false, window, cx);
+            })
+        });
+        cx.run_until_parked();
+        input.read_with(&cx, |state, _| {
+            assert_eq!(state.scroll_handle.offset().y, px(0.));
+            assert_eq!(row_col(state).0, 0);
+        });
     }
 
     #[gpui::test]
