@@ -18,6 +18,8 @@ enum Kind {
     Template,
     /// `<` … `>`: Java's and Kotlin's LT / GT tokens.
     Angle,
+    /// A Javadoc comment's `{` … `}` (`DOC_INLINE_TAG_START` / `_END`).
+    Doc,
 }
 
 /// A brace token: where, how long, which pair, and whether it opens.
@@ -93,6 +95,9 @@ impl<'a> Code<'a> {
                 run += 1;
             }
             if let Some(r) = self.skip.get(run).filter(|r| r.start <= i) {
+                if lang == Lang::Java && r.start == i {
+                    out.extend(doc_braces(b, r.clone()));
+                }
                 i = r.end;
                 continue;
             }
@@ -117,6 +122,50 @@ impl<'a> Code<'a> {
         out
     }
 
+}
+
+/// The `{` `}` tokens of a Javadoc comment at `range` (none for other
+/// comments and strings), as `_JavaDocLexer.flex` cuts them: every `{` and
+/// `}` of its text, except that the text of `{@code …}` and `{@literal …}`
+/// keeps its balanced braces.
+fn doc_braces(b: &[u8], range: Range<usize>) -> Vec<Brace> {
+    let mut out = Vec::new();
+    let text = &b[range.clone()];
+    if !text.starts_with(b"/**") || text == b"/**/" {
+        return out;
+    }
+    let end = if text.ends_with(b"*/") { range.end - 2 } else { range.end };
+    // Inside a literal tag's text: how many of its own `{` are open.
+    let mut literal: Option<usize> = None;
+    let mut i = range.start + 3;
+    while i < end {
+        match (b[i], literal) {
+            (b'{', Some(depth)) => literal = Some(depth + 1),
+            (b'}', Some(depth)) if depth > 0 => literal = Some(depth - 1),
+            (b'{', None) => {
+                out.push(Brace { at: i, len: 1, kind: Kind::Doc, open: true });
+                let tag = &b[i + 1..end];
+                let name = ["@code", "@literal"].into_iter().find(|n| tag.starts_with(n.as_bytes()));
+                if let Some(name) = name {
+                    if !tag.get(name.len()).is_some_and(|c| c.is_ascii_alphanumeric()) {
+                        literal = Some(0);
+                        i += 1 + name.len();
+                        continue;
+                    }
+                }
+            }
+            (b'}', _) => {
+                out.push(Brace { at: i, len: 1, kind: Kind::Doc, open: false });
+                literal = None;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    out
+}
+
+impl<'a> Code<'a> {
     /// The brace token covering `offset`.
     fn token_at(&self, offset: usize) -> Option<usize> {
         let i = self.braces.partition_point(|t| t.at + t.len <= offset);
@@ -405,6 +454,27 @@ mod tests {
         let text = "val s = \"${x}\"";
         let code = Code::new(text, Lang::Kotlin);
         assert_eq!(code.navigation_target(text.find('$').unwrap()), Some(text.find('}').unwrap() + 1));
+    }
+
+    #[test]
+    fn javadoc_braces_pair_as_intellij() {
+        let java = |t: &str| highlighted_in(Lang::Java, t);
+        assert_eq!(java("/** See {@link Foo}| */ class A {}"), "/** See «{»@link Foo«}» */ class A {}");
+        assert_eq!(java("/** See |{@link #f(int)} */"), "/** See «{»@link #f(int)«}» */");
+        // Balanced braces in a literal tag's text are text.
+        assert_eq!(java("/** {@code if (a) { b(); }}| */"), "/** «{»@code if (a) { b(); }«}» */");
+        assert_eq!(java("/** {@code a {b|} c} */"), "/** {@code a {b} c} */");
+        // Parentheses, other comments and strings don't count.
+        assert_eq!(java("/** f(a)| */"), "/** f(a) */");
+        assert_eq!(java("/* {a}| */ // {b}\n"), "/* {a} */ // {b}\n");
+        assert_eq!(java("/**/ {a}|"), "/**/ «{»a«}»");
+        // A doc brace doesn't pair with a code brace.
+        assert_eq!(java("/** { */ }|"), "/** { */ }");
+        assert_eq!(highlighted("/** {@link Foo}| */"), "/** {@link Foo} */");
+        let text = "/** {@link Foo} */";
+        let code = Code::new(text, Lang::Java);
+        assert_eq!(code.navigation_target(text.find("Foo").unwrap()), Some(text.find('{').unwrap()));
+        assert_eq!(code.navigation_target(text.find('{').unwrap()), Some(text.find('}').unwrap() + 1));
     }
 
     #[test]
