@@ -5,7 +5,7 @@ features: [M9]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-paste-plain-text
-pr:
+pr: 641
 claimed: 2026-12-17
 files: [vendor/gpui-base/src/input/base/state.rs, src/ui/editing.rs, src/ui/file_editor.rs, src/ui/keymap.rs, src/ui/workspace/menu.rs]
 ---
