@@ -42,6 +42,7 @@ pub mod change_signature;
 pub mod presentation;
 pub mod quick_doc;
 pub mod extract_method;
+pub mod extract_string;
 pub mod introduce_parameter;
 pub mod method_breakpoint;
 pub mod java_selection;
