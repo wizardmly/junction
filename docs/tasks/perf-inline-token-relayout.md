@@ -5,7 +5,7 @@ features: [M9]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/perf-inline-token-relayout
-pr:
+pr: 628
 claimed: 2026-12-17
 files: [vendor/gpui-base/src/input/base/element.rs]
 ---
