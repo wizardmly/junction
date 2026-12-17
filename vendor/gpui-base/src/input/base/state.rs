@@ -4165,6 +4165,13 @@ impl<M: InputModeKind> InputBaseState<M> {
                 let mut end = s.end_of_line_at(offset, s.line_end_affinity_at(offset));
                 if end == offset {
                     end = (end + 1).clamp(0, s.text.len());
+                } else if s.is_multi_line()
+                    && s.text.char_at(end) == Some('\n')
+                    && s.text.slice(offset..end).to_string().bytes().all(|b| b == b' ' || b == b'\t')
+                {
+                    // Junction: IntelliJ's `CutLineActionHandler`: with only
+                    // blanks left on the line, its line break goes too.
+                    end += 1;
                 }
                 offset..end
             },
@@ -10302,6 +10309,25 @@ mod tests {
                 assert_eq!(state.value(), "alpha  gamma");
                 state.undo(&Undo, window, cx);
                 assert_eq!(state.value(), "alpha beta gamma");
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn test_delete_to_line_end_takes_the_break_after_blanks(cx: &mut TestAppContext) {
+        let input_view = InputView::build_textarea(cx, |state| state);
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+        let input = input_view.input;
+
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_value("a  \nb\nc d", window, cx);
+                state.set_selected_range(1..1, cx);
+                state.delete_to_end_of_line(&DeleteToEndOfLine, window, cx);
+                assert_eq!(state.value(), "ab\nc d");
+                state.set_selected_range(4..4, cx);
+                state.delete_to_end_of_line(&DeleteToEndOfLine, window, cx);
+                assert_eq!(state.value(), "ab\nc");
             });
         });
     }

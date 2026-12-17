@@ -4044,6 +4044,7 @@ impl Render for FileEditor {
             .on_action(cx.listener(Self::extend_selection))
             .on_action(cx.listener(Self::shrink_selection))
             .on_action(cx.listener(Self::join_lines))
+            .on_action(cx.listener(Self::cut_line_end))
             .on_action(cx.listener(Self::toggle_column_mode))
             .on_action(cx.listener(Self::fill_paragraph))
             .on_action(cx.listener(Self::sort_lines))
