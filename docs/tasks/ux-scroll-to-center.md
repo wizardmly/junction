@@ -5,7 +5,7 @@ features: [M9]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-scroll-to-center
-pr:
+pr: 637
 claimed: 2026-12-17
 files: [src/ui/file_editor/scrolling.rs, src/ui/file_editor.rs, src/ui/keymap.rs, vendor/gpui-base/src/input/base/movement.rs]
 ---
