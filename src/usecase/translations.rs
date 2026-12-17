@@ -159,6 +159,51 @@ pub fn add_key(files: &dyn ResFiles, key: &str, default: &str) -> Result<(), Str
     set_value(files, key, None, default)
 }
 
+/// The Extract Resource dialog's check of a new string's name, with
+/// Android Studio's messages.
+pub fn check_resource_name(files: &dyn ResFiles, name: &str) -> Result<(), String> {
+    if name.is_empty() {
+        return Err("Enter a new name".into());
+    }
+    if let Some(c) = name.chars().find(|c| !(c.is_ascii_alphanumeric() || *c == '_' || *c == '.')) {
+        return Err(format!("'{c}' is not a valid resource name character"));
+    }
+    if name.starts_with(|c: char| c.is_ascii_digit()) {
+        return Err("The resource name must start with a letter".into());
+    }
+    if load(files).rows.iter().any(|r| r.key == name) {
+        return Err(format!("{name} already exists"));
+    }
+    Ok(())
+}
+
+/// A name not yet taken: `base`, else `base_2`, `base_3`…
+pub fn unique_name(files: &dyn ResFiles, base: &str) -> String {
+    if base.is_empty() {
+        return String::new();
+    }
+    let table = load(files);
+    let taken = |n: &str| table.rows.iter().any(|r| r.key == n);
+    (1..).map(|i| if i == 1 { base.to_owned() } else { format!("{base}_{i}") }).find(|n| !taken(n)).unwrap()
+}
+
+/// Extract string resource: `<string name="…">` with the value, added
+/// to `file` in each of `folders` (created when missing).
+pub fn extract_string(files: &dyn ResFiles, folders: &[String], file: &str, name: &str, value: &str) -> Result<(), String> {
+    check_resource_name(files, name)?;
+    if folders.is_empty() {
+        return Err("Choose a directory to create the resource in".into());
+    }
+    if !file.ends_with(".xml") || file.contains(['/', '\\']) {
+        return Err(format!("{file} is not a values file name"));
+    }
+    for folder in folders {
+        let text = files.read(folder, file).unwrap_or_else(|| tr::new_values_file("").replace("    \n", ""));
+        files.write(folder, file, &tr::set_string(&text, name, value))?;
+    }
+    Ok(())
+}
+
 /// Remove Keys: from every values folder.
 pub fn remove_keys(files: &dyn ResFiles, keys: &[String]) -> Result<(), String> {
     for (folder, file) in files.values_files() {
@@ -318,5 +363,18 @@ mod tests {
         add_locale(&files, &Locale::new("de", None)).unwrap();
         assert_eq!(files.text("values-de", "strings.xml"), file("<string name=\"app_name\">Calc</string>"));
         assert_eq!(load(&files).locales.len(), 4);
+    }
+
+    #[test]
+    fn extracts_a_string_resource() {
+        let files = Fake::default();
+        files.write("values", "strings.xml", &tr::new_values_file("<string name=\"hello\">Hello</string>")).unwrap();
+        assert_eq!(unique_name(&files, "hello"), "hello_2");
+        assert_eq!(check_resource_name(&files, "hello"), Err("hello already exists".into()));
+        assert_eq!(check_resource_name(&files, "a b"), Err("' ' is not a valid resource name character".into()));
+        assert_eq!(check_resource_name(&files, ""), Err("Enter a new name".into()));
+        extract_string(&files, &["values".into(), "values-fr".into()], "strings.xml", "tom", "Tom & Jerry's").unwrap();
+        assert_eq!(files.read("values", "strings.xml").unwrap(), tr::new_values_file("<string name=\"hello\">Hello</string>\n    <string name=\"tom\">Tom &amp; Jerry\\'s</string>"));
+        assert_eq!(files.read("values-fr", "strings.xml").unwrap(), tr::new_values_file("<string name=\"tom\">Tom &amp; Jerry\\'s</string>"));
     }
 }
