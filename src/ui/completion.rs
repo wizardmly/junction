@@ -499,6 +499,26 @@ fn framework_attrs(res_dir: &std::path::Path) -> FrameworkAttrs {
     attrs
 }
 
+/// Quick Documentation for the XML attribute name at `offset`
+/// (`android:layout_width`, `app:barWidth`), from the SDK's or the
+/// project's `attrs.xml`, as Android Studio's
+/// `AndroidXmlDocumentationProvider` shows it.
+pub fn xml_attribute_doc(index: &Entity<CodeIndex>, text: &str, offset: usize, cx: &App) -> Option<String> {
+    use crate::domain::xml_value_completion as xv;
+    let (name, _) = xv::attribute_name_at(text, offset)?;
+    let code = index.read(cx);
+    if let Some(local) = name.strip_prefix("android:") {
+        let framework = code.framework.read().ok().and_then(|f| f.clone())?;
+        return framework_attrs(&framework.0).0.get(local).map(|info| xv::attribute_doc(&name, info));
+    }
+    let (prefix, local) = name.split_once(':')?;
+    if Some(prefix) != xv::res_auto_prefix(text).as_deref() {
+        return None;
+    }
+    let table = code.resources.read().ok()?;
+    project_attr_formats(&table, code.root()).into_iter().find(|(n, _)| n == local).map(|(_, info)| xv::attribute_doc(&name, &info))
+}
+
 /// The project's `<declare-styleable>`s (and those of library resources
 /// it read), by name, from the files declaring them (each parsed once,
 /// none over 512 KB).

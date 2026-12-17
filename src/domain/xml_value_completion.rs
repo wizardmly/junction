@@ -19,6 +19,8 @@ pub struct AttrInfo {
     pub values: Vec<String>,
     /// The values are flags, combined with `|`.
     pub flags: bool,
+    /// The comment right before its `<attr>`: what it does.
+    pub doc: Option<String>,
 }
 
 /// The attributes `attrs.xml` declares, by name. An attribute is declared
@@ -31,6 +33,10 @@ pub fn parse_attrs(xml: &str) -> HashMap<String, AttrInfo> {
     let mut attrs: HashMap<String, AttrInfo> = HashMap::new();
     for c in ATTR.captures_iter(xml) {
         let name = c[1].strip_prefix("android:").unwrap_or(&c[1]).to_owned();
+        let doc = comment_before(&xml[..c.get(0).unwrap().start()]);
+        if let Some(doc) = &doc {
+            attrs.entry(name.clone()).or_default().doc.get_or_insert_with(|| doc.clone());
+        }
         let mut info = AttrInfo::default();
         if let Some(f) = FORMAT.captures(&c[2]) {
             info.formats = f[1].split('|').map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()).collect();
@@ -55,10 +61,52 @@ pub fn parse_attrs(xml: &str) -> HashMap<String, AttrInfo> {
         }
         let entry = attrs.entry(name).or_default();
         if entry.formats.is_empty() && entry.values.is_empty() {
+            // The definition's own comment first.
+            info.doc = doc.or_else(|| entry.doc.take());
             *entry = info;
         }
     }
     attrs
+}
+
+/// The text of the XML comment `before` ends with (blanks aside), its
+/// whitespace collapsed.
+fn comment_before(before: &str) -> Option<String> {
+    let before = before.trim_end();
+    let body = before.strip_suffix("-->")?;
+    let start = body.rfind("<!--")?;
+    let text = body[start + 4..].split_whitespace().collect::<Vec<_>>().join(" ");
+    (!text.is_empty()).then_some(text)
+}
+
+/// The attribute name the caret at `offset` is on in a start tag
+/// (`android:layout_wi|dth="…"`), and its range.
+pub fn attribute_name_at(text: &str, offset: usize) -> Option<(String, Range<usize>)> {
+    let start = offset - text[..offset].chars().rev().take_while(|&c| is_name_char(c)).map(char::len_utf8).sum::<usize>();
+    let end = offset + text[offset..].chars().take_while(|&c| is_name_char(c)).map(char::len_utf8).sum::<usize>();
+    if start == end || !text[end..].trim_start_matches([' ', '\t']).starts_with('=') {
+        return None;
+    }
+    // After blanks in a start tag: the same test as completing a name.
+    let site = name_site(text, end)?;
+    (site.start == start).then(|| (text[start..end].to_owned(), start..end))
+}
+
+/// Quick Documentation for an attribute of `info` named `name`, as
+/// Android Studio shows it: the name, its description, its formats and
+/// its values.
+pub fn attribute_doc(name: &str, info: &AttrInfo) -> String {
+    let mut out = format!("**{name}**");
+    if let Some(doc) = &info.doc {
+        out.push_str(&format!("\n\n{doc}"));
+    }
+    if !info.formats.is_empty() {
+        out.push_str(&format!("\n\nFormats: {}", info.formats.join(", ")));
+    }
+    if !info.values.is_empty() {
+        out.push_str(&format!("\n\nValues: {}", info.values.join(", ")));
+    }
+    out
 }
 
 /// The resource types a reference in an attribute of `info`'s formats may
@@ -600,7 +648,7 @@ mod tests {
     #[test]
     fn reads_formats_and_values() {
         let attrs = parse_attrs(ATTRS);
-        assert_eq!(attrs["orientation"], AttrInfo { formats: vec!["enum".into()], values: vec!["horizontal".into(), "vertical".into()], flags: false });
+        assert_eq!(attrs["orientation"], AttrInfo { formats: vec!["enum".into()], values: vec!["horizontal".into(), "vertical".into()], flags: false, doc: None });
         assert_eq!(attrs["layout_width"].formats, vec!["dimension", "enum"]);
         assert_eq!(attrs["layout_width"].values, vec!["fill_parent", "match_parent", "wrap_content"]);
         // A bare mention later keeps the declaration's values.
@@ -700,6 +748,45 @@ mod tests {
         assert_eq!(texts(&refs("<a android:text=\"|\"", Some(&["string"]))), vec!["@string/app_name", "@string/title"]);
         assert!(refs("<a android:src=\"|\"", None).is_empty());
         assert!(refs("<a android:orientation=\"|\"", Some(&[])).is_empty());
+    }
+
+    #[test]
+    fn documents_an_attribute() {
+        let attrs = parse_attrs(r#"<resources>
+    <!-- Specifies the basic width
+         of the view. -->
+    <attr name="layout_width" format="dimension">
+        <!-- As big as its parent. -->
+        <enum name="match_parent" value="-1" />
+        <enum name="wrap_content" value="-2" />
+    </attr>
+    <declare-styleable name="View">
+        <!-- Supply an identifier name for this view. -->
+        <attr name="id" format="reference" />
+    </declare-styleable>
+    <declare-styleable name="TextView">
+        <!-- Not this one: id's own comment came first. -->
+        <attr name="android:id" />
+    </declare-styleable>
+    <declare-styleable name="Theme">
+        <!-- The theme's text color. -->
+        <attr name="textColor" />
+    </declare-styleable>
+    <!-- Color of text. -->
+    <attr name="textColor" format="color" />
+</resources>"#);
+        // The definition's comment over a mention's.
+        assert_eq!(attrs["textColor"].doc.as_deref(), Some("Color of text."));
+        assert_eq!(attrs["layout_width"].doc.as_deref(), Some("Specifies the basic width of the view."));
+        assert_eq!(attrs["id"].doc.as_deref(), Some("Supply an identifier name for this view."));
+        assert_eq!(attribute_doc("android:layout_width", &attrs["layout_width"]), "**android:layout_width**\n\nSpecifies the basic width of the view.\n\nFormats: dimension, enum\n\nValues: match_parent, wrap_content");
+        let text = "<View\n    android:layout_width=\"1dp\" />";
+        let at = text.find("width").unwrap();
+        assert_eq!(attribute_name_at(text, at), Some(("android:layout_width".to_owned(), 10..30)));
+        // Not on a value, a tag's name or text.
+        assert_eq!(attribute_name_at(text, text.find("1dp").unwrap()), None);
+        assert_eq!(attribute_name_at(text, 2), None);
+        assert_eq!(attribute_name_at("<a>b=1", 4), None);
     }
 
     #[test]
