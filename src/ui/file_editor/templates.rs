@@ -239,6 +239,30 @@ impl FileEditor {
         cx.notify();
     }
 
+    /// Puts `tail` (a completed XML tag's required attributes) at the
+    /// caret and fills in its `values` one by one, each opening code
+    /// completion, as IntelliJ's `XmlTagInsertHandler` template does.
+    pub(super) fn insert_tag_tail(&mut self, tail: String, values: Vec<std::ops::Range<usize>>, window: &mut Window, cx: &mut Context<Self>) {
+        if tail.is_empty() || values.iter().any(|r| r.end > tail.len() || !tail.is_char_boundary(r.start) || !tail.is_char_boundary(r.end)) {
+            return;
+        }
+        let at = self.state.read(cx).cursor();
+        let count = values.len();
+        let expansion = Expansion { end: tail.len(), names: (0..count).map(|i| format!("VALUE{i}")).collect(), stops: values.into_iter().map(|r| vec![r]).collect(), text: tail.clone() };
+        let session = Session::new(&expansion, at);
+        let selection = session.selection().unwrap_or(session.end..session.end);
+        self.state.update(cx, |state, cx| {
+            state.set_selected_range(at..at, cx);
+            state.replace(tail, window, cx);
+            state.set_selected_range(selection, cx);
+        });
+        self.start_template(session, cx);
+        if let Some(t) = &mut self.template {
+            t.complete = vec![true; count];
+        }
+        self.complete_if_asked(window, cx);
+    }
+
     /// The current variable is a `complete()` one: opens code completion
     /// there, as IntelliJ's CompleteMacro does.
     fn complete_if_asked(&mut self, window: &mut Window, cx: &mut Context<Self>) {

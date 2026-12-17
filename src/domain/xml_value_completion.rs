@@ -164,7 +164,8 @@ pub fn own_values(site: &ValueSite, info: Option<&AttrInfo>, offset: usize) -> V
         .into_iter()
         .filter(|n| !taken[..taken.len().saturating_sub(1)].contains(n))
         .filter_map(|n| {
-            let score = super::completion::match_score(word, n)?;
+            // `fill_parent` is deprecated for `match_parent`: after it.
+            let score = super::completion::match_score(word, n)? - i32::from(n == "fill_parent") * 100;
             Some(Item { text: n.to_owned(), replace: start..offset, detail: None, score })
         })
         .collect()
@@ -366,6 +367,100 @@ pub fn attribute_names(site: &NameSite, styleables: &HashMap<String, Vec<String>
     out
 }
 
+/// The caret typing a tag's name after `<` (`<Tex|`).
+#[derive(Debug, PartialEq, Eq)]
+pub struct TagSite {
+    pub typed: String,
+    pub start: usize,
+    /// Nothing but blanks follows the name before the next tag or the end
+    /// of the file: the tag is still to be written, and its required
+    /// attributes go in (IntelliJ's `insertIncompleteTag`).
+    pub incomplete: bool,
+    /// The indent of the line the `<` is on.
+    pub indent: String,
+}
+
+fn is_name_char(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '_' | ':' | '-' | '.')
+}
+
+/// Where the caret at `offset` types a start tag's name.
+pub fn tag_site(text: &str, offset: usize) -> Option<TagSite> {
+    let before = &text[..offset];
+    let typed_len: usize = before.chars().rev().take_while(|&c| is_name_char(c)).map(char::len_utf8).sum();
+    let start = offset - typed_len;
+    if !before[..start].ends_with('<') {
+        return None;
+    }
+    let rest = &text[offset..];
+    let name_rest: usize = rest.chars().take_while(|&c| is_name_char(c)).map(char::len_utf8).sum();
+    let after = rest[name_rest..].trim_start();
+    let incomplete = after.is_empty() || after.starts_with('<');
+    let line_start = before[..start].rfind('\n').map_or(0, |i| i + 1);
+    let indent = text[line_start..].chars().take_while(|&c| c == ' ' || c == '\t').collect();
+    Some(TagSite { typed: before[start..].to_owned(), start, incomplete, indent })
+}
+
+/// The framework views a layout can name, without the abstract ones.
+pub fn framework_views() -> Vec<&'static str> {
+    const ABSTRACT: [&str; 6] = ["ViewGroup", "AdapterView", "AbsListView", "AbsSpinner", "AbsSeekBar", "CompoundButton"];
+    const VIEWS: [&str; 62] = [
+        "View", "TextView", "ImageView", "ProgressBar", "SurfaceView", "TextureView", "Space", "ViewStub", "ViewGroup", "AnalogClock", "Button", "EditText", "CheckedTextView",
+        "Chronometer", "TextClock", "DigitalClock", "CompoundButton", "CheckBox", "RadioButton", "Switch", "ToggleButton", "AutoCompleteTextView", "ExtractEditText",
+        "MultiAutoCompleteTextView", "ImageButton", "QuickContactBadge", "AbsSeekBar", "SeekBar", "RatingBar", "VideoView", "GLSurfaceView", "LinearLayout", "FrameLayout",
+        "RelativeLayout", "GridLayout", "AdapterView", "Toolbar", "AbsoluteLayout", "SlidingDrawer", "TableLayout", "TableRow", "RadioGroup", "NumberPicker", "SearchView",
+        "ZoomControls", "ScrollView", "HorizontalScrollView", "ViewAnimator", "CalendarView", "DatePicker", "TimePicker", "MediaController", "TabHost", "ViewFlipper",
+        "ViewSwitcher", "TextSwitcher", "ImageSwitcher", "AbsListView", "AbsSpinner", "ListView", "GridView", "ExpandableListView",
+    ];
+    VIEWS.into_iter().chain(["Spinner", "Gallery", "WebView", "TabWidget"]).filter(|v| !ABSTRACT.contains(v)).collect()
+}
+
+/// What goes after a completed tag's name while the tag is unfinished:
+/// its required attributes, each on its own line as Android Studio's
+/// layout style wraps them, and the empty values to fill in, in order.
+#[derive(Debug, PartialEq, Eq)]
+pub struct TagTail {
+    pub text: String,
+    pub values: Vec<Range<usize>>,
+}
+
+fn tag_tail(name: &str, site: &TagSite, unit: &str) -> Option<TagTail> {
+    let attributes: &[&str] = match name {
+        "include" => &["layout"],
+        "merge" | "requestFocus" => return None,
+        _ => &["android:layout_width", "android:layout_height"],
+    };
+    let mut text = String::new();
+    let mut values = Vec::new();
+    for attribute in attributes {
+        text.push_str(&format!("\n{}{unit}{attribute}=\"", site.indent));
+        values.push(text.len()..text.len());
+        text.push('"');
+    }
+    Some(TagTail { text, values })
+}
+
+/// The tags a layout can have at `site`: the framework's views, the
+/// special tags, and `views` (the project's, qualified), with the tail to
+/// add after each while the tag is unfinished. A qualified name matches
+/// by its simple name too.
+pub fn tag_names(site: &TagSite, views: &[String], unit: &str, offset: usize) -> Vec<(Item, Option<TagTail>)> {
+    let typed = site.typed.as_str();
+    let names = framework_views().into_iter().map(str::to_owned).chain(["include", "merge", "fragment", "requestFocus"].map(str::to_owned)).chain(views.iter().cloned());
+    let mut out: Vec<(Item, Option<TagTail>)> = Vec::new();
+    for name in names {
+        if out.iter().any(|(i, _)| i.text == name) {
+            continue;
+        }
+        let simple = name.rsplit('.').next().unwrap_or(&name);
+        let score = super::completion::match_score(typed, &name).or_else(|| super::completion::match_score(typed, simple).map(|s| s - 1));
+        let Some(score) = score else { continue };
+        let tail = site.incomplete.then(|| tag_tail(&name, site, unit)).flatten();
+        out.push((Item { text: name, replace: site.start..offset, detail: None, score }, tail));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -455,6 +550,10 @@ mod tests {
         assert_eq!(texts(&own("<a android:orientation=\"|\"", "orientation")), vec!["horizontal", "vertical"]);
         assert_eq!(texts(&own("<a android:orientation=\"v|\"", "orientation")), vec!["vertical"]);
         assert_eq!(texts(&own("<a android:layout_width=\"w|\"", "layout_width")), vec!["wrap_content"]);
+        // The deprecated `fill_parent` comes last.
+        let mut items = own("<a android:layout_width=\"|\"", "layout_width");
+        items.sort_by_key(|i| std::cmp::Reverse(i.score));
+        assert_eq!(texts(&items), vec!["match_parent", "wrap_content", "fill_parent"]);
         assert_eq!(texts(&own("<a android:singleLine=\"|\"", "singleLine")), vec!["true", "false"]);
         // Flags go on after `|`, without the ones already there.
         let items = own("<a android:gravity=\"top|b|\"", "gravity");
@@ -614,5 +713,56 @@ mod name_tests {
             v.sort();
             v
         }
+    }
+}
+
+#[cfg(test)]
+mod tag_tests {
+    use super::*;
+
+    fn at(text: &str) -> (String, usize) {
+        let offset = text.rfind('|').unwrap();
+        (text.replacen('|', "", 1), offset)
+    }
+
+    #[test]
+    fn finds_a_tag_name_being_typed() {
+        let (text, offset) = at("<LinearLayout>\n    <Tex|\n</LinearLayout>");
+        let site = tag_site(&text, offset).unwrap();
+        assert_eq!((site.typed.as_str(), site.start, site.incomplete, site.indent.as_str()), ("Tex", 20, true, "    "));
+        // A tag with attributes already: no tail.
+        let (text, offset) = at("<Tex| android:text=\"a\" />");
+        assert!(!tag_site(&text, offset).unwrap().incomplete);
+        let (text, offset) = at("<|");
+        assert_eq!(tag_site(&text, offset).unwrap().typed, "");
+        // Not a start tag's name.
+        assert_eq!(tag_site("</Tex", 5), None);
+        assert_eq!(tag_site("<a b", 4), None);
+        assert_eq!(tag_site("Tex", 3), None);
+    }
+
+    #[test]
+    fn lists_views_and_adds_the_required_attributes() {
+        let (text, offset) = at("<LinearLayout>\n    <Tex|\n</LinearLayout>");
+        let site = tag_site(&text, offset).unwrap();
+        let mut items = tag_names(&site, &["com.example.TextChart".to_owned()], "    ", offset);
+        items.sort_by(|a, b| b.0.score.cmp(&a.0.score).then_with(|| a.0.text.cmp(&b.0.text)));
+        let names: Vec<&str> = items.iter().map(|(i, _)| i.text.as_str()).collect();
+        // Shorter names first, as the prefix matcher ranks them.
+        assert_eq!(names[..2], ["TextView", "TextClock"]);
+        assert!(names.contains(&"com.example.TextChart"));
+        assert!(!names.iter().any(|n| n.starts_with("Abs")));
+        let (_, tail) = items.iter().find(|(i, _)| i.text == "TextView").unwrap();
+        let tail = tail.as_ref().unwrap();
+        assert_eq!(tail.text, "\n        android:layout_width=\"\"\n        android:layout_height=\"\"");
+        assert_eq!(tail.values.iter().map(|r| &tail.text[..r.start]).map(|t| t.rsplit('\n').next().unwrap()).collect::<Vec<_>>(), ["        android:layout_width=\"", "        android:layout_height=\""]);
+        // `include` takes a layout; `merge` nothing.
+        let site = tag_site("<", 1).unwrap();
+        let items = tag_names(&site, &[], "    ", 1);
+        assert_eq!(items.iter().find(|(i, _)| i.text == "include").unwrap().1.as_ref().unwrap().text, "\n    layout=\"\"");
+        assert_eq!(items.iter().find(|(i, _)| i.text == "merge").unwrap().1, None);
+        // Nothing to add to a tag written already.
+        let site = tag_site("<Te />", 3).unwrap();
+        assert!(tag_names(&site, &[], "    ", 3).iter().all(|(_, t)| t.is_none()));
     }
 }
