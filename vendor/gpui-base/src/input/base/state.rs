@@ -25,6 +25,7 @@ use super::{
     blink_cursor::BlinkCursor,
     change::Change,
     cursor::{CursorSelection, Selections},
+    selection::CursorId,
     element::{
         EditorScrollbar, EditorScrollbarSnapshot, LongestLineKey, TextElement,
         clamp_horizontal_scroll_offset,
@@ -359,6 +360,14 @@ pub struct LinkedNames {
     pub is_name_char: fn(char) -> bool,
 }
 
+/// Junction: the edits [`LinkedNames`] make: every edit to apply, where
+/// each caret goes, and each linked pair of names after.
+struct LinkedEdits {
+    edits: Vec<(Range<usize>, String)>,
+    carets: Vec<(CursorId, usize)>,
+    after: Vec<(Range<usize>, Range<usize>)>,
+}
+
 /// Junction: after a multi-line paste with one caret, the edits that fix
 /// the pasted lines' indents, given the text and the pasted range;
 /// applied in the paste's undo step (IntelliJ's "Reformat on paste").
@@ -502,10 +511,10 @@ pub struct InputBaseState<M: InputModeKind> {
     pub(super) typed_hook: Option<TypedHook>,
     /// Junction: see [`LinkedNames`].
     pub(super) linked_names: Option<LinkedNames>,
-    /// Junction: the name being edited and its linked one, kept from edit
+    /// Junction: each name being edited and its linked one, kept from edit
     /// to edit (IntelliJ's range markers), so they stay linked through
     /// an empty name (`<|></>`).
-    pub(super) linked_ranges: Option<(Range<usize>, Range<usize>)>,
+    pub(super) linked_ranges: Vec<(Range<usize>, Range<usize>)>,
     /// Junction: IntelliJ's Smart Keys "Insert paired brackets" and "Insert
     /// pair quote": which auto-closing pairs are inserted, typed over and
     /// deleted together.
@@ -915,7 +924,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             column_keys: None,
             typed_hook: None,
             linked_names: None,
-            linked_ranges: None,
+            linked_ranges: Vec::new(),
             pair_brackets: true,
             pair_quotes: true,
             kotlin_data_class_val: true,
@@ -2132,45 +2141,114 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// Junction: sets the names edited together (see [`LinkedNames`]).
     pub fn set_linked_names(&mut self, linked: Option<LinkedNames>) {
         self.linked_names = linked;
-        self.linked_ranges = None;
+        self.linked_ranges.clear();
     }
 
-    /// Junction: the edit that keeps the linked name the same as the one
-    /// `edits` change, as IntelliJ's XmlTagNameSynchronizer: one edit at a
-    /// lone caret (or selection) within a name, inserting name characters
-    /// only. The linked range and its new text, and both ranges after.
-    fn linked_name_edit(&mut self, edits: &[(Range<usize>, String)]) -> Option<(Range<usize>, String, (Range<usize>, Range<usize>))> {
-        let kept = self.linked_ranges.take();
+    /// Junction: the edits that keep each linked name the same as the one
+    /// an edit changes, as IntelliJ's XmlTagNameSynchronizer, which links
+    /// a name at every caret: one edit per caret (or selection), each
+    /// inserting name characters only. Every edit to apply (`edits` and the
+    /// linked names'), where each caret goes, and the linked ranges after;
+    /// `None` when no edit is within a linked name.
+    fn linked_name_edits(&mut self, edits: &[(Range<usize>, String)]) -> Option<LinkedEdits> {
+        let kept = std::mem::take(&mut self.linked_ranges);
         let linked = self.linked_names.clone()?;
-        let [(range, new_text)] = edits else { return None };
-        if self.replaying_history || self.ime_marked_range.is_some() || !self.selections.is_single() || !new_text.chars().all(linked.is_name_char) {
+        // Undo and redo replay what was recorded, linked names included.
+        if self.replaying_history
+            || self.undo_manager.is_ignoring()
+            || self.ime_marked_range.is_some()
+            || edits.is_empty()
+            || edits.len() != self.selections.len()
+            || !edits.iter().all(|(_, new_text)| new_text.chars().all(linked.is_name_char))
+        {
             return None;
         }
-        let len = self.text.len();
-        let fits = |leader: &Range<usize>| leader.start <= range.start && range.end <= leader.end && leader.end <= len;
-        let same = |(leader, support): &(Range<usize>, Range<usize>)| {
-            support.end <= len && self.text.slice(leader.clone()).to_string() == self.text.slice(support.clone()).to_string()
-        };
-        let (leader, support) = match kept.filter(|ranges| fits(&ranges.0) && same(ranges)) {
-            Some(ranges) => ranges,
-            None => {
-                let found = (linked.find)(&self.text, self.cursor())?;
-                if !fits(&found.0) || !same(&found) || found.0.start < found.1.end && found.1.start < found.0.end {
-                    return None;
-                }
-                found
-            }
-        };
-        let name = self.text.slice(leader.clone()).to_string();
-        let new_name = format!("{}{new_text}{}", &name[..range.start - leader.start], &name[range.end - leader.start..]);
-        let delta = new_name.len() as isize - name.len() as isize;
-        let moved = |r: &Range<usize>, by: isize| (r.start as isize + by) as usize..(r.end as isize + by) as usize;
-        let after = if support.start >= leader.end {
-            (leader.start..(leader.end as isize + delta) as usize, moved(&(support.start..support.start + new_name.len()), delta))
+        // Each edit's caret: a lone caret's own, else the one whose
+        // selection the edit replaces.
+        let carets: Vec<(CursorId, usize)> = if self.selections.is_single() {
+            vec![(self.active_selection().id, self.cursor())]
         } else {
-            (moved(&(leader.start..(leader.end as isize + delta) as usize), delta), support.start..support.start + new_name.len())
+            let mut carets = Vec::with_capacity(edits.len());
+            for (range, _) in edits {
+                let sel = self.selections.iter().find(|sel| sel.start == range.start && sel.end == range.end)?;
+                carets.push((sel.id, sel.cursor_offset()));
+            }
+            carets
         };
-        Some((support, new_name, after))
+        let len = self.text.len();
+        let same = |(leader, support): &(Range<usize>, Range<usize>)| {
+            leader.end <= len && support.end <= len && self.text.slice(leader.clone()).to_string() == self.text.slice(support.clone()).to_string()
+        };
+        // Each edit's linked pair, when it has one.
+        let mut pairs: Vec<Option<(Range<usize>, Range<usize>)>> = Vec::with_capacity(edits.len());
+        for ((range, _), &(_, caret)) in edits.iter().zip(&carets) {
+            let fits = |leader: &Range<usize>| leader.start <= range.start && range.end <= leader.end;
+            let pair = match kept.iter().find(|ranges| fits(&ranges.0) && same(ranges)) {
+                Some(ranges) => Some(ranges.clone()),
+                None => (linked.find)(&self.text, caret)
+                    .filter(|found| fits(&found.0) && same(found) && !(found.0.start < found.1.end && found.1.start < found.0.end)),
+            };
+            pairs.push(pair);
+        }
+        // A linked name another caret edits too is left to that caret.
+        let taken: Vec<bool> = pairs
+            .iter()
+            .enumerate()
+            .map(|(i, pair)| {
+                let Some((_, support)) = pair else { return false };
+                let meets = |s: &Range<usize>| s.start <= support.end && support.start <= s.end;
+                edits.iter().any(|(range, _)| support.start <= range.start && range.end <= support.end)
+                    || pairs.iter().enumerate().any(|(j, other)| j != i && other.as_ref().is_some_and(|(_, s)| meets(s)))
+            })
+            .collect();
+        for (pair, taken) in pairs.iter_mut().zip(taken) {
+            if taken {
+                *pair = None;
+            }
+        }
+        if pairs.iter().all(Option::is_none) {
+            return None;
+        }
+        // Every edit: the typed ones, then the linked names'.
+        let mut all: Vec<(Range<usize>, String)> = edits.to_vec();
+        let mut support_of: Vec<Option<usize>> = vec![None; edits.len()];
+        let mut names: Vec<Option<String>> = vec![None; edits.len()];
+        for (i, ((range, new_text), pair)) in edits.iter().zip(&pairs).enumerate() {
+            let Some((leader, support)) = pair else { continue };
+            let name = self.text.slice(leader.clone()).to_string();
+            let new_name = format!("{}{new_text}{}", &name[..range.start - leader.start], &name[range.end - leader.start..]);
+            // Only what changes, so typing a word coalesces into one undo.
+            let at = support.start + (range.start - leader.start);
+            support_of[i] = Some(all.len());
+            all.push((at..at + range.len(), new_text.clone()));
+            names[i] = Some(new_name);
+        }
+        let mut ordered: Vec<&Range<usize>> = all.iter().map(|(range, _)| range).collect();
+        ordered.sort_by_key(|range| (range.start, range.end));
+        if ordered.windows(2).any(|w| w[0].end > w[1].start || w[0] == w[1]) {
+            return None;
+        }
+        // Where `at` moves to, by the edits before it other than `skip`.
+        let shifted = |at: usize, skip: usize| {
+            let delta: isize = all
+                .iter()
+                .enumerate()
+                .filter(|&(k, (range, _))| k != skip && range.end <= at)
+                .map(|(_, (range, text))| text.len() as isize - range.len() as isize)
+                .sum();
+            (at as isize + delta) as usize
+        };
+        let mut after_carets = Vec::with_capacity(edits.len());
+        let mut after = Vec::new();
+        for (i, (range, new_text)) in edits.iter().enumerate() {
+            after_carets.push((carets[i].0, shifted(range.start, i) + new_text.len()));
+            if let (Some((leader, support)), Some(s), Some(new_name)) = (&pairs[i], support_of[i], &names[i]) {
+                let leader_at = shifted(leader.start, i);
+                let support_at = shifted(support.start, s);
+                after.push((leader_at..leader_at + new_name.len(), support_at..support_at + new_name.len()));
+            }
+        }
+        Some(LinkedEdits { edits: all, carets: after_carets, after })
     }
 
     /// Junction: Smart Keys' "Insert paired brackets" and "Insert pair
@@ -6550,22 +6628,25 @@ impl<M: InputModeKind> InputBaseState<M> {
         cx: &mut Context<Self>,
     ) {
         if self.is_editable()
-            && let Some((support, new_name, after)) = self.linked_name_edit(edits)
+            && let Some(linked) = self.linked_name_edits(edits)
         {
-            // Junction: the linked name changes with it, in one undo step;
-            // the caret stays only where the edit leaves it.
-            let (range, new_text) = &edits[0];
-            let id = self.active_selection().id;
-            let mut caret = range.start + new_text.len();
-            if support.end <= range.start {
-                caret = (caret as isize + new_name.len() as isize - support.len() as isize) as usize;
-            }
-            self.replace_text_in_ranges_unlinked(&[edits[0].clone(), (support, new_name)], window, cx);
-            let caret = caret.min(self.text.len());
-            self.selections.replace_all(vec![CursorSelection::new(id, caret, caret)]);
+            // Junction: the linked names change with them, in one undo
+            // step that coalesces as the edits alone would; each caret
+            // stays only where its own edit leaves it.
+            let intent = self.undo_manager.take_pending_intent().unwrap_or_else(|| {
+                let typing = edits.iter().all(|(range, text)| range.is_empty() && !text.is_empty());
+                if typing { EditIntent::Typing } else { EditIntent::Atomic }
+            });
+            self.undo_manager.begin_transaction_with(intent);
+            self.undo_manager.set_pending_intent(intent);
+            self.replace_text_in_ranges_unlinked(&linked.edits, window, cx);
+            let len = self.text.len();
+            let carets = linked.carets.iter().map(|&(id, at)| CursorSelection::new(id, at.min(len), at.min(len))).collect();
+            self.selections.replace_all(carets);
             self.update_preferred_column();
             self.undo_manager.record_selections(Vec::new(), self.selections.iter().copied().collect());
-            self.linked_ranges = Some(after);
+            self.undo_manager.commit_transaction();
+            self.linked_ranges = linked.after;
             return;
         }
         self.replace_text_in_ranges_unlinked(edits, window, cx);
@@ -13063,6 +13144,55 @@ mod tests {
         setup_cursors(&mut cx, &input, "<a>x|</a>");
         typed(&mut cx, "y");
         assert_cursors(&mut cx, &input, "<a>xy|</a>\n");
+    }
+
+    /// Junction: IntelliJ links a name at every caret.
+    #[gpui::test]
+    fn test_linked_names_at_every_caret(cx: &mut TestAppContext) {
+        let view = InputView::<EditorMode>::new(cx);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        let input = view.input;
+        let typed = |cx: &mut VisualTestContext, text: &'static str| {
+            cx.update(|window, cx| input.update(cx, |state, cx| state.replace_text_in_range(None, text, window, cx)));
+        };
+        let back = |cx: &mut VisualTestContext| cx.update(|window, cx| input.update(cx, |state, cx| state.backspace(&Backspace, window, cx)));
+        cx.update(|_, cx| input.update(cx, |state, _| state.set_linked_names(Some(test_linked_tags()))));
+        setup_cursors(&mut cx, &input, "<div|></div>\n<span|></span>");
+        typed(&mut cx, "x");
+        assert_cursors(&mut cx, &input, "<divx|></divx>\n<spanx|></spanx>\n");
+        // One undo puts every name back.
+        cx.update(|window, cx| input.update(cx, |state, cx| state.undo(&Undo, window, cx)));
+        input.read_with(&cx, |state, _| assert_eq!(state.value(), "<div></div>\n<span></span>\n"));
+        // A word typed in is one undo step, as unlinked typing.
+        setup_cursors(&mut cx, &input, "<div|></div>\n<span|></span>");
+        typed(&mut cx, "x");
+        typed(&mut cx, "y");
+        cx.update(|window, cx| input.update(cx, |state, cx| state.undo(&Undo, window, cx)));
+        input.read_with(&cx, |state, _| assert_eq!(state.value(), "<div></div>\n<span></span>\n"));
+        setup_cursors(&mut cx, &input, "<div|></div>");
+        typed(&mut cx, "x");
+        typed(&mut cx, "y");
+        cx.update(|window, cx| input.update(cx, |state, cx| state.undo(&Undo, window, cx)));
+        input.read_with(&cx, |state, _| assert_eq!(state.value(), "<div></div>\n"));
+        // End tags lead too, and stay linked through empty names.
+        setup_cursors(&mut cx, &input, "<ab></ab|>\n<cd></cd|>");
+        back(&mut cx);
+        back(&mut cx);
+        assert_cursors(&mut cx, &input, "<></|>\n<></|>\n");
+        typed(&mut cx, "p");
+        assert_cursors(&mut cx, &input, "<p></p|>\n<p></p|>\n");
+        // A caret outside a name types as usual.
+        setup_cursors(&mut cx, &input, "<a|></a>\nb|");
+        typed(&mut cx, "x");
+        assert_cursors(&mut cx, &input, "<ax|></ax>\nbx|\n");
+        // Both names of one tag edited by hand: no name changes twice.
+        setup_cursors(&mut cx, &input, "<a|></a|>");
+        typed(&mut cx, "x");
+        assert_cursors(&mut cx, &input, "<ax|></ax|>\n");
+        // Two carets in one name: neither links.
+        setup_cursors(&mut cx, &input, "<a|b|></ab>");
+        typed(&mut cx, "x");
+        assert_cursors(&mut cx, &input, "<ax|bx|></ab>\n");
     }
 
     /// Junction: a hook that drops the keystroke wins over stepping over
