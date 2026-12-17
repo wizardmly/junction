@@ -5,7 +5,7 @@ features: [M9]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/perf-follow-lines-trim
-pr:
+pr: 626
 claimed: 2026-12-17
 files: [src/domain/debugger.rs]
 ---
