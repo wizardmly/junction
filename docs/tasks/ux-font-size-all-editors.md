@@ -5,7 +5,7 @@ features: [M9]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-font-size-all-editors
-pr:
+pr: 639
 claimed: 2026-12-17
 files: [src/ui/file_editor/editing.rs, src/ui/file_editor.rs, src/ui/keymap.rs]
 ---
