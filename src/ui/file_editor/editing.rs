@@ -418,8 +418,24 @@ impl FileEditor {
         );
     }
 
+    /// IntelliJ's `ToggleCaseAction`: one direction for all the carets
+    /// (lower case when any has an upper-case letter); Java and Kotlin
+    /// string escapes keep their case.
     pub(super) fn toggle_case(&mut self, _: &ToggleCase, window: &mut Window, cx: &mut Context<Self>) {
-        self.edit_each(false, |t, s| Some(line_edit::toggle_case(t, s)), window, cx);
+        let text = self.text(cx);
+        let ranges = self.state.read(cx).selection_ranges();
+        let lower = line_edit::toggle_to_lower(&text, ranges.into_iter().map(|r| line_edit::toggle_case_range(&text, r)));
+        let lang = crate::index::lang::Lang::from_path(&self.path).filter(|l| matches!(l, crate::index::lang::Lang::Java | crate::index::lang::Lang::Kotlin));
+        let strings = move |t: &str| -> Vec<Range<usize>> {
+            let Some(lang) = lang else { return Vec::new() };
+            // String literals and their parts after a template entry; raw
+            // strings have no escapes.
+            crate::index::nav::comments_and_strings(t, lang)
+                .into_iter()
+                .filter(|r| matches!(t.as_bytes()[r.start], b'"' | b'\'' | b'}') && !t[r.start..].starts_with("\"\"\""))
+                .collect()
+        };
+        self.edit_each(false, |t, s| Some(line_edit::toggle_case(t, s, lower, &strings(t))), window, cx);
     }
 
     /// Edit › Column Selection Mode (Alt+Shift+Insert, ⌘⇧8 on macOS),

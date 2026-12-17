@@ -1504,23 +1504,67 @@ pub fn line_ends_in(text: &str, sel: Range<usize>) -> Vec<usize> {
     }
 }
 
-/// Ctrl+Shift+U: the selection (or the word at the caret) in upper case,
-/// or lower case when it has no lower-case letter.
-pub fn toggle_case(text: &str, sel: Range<usize>) -> Edited {
-    let range = if sel.is_empty() {
-        let is_word = |c: char| c.is_alphanumeric() || c == '_';
-        let start = text[..sel.start].char_indices().rev().take_while(|(_, c)| is_word(*c)).last().map_or(sel.start, |(i, _)| i);
-        let end = text[sel.start..].char_indices().find(|(_, c)| !is_word(*c)).map_or(text.len(), |(i, _)| sel.start + i);
-        start..end
-    } else {
-        sel.clone()
-    };
-    let part = &text[range.clone()];
-    let changed = if part.chars().any(char::is_lowercase) { part.to_uppercase() } else { part.to_lowercase() };
+/// What Toggle Case changes at a caret: the selection, or the word at the
+/// caret (`selectWordAtCaret`).
+pub fn toggle_case_range(text: &str, sel: Range<usize>) -> Range<usize> {
+    if !sel.is_empty() {
+        return sel;
+    }
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let start = text[..sel.start].char_indices().rev().take_while(|(_, c)| is_word(*c)).last().map_or(sel.start, |(i, _)| i);
+    let end = text[sel.start..].char_indices().find(|(_, c)| !is_word(*c)).map_or(text.len(), |(i, _)| sel.start + i);
+    start..end
+}
+
+/// Toggle Case's direction for all the carets at once, as IntelliJ's
+/// `ToggleCaseAction`: lower case when any of their text has an upper-case
+/// letter, else upper case.
+pub fn toggle_to_lower(text: &str, ranges: impl IntoIterator<Item = Range<usize>>) -> bool {
+    ranges.into_iter().any(|r| text[r.clone()].chars().any(|c| c.to_lowercase().ne(std::iter::once(c))))
+}
+
+/// Ctrl+Shift+U at one caret ([`toggle_case_range`]): its text in lower or
+/// upper case, the word left selected. The escapes inside `strings` (string
+/// literals with escapes, as the highlighter's `VALID_STRING_ESCAPE_TOKEN`s:
+/// `\n`, `\u00e9`) keep their case.
+pub fn toggle_case(text: &str, sel: Range<usize>, lower: bool, strings: &[Range<usize>]) -> Edited {
+    let range = toggle_case_range(text, sel);
+    let convert = |s: &str| if lower { s.to_lowercase() } else { s.to_uppercase() };
+    let mut changed = String::with_capacity(range.len());
+    let mut at = range.start;
+    for escape in string_escapes(text, strings, range.clone()) {
+        changed.push_str(&convert(&text[at..escape.start]));
+        changed.push_str(&text[escape.clone()]);
+        at = escape.end;
+    }
+    changed.push_str(&convert(&text[at..range.end]));
     let mut out = text.to_owned();
     out.replace_range(range.clone(), &changed);
-    let selection = if sel.is_empty() { sel } else { range.start..range.start + changed.len() };
-    Edited { text: out, selection }
+    Edited { text: out, selection: range.start..range.start + changed.len() }
+}
+
+/// The escape sequences (`\x`, `\uXXXX`) of the `strings` within `range`,
+/// clipped to it.
+fn string_escapes(text: &str, strings: &[Range<usize>], range: Range<usize>) -> Vec<Range<usize>> {
+    let b = text.as_bytes();
+    let mut out = Vec::new();
+    for s in strings.iter().filter(|s| s.start < range.end && range.start < s.end) {
+        let mut i = s.start;
+        while i < s.end {
+            if b[i] != b'\\' || i + 1 >= s.end {
+                i += 1;
+                continue;
+            }
+            let hex = |n: usize| b.get(n).is_some_and(u8::is_ascii_hexdigit);
+            let len = if b[i + 1] == b'u' && (i + 2..i + 6).all(hex) { 6 } else { 1 + text[i + 1..].chars().next().map_or(1, char::len_utf8) };
+            let end = (i + len).min(s.end);
+            if i < range.end && range.start < end {
+                out.push(i.max(range.start)..end.min(range.end));
+            }
+            i = end;
+        }
+    }
+    out
 }
 
 /// Whether Sort Lines / Reverse Lines would change anything: their lines
@@ -1999,8 +2043,30 @@ mod tests {
 
     #[test]
     fn toggles_case() {
-        assert_eq!(toggle_case("val name = 1", 5..5).text, "val NAME = 1");
-        assert_eq!(toggle_case("ABC", 0..3), Edited { text: "abc".into(), selection: 0..3 });
+        let toggle = |text: &str, sel: Range<usize>| toggle_case(text, sel.clone(), toggle_to_lower(text, [toggle_case_range(text, sel)]), &[]);
+        // The word at the caret, left selected.
+        assert_eq!(toggle("val name = 1", 5..5), Edited { text: "val NAME = 1".into(), selection: 4..8 });
+        assert_eq!(toggle("ABC", 0..3), Edited { text: "abc".into(), selection: 0..3 });
+        // Any upper-case letter: lower case (IntelliJ's direction).
+        assert_eq!(toggle("Hello", 0..5).text, "hello");
+        assert_eq!(toggle("a1_b", 0..4).text, "A1_B");
+        // EditorToggleCase: one direction for all the carets.
+        let text = "some text\nSOME oThEr text";
+        let sels = [0..0, 6..6, 7..7, 10..14, 15..22];
+        let lower = toggle_to_lower(text, sels.iter().map(|s| toggle_case_range(text, s.clone())));
+        assert!(lower);
+        let (out, _) = each(text, &sels, false, |t, s| Some(toggle_case(t, s, lower, &[]))).unwrap();
+        assert_eq!(out, "some text\nsome other text");
+        let text = "some text\nsome other text";
+        let lower = toggle_to_lower(text, sels.iter().map(|s| toggle_case_range(text, s.clone())));
+        let (out, _) = each(text, &sels, false, |t, s| Some(toggle_case(t, s, lower, &[]))).unwrap();
+        assert_eq!(out, "SOME TEXT\nSOME OTHER Text");
+        // Escapes in a string keep their case.
+        let text = r#"val s = "tab\there \u00e9\N" + \n"#;
+        let string = text.find('"').unwrap()..text.rfind('"').unwrap() + 1;
+        let all = 0..text.len();
+        assert_eq!(toggle_case(text, all.clone(), false, &[string.clone()]).text, r#"VAL S = "TAB\tHERE \u00e9\N" + \N"#);
+        assert_eq!(toggle_case(text, all, true, &[string]).text, r#"val s = "tab\there \u00e9\N" + \n"#);
     }
 
     #[test]
