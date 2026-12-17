@@ -3998,6 +3998,7 @@ impl Render for FileEditor {
             .on_action(cx.listener(|this, _: &brace_match::CodeBlockEndWithSelection, _, cx| this.code_block(true, true, cx)))
             .on_action(cx.listener(|this, _: &context_info::ContextInfo, window, cx| this.context_info(window, cx)))
             .on_action(cx.listener(|this, _: &scrolling::ScrollUp, _, cx| this.scroll_lines(-1, cx)))
+            .on_action(cx.listener(|this, _: &scrolling::ScrollToCenter, _, cx| this.scroll_to_center(cx)))
             .on_action(cx.listener(|this, _: &scrolling::ScrollDown, _, cx| this.scroll_lines(1, cx)))
             .on_action(cx.listener(|this, _: &scrolling::PageTop, window, cx| this.page_edge(false, false, window, cx)))
             .on_action(cx.listener(|this, _: &scrolling::PageBottom, window, cx| this.page_edge(true, false, window, cx)))

@@ -1,5 +1,5 @@
 use crate::input::InputModeKind;
-use gpui::{Context, Pixels, Point, Window};
+use gpui::{Context, Pixels, Point, Window, px};
 use sum_tree::Bias;
 
 use crate::input::{
@@ -497,6 +497,37 @@ impl<M: InputModeKind> InputBaseState<M> {
             .take()
             .unwrap_or_else(|| self.scroll_handle.offset());
         offset.y -= line_height * lines as f32;
+        self.update_scroll_offset(Some(offset), cx);
+    }
+
+    /// Junction: IntelliJ's Scroll to Center (`ScrollToCenterAction`, scroll
+    /// type `CENTER` in `ScrollPositionCalculatorImpl`): the caret's row to a
+    /// third of the way down the view (IntelliJ's historical center), or to
+    /// the middle when that would hide the scroll offset's rows above it;
+    /// the carets stay.
+    pub fn scroll_caret_to_center(&mut self, cx: &mut Context<Self>) {
+        if self.is_single_line() {
+            return;
+        }
+        let Some(line_height) = self.last_layout.as_ref().map(|l| l.line_height) else {
+            return;
+        };
+        let cursor = self.cursor();
+        let row = self.caret_display_row(cursor, self.line_end_affinity_at(cursor));
+        let caret_y = line_height * row as f32;
+        let height = self.input_bounds.size.height;
+        let one_third = caret_y - height / 3.;
+        let top_bound = caret_y - line_height * self.cursor_surrounding_lines.unwrap_or(1) as f32;
+        let top = if one_third < top_bound {
+            one_third
+        } else {
+            caret_y - (height - line_height).max(px(0.)) / 2.
+        };
+        let mut offset = self
+            .deferred_scroll_offset
+            .take()
+            .unwrap_or_else(|| self.scroll_handle.offset());
+        offset.y = -top.max(px(0.));
         self.update_scroll_offset(Some(offset), cx);
     }
 

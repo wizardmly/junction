@@ -9314,6 +9314,40 @@ mod tests {
     }
 
     #[gpui::test]
+    fn test_scroll_caret_to_center_puts_its_row_a_third_down(cx: &mut TestAppContext) {
+        let input_view = InputView::new(cx);
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+        let input = input_view.input;
+        let text = (0..200).map(|row| format!("line {row}")).collect::<Vec<_>>().join("\n");
+        let caret = text.find("line 100").unwrap();
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_value(text, window, cx);
+                state.move_to(caret, None, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| input.update(cx, |state, cx| state.scroll_caret_to_center(cx)));
+        cx.run_until_parked();
+        input.read_with(&cx, |state, _| {
+            let line_height = state.last_layout.as_ref().unwrap().line_height;
+            let height = state.input_bounds.size.height;
+            assert!(height > line_height * 6.);
+            assert_eq!(state.scroll_handle.offset().y, -(line_height * 100. - height / 3.));
+            assert_eq!(state.cursor(), caret);
+        });
+        // Near the top it can't go above the text.
+        cx.update(|_, cx| {
+            input.update(cx, |state, cx| {
+                state.move_to(0, None, cx);
+                state.scroll_caret_to_center(cx);
+            })
+        });
+        cx.run_until_parked();
+        input.read_with(&cx, |state, _| assert_eq!(state.scroll_handle.offset().y, px(0.)));
+    }
+
+    #[gpui::test]
     fn test_scroll_lines_and_move_caret_to_page_edges(cx: &mut TestAppContext) {
         let input_view = InputView::new(cx);
         let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
