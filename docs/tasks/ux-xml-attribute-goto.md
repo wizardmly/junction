@@ -5,7 +5,7 @@ features: 19. Android 资源、M7 Go to Declaration
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-xml-attribute-goto
-pr:
+pr: #616
 claimed: 2026-12-17
 files: src/index/service.rs, src/domain/xml_value_completion.rs
 ---
