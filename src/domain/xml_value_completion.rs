@@ -92,6 +92,39 @@ pub fn attribute_name_at(text: &str, offset: usize) -> Option<(String, Range<usi
     (site.start == start).then(|| (text[start..end].to_owned(), start..end))
 }
 
+/// The attribute and the enum or flag name the caret at `offset` is on in
+/// a value (`top|bot|tom` gives `bottom`).
+pub fn value_word_at(text: &str, offset: usize) -> Option<(String, String)> {
+    let site = value_site(text, offset)?;
+    let start = site.typed.rfind('|').map_or(site.start, |bar| site.start + bar + 1);
+    let end = offset + text[offset..].find(['"', '\'', '|', '\n']).unwrap_or(text.len() - offset);
+    let word = text[start..end].trim();
+    (!word.is_empty() && word.chars().all(|c| c.is_alphanumeric() || c == '_')).then(|| (site.attribute, word.to_owned()))
+}
+
+/// An `<attr>` line that defines the attribute (a format, or values
+/// inside), not one that only names it in a styleable.
+pub fn is_attr_definition(line: &str) -> bool {
+    line.contains("format=") || !line.trim_end().ends_with("/>")
+}
+
+/// Where the `<enum>` or `<flag>` named `value` of the attribute defined
+/// at `line` of `xml` is: its 0-based line and the column of its name.
+pub fn enum_value_position(xml: &str, line: usize, value: &str) -> Option<(u32, u32)> {
+    let needle = format!("name=\"{value}\"");
+    for (i, l) in xml.lines().enumerate().skip(line + 1) {
+        if l.contains("</attr>") || l.contains("<attr ") {
+            return None;
+        }
+        if l.contains("<enum") || l.contains("<flag") {
+            if let Some(at) = l.find(&needle) {
+                return Some((i as u32, (at + 6) as u32));
+            }
+        }
+    }
+    None
+}
+
 /// Quick Documentation for an attribute of `info` named `name`, as
 /// Android Studio shows it: the name, its description, its formats and
 /// its values.
@@ -787,6 +820,21 @@ mod tests {
         assert_eq!(attribute_name_at(text, text.find("1dp").unwrap()), None);
         assert_eq!(attribute_name_at(text, 2), None);
         assert_eq!(attribute_name_at("<a>b=1", 4), None);
+    }
+
+    #[test]
+    fn finds_an_attributes_definition_and_values() {
+        let text = "<a android:gravity=\"top|bottom\" />";
+        assert_eq!(value_word_at(text, text.find("tom").unwrap()), Some(("android:gravity".to_owned(), "bottom".to_owned())));
+        assert_eq!(value_word_at(text, text.find("top").unwrap()), Some(("android:gravity".to_owned(), "top".to_owned())));
+        assert_eq!(value_word_at("<a android:text=\"@string/x\"", 20), None);
+        assert!(is_attr_definition("    <attr name=\"layout_width\" format=\"dimension\">"));
+        assert!(is_attr_definition("    <attr name=\"orientation\">"));
+        assert!(!is_attr_definition("        <attr name=\"orientation\" />"));
+        let xml = "<attr name=\"gravity\">\n    <flag name=\"top\" value=\"0x30\" />\n    <flag name=\"bottom\" value=\"0x50\" />\n</attr>\n<attr name=\"x\">\n    <enum name=\"left\" value=\"0\" />\n</attr>";
+        assert_eq!(enum_value_position(xml, 0, "bottom"), Some((2, 16)));
+        // Not past its own `</attr>`.
+        assert_eq!(enum_value_position(xml, 0, "left"), None);
     }
 
     #[test]

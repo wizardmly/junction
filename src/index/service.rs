@@ -444,6 +444,31 @@ impl CodeIndex {
     }
 
     /// The framework's resource table, once read.
+    /// Go to Declaration on an XML attribute's name (`android:gravity`,
+    /// `app:barWidth`) or on one of its enum or flag values: the `<attr>`
+    /// defining it in the SDK's or the project's attrs.xml, or the value's
+    /// `<enum>` / `<flag>` there, as Android Studio goes.
+    fn xml_attribute_nav(&self, path: &str, text: &str, offset: usize) -> Option<Nav> {
+        use crate::domain::xml_value_completion as xv;
+        if !path.ends_with(".xml") {
+            return None;
+        }
+        let (name, value) = match xv::attribute_name_at(text, offset) {
+            Some((name, _)) => (name, None),
+            None => xv::value_word_at(text, offset).map(|(a, w)| (a, Some(w)))?,
+        };
+        let (prefix, local) = name.split_once(':')?;
+        let root = self.root.clone().unwrap_or_default();
+        let targets = if prefix == "android" {
+            attr_targets(&*self.framework_table()?, &root, local, value.as_deref())
+        } else if Some(prefix) == xv::res_auto_prefix(text).as_deref() {
+            attr_targets(&*self.resources.read().ok()?, &root, local, value.as_deref())
+        } else {
+            return None;
+        };
+        (!targets.is_empty()).then_some(Nav::Targets(targets))
+    }
+
     pub fn framework_table(&self) -> Option<Arc<crate::usecase::android_resources::ResourceTable>> {
         self.framework.read().ok()?.as_ref().map(|(_, t)| t.clone())
     }
@@ -467,6 +492,10 @@ impl CodeIndex {
         }
         // The framework's (`android.R.string.ok`, `@android:color/white`): in the SDK.
         if let Some(nav) = self.framework_table().and_then(|t| framework_nav(&t, &path, &text, offset)) {
+            return Task::ready(nav);
+        }
+        // An XML attribute's name or enum value: its `<attr>` in attrs.xml.
+        if let Some(nav) = self.xml_attribute_nav(&path, &text, offset) {
             return Task::ready(nav);
         }
         // A Groovy build script's `buildSrc` names (`Deps.coreKtx`).
@@ -1527,6 +1556,30 @@ fn resource_nav(table: &crate::usecase::android_resources::ResourceTable, path: 
         return Some(Nav::Declaration);
     }
     Some(Nav::Targets(decls.iter().map(|d| Target { path: d.path.to_string(), line: d.line, col: d.col, name: r.name.to_string(), label: d.folder.to_string(), container: None }).collect()))
+}
+
+/// The `<attr>` named `local` in `table`'s attrs files where it is defined
+/// (else wherever it is named), or the `<enum>` / `<flag>` `value` of it.
+fn attr_targets(table: &crate::usecase::android_resources::ResourceTable, root: &Path, local: &str, value: Option<&str>) -> Vec<Target> {
+    use crate::domain::android_resources::ResourceRef;
+    use crate::domain::xml_value_completion as xv;
+    let read = |p: &str| std::fs::read_to_string(if Path::new(p).is_absolute() { PathBuf::from(p) } else { root.join(p) }).ok();
+    let decls = table.declarations(&ResourceRef::new("attr", local));
+    let mut texts: HashMap<String, Option<String>> = HashMap::new();
+    let mut defining = Vec::new();
+    for d in decls {
+        let source = texts.entry(d.path.to_string()).or_insert_with(|| read(&d.path));
+        let Some(source) = source.as_deref() else { continue };
+        if source.lines().nth(d.line as usize).is_some_and(xv::is_attr_definition) {
+            defining.push((d, source.to_owned()));
+        }
+    }
+    let target = |path: &str, line: u32, col: u32, name: &str, folder: &str| Target { path: path.to_owned(), line, col, name: name.to_owned(), label: folder.to_owned(), container: None };
+    match value {
+        Some(value) => defining.iter().filter_map(|(d, source)| xv::enum_value_position(source, d.line as usize, value).map(|(line, col)| target(&d.path, line, col, value, &d.folder))).collect(),
+        None if defining.is_empty() => decls.iter().map(|d| target(&d.path, d.line, d.col, local, &d.folder)).collect(),
+        None => defining.iter().map(|(d, _)| target(&d.path, d.line, d.col, local, &d.folder)).collect(),
+    }
 }
 
 /// Go to Declaration on a framework resource: its declarations in the SDK.
