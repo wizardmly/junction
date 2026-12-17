@@ -22,7 +22,7 @@ actions!(
     editing,
     [ExpandToLevel1, ExpandToLevel2, ExpandToLevel3, ExpandToLevel4, ExpandToLevel5, ExpandAllToLevel1, ExpandAllToLevel2, ExpandAllToLevel3, ExpandAllToLevel4, ExpandAllToLevel5]
 );
-actions!(editing, [DuplicateLine, CommentLine, CommentBlock, MoveLineUp, MoveLineDown, MoveStatementUp, MoveStatementDown, MoveElementLeft, MoveElementRight, Inline, UnwrapRemove, SafeDelete, CollapseRegion, ExpandRegion, CollapseAllRegions, ExpandAllRegions, CollapseRegionRecursively, ExpandRegionRecursively, ExtendSelection, ShrinkSelection, JoinLines, SplitLine, AddCaretPerSelectedLine, StartNewLine, StartNewLineBefore, CompleteStatement, ToggleCase, ToggleColumnMode, FillParagraph, SortLines, ReverseLines, Transpose, CutLineEnd, SelectNextOccurrence, UnselectOccurrence, SelectAllOccurrences]);
+actions!(editing, [DuplicateLine, CommentLine, CommentBlock, MoveLineUp, MoveLineDown, MoveStatementUp, MoveStatementDown, MoveElementLeft, MoveElementRight, Inline, UnwrapRemove, SafeDelete, CollapseRegion, ExpandRegion, CollapseAllRegions, ExpandAllRegions, CollapseRegionRecursively, ExpandRegionRecursively, ExtendSelection, ShrinkSelection, JoinLines, SplitLine, AddCaretPerSelectedLine, StartNewLine, StartNewLineBefore, CompleteStatement, ToggleCase, ToggleColumnMode, FillParagraph, SortLines, ReverseLines, Transpose, CutLineEnd, IncreaseFontSizeGlobal, DecreaseFontSizeGlobal, SelectNextOccurrence, UnselectOccurrence, SelectAllOccurrences]);
 
 /// In the editor's input, over the input's own bindings for these keys.
 const INPUT: &str = "FileEditor > Input";
@@ -66,6 +66,13 @@ pub fn init(cx: &mut gpui_kit::App) {
         KeyBinding::new(if mac { "ctrl-g" } else { "alt-j" }, SelectNextOccurrence, Some(INPUT)),
         KeyBinding::new(if mac { "ctrl-shift-g" } else { "alt-shift-j" }, UnselectOccurrence, Some(INPUT)),
         KeyBinding::new(if mac { "ctrl-cmd-g" } else { "ctrl-alt-shift-j" }, SelectAllOccurrences, Some(INPUT)),
+    ]);
+    // Increase / Decrease Font Size in All Editors: Alt+Shift+. / , (⌃⇧. /
+    // ⌃⇧, on macOS); the keymap adds `alt->` / `alt-<`, as Linux reports them.
+    let font = if mac { "ctrl-shift" } else { "alt-shift" };
+    cx.bind_keys([
+        KeyBinding::new(&format!("{font}-."), IncreaseFontSizeGlobal, Some(INPUT)),
+        KeyBinding::new(&format!("{font}-,"), DecreaseFontSizeGlobal, Some(INPUT)),
     ]);
     // IntelliJ binds Transpose and Cut up to Line End on macOS only.
     if mac {
@@ -448,6 +455,17 @@ impl FileEditor {
         cx.notify();
     }
 
+    /// Increase / Decrease Font Size in All Editors, IntelliJ's
+    /// `ChangeEditorFontSizeAction` (global): the editor font size in
+    /// Settings one point up or down, saved; nothing past Settings' range.
+    pub(super) fn increase_font_size_global(&mut self, _: &IncreaseFontSizeGlobal, _: &mut Window, cx: &mut Context<Self>) {
+        step_editor_font(1, cx);
+    }
+
+    pub(super) fn decrease_font_size_global(&mut self, _: &DecreaseFontSizeGlobal, _: &mut Window, cx: &mut Context<Self>) {
+        step_editor_font(-1, cx);
+    }
+
     /// IntelliJ's `ToggleCaseAction`: one direction for all the carets
     /// (lower case when any has an upper-case letter); Java and Kotlin
     /// string escapes keep their case.
@@ -633,4 +651,31 @@ fn text_hash(text: &str) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     text.hash(&mut hasher);
     hasher.finish()
+}
+
+fn step_editor_font(step: i32, cx: &mut Context<FileEditor>) {
+    let tenths = crate::settings::Settings::get(cx).editor_font_tenths;
+    if let Some(tenths) = stepped_font_tenths(tenths, step) {
+        crate::settings::Settings::update(cx, |s| s.editor_font_tenths = tenths);
+    }
+}
+
+/// A font size in tenths of a point `step` points away, `None` outside the
+/// 8–32 points Settings › Editor › Font allows (IntelliJ ignores a step
+/// past its limits the same way).
+fn stepped_font_tenths(tenths: u32, step: i32) -> Option<u32> {
+    let next = tenths as i64 + step as i64 * 10;
+    (80..=320).contains(&next).then_some(next as u32)
+}
+
+#[cfg(test)]
+mod font_tests {
+    #[test]
+    fn steps_the_font_a_point_within_settings_range() {
+        assert_eq!(super::stepped_font_tenths(125, 1), Some(135));
+        assert_eq!(super::stepped_font_tenths(125, -1), Some(115));
+        assert_eq!(super::stepped_font_tenths(85, -1), None);
+        assert_eq!(super::stepped_font_tenths(90, -1), Some(80));
+        assert_eq!(super::stepped_font_tenths(315, 1), None);
+    }
 }
