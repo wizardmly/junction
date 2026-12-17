@@ -1449,7 +1449,7 @@ impl FileEditor {
     }
 
     /// Moves the cursor to a 0-based line and UTF-16 column. A line out of
-    /// view scrolls to the middle of the editor, as IntelliJ's navigation.
+    /// view scrolls to a third of the way down, as IntelliJ's navigation.
     pub fn go_to(&mut self, line: u32, col: u32, window: &mut Window, cx: &mut Context<Self>) {
         self.state.update(cx, |state, cx| state.set_cursor_position(lsp_position(line, col), window, cx));
         self.center_line(line as usize, 0, window, cx);
@@ -1472,9 +1472,9 @@ impl FileEditor {
         if row > first && row + 2 <= first + rows || row < rows / 2 && first == 0 {
             return;
         }
-        let top = row.saturating_sub(rows / 2);
-        let x = state.scroll_offset().x;
-        self.state.update(cx, |state, cx| state.set_scroll_offset(gpui_kit::point(x, -(height * top as f32)), cx));
+        // Where IntelliJ's navigation scrolls (`ScrollType.CENTER`): a third
+        // of the way down, as Scroll to Center.
+        self.state.update(cx, |state, cx| state.scroll_caret_to_center(cx));
     }
 
     /// (line, UTF-16 column) of the cursor, for navigation history.
