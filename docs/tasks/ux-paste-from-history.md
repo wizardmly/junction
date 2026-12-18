@@ -5,7 +5,7 @@ features: [M9]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-paste-from-history
-pr:
+pr: 642
 claimed: 2026-12-17
 files: [src/domain/clipboard_history.rs, src/ui/clipboard_history.rs, src/ui/file_editor/editing.rs, src/ui/file_editor.rs, src/ui/keymap.rs, src/ui/workspace/menu.rs]
 ---
