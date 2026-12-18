@@ -179,6 +179,7 @@ pub const ENTRIES: &[Entry] = &[
     entry(FIND, "Replace in Files…", "workspace::ReplaceInPath", "ReplaceInPath"),
     entry(FIND, "Find Usages", "file_editor::FindUsages", "FindUsages"),
     entry(FIND, "Show Usages", "file_editor::ShowUsages", "ShowUsages"),
+    entry(FIND, "Find Usages in File", "file_editor::FindUsagesInFile", "FindUsagesInFile"),
     entry(FIND, "Highlight Usages in File", "file_editor::HighlightUsagesInFile", "HighlightUsagesInFile"),
     entry(FIND, "Next Occurrence", "workspace::NextOccurrence", "NextOccurence"),
     entry(FIND, "Previous Occurrence", "workspace::PreviousOccurrence", "PreviousOccurence"),

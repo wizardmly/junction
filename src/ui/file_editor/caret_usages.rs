@@ -219,7 +219,7 @@ impl FileEditor {
 
     /// The usages at the caret, found off the UI thread: the text's length
     /// they were found in, and each with whether it's a write.
-    fn find_usages_at_caret(&self, cx: &mut Context<Self>) -> Option<Task<(usize, Vec<(Range<usize>, bool)>)>> {
+    pub(super) fn find_usages_at_caret(&self, cx: &mut Context<Self>) -> Option<Task<(usize, Vec<(Range<usize>, bool)>)>> {
         let (text, caret) = {
             let state = self.state.read(cx);
             (state.value().to_string(), state.cursor())
@@ -283,6 +283,7 @@ impl FileEditor {
             self.clear_pinned_usages(cx);
             return;
         }
+        self.usages_in_file = None;
         let Some(find) = self.find_usages_at_caret(cx) else { return };
         self.caret_usages.task = Some(cx.spawn_in(window, async move |this, cx| {
             let (len, found) = find.await;

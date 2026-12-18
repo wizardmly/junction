@@ -551,6 +551,7 @@ impl FileEditor {
             (state.selected_range(), state.cursor())
         };
         let Some(range) = find_word::word_at_caret(&text, selection.clone(), caret) else { return };
+        self.usages_in_file = None;
         let word = text[range].to_owned();
         if self.find.read(cx).open {
             self.find.update(cx, |f, cx| f.show(false, Some(word.clone()), window, cx));
