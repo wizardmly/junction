@@ -74,6 +74,22 @@ pub struct CodeIndex {
 
 impl EventEmitter<IndexEvent> for CodeIndex {}
 
+/// The project's files as the editors have them: an open file's unsaved
+/// text, else the file on disk. Cheap to clone and send to a background
+/// task.
+#[derive(Clone, Default)]
+pub struct FileReader {
+    root: Option<PathBuf>,
+    documents: Arc<RwLock<HashMap<String, String>>>,
+}
+
+impl FileReader {
+    /// `path`'s text, relative to the project or absolute.
+    pub fn read(&self, path: &str) -> Option<String> {
+        CodeIndex::read_file(self.root.as_deref(), &self.documents, path)
+    }
+}
+
 /// The index's content changed: recount and tell the views.
 macro_rules! this_changed {
     ($this:expr, $cx:expr) => {{
@@ -1035,6 +1051,11 @@ impl CodeIndex {
         Self::read_file(self.root.as_deref(), &self.documents, path)
     }
 
+    /// Reads files as [`Self::file_text`] does, off the main thread.
+    pub fn reader(&self) -> FileReader {
+        FileReader { root: self.root.clone(), documents: self.documents.clone() }
+    }
+
     /// A file's text, its own path or one relative to the project; an open
     /// file's unsaved text first.
     fn read_file(root: Option<&Path>, documents: &RwLock<HashMap<String, String>>, path: &str) -> Option<String> {
@@ -1837,4 +1858,27 @@ pub struct InheritedMember {
     pub from: String,
     /// Its visibility rank (see [`crate::domain::structure_order::access_level`]).
     pub access: u8,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_reader_prefers_an_open_files_unsaved_text() {
+        let dir = std::env::temp_dir().join(format!("junction-file-reader-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("A.kt"), "saved").unwrap();
+        std::fs::write(dir.join("B.kt"), "on disk").unwrap();
+        let reader = FileReader { root: Some(dir.clone()), documents: Arc::default() };
+        reader.documents.write().unwrap().insert("A.kt".into(), "edited".into());
+        assert_eq!(reader.read("A.kt").as_deref(), Some("edited"));
+        assert_eq!(reader.read("B.kt").as_deref(), Some("on disk"));
+        assert_eq!(reader.read(dir.join("B.kt").to_str().unwrap()).as_deref(), Some("on disk"));
+        assert_eq!(reader.read("C.kt"), None);
+        // Saved: back to the file.
+        reader.documents.write().unwrap().remove("A.kt");
+        assert_eq!(reader.read("A.kt").as_deref(), Some("saved"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }

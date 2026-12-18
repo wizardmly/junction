@@ -26,7 +26,7 @@ use gpui_kit::{
 use crate::index::lang::Lang;
 use crate::index::nav::{Target, fuzzy_score};
 use crate::index::service::CodeIndex;
-use crate::index::text_search::{self, FileScope, TextMatch, TextQuery};
+use crate::index::text_search::{FileScope, TextMatch, TextQuery};
 use crate::theme::ActivePalette as _;
 use crate::ui::common::{self, tool_button};
 use crate::ui::find_popup::{FindRequest, highlighted, target_of};
@@ -569,9 +569,12 @@ impl SearchEverywhere {
             self.preview = None;
             return;
         };
-        let Some(root) = self.index.read(cx).root().map(|r| r.to_path_buf()) else { return };
+        if self.index.read(cx).root().is_none() {
+            return;
+        }
         if self.preview.as_ref().is_none_or(|(p, _)| *p != target.path) {
-            let text = text_search::read_text(&root.join(&target.path)).unwrap_or_default();
+            // The editor's unsaved text, whose lines the index's targets are on.
+            let text = self.index.read(cx).file_text(&target.path).unwrap_or_default();
             let language = crate::ui::file_editor::language_for(&target.path);
             let tab = crate::ui::file_editor::preview_tab_size(&target.path, language, &text, cx);
             let state = cx.new(|cx| {

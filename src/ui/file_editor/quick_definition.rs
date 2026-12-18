@@ -81,7 +81,7 @@ impl FileEditor {
                         let source = if target.path == this.path {
                             text.clone()
                         } else {
-                            index.root().map(|root| root.join(&target.path)).and_then(|p| crate::index::text_search::read_text(&p))?
+                            index.file_text(&target.path)?
                         };
                         let end = index
                             .index

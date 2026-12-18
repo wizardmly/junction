@@ -336,9 +336,30 @@ fn used_as_type(text: &str, start: usize, end: usize) -> bool {
 fn qualifier(text: &str, start: usize) -> Option<(String, usize)> {
     let before = text[..start].trim_end();
     let before = before.strip_suffix("?.").or_else(|| before.strip_suffix("!!.")).or_else(|| before.strip_suffix('.')).or_else(|| before.strip_suffix("->")).or_else(|| before.strip_suffix("::"))?;
-    let before = before.trim_end().trim_end_matches(['?', '!', ')']);
-    // `foo().bar`: the call's name stands in for its result.
-    let before = before.trim_end_matches(|c: char| c == '(');
+    let mut before = before.trim_end().trim_end_matches(['?', '!']);
+    // `foo(a, b).bar`: the call's name stands in for its result;
+    // `(x as Foo).bar`: the parenthesized expression's last word.
+    if let Some(inner) = before.strip_suffix(')') {
+        // Parentheses in string arguments don't count.
+        let (mut depth, mut quoted) = (1, None);
+        let open = inner.char_indices().rev().find(|&(i, c)| {
+            let escaped = inner[..i].ends_with('\\');
+            match (quoted, c) {
+                (Some(q), _) if c == q && !escaped => quoted = None,
+                (Some(_), _) => {}
+                (None, '"' | '\'') if !escaped => quoted = Some(c),
+                (None, ')') => depth += 1,
+                (None, '(') => depth -= 1,
+                _ => {}
+            }
+            depth == 0
+        });
+        before = match open {
+            Some((i, _)) if inner[..i].trim_end().ends_with(is_word_char) => inner[..i].trim_end(),
+            Some((i, _)) => inner[i + 1..].trim_end().trim_end_matches(['?', '!', ')']),
+            None => inner.trim_end_matches(['?', '!', ')']),
+        };
+    }
     let end = before.len();
     let begin = before.rfind(|c: char| !is_word_char(c)).map_or(0, |i| i + before[i..].chars().next().unwrap().len_utf8());
     let word = &before[begin..end];
@@ -1987,6 +2008,21 @@ mod tests {
         let free = "package ex\n\nfun f() = count\n";
         let t = definitions(&index, "Free.kt", Lang::Kotlin, free, at(free, "count\n"));
         assert!(t.iter().any(|t| t.path == "Line.kt" && t.line == 3), "{t:?}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_call_with_arguments_types_its_member() {
+        let repo = "package ex.data\n\nclass Repo(val id: Int) {\n    fun load(times: Int): Int = id\n}\n";
+        let other = "package ex\n\nclass Orders {\n    fun load(context: Int) = 0\n}\n";
+        let (dir, index) = project(&[("Repo.kt", repo), ("Orders.kt", other)]);
+        for use_ in ["fun x() = ex.data.Repo(1).load(2)\n", "fun x() = Repo(f(1), \"(\").load(2)\n", "fun x() = (y as Repo).load(2)\n", "fun x() = Repo(1)!!.load(2)\n"] {
+            let text = format!("package ex\n\n{use_}");
+            let t = definitions(&index, "Use.kt", Lang::Kotlin, &text, at(&text, "load"));
+            assert_eq!(t.iter().map(|t| (t.path.as_str(), t.line)).collect::<Vec<_>>(), [("Repo.kt", 3)], "{use_}");
+        }
+        assert_eq!(qualifier("a.b(c(1), 2).d", 13).map(|q| q.0).as_deref(), Some("b"));
+        assert_eq!(qualifier("foo().d", 6).map(|q| q.0).as_deref(), Some("foo"));
         std::fs::remove_dir_all(&dir).ok();
     }
 
