@@ -5,7 +5,7 @@ features: [M7]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/nav-speed
-pr:
+pr: 659
 claimed: 2026-12-18
 files: [src/index/nav.rs, src/index/special.rs, src/index/symbols.rs, src/index/store.rs]
 ---
