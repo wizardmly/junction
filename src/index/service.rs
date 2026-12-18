@@ -506,6 +506,7 @@ impl CodeIndex {
         let (Some(root), Some(lang)) = (self.root.clone(), Self::lang_of(&path, &text)) else { return Task::ready(Nav::Targets(Vec::new())) };
         let (index, lsp) = (self.index.clone(), self.lsp.clone());
         cx.background_spawn(async move {
+            sync_editor_text(&index, &path, &text);
             // `name = …` in a call: the callee's parameter, even when a
             // local of the same name is in scope (`key = key`).
             if let Some(special @ super::special::Special::NamedArg { .. }) = super::special::classify(lang, &text, offset) {
@@ -609,6 +610,7 @@ impl CodeIndex {
         let (index, lsp) = (self.index.clone(), self.lsp.clone());
         cx.background_spawn(async move {
             nav::word_at(&text, offset)?;
+            sync_editor_text(&index, &path, &text);
             if let Some(client) = (!ProjectIndex::is_external(&path)).then(|| lsp.client(lang, &root.join(&path))).flatten() {
                 let (line, col) = nav::position(&text, offset);
                 if let Ok(Some(markdown)) = client.hover(&root.join(&path), lang, &text, line, col, Duration::from_secs(2)) {
@@ -626,7 +628,8 @@ impl CodeIndex {
                     return binding_doc(lang, &source, at, &t.path);
                 }
             }
-            if let Some(local) = super::locals::resolve(lang, &text, offset) {
+            // A class member (a property) is the index's: "property", not "local variable".
+            if let Some(local) = super::locals::resolve(lang, &text, offset).filter(|l| !l.member) {
                 return binding_doc(lang, &text, local.decl, &path);
             }
             let targets = {
@@ -642,7 +645,8 @@ impl CodeIndex {
                 }
             };
             let target = targets.first()?;
-            let source = std::fs::read_to_string(root.join(&target.path)).ok()?;
+            // This file's unsaved text, where the index's lines are.
+            let source = if target.path == path { text.clone() } else { std::fs::read_to_string(root.join(&target.path)).ok()? };
             let declaration = super::quick_doc::declaration(&source, target.line)?;
             let mut out = format!("```{}\n{declaration}\n```\n", lang.language_id());
             if let Some(doc) = super::quick_doc::doc_comment(&source, target.line) {
@@ -685,6 +689,7 @@ impl CodeIndex {
         let (index, lsp) = (self.index.clone(), self.lsp.clone());
         cx.background_spawn(async move {
             let Some((word, _)) = nav::word_at(&text, offset) else { return (String::new(), Vec::new()) };
+            sync_editor_text(&index, &path, &text);
             // A named argument: its parameter's usages.
             if let Some(lang) = lang {
                 if let Some(special @ super::special::Special::NamedArg { .. }) = super::special::classify(lang, &text, offset) {
@@ -1064,6 +1069,7 @@ impl CodeIndex {
         let Some(lang) = Self::lang_of(&path, &text) else { return Task::ready(None) };
         let (index, root) = (self.index.clone(), self.root.clone());
         cx.background_spawn(async move {
+            sync_editor_text(&index, &path, &text);
             let index = index.read().unwrap();
             let (word, range) = nav::word_at(&text, offset)?;
             let (decl_path, line) = if symbol_declared_at(&index, &path, &text, offset, true) {
@@ -1478,6 +1484,18 @@ fn symbol_declared_at(index: &ProjectIndex, path: &str, text: &str, offset: usiz
         let c_like = matches!(e.lang, Lang::C | Lang::Cpp | Lang::ObjC);
         e.symbols.iter().any(|s| s.line == line && s.col == col && s.name == word && (prototypes || !(c_like && s.decl)))
     })
+}
+
+/// Brings the index up to an open file's unsaved text before a query
+/// reads it (`ProjectIndex::sync_text`); the read lock covers the usual
+/// case where it already is.
+fn sync_editor_text(index: &RwLock<ProjectIndex>, path: &str, text: &str) {
+    if ProjectIndex::is_external(path) || index.read().map_or(true, |i| i.indexes_text(path, text)) {
+        return;
+    }
+    if let Ok(mut index) = index.write() {
+        index.sync_text(path, text);
+    }
 }
 
 fn server_target(root: &Path, l: super::lsp::Location, lang: Lang) -> Target {

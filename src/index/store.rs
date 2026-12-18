@@ -60,6 +60,18 @@ pub struct ProjectIndex {
     /// relative, variant).
     #[serde(skip)]
     pub picked: Vec<(String, String)>,
+    /// The editor text each file's entry was last checked against or
+    /// built from ([`sync_text`](Self::sync_text)): its hash, and the
+    /// entry's mtime then.
+    #[serde(skip)]
+    synced: HashMap<String, (u64, u64)>,
+}
+
+fn text_hash(text: &str) -> u64 {
+    use std::hash::Hasher as _;
+    let mut hasher = FxHasher::default();
+    hasher.write(text.as_bytes());
+    hasher.finish()
 }
 
 /// A hash map with a fast, non-cryptographic hasher: the name maps hold
@@ -596,6 +608,39 @@ impl ProjectIndex {
         project.chain(self.external.subtypes_of(parent))
     }
 
+    /// Whether a file's entry already reflects this editor text.
+    pub fn indexes_text(&self, rel: &str, text: &str) -> bool {
+        self.files.get(rel).is_none_or(|entry| self.synced.get(rel) == Some(&(text_hash(text), entry.mtime)))
+    }
+
+    /// Re-indexes a file from the editor's text when it has unsaved
+    /// changes, as IntelliJ's PSI follows the document: navigation in an
+    /// edited file otherwise lands on the lines the saved file had. The
+    /// entry gets mtime 0, so the next scan reads the saved file again.
+    pub fn sync_text(&mut self, rel: &str, text: &str) {
+        let Some(entry) = self.files.get(rel) else { return };
+        let hash = text_hash(text);
+        if self.synced.get(rel) == Some(&(hash, entry.mtime)) {
+            return;
+        }
+        let saved = entry.mtime != 0
+            && entry.size == text.len() as u64
+            && std::fs::read(self.root.join(rel)).is_ok_and(|bytes| bytes == text.as_bytes());
+        if !saved {
+            let lang = entry.lang;
+            let symbols = symbols::extract(lang, text);
+            let bridges = bridge::extract(lang, &self.root.join(rel).to_string_lossy(), text, &symbols);
+            let edited = FileEntry { lang, mtime: 0, size: text.len() as u64, symbols, bridges };
+            if let Some(old) = self.files.remove(rel) {
+                self.unmap(rel, &old);
+            }
+            self.map(rel, &edited);
+            self.files.insert(rel.to_owned(), edited);
+        }
+        let mtime = self.files.get(rel).map_or(0, |e| e.mtime);
+        self.synced.insert(rel.to_owned(), (hash, mtime));
+    }
+
     #[cfg(test)]
     pub fn insert_for_test(&mut self, path: &str, entry: FileEntry) {
         self.map(path, &entry);
@@ -717,6 +762,42 @@ mod tests {
         assert!(reloaded.update(&|_, _| {}));
         assert!(reloaded.symbols_named("alpha").all(|(p, _, _)| p == "api.h"));
         assert_eq!(reloaded.symbols_named("beta").count(), 1);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn follows_unsaved_editor_text() {
+        let dir = std::env::temp_dir().join(format!("junction-index-sync-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(&dir).unwrap();
+        std::process::Command::new("git").args(["init", "-q"]).current_dir(&dir).output().unwrap();
+        let saved = "class A {\n    fun f() {}\n}\n";
+        std::fs::write(dir.join("A.kt"), saved).unwrap();
+        let mut index = ProjectIndex::load(&dir);
+        assert!(index.update(&|_, _| {}));
+        let line_of = |index: &ProjectIndex, name: &str| index.symbols_named(name).map(|(_, _, s)| s.line).next();
+        assert_eq!(line_of(&index, "f"), Some(1));
+
+        // The saved text: nothing to re-index.
+        assert!(!index.indexes_text("A.kt", saved));
+        index.sync_text("A.kt", saved);
+        assert!(index.indexes_text("A.kt", saved));
+        assert_ne!(index.file("A.kt").unwrap().mtime, 0);
+
+        let edited = "class A {\n    val x = 1\n    fun f() {}\n    fun g() {}\n}\n";
+        assert!(!index.indexes_text("A.kt", edited));
+        index.sync_text("A.kt", edited);
+        assert!(index.indexes_text("A.kt", edited));
+        assert_eq!(line_of(&index, "f"), Some(2));
+        assert_eq!(line_of(&index, "g"), Some(3));
+
+        // Changes discarded: back to the saved file.
+        index.sync_text("A.kt", saved);
+        assert_eq!(line_of(&index, "f"), Some(1));
+        assert!(index.symbols_named("g").next().is_none());
+        // Files the index doesn't have stay out of it.
+        index.sync_text("B.kt", "class B");
+        assert!(index.file("B.kt").is_none());
         std::fs::remove_dir_all(&dir).ok();
     }
 }
