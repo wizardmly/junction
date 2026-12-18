@@ -5,7 +5,7 @@ features: [M9]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-reset-font-size
-pr:
+pr: 650
 claimed: 2026-12-18
 files: [src/settings.rs, src/ui/settings_dialog.rs, src/ui/file_editor.rs, src/ui/file_editor/editing.rs, src/ui/file_editor/sticky_lines.rs, src/ui/file_editor/context_info.rs, src/ui/file_editor/quick_definition.rs, src/ui/find_popup.rs, src/ui/find_view.rs, src/ui/search_everywhere.rs, src/ui/keymap.rs]
 ---
