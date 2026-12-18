@@ -73,7 +73,7 @@ mod tests {
         fn file_symbols(&self, _: &str, _: usize) -> Vec<Candidate> {
             vec![Candidate::new("Mine", CandidateKind::Class, Scope::File)]
         }
-        fn members(&self, _: &[String]) -> Vec<Candidate> {
+        fn members(&self, _: &[String], _: bool) -> Vec<Candidate> {
             Vec::new()
         }
         fn declarations(&self, prefix: &str, _: usize) -> Vec<Candidate> {
@@ -111,7 +111,7 @@ mod tests {
             fn file_symbols(&self, _: &str, _: usize) -> Vec<Candidate> {
                 Vec::new()
             }
-            fn members(&self, _: &[String]) -> Vec<Candidate> {
+            fn members(&self, _: &[String], _: bool) -> Vec<Candidate> {
                 Vec::new()
             }
             fn declarations(&self, prefix: &str, _: usize) -> Vec<Candidate> {

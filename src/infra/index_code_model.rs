@@ -102,7 +102,8 @@ impl CodeModel for IndexCodeModel<'_> {
         let receivers = nav::member_receivers(self.index, self.lang, text, start);
         let (package, imports) = if self.jvm() { (package_line(text), import_lines(text)) } else { (None, Vec::new()) };
         let implicit_packages = Self::import_style(self.lang).map(crate::domain::imports::implicit_packages).unwrap_or_default();
-        CodeContext { prefix: start..offset, member_access: receivers.is_some(), receivers: receivers.unwrap_or_default(), in_comment_or_string, package, imports, implicit_packages }
+        let type_access = receivers.as_ref().and_then(|r| r.first()).is_some_and(|ty| nav::type_qualified(self.lang, text, start, ty));
+        CodeContext { prefix: start..offset, member_access: receivers.is_some(), receivers: receivers.unwrap_or_default(), type_access, in_comment_or_string, package, imports, implicit_packages }
     }
 
     fn locals(&self, text: &str, offset: usize) -> Vec<Candidate> {
@@ -141,29 +142,58 @@ impl CodeModel for IndexCodeModel<'_> {
             .collect()
     }
 
-    fn members(&self, types: &[String]) -> Vec<Candidate> {
+    fn members(&self, types: &[String], type_access: bool) -> Vec<Candidate> {
         let family = self.lang.family();
         let mut out = Vec::new();
         let mut seen_files = std::collections::HashSet::new();
-        for ty in types {
+        for (depth, ty) in types.iter().enumerate() {
             for (path, entry, s) in self.index.symbols_named(ty) {
                 if !s.kind.is_type() || !family.contains(&entry.lang) || !seen_files.insert((path.to_owned(), ty.clone())) {
                     continue;
                 }
                 let scope = if ProjectIndex::is_external(path) { Scope::Library } else { Scope::Project };
+                let kotlin = entry.lang == Lang::Kotlin;
+                let type_path = s.container.as_ref().map_or_else(|| s.name.clone(), |c| format!("{c}.{}", s.name));
+                // `object Repo`: its members go through its name too.
+                let object = s.detail.as_deref().is_some_and(|d| d.split_whitespace().any(|w| w == "object"));
                 let mut texts = None;
                 for m in &entry.symbols {
-                    let owner = m.container.as_deref().and_then(|c| c.rsplit(['.', ':']).next());
-                    if owner == Some(ty.as_str()) && !matches!(m.kind, SymbolKind::Constructor) {
-                        let mut c = Candidate::new(m.name.clone(), kind_of(m.kind), scope);
-                        c.owner = Some(ty.clone());
-                        c.flavor = flavor(m);
-                        let texts = texts.get_or_insert_with(|| self.completion_texts(path, entry));
-                        if let Some(text) = texts.get(&(m.line, m.name.clone())) {
-                            describe(&mut c, text, None);
-                        }
-                        out.push(c);
+                    if matches!(m.kind, SymbolKind::Constructor) {
+                        continue;
                     }
+                    let owner = m.container.as_deref().and_then(|c| c.rsplit(['.', ':']).next());
+                    // A named companion's members, `companion object Named`.
+                    let in_named_companion = kotlin && m.container.as_deref().and_then(|c| c.rsplit_once('.')).is_some_and(|(outer, _)| outer == type_path);
+                    if owner != Some(ty.as_str()) && !in_named_companion {
+                        continue;
+                    }
+                    let texts = texts.get_or_insert_with(|| self.completion_texts(path, entry));
+                    let text = texts.get(&(m.line, m.name.clone()));
+                    let companion = text.is_some_and(|t| t.companion);
+                    if in_named_companion && (!companion || owner == Some(ty.as_str())) {
+                        continue;
+                    }
+                    // IntelliJ's Kotlin completion: a value reaches the
+                    // instance members, the type's name its companion's
+                    // (and its nested types and enum entries), an object's
+                    // name all of them. A supertype's companion members are
+                    // not inherited.
+                    let offered = !kotlin
+                        || if type_access {
+                            depth == 0 && (object || companion || m.kind.is_type() || m.kind == SymbolKind::EnumMember)
+                        } else {
+                            !companion && !m.kind.is_type()
+                        };
+                    if !offered {
+                        continue;
+                    }
+                    let mut c = Candidate::new(m.name.clone(), kind_of(m.kind), scope);
+                    c.owner = Some(ty.clone());
+                    c.flavor = flavor(m);
+                    if let Some(text) = text {
+                        describe(&mut c, text, None);
+                    }
+                    out.push(c);
                 }
             }
         }
@@ -401,11 +431,29 @@ mod tests {
     }
 
     #[test]
+    fn a_kotlin_value_reaches_instance_members_and_a_type_name_its_companion() {
+        let repo = "package a\n\nclass Repo(val id: Int) {\n    companion object {\n        const val MAX = 1\n        fun create() = Repo(MAX)\n    }\n    class Nested\n    fun load(): Int = id\n}\n\nclass Named {\n    companion object Factory {\n        fun make() = Named()\n    }\n    val size = 0\n}\n\nobject Util {\n    fun help() {}\n}\n";
+        let (_dir, index) = project(&[("a/Repo.kt", repo)]);
+        let model = IndexCodeModel::new(&index, Lang::Kotlin, "a/Main.kt");
+        let names = |text: &str| {
+            let out = complete_code::complete(&model, text, text.len(), false, Some(ImportStyle::Kotlin));
+            let mut names: Vec<String> = out.items.into_iter().map(|c| c.candidate.name).collect();
+            names.sort();
+            names
+        };
+        assert_eq!(names("package a\nfun f() = Repo(1)."), ["id", "load"]);
+        assert_eq!(names("package a\nfun f() = Repo."), ["MAX", "Nested", "create"]);
+        assert_eq!(names("package a\nfun f() = Named."), ["Factory", "make"]);
+        assert_eq!(names("package a\nfun f() = Named()."), ["size"]);
+        assert_eq!(names("package a\nfun f() = Util."), ["help"]);
+    }
+
+    #[test]
     fn members_carry_their_kotlin_flavor() {
         let repo = "interface Repo {\n    val items: List<Int>\n    var count: Int\n    suspend fun sync(): Boolean\n    fun all(): List<Int>\n    fun Int.twice(): Int\n}\n";
         let (_dir, index) = project(&[("Repo.kt", repo)]);
         let model = IndexCodeModel::new(&index, Lang::Kotlin, "Main.kt");
-        let got: Vec<(String, Flavor)> = model.members(&["Repo".to_owned()]).into_iter().map(|c| (c.name, c.flavor)).collect();
+        let got: Vec<(String, Flavor)> = model.members(&["Repo".to_owned()], false).into_iter().map(|c| (c.name, c.flavor)).collect();
         let f = |read_only, suspend, is_abstract, extension| Flavor { read_only, suspend, is_abstract, extension };
         assert_eq!(
             got,
@@ -424,7 +472,7 @@ mod tests {
         let vm = "class Vm {\n    val feed: Flow<Feed> = flow\n    val inferred = 1\n    fun update(topicId: String, isChecked: Boolean) {}\n}\n";
         let (_dir, index) = project(&[("Vm.kt", vm)]);
         let model = IndexCodeModel::new(&index, Lang::Kotlin, "Main.kt");
-        let got: Vec<(String, Option<String>, Option<String>)> = model.members(&["Vm".to_owned()]).into_iter().map(|c| (c.name, c.tail, c.type_text)).collect();
+        let got: Vec<(String, Option<String>, Option<String>)> = model.members(&["Vm".to_owned()], false).into_iter().map(|c| (c.name, c.tail, c.type_text)).collect();
         assert_eq!(
             got,
             [

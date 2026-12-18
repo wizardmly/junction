@@ -100,6 +100,9 @@ pub struct CodeContext {
     /// type and its supertypes, nearest first, when known.
     pub member_access: bool,
     pub receivers: Vec<String>,
+    /// `Type.|`: the receiver is a type's name, not a value, so its
+    /// companion's members are the ones offered (Kotlin).
+    pub type_access: bool,
     /// In a comment or a string: no popup.
     pub in_comment_or_string: bool,
     /// The file's package (JVM) or module, for auto-import.
@@ -119,8 +122,9 @@ pub trait CodeModel {
     fn locals(&self, text: &str, offset: usize) -> Vec<Candidate>;
     /// Declarations of the file being edited (its own members first).
     fn file_symbols(&self, text: &str, offset: usize) -> Vec<Candidate>;
-    /// The members of these types, nearest type first.
-    fn members(&self, types: &[String]) -> Vec<Candidate>;
+    /// The members of these types, nearest type first: through the type's
+    /// name when `type_access` (`Repo.`), else through a value (`repo.`).
+    fn members(&self, types: &[String], type_access: bool) -> Vec<Candidate>;
     /// Project and library declarations whose names match `prefix`, at
     /// most `limit`; types, top-level functions and constants.
     fn declarations(&self, prefix: &str, limit: usize) -> Vec<Candidate>;
