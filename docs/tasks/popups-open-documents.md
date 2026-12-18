@@ -5,7 +5,7 @@ features: [M7]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/popups-open-documents
-pr:
+pr: 657
 claimed: 2026-12-18
 files: [src/index/nav.rs, src/index/service.rs, src/ui/file_editor/quick_definition.rs, src/ui/file_editor/parameter_info.rs, src/ui/file_editor/fixes.rs, src/ui/search_everywhere.rs]
 ---
