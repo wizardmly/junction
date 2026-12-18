@@ -100,10 +100,11 @@ impl Render for Tooltip {
             Some(key_binding.clone())
         } else {
             if let Some((action, context)) = &self.action {
-                Kbd::binding_for_action(
+                Kbd::preferred_binding_for_action(
                     action.as_ref(),
                     context.as_ref().map(|s| s.as_ref()),
                     window,
+                    cx,
                 )
             } else {
                 None

@@ -1,10 +1,19 @@
 use gpui::{
-    Action, AsKeystroke, FocusHandle, Half, InteractiveElement as _, IntoElement, KeyBinding,
+    Action, App, AsKeystroke, FocusHandle, Half, InteractiveElement as _, IntoElement, KeyBinding,
     KeyContext, Keystroke, ParentElement as _, RenderOnce, StyleRefinement, Styled, Window, div,
     prelude::FluentBuilder as _, relative,
 };
 
 use crate::{ActiveTheme, StyledExt};
+
+/// Junction: the order an app's keymap lists an action's shortcuts in, by
+/// action name, each as `Keystroke::unparse` writes it (a sequence joined
+/// by spaces). IntelliJ's menus show the first one; GPUI's would show the
+/// binding registered last.
+#[derive(Clone)]
+pub struct ShortcutOrder(pub std::rc::Rc<dyn Fn(&str, &App) -> Option<Vec<String>>>);
+
+impl gpui::Global for ShortcutOrder {}
 
 /// A tag for displaying keyboard keybindings.
 #[derive(IntoElement, Clone, Debug)]
@@ -91,6 +100,62 @@ impl Kbd {
         let binding = window
             .highest_precedence_binding_for_action_in_context(action, KeyContext::default())?;
         Self::from_binding(&binding)
+    }
+
+    /// Junction: the binding a menu shows for the action on the given focus
+    /// handle: the first, in [`ShortcutOrder`], that applies there, else the
+    /// highest precedence one.
+    pub fn preferred_binding_for_action_in(
+        action: &dyn Action,
+        focus_handle: &FocusHandle,
+        window: &Window,
+        cx: &App,
+    ) -> Option<Self> {
+        let bindings = window.bindings_for_action_in(action, focus_handle);
+        Self::preferred(action, &bindings, cx).or_else(|| Self::binding_for_action_in(action, focus_handle, window))
+    }
+
+    /// Junction: [`Self::preferred_binding_for_action_in`] for the bindings
+    /// registered without a key context.
+    pub fn preferred_global_binding_for_action(action: &dyn Action, window: &Window, cx: &App) -> Option<Self> {
+        let bindings = window.bindings_for_action_in_context(action, KeyContext::default());
+        Self::preferred(action, &bindings, cx).or_else(|| Self::global_binding_for_action(action, window))
+    }
+
+    /// Junction: [`Self::binding_for_action`] in [`ShortcutOrder`].
+    pub fn preferred_binding_for_action(
+        action: &dyn Action,
+        context: Option<&str>,
+        window: &Window,
+        cx: &App,
+    ) -> Option<Self> {
+        let bindings = match context.and_then(|context| KeyContext::parse(context).ok()) {
+            Some(context) => window.bindings_for_action_in_context(action, context),
+            None => window.bindings_for_action(action),
+        };
+        Self::preferred(action, &bindings, cx).or_else(|| Self::binding_for_action(action, context, window))
+    }
+
+    fn preferred(action: &dyn Action, bindings: &[KeyBinding], cx: &App) -> Option<Self> {
+        if bindings.is_empty() {
+            return None;
+        }
+        let order = cx.try_global::<ShortcutOrder>()?;
+        let keys = (order.0)(action.name(), cx)?;
+        let unparse = |b: &KeyBinding| b.keystrokes().iter().map(|k| k.as_keystroke().unparse()).collect::<Vec<_>>().join(" ");
+        // The keymap's own spelling, in the binding's (`shift-ctrl-x`).
+        let normal = |k: &str| {
+            k.split_whitespace()
+                .map(|part| Keystroke::parse(part).map(|k| k.unparse()).unwrap_or_else(|_| part.to_owned()))
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        keys.iter()
+            .find_map(|k| {
+                let k = normal(k);
+                bindings.iter().find(|b| unparse(b) == k)
+            })
+            .and_then(Self::from_binding)
     }
 
     fn from_binding(binding: &KeyBinding) -> Option<Self> {
