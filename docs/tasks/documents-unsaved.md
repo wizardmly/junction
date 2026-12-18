@@ -5,7 +5,7 @@ features: [M8]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/documents-unsaved
-pr:
+pr: 655
 claimed: 2026-12-18
 files: [src/index/service.rs, src/index/store.rs, src/ui/file_editor.rs, src/ui/structure_view.rs]
 ---
