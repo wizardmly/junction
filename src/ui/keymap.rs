@@ -172,6 +172,8 @@ pub const ENTRIES: &[Entry] = &[
     entry(FIND, "Replace…", "file_editor::OpenReplace", "Replace"),
     entry(FIND, "Find Next / Move to Next Occurrence", "file_editor::FindNext", "FindNext"),
     entry(FIND, "Find Previous / Move to Previous Occurrence", "file_editor::FindPrevious", "FindPrevious"),
+    entry(FIND, "Next Occurrence of the Word at Caret", "editing::FindWordAtCaret", "FindWordAtCaret"),
+    entry(FIND, "Previous Occurrence of the Word at Caret", "editing::FindPrevWordAtCaret", "FindPrevWordAtCaret"),
     entry(FIND, "Find in Files…", "workspace::FindInPath", "FindInPath"),
     entry(FIND, "Replace in Files…", "workspace::ReplaceInPath", "ReplaceInPath"),
     entry(FIND, "Find Usages", "file_editor::FindUsages", "FindUsages"),

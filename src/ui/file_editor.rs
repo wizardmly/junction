@@ -4051,6 +4051,8 @@ impl Render for FileEditor {
             .on_action(cx.listener(Self::toggle_insert_state))
             .on_action(cx.listener(Self::cyclic_expand_word))
             .on_action(cx.listener(Self::cyclic_expand_word_backward))
+            .on_action(cx.listener(Self::find_word_at_caret))
+            .on_action(cx.listener(Self::find_prev_word_at_caret))
             .on_action(cx.listener(Self::increase_font_size_global))
             .on_action(cx.listener(Self::decrease_font_size_global))
             .on_action(cx.listener(Self::toggle_column_mode))
