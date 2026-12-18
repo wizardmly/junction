@@ -122,6 +122,8 @@ impl Workspace {
         let mut out = Vec::new();
         // The active keymap's shortcuts where the Keymap page knows the action.
         let labels = crate::ui::keymap::labels_by_name(cx);
+        // The Code group's commands work in the open editor.
+        let has_editor = self.editor().is_some();
         let mut add = |name: &str, shortcut: &str, group: &str, run: VcsRun| {
             let weak = weak.clone();
             out.push(ActionEntry {
@@ -132,6 +134,7 @@ impl Workspace {
                 run: Rc::new(move |window, cx| {
                     weak.update(cx, |this, cx| run(this, window, cx)).ok();
                 }),
+                enabled: group != "Code" || has_editor,
             });
         };
         let op = |f: fn(&mut Workspace, &mut Window, &mut Context<Workspace>)| -> VcsRun { Rc::new(f) };

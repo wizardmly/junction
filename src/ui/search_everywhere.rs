@@ -78,6 +78,9 @@ pub struct ActionEntry {
     /// Other names the action is found by, as IntelliJ's `<synonym>`.
     pub synonyms: Vec<String>,
     pub run: Rc<dyn Fn(&mut Window, &mut App)>,
+    /// Whether it can run now (an editor action needs an open editor);
+    /// disabled ones are listed, greyed, only with Include disabled actions.
+    pub enabled: bool,
 }
 
 pub enum SeEvent {
@@ -168,6 +171,9 @@ pub struct SearchEverywhere {
     input: Entity<InputState>,
     tab: SeTab,
     include_non_project: bool,
+    /// The Actions tab's Include disabled actions (IntelliJ's
+    /// `ActionSearchEverywhereContributor`).
+    include_disabled: bool,
     show_preview: bool,
     /// Contributors left out of the All tab, and languages filtered out.
     hidden_groups: HashSet<SeTab>,
@@ -211,6 +217,15 @@ fn action_score(query: &str, name: &str) -> Option<i32> {
         return Some(100 + prefix - name.len() as i32 / 4);
     }
     fuzzy_score(&query.replace(' ', ""), name)
+}
+
+/// Of the `found` actions, those listed: the enabled ones, and with
+/// `include_disabled` the rest too; and whether it is on now. When
+/// nothing enabled matches and `auto`, IntelliJ ticks Include disabled
+/// actions itself (`SearchEverywhereUI.searchFinished`).
+fn enabled_actions(actions: &[ActionEntry], found: Vec<(usize, i32)>, include_disabled: bool, auto: bool) -> (Vec<(usize, i32)>, bool) {
+    let include = include_disabled || auto && !found.is_empty() && found.iter().all(|(i, _)| !actions[*i].enabled);
+    (found.into_iter().filter(|(i, _)| include || actions[*i].enabled).collect(), include)
 }
 
 fn matching_actions(actions: &[ActionEntry], query: &str, abbreviated: &HashSet<String>) -> Vec<(usize, i32)> {
@@ -258,6 +273,7 @@ impl SearchEverywhere {
             input,
             tab: SeTab::All,
             include_non_project: false,
+            include_disabled: false,
             show_preview: false,
             hidden_groups: HashSet::from([SeTab::Text]),
             hidden_langs: HashSet::new(),
@@ -285,6 +301,7 @@ impl SearchEverywhere {
         self.tab = tab;
         // Each opening starts with the project's items only.
         self.include_non_project = false;
+        self.include_disabled = false;
         self.actions = Rc::new(actions);
         if let Some(text) = text.filter(|t| !t.is_empty() && !t.contains('\n')) {
             self.input.update(cx, |s, cx| s.set_value(text, window, cx));
@@ -296,9 +313,14 @@ impl SearchEverywhere {
         self.search(cx);
     }
 
-    /// Pressing the popup's shortcut again: Include non-project items.
+    /// Pressing the popup's shortcut again: Include non-project items, on
+    /// the Actions tab Include disabled actions.
     pub fn toggle_non_project(&mut self, cx: &mut Context<Self>) {
-        self.include_non_project = !self.include_non_project;
+        if self.tab == SeTab::Actions {
+            self.include_disabled = !self.include_disabled;
+        } else {
+            self.include_non_project = !self.include_non_project;
+        }
         self.search(cx);
     }
 
@@ -374,7 +396,10 @@ impl SearchEverywhere {
         let actions: Vec<(usize, i32)> = if wants(SeTab::Actions) {
             let abbreviated = cx.try_global::<crate::ui::keymap::Keymap>()
                 .map(|km| crate::ui::keymap::names_for_abbreviation(km.settings(), &query)).unwrap_or_default();
-            matching_actions(&self.actions, &query, &abbreviated)
+            let found = matching_actions(&self.actions, &query, &abbreviated);
+            let (shown, include) = enabled_actions(&self.actions, found, self.include_disabled, tab == SeTab::Actions && !query.is_empty());
+            self.include_disabled = include;
+            shown
         } else {
             Vec::new()
         };
@@ -546,7 +571,8 @@ impl SearchEverywhere {
             }
             Kind::More(tab) => self.set_tab(tab, cx),
             Kind::Action(i) => {
-                if let Some(action) = self.actions.get(i) {
+                // A disabled action doesn't run; the popup stays.
+                if let Some(action) = self.actions.get(i).filter(|a| a.enabled) {
                     let run = action.run.clone();
                     cx.emit(SeEvent::Close);
                     cx.emit(SeEvent::Run(run));
@@ -691,6 +717,14 @@ impl Render for SearchEverywhere {
             .child(tabs)
             // The empty space moves the popup.
             .child(div().h_full().flex_1().on_mouse_down(gpui_kit::MouseButton::Left, common::drag_start(&self.drag)))
+            .when(self.tab == SeTab::Actions, |el| {
+                el.child(Checkbox::new("se-disabled").label("Include disabled actions").checked(self.include_disabled).on_click(cx.listener(
+                    |this, checked: &bool, _, cx| {
+                        this.include_disabled = *checked;
+                        this.search(cx);
+                    },
+                )))
+            })
             .when(non_project, |el| {
                 el.child(Checkbox::new("se-non-project").label("Include non-project items").checked(self.include_non_project).on_click(cx.listener(
                     |this, checked: &bool, _, cx| {
@@ -760,7 +794,7 @@ impl Render for SearchEverywhere {
                                 Kind::Action(i) => {
                                     let a = &actions[*i];
                                     base.child(common::icon(icons::LIGHTNING).text_color(palette.text_secondary))
-                                        .child(div().whitespace_nowrap().child(a.name.clone()))
+                                        .child(div().whitespace_nowrap().when(!a.enabled, |el| el.text_color(palette.text_secondary)).child(a.name.clone()))
                                         .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_xs().text_color(palette.text_secondary).child(a.group.clone()))
                                         .child(right(a.shortcut.clone()))
                                         .when(all, |el| el.child(group_label))
@@ -840,9 +874,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn disabled_actions_are_listed_only_when_included_or_nothing_else_matches() {
+        let action = |name: &str, enabled: bool| ActionEntry {
+            name: name.into(), group: String::new(), shortcut: String::new(), synonyms: Vec::new(), run: Rc::new(|_, _| {}), enabled,
+        };
+        let actions = [action("Join Lines", false), action("Join Commits", true)];
+        let found = vec![(0, 10), (1, 9)];
+        assert_eq!(enabled_actions(&actions, found.clone(), false, true), (vec![(1, 9)], false));
+        assert_eq!(enabled_actions(&actions, found, true, true), (vec![(0, 10), (1, 9)], true));
+        // Only disabled ones match: included, and the box is ticked.
+        assert_eq!(enabled_actions(&actions, vec![(0, 10)], false, true), (vec![(0, 10)], true));
+        // Not on the All tab or with no query.
+        assert_eq!(enabled_actions(&actions, vec![(0, 10)], false, false), (vec![], false));
+    }
+
+    #[test]
     fn exact_abbreviation_ranks_first_without_duplicating_actions() {
         let action = |name: &str| ActionEntry {
-            name: name.into(), group: String::new(), shortcut: String::new(), synonyms: Vec::new(), run: Rc::new(|_, _| {}),
+            name: name.into(), group: String::new(), shortcut: String::new(), synonyms: Vec::new(), run: Rc::new(|_, _| {}), enabled: true,
         };
         let actions = [action("Settings…"), action("Reformat Code"), action("Set Bookmark")];
         let names = HashSet::from(["Reformat Code".into(), "Set Bookmark".into()]);

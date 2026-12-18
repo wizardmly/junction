@@ -585,6 +585,7 @@ pub(super) fn find_action_entries(
         entries.push((name, group, &[], keys, dispatch(action)));
     }
     let mut entries: Vec<(&str, String, &[&str], String, Run)> = entries.into_iter().map(|(n, g, s, k, r)| (n, g.to_owned(), s, k, r)).collect();
+    let mut disabled: Vec<(&str, String, String)> = Vec::new();
     // Every action of the Keymap page, as IntelliJ's Find Action lists
     // them all: the workspace's run from it, the rest in the open editor;
     // the Commit and Log views' own actions only work there.
@@ -596,7 +597,12 @@ pub(super) fn find_action_entries(
         } else if entry.action.starts_with("commit_view::") || entry.action.starts_with("git_log::") {
             continue;
         } else {
-            let Some(editor) = editor.clone() else { continue };
+            // Without an editor: listed, disabled (IntelliJ greys it).
+            let Some(editor) = editor.clone() else {
+                let group = entry.group.strip_prefix("Main Menu/").unwrap_or(entry.group).replace('/', " | ");
+                disabled.push((entry.search_name(), group, keys));
+                continue;
+            };
             Rc::new(move |window, cx| {
                 editor.update(cx, |editor, cx| editor.focus(window, cx));
                 window.dispatch_action(action.boxed_clone(), cx);
@@ -604,6 +610,10 @@ pub(super) fn find_action_entries(
         };
         let group = entry.group.strip_prefix("Main Menu/").unwrap_or(entry.group).replace('/', " | ");
         entries.push((entry.search_name(), group, &[], keys, run));
+    }
+    let disabled_names: std::collections::HashSet<&str> = disabled.iter().map(|(name, ..)| *name).collect();
+    for (name, group, keys) in disabled {
+        entries.push((name, group, &[], keys, Rc::new(|_, _| {})));
     }
     let mut seen = std::collections::HashSet::new();
     entries
@@ -615,6 +625,7 @@ pub(super) fn find_action_entries(
             group,
             synonyms: synonyms.iter().map(|s| (*s).to_owned()).collect(),
             run,
+            enabled: !disabled_names.contains(name),
         })
         .collect()
 }
