@@ -561,16 +561,17 @@ impl FileEditor {
         use crate::domain::parameter_info as pi;
         let Some(index) = self.code_index.clone() else { return };
         let Some(call) = pi::call_at(text, cursor, true).filter(|c| !c.annotation && !matches!(c.name.as_str(), "this" | "super")) else { return };
-        let root = index.read(cx).root().map(|r| r.to_path_buf()).unwrap_or_default();
+        let (reader, own) = (index.read(cx).reader(), self.path.clone());
         let task = index.read(cx).go_to(self.path.clone(), text.to_owned(), call.name_at, cx);
         let text = text.to_owned();
+        let own_text = text.clone();
         self.argument_names_task = Some(cx.spawn_in(window, async move |this, cx| {
             let crate::index::service::Nav::Targets(targets) = task.await else { return };
             let found = cx
                 .background_spawn(async move {
                     let mut overloads: Vec<Vec<String>> = Vec::new();
                     for t in targets {
-                        let Ok(source) = std::fs::read_to_string(root.join(&t.path)) else { continue };
+                        let Some(source) = (if t.path == own { Some(own_text.clone()) } else { reader.read(&t.path) }) else { continue };
                         let Some(at) = super::parameter_info::offset_of(&source, t.line, t.col) else { continue };
                         for params in pi::declaration_parameters(&source, at) {
                             if !overloads.contains(&params) {

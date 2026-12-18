@@ -41,7 +41,10 @@ impl FileEditor {
         let text = self.text(cx);
         let caret = self.state.read(cx).cursor();
         let Some(call) = pi::call_at(&text, caret, kotlin) else { return };
-        let root = index.read(cx).root().map(|r| r.to_path_buf()).unwrap_or_default();
+        // The declarations' files as the editors have them, unsaved edits
+        // included: the targets' lines are those of the index, which
+        // follows them.
+        let (reader, own, own_text) = (index.read(cx).reader(), self.path.clone(), text.clone());
         // `this(`: this class's constructors; `super(`: its superclass's.
         let class = matches!(call.name.as_str(), "this" | "super").then(|| pi::enclosing_class(&text, call.name_at)).flatten();
         let local = (call.name == "this").then(|| class.map(|at| pi::declarations(&text, at))).flatten();
@@ -72,7 +75,7 @@ impl FileEditor {
                     };
                     add(local.unwrap_or_default());
                     for t in targets {
-                        let Ok(source) = std::fs::read_to_string(root.join(&t.path)) else { continue };
+                        let Some(source) = (if t.path == own { Some(own_text.clone()) } else { reader.read(&t.path) }) else { continue };
                         let Some(at) = offset_of(&source, t.line, t.col) else { continue };
                         // A class: its constructors (none written takes none).
                         add(pi::declarations(&source, at));
