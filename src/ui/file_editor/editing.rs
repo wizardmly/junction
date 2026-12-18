@@ -17,12 +17,13 @@ use gpui_kit::{Context, KeyBinding, Window, actions};
 
 use super::FileEditor;
 use crate::domain::line_edit::{self, Edited};
+use crate::domain::word_expand;
 
 actions!(
     editing,
     [ExpandToLevel1, ExpandToLevel2, ExpandToLevel3, ExpandToLevel4, ExpandToLevel5, ExpandAllToLevel1, ExpandAllToLevel2, ExpandAllToLevel3, ExpandAllToLevel4, ExpandAllToLevel5]
 );
-actions!(editing, [DuplicateLine, CommentLine, CommentBlock, MoveLineUp, MoveLineDown, MoveStatementUp, MoveStatementDown, MoveElementLeft, MoveElementRight, Inline, UnwrapRemove, SafeDelete, CollapseRegion, ExpandRegion, CollapseAllRegions, ExpandAllRegions, CollapseRegionRecursively, ExpandRegionRecursively, ExtendSelection, ShrinkSelection, JoinLines, SplitLine, AddCaretPerSelectedLine, StartNewLine, StartNewLineBefore, CompleteStatement, ToggleCase, ToggleColumnMode, FillParagraph, SortLines, ReverseLines, Transpose, CutLineEnd, PastePlain, PasteFromHistory, ToggleInsertState, IncreaseFontSizeGlobal, DecreaseFontSizeGlobal, SelectNextOccurrence, UnselectOccurrence, SelectAllOccurrences]);
+actions!(editing, [DuplicateLine, CommentLine, CommentBlock, MoveLineUp, MoveLineDown, MoveStatementUp, MoveStatementDown, MoveElementLeft, MoveElementRight, Inline, UnwrapRemove, SafeDelete, CollapseRegion, ExpandRegion, CollapseAllRegions, ExpandAllRegions, CollapseRegionRecursively, ExpandRegionRecursively, ExtendSelection, ShrinkSelection, JoinLines, SplitLine, AddCaretPerSelectedLine, StartNewLine, StartNewLineBefore, CompleteStatement, ToggleCase, ToggleColumnMode, FillParagraph, SortLines, ReverseLines, Transpose, CutLineEnd, PastePlain, PasteFromHistory, ToggleInsertState, CyclicExpandWord, CyclicExpandWordBackward, IncreaseFontSizeGlobal, DecreaseFontSizeGlobal, SelectNextOccurrence, UnselectOccurrence, SelectAllOccurrences]);
 
 /// In the editor's input, over the input's own bindings for these keys.
 const INPUT: &str = "FileEditor > Input";
@@ -69,6 +70,8 @@ pub fn init(cx: &mut gpui_kit::App) {
         KeyBinding::new(if mac { "cmd-alt-shift-v" } else { "ctrl-alt-shift-v" }, PastePlain, Some(INPUT)),
         KeyBinding::new(if mac { "cmd-shift-v" } else { "ctrl-shift-v" }, PasteFromHistory, Some(INPUT)),
         KeyBinding::new("insert", ToggleInsertState, Some(INPUT)),
+        KeyBinding::new("alt-/", CyclicExpandWord, Some(INPUT)),
+        KeyBinding::new("alt-shift-/", CyclicExpandWordBackward, Some(INPUT)),
         KeyBinding::new(if mac { "cmd-shift-insert" } else { "ctrl-shift-insert" }, PasteFromHistory, Some(INPUT)),
     ]);
     // Increase / Decrease Font Size in All Editors: Alt+Shift+. / , (⌃⇧. /
@@ -469,6 +472,78 @@ impl FileEditor {
         self.state.update(cx, |state, cx| state.paste_plain(window, cx));
     }
 
+    /// Cyclic Expand Word (Alt+/), IntelliJ's `HippieCompletionAction`.
+    pub(super) fn cyclic_expand_word(&mut self, _: &CyclicExpandWord, window: &mut Window, cx: &mut Context<Self>) {
+        self.cyclic_expand(true, window, cx);
+    }
+
+    /// Cyclic Expand Word (Backward) (Alt+Shift+/).
+    pub(super) fn cyclic_expand_word_backward(&mut self, _: &CyclicExpandWordBackward, window: &mut Window, cx: &mut Context<Self>) {
+        self.cyclic_expand(false, window, cx);
+    }
+
+    /// IntelliJ's `HippieWordCompletionHandler`: the part of the word before
+    /// each caret becomes the next of the file's words starting with it
+    /// (`word_expand::next`); a press right after the last one, with the
+    /// text and carets as it left them, goes on from its word.
+    fn cyclic_expand(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only() {
+            return self.read_only_hint(window, cx);
+        }
+        let text = self.text(cx);
+        let (primary, carets) = {
+            let state = self.state.read(cx);
+            let mut carets: Vec<usize> = state.selections_with_carets().into_iter().map(|(_, caret)| caret).collect();
+            carets.sort_unstable();
+            (state.cursor(), carets)
+        };
+        let going = cx
+            .try_global::<LastExpand>()
+            .and_then(|l| l.0.clone())
+            .filter(|e| e.path == self.path && e.after == text_hash(&text) && e.carets == carets);
+        let (prefix, start, last) = match going {
+            Some(e) => (e.prefix, e.start, Some(e.last)),
+            None => {
+                let (start, prefix) = word_expand::prefix_at(&text, primary);
+                (prefix.to_owned(), start, None)
+            }
+        };
+        let variants = word_expand::variants(&text, &carets, primary, &prefix);
+        let pick = word_expand::next(&variants, last.as_ref().map(|(w, after)| (w.as_str(), *after)), start, forward);
+        let word = pick.map_or(prefix.as_str(), |ix| variants[ix].0.as_str());
+        // Each caret's word part as long as the primary one's is replaced.
+        let back = primary - start;
+        let mut new = String::with_capacity(text.len() + carets.len() * word.len());
+        let (mut at, mut new_carets, mut new_primary) = (0, Vec::with_capacity(carets.len()), 0);
+        for &caret in &carets {
+            let mut from = caret.saturating_sub(back).max(at);
+            while !text.is_char_boundary(from) {
+                from += 1;
+            }
+            new.push_str(&text[at..from]);
+            new.push_str(word);
+            new_carets.push(new.len());
+            if caret == primary {
+                new_primary = new.len();
+            }
+            at = caret;
+        }
+        new.push_str(&text[at..]);
+        let after = text_hash(&new);
+        let next = pick.map(|ix| Expand {
+            path: self.path.clone(),
+            after,
+            carets: new_carets.clone(),
+            prefix: prefix.clone(),
+            start: new_primary - word.len(),
+            last: (variants[ix].0.clone(), variants[ix].1 > start),
+        });
+        cx.set_global(LastExpand(next));
+        self.replace_text(&text, &new, new_primary, window, cx);
+        self.state.update(cx, |state, cx| state.set_selection_ranges(new_carets.into_iter().map(|c| c..c).collect(), cx));
+        cx.notify();
+    }
+
     /// Toggle Insert/Overwrite (Insert), IntelliJ's `ToggleInsertStateAction`:
     /// this editor's typing replaces the characters after the caret, which
     /// is drawn as a block.
@@ -681,6 +756,23 @@ struct Kill {
 
 #[derive(Default)]
 struct LastKill(Option<Kill>);
+
+/// Where Cyclic Expand Word left off: the text and carets after it, the
+/// prefix being expanded and the word it put in.
+#[derive(Clone)]
+struct Expand {
+    path: String,
+    after: u64,
+    carets: Vec<usize>,
+    prefix: String,
+    start: usize,
+    last: (String, bool),
+}
+
+#[derive(Default)]
+struct LastExpand(Option<Expand>);
+
+impl gpui_kit::Global for LastExpand {}
 
 impl gpui_kit::Global for LastKill {}
 
