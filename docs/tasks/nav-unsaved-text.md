@@ -5,7 +5,7 @@ features: [M9]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/nav-unsaved-text
-pr:
+pr: 652
 claimed: 2026-12-18
 files: [src/index/store.rs, src/index/service.rs]
 ---
