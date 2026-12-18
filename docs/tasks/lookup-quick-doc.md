@@ -5,7 +5,7 @@ features: [M7]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/lookup-quick-doc
-pr:
+pr: 663
 claimed: 2026-12-18
 files: [vendor/gpui-base/src/input/editor/lsp/overlay.rs, vendor/gpui-base/src/input/editor/lsp/hover.rs, vendor/gpui-component/src/input/popovers/completion_menu.rs, vendor/gpui-component/src/input/popovers/hover_popover.rs, src/ui/file_editor/quick_doc.rs, src/ui/file_editor.rs, src/index/service.rs]
 ---
