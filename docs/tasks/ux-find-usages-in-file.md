@@ -5,7 +5,7 @@ features: [M7]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-find-usages-in-file
-pr:
+pr: 649
 claimed: 2026-12-18
 files: [src/domain/usages_in_file.rs, src/ui/file_editor/usages_in_file.rs, src/ui/file_editor/caret_usages.rs, src/ui/workspace/menu.rs, src/ui/keymap.rs]
 ---
