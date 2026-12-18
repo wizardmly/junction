@@ -81,11 +81,9 @@ impl RenderOnce for MenuItem {
             .text_xs()
             .line_height(relative(1.))
             .rounded(cx.theme().radius.half())
-            .hover(|this| this.bg(cx.theme().accent.opacity(0.8)))
-            .when(self.selected, |this| {
-                this.bg(cx.theme().tokens.accent)
-                    .text_color(cx.theme().accent_foreground)
-            })
+            // Junction: the list selection, as the completion menu's.
+            .hover(|this| this.bg(cx.theme().list_hover))
+            .when(self.selected, |this| this.bg(cx.theme().list_active))
             .child(
                 div().child(StyledText::new(item.action.title.clone()).with_highlights(highlights)),
             )
