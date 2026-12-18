@@ -130,6 +130,15 @@ fn same_symbol(index: &ProjectIndex, path: &str, lang: Lang, text: &str, caret: 
             None => return found,
         }
     };
+    // A private member: used only in its class (IntelliJ's use scope).
+    let mut found = found;
+    if declaration.0 == path {
+        let lines: Vec<&str> = text.lines().collect();
+        let private = lines.get(declaration.1 as usize).is_some_and(|l| nav::declared_private(l, &word));
+        if let Some((from, to)) = index.file(path).filter(|_| private).and_then(|e| nav::private_lines(lang, &e.symbols, &lines, declaration.1, &word)) {
+            found.retain(|(r, _)| (from..=to).contains(&nav::position(text, r.start).0));
+        }
+    }
     let Some(mut same) = nav::SameSymbol::new(index, &declaration.0, declaration.1, &word) else { return found };
     found.into_iter().filter(|(r, _)| same.other_at(path, text, r.start).is_none()).collect()
 }
@@ -391,6 +400,13 @@ mod tests {
         assert_eq!(lines(member), [3, 5]);
         let parameter = text.find("selected: Int").unwrap();
         assert_eq!(lines(parameter), [4, 4]);
+        // A private member isn't highlighted outside its class, where an
+        // unresolved receiver's `.selected` can't be it.
+        let text = "package ex\n\nclass Vm {\n    private val selected = 1\n    fun read() = selected\n}\n\nfun other(x: Unknown) = x.selected\n";
+        std::fs::write(dir.join("ex/Vm.kt"), text).unwrap();
+        index.update(&|_, _| {});
+        let found = same_symbol(&index, "ex/Vm.kt", Lang::Kotlin, text, text.find("selected =").unwrap(), usages_at(text, Lang::Kotlin, text.find("selected =").unwrap()));
+        assert_eq!(found.iter().map(|(r, _)| nav::position(text, r.start).0).collect::<Vec<_>>(), [3, 4]);
         std::fs::remove_dir_all(&dir).ok();
     }
 }

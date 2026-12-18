@@ -361,6 +361,25 @@ fn qualifier(text: &str, start: usize) -> Option<(String, usize)> {
     (!word.is_empty() && !word.starts_with(|c: char| c.is_ascii_digit())).then(|| (word.to_owned(), begin))
 }
 
+/// The lines of the type a private declaration on `line` is used in:
+/// Java's top-level class, Kotlin's declaring class (the class around a
+/// companion object); the whole file for a top-level declaration.
+pub fn private_lines(lang: Lang, symbols: &[super::symbols::Symbol], lines: &[&str], line: u32, word: &str) -> Option<(u32, u32)> {
+    let mut around: Vec<&super::symbols::Symbol> = symbols.iter().filter(|s| s.kind.is_type() && s.line <= line && line <= s.end_line && !(s.line == line && s.name == word)).collect();
+    around.sort_by_key(|s| (s.line, std::cmp::Reverse(s.end_line)));
+    let ty = match lang {
+        Lang::Java => around.first().copied(),
+        _ => {
+            let mut inner = around.pop();
+            if inner.is_some_and(|s| lines.get(s.line as usize).is_some_and(|l| l.contains("companion object"))) {
+                inner = around.pop().or(inner);
+            }
+            inner
+        }
+    };
+    Some(ty.map_or((0, u32::MAX), |s| (s.line, s.end_line)))
+}
+
 /// For completion at `start` (where the typed name begins): `None` when no
 /// member is being accessed, otherwise the receiver's type and its
 /// supertypes, nearest first (empty when unknown).
@@ -2433,6 +2452,25 @@ mod tests {
         assert_eq!(lambda_params(" when (it) { 1 -> 2 } }"), None);
         assert_eq!(unmatched_before("f(a, \"(\", g(b)) // (", 14, '(', ')'), Some(1));
         assert_eq!(qualifier("rs.filter { it > \"}\" }.first", 23).map(|q| q.0).as_deref(), Some("filter"));
+    }
+
+    #[test]
+    fn private_members_are_used_in_their_class() {
+        let kotlin = "package ex\n\nclass A {\n    private var count = 0\n    inner class In { fun f() = count }\n    companion object Named {\n        private const val MAX = 1\n    }\n}\n\nclass B {\n    private val count = 1\n}\nprivate fun top() = 1\n";
+        let symbols = crate::index::symbols::extract(Lang::Kotlin, kotlin);
+        let lines: Vec<&str> = kotlin.lines().collect();
+        assert_eq!(private_lines(Lang::Kotlin, &symbols, &lines, 3, "count"), Some((2, 8)));
+        assert_eq!(private_lines(Lang::Kotlin, &symbols, &lines, 11, "count"), Some((10, 12)));
+        // A companion object's: the class around it.
+        assert_eq!(private_lines(Lang::Kotlin, &symbols, &lines, 6, "MAX"), Some((2, 8)));
+        assert_eq!(private_lines(Lang::Kotlin, &symbols, &lines, 13, "top"), Some((0, u32::MAX)));
+        // Kotlin: a nested class's private member stays in it; Java: the top-level class.
+        let nested = "class A {\n    class N {\n        private val x = 1\n    }\n}\n";
+        let symbols = crate::index::symbols::extract(Lang::Kotlin, nested);
+        assert_eq!(private_lines(Lang::Kotlin, &symbols, &nested.lines().collect::<Vec<_>>(), 2, "x"), Some((1, 3)));
+        let java = "class A {\n    static class N {\n        private int x = 1;\n    }\n}\n";
+        let symbols = crate::index::symbols::extract(Lang::Java, java);
+        assert_eq!(private_lines(Lang::Java, &symbols, &java.lines().collect::<Vec<_>>(), 2, "x"), Some((0, 4)));
     }
 
     #[test]
