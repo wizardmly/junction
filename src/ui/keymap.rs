@@ -162,6 +162,7 @@ pub const ENTRIES: &[Entry] = &[
     entry(EDIT, "Paste", "input::Paste", "$Paste"),
     entry(EDIT, "Paste as Plain Text", "editing::PastePlain", "EditorPasteSimple"),
     entry(EDIT, "Paste from History…", "editing::PasteFromHistory", "PasteMultiple"),
+    entry(E, "Toggle Insert/Overwrite", "editing::ToggleInsertState", "EditorToggleInsertState"),
     entry(EDIT, "Delete", "input::Delete", ""),
     entry(EDIT, "Select All", "input::SelectAll", "$SelectAll"),
     entry(EDIT, "Copy Absolute Path", "file_editor::CopyAbsolutePath", "CopyPaths"),
