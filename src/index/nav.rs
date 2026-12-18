@@ -363,10 +363,11 @@ fn qualifier(text: &str, start: usize) -> Option<(String, usize)> {
 
 /// Whether the member typed at `start` follows a type's name (`Repo.`,
 /// `a.b.Repo.`) rather than a value (`repo.`, `Repo(1).`): Kotlin, where
-/// that reaches the companion object. A best effort: a capitalized name
+/// that reaches the companion object, and Java, its static members. A
+/// best effort: a capitalized name
 /// that is the receiver's type (`receiver`), so `MAX.` on a constant isn't.
 pub fn type_qualified(lang: Lang, text: &str, start: usize, receiver: &str) -> bool {
-    if lang != Lang::Kotlin {
+    if !matches!(lang, Lang::Kotlin | Lang::Java) {
         return false;
     }
     let Some(before) = text[..start].trim_end().strip_suffix('.') else { return false };

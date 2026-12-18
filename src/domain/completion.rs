@@ -101,7 +101,8 @@ pub struct CodeContext {
     pub member_access: bool,
     pub receivers: Vec<String>,
     /// `Type.|`: the receiver is a type's name, not a value, so its
-    /// companion's members are the ones offered (Kotlin).
+    /// class-level members are the ones offered (Kotlin's companion,
+    /// Java's static).
     pub type_access: bool,
     /// In a comment or a string: no popup.
     pub in_comment_or_string: bool,

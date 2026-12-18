@@ -169,20 +169,26 @@ impl CodeModel for IndexCodeModel<'_> {
                     }
                     let texts = texts.get_or_insert_with(|| self.completion_texts(path, entry));
                     let text = texts.get(&(m.line, m.name.clone()));
-                    let companion = text.is_some_and(|t| t.companion);
-                    if in_named_companion && (!companion || owner == Some(ty.as_str())) {
+                    let class_level = text.is_some_and(|t| t.class_level);
+                    if in_named_companion && (!class_level || owner == Some(ty.as_str())) {
                         continue;
                     }
-                    // IntelliJ's Kotlin completion: a value reaches the
-                    // instance members, the type's name its companion's
-                    // (and its nested types and enum entries), an object's
-                    // name all of them. A supertype's companion members are
-                    // not inherited.
-                    let offered = !kotlin
+                    // IntelliJ's completion: a value reaches the instance
+                    // members, the type's name its class-level ones (and its
+                    // nested types and enum entries). Kotlin: an object's
+                    // name reaches all of them, and a supertype's companion
+                    // members are not inherited. Java: a supertype's static
+                    // members are (`JavaCompletionProcessor`'s
+                    // `staticAfterInstance` / `instanceAfterStatic`).
+                    let java = entry.lang == Lang::Java;
+                    // Without the declaration's text (a library without
+                    // sources) it can't be told: offered either way.
+                    let offered = !(kotlin || java)
+                        || text.is_none() && !m.kind.is_type()
                         || if type_access {
-                            depth == 0 && (object || companion || m.kind.is_type() || m.kind == SymbolKind::EnumMember)
+                            (java || depth == 0) && (kotlin && object || class_level || m.kind.is_type() || m.kind == SymbolKind::EnumMember)
                         } else {
-                            !companion && !m.kind.is_type()
+                            !class_level && !m.kind.is_type() && m.kind != SymbolKind::EnumMember
                         };
                     if !offered {
                         continue;
@@ -428,6 +434,27 @@ mod tests {
             index.insert_for_test(path, FileEntry { lang, mtime: 0, size: 0, symbols: symbols::extract(lang, text), bridges: Vec::new() });
         }
         (dir, index)
+    }
+
+    #[test]
+    fn a_java_value_reaches_instance_members_and_a_type_name_its_static_ones() {
+        let base = "package a;\n\npublic class Base {\n    public static int count() { return 0; }\n    public void reset() {}\n}\n";
+        let repo = "package a;\n\npublic class Repo extends Base {\n    public static final int MAX = 1;\n    private int id;\n    public static Repo create() { return new Repo(); }\n    public int load() { return id; }\n    static class Nested {}\n}\n";
+        let keys = "package a;\n\npublic interface Keys {\n    String NAME = \"n\";\n    void open();\n}\n";
+        let (_dir, index) = project(&[("a/Base.java", base), ("a/Repo.java", repo), ("a/Keys.java", keys)]);
+        let model = IndexCodeModel::new(&index, Lang::Java, "a/Main.java");
+        let names = |expr: &str| {
+            let head = format!("package a;\nclass Main {{\n    void f(Repo repo, Keys keys) {{\n        {expr}");
+            let text = format!("{head}\n    }}\n}}\n");
+            let out = complete_code::complete(&model, &text, head.len(), false, Some(ImportStyle::Java));
+            let mut names: Vec<String> = out.items.into_iter().map(|c| c.candidate.name).collect();
+            names.sort();
+            names
+        };
+        assert_eq!(names("repo."), ["id", "load", "reset"]);
+        assert_eq!(names("Repo."), ["MAX", "Nested", "count", "create"]);
+        assert_eq!(names("Keys."), ["NAME"]);
+        assert_eq!(names("keys."), ["open"]);
     }
 
     #[test]
