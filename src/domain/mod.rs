@@ -7,6 +7,7 @@
 
 pub mod android_view;
 pub mod clipboard_history;
+pub mod word_expand;
 pub mod android_resources;
 pub mod layout_inspections;
 pub mod xml_value_completion;

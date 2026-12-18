@@ -4049,6 +4049,8 @@ impl Render for FileEditor {
             .on_action(cx.listener(Self::paste_plain))
             .on_action(cx.listener(Self::paste_from_history))
             .on_action(cx.listener(Self::toggle_insert_state))
+            .on_action(cx.listener(Self::cyclic_expand_word))
+            .on_action(cx.listener(Self::cyclic_expand_word_backward))
             .on_action(cx.listener(Self::increase_font_size_global))
             .on_action(cx.listener(Self::decrease_font_size_global))
             .on_action(cx.listener(Self::toggle_column_mode))
