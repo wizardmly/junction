@@ -5,7 +5,7 @@ features: [M9]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-find-action-all-keymap
-pr:
+pr: 647
 claimed: 2026-12-18
 files: [src/ui/workspace/menu.rs, src/ui/workspace/search.rs]
 ---
