@@ -361,6 +361,21 @@ fn qualifier(text: &str, start: usize) -> Option<(String, usize)> {
     (!word.is_empty() && !word.starts_with(|c: char| c.is_ascii_digit())).then(|| (word.to_owned(), begin))
 }
 
+/// Whether the member typed at `start` follows a type's name (`Repo.`,
+/// `a.b.Repo.`) rather than a value (`repo.`, `Repo(1).`): Kotlin, where
+/// that reaches the companion object. A best effort: a capitalized name
+/// that is the receiver's type (`receiver`), so `MAX.` on a constant isn't.
+pub fn type_qualified(lang: Lang, text: &str, start: usize, receiver: &str) -> bool {
+    if lang != Lang::Kotlin {
+        return false;
+    }
+    let Some(before) = text[..start].trim_end().strip_suffix('.') else { return false };
+    let before = before.trim_end();
+    let begin = before.rfind(|c: char| !is_word_char(c)).map_or(0, |i| i + before[i..].chars().next().unwrap().len_utf8());
+    let word = &before[begin..];
+    word.starts_with(|c: char| c.is_uppercase()) && word == receiver
+}
+
 /// The lines of the type a private declaration on `line` is used in:
 /// Java's top-level class, Kotlin's declaring class (the class around a
 /// companion object); the whole file for a top-level declaration.

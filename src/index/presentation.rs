@@ -109,7 +109,8 @@ pub fn completion_texts(lang: Lang, text: &str) -> HashMap<(u32, String), Comple
     };
     let src = |n: Node| squash(&text[n.byte_range()]);
     let mut put = |name: Node, params: Option<String>, ty: Option<String>, receiver: Option<String>| {
-        out.insert((name.start_position().row as u32, text[name.byte_range()].to_owned()), CompletionText { params, ty, receiver });
+        let companion = lang == Lang::Kotlin && in_companion(name);
+        out.insert((name.start_position().row as u32, text[name.byte_range()].to_owned()), CompletionText { params, ty, receiver, companion });
     };
     for node in descendants(tree.root_node()) {
         match (lang, node.kind()) {
@@ -178,6 +179,23 @@ pub struct CompletionText {
     pub ty: Option<String>,
     /// An extension's receiver type.
     pub receiver: Option<String>,
+    /// A Kotlin companion object's member: reached through the class's
+    /// name (`Repo.MAX`), not through an instance.
+    pub companion: bool,
+}
+
+/// Whether a Kotlin declaration's nearest enclosing class-like declaration
+/// is a companion object.
+fn in_companion(name: Node) -> bool {
+    let mut up = name.parent().and_then(|decl| decl.parent());
+    while let Some(n) = up {
+        match n.kind() {
+            "companion_object" => return true,
+            "class_declaration" | "object_declaration" | "object_literal" | "function_declaration" | "anonymous_function" | "lambda_literal" | "source_file" => return false,
+            _ => up = n.parent(),
+        }
+    }
+    false
 }
 
 /// A Kotlin function's parameters as completion writes them: `name: Type`,
@@ -263,7 +281,7 @@ mod tests {
         let java = "class A {\n    int count;\n    String get(int index, String... rest) { return null; }\n}\n";
         let texts = completion_texts(Lang::Java, java);
         assert_eq!(texts[&(1, "count".to_owned())], CompletionText { ty: some("int"), ..Default::default() });
-        assert_eq!(texts[&(2, "get".to_owned())], CompletionText { params: some("(int index, String... rest)"), ty: some("String"), receiver: None });
+        assert_eq!(texts[&(2, "get".to_owned())], CompletionText { params: some("(int index, String... rest)"), ty: some("String"), ..Default::default() });
     }
 
     #[test]

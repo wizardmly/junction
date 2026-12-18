@@ -42,7 +42,7 @@ pub fn complete(model: &dyn CodeModel, text: &str, offset: usize, explicit: bool
             }
             model.declarations(prefix, LIMIT * 4).into_iter().filter(|c| c.owner.is_some()).collect()
         } else {
-            model.members(&ctx.receivers)
+            model.members(&ctx.receivers, ctx.type_access)
         }
     } else {
         let mut all = model.locals(text, offset);
@@ -90,7 +90,7 @@ mod tests {
         fn file_symbols(&self, _: &str, _: usize) -> Vec<Candidate> {
             vec![Candidate::new("render", CandidateKind::Method, Scope::Member)]
         }
-        fn members(&self, types: &[String]) -> Vec<Candidate> {
+        fn members(&self, types: &[String], _: bool) -> Vec<Candidate> {
             assert_eq!(types, ["TextView"]);
             vec![Candidate::new("setText", CandidateKind::Method, Scope::Library), Candidate::new("getText", CandidateKind::Method, Scope::Library)]
         }
