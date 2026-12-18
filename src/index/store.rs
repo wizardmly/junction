@@ -67,7 +67,7 @@ pub struct ProjectIndex {
     synced: HashMap<String, (u64, u64)>,
 }
 
-fn text_hash(text: &str) -> u64 {
+pub(crate) fn text_hash(text: &str) -> u64 {
     use std::hash::Hasher as _;
     let mut hasher = FxHasher::default();
     hasher.write(text.as_bytes());

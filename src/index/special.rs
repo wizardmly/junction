@@ -156,7 +156,7 @@ pub enum Enclosing {
 
 pub fn enclosing_type(lang: Lang, text: &str, offset: usize, label: Option<&str>) -> Option<Enclosing> {
     let (line, col) = nav::position(text, offset);
-    let symbols = symbols::extract(lang, text);
+    let symbols = symbols::extract_shared(lang, text);
     let around = |s: &&Symbol| (s.line < line || s.line == line && s.col <= col) && line <= s.end_line;
     let innermost = |a: &&Symbol, b: &&Symbol| a.line.cmp(&b.line).then(b.end_line.cmp(&a.end_line));
     let ty = symbols
@@ -194,7 +194,7 @@ fn extension_receiver(lang: Lang, line: &str, name: &str) -> Option<String> {
         return None;
     }
     let pattern = format!(r"\bfun\s+(?:<[^>]*>\s*)?([\w.]+?)(?:<[^>]*>)?\??\.{}\s*[(<]", regex::escape(name));
-    let captures = regex::Regex::new(&pattern).ok()?.captures(line)?;
+    let captures = nav::cached_regex(&pattern)?.captures(line)?;
     Some(captures[1].rsplit('.').next()?.to_owned())
 }
 
