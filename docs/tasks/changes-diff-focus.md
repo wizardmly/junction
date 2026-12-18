@@ -5,7 +5,7 @@ features: "Changes 工具窗口（Compare with Local 等）；提交 / Changes�
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/changes-diff-focus
-pr:
+pr: 670
 claimed: 2026-12-18
 files:
   - src/ui/changes_view.rs
