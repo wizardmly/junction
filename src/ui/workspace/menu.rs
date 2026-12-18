@@ -583,24 +583,35 @@ pub(super) fn find_action_entries(
         let keys = shortcut(action.as_ref());
         entries.push((name, group, &[], keys, dispatch(action)));
     }
-    // The Keymap page's editor actions, run in the open editor: IntelliJ's
-    // Find Action lists them all.
-    for entry in crate::ui::keymap::ENTRIES.iter().filter(|e| e.group == "Editor Actions") {
-        let (Some(editor), Ok(action)) = (editor.clone(), cx.build_action(entry.action, None)) else { continue };
+    let mut entries: Vec<(&str, String, &[&str], String, Run)> = entries.into_iter().map(|(n, g, s, k, r)| (n, g.to_owned(), s, k, r)).collect();
+    // Every action of the Keymap page, as IntelliJ's Find Action lists
+    // them all: the workspace's run from it, the rest in the open editor;
+    // the Commit and Log views' own actions only work there.
+    for entry in crate::ui::keymap::ENTRIES {
+        let Ok(action) = cx.build_action(entry.action, None) else { continue };
         let keys = crate::ui::keymap::first_shortcut(entry.action, cx).flatten().unwrap_or_default();
-        let run: Run = Rc::new(move |window, cx| {
-            editor.update(cx, |editor, cx| editor.focus(window, cx));
-            window.dispatch_action(action.boxed_clone(), cx);
-        });
-        entries.push((entry.name, "Editor Actions", &[], keys, run));
+        let run: Run = if entry.action.starts_with("workspace::") {
+            dispatch(action)
+        } else if entry.action.starts_with("commit_view::") || entry.action.starts_with("git_log::") {
+            continue;
+        } else {
+            let Some(editor) = editor.clone() else { continue };
+            Rc::new(move |window, cx| {
+                editor.update(cx, |editor, cx| editor.focus(window, cx));
+                window.dispatch_action(action.boxed_clone(), cx);
+            })
+        };
+        let group = entry.group.strip_prefix("Main Menu/").unwrap_or(entry.group).replace('/', " | ");
+        entries.push((entry.search_name(), group, &[], keys, run));
     }
+    let mut seen = std::collections::HashSet::new();
     entries
         .into_iter()
-        .filter(|(name, ..)| !existing.iter().any(|e| e.name == *name))
+        .filter(|(name, ..)| !existing.iter().any(|e| e.name == *name) && seen.insert(*name))
         .map(|(name, group, synonyms, shortcut, run)| crate::ui::search_everywhere::ActionEntry {
             name: name.to_owned(),
             shortcut,
-            group: group.to_owned(),
+            group,
             synonyms: synonyms.iter().map(|s| (*s).to_owned()).collect(),
             run,
         })
