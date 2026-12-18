@@ -61,6 +61,8 @@ pub enum CommitEvent {
 impl EventEmitter<CommitEvent> for CommitView {}
 
 gpui_kit::actions!(commit_view, [ShowMessageHistory, CommitChanges, CommitAndPush, ShowDiff, RollbackFiles, AddToVcs, DeleteFiles, EditSource, MoveToChangelist, ShelveSilently]);
+// The tree's own Enter (not a keymap shortcut, so rebinding Show Diff keeps it).
+gpui_kit::actions!(commit_view, [ShowDiffOnEnter]);
 
 const CONTEXT: &str = "CommitView";
 /// The changes tree, where IntelliJ's file shortcuts apply (not in the message editor).
@@ -85,7 +87,7 @@ pub fn init(cx: &mut gpui_kit::App) {
         KeyBinding::new("secondary-alt-k", CommitAndPush, Some("CommitView > Input")),
         KeyBinding::new("secondary-d", ShowDiff, Some(TREE_CONTEXT)),
         // IntelliJ's Enter in the changes tree: the diff, as Show Diff.
-        KeyBinding::new("enter", ShowDiff, Some(TREE_CONTEXT)),
+        KeyBinding::new("enter", ShowDiffOnEnter, Some(TREE_CONTEXT)),
         KeyBinding::new("secondary-alt-z", RollbackFiles, Some(TREE_CONTEXT)),
         KeyBinding::new("secondary-alt-a", AddToVcs, Some(TREE_CONTEXT)),
         KeyBinding::new("delete", DeleteFiles, Some(TREE_CONTEXT)),
@@ -1374,6 +1376,7 @@ impl CommitView {
                 }
             }))
             .on_action(cx.listener(Self::on_show_diff))
+            .on_action(cx.listener(|this, _: &ShowDiffOnEnter, _, cx| this.show_diff(cx)))
             .on_action(cx.listener(Self::on_rollback))
             .on_action(cx.listener(Self::on_add_to_vcs))
             .on_action(cx.listener(Self::on_delete))

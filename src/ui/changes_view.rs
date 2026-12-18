@@ -29,11 +29,25 @@ use crate::ui::file_menus::entry;
 const ROOT_ID: &str = "r:";
 
 pub enum ChangesEvent {
+    /// The selection changed: preview its diff, the keyboard stays in the tree.
     OpenDiff(DiffSource),
+    /// Show Diff, Enter or a double click: the diff with the keyboard in it.
+    ShowDiff(DiffSource),
     OpenDiffInNewTab(DiffSource),
     /// The last tab was closed: the tool window goes away.
     Closed,
     Hide,
+}
+
+gpui_kit::actions!(changes_view, [ShowDiff, ShowDiffOnEnter]);
+
+const TREE_CONTEXT: &str = "ChangesTree";
+
+pub fn init(cx: &mut App) {
+    cx.bind_keys([
+        gpui_kit::KeyBinding::new("secondary-d", ShowDiff, Some(TREE_CONTEXT)),
+        gpui_kit::KeyBinding::new("enter", ShowDiffOnEnter, Some(TREE_CONTEXT)),
+    ]);
 }
 
 /// One comparison: `old` against `new`, or against the working tree.
@@ -247,6 +261,22 @@ impl ChangesView {
         }
     }
 
+    /// Show Diff (Ctrl+D, the menu, Enter, a double click): the selected
+    /// file's diff, with the keyboard in it, as IntelliJ's
+    /// `TreeHandlerEditorDiffPreview` does.
+    fn show_diff(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.last_selection.clone() else { return };
+        if let Some(source) = self.diff_source(&id) {
+            self.focus_root_of(id.strip_prefix(FILE_PREFIX), cx);
+            cx.emit(ChangesEvent::ShowDiff(source));
+        }
+    }
+
+    /// Escape in the diff preview closes it and comes back here.
+    pub fn focus_tree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.tree.update(cx, |tree, cx| tree.focus(window, cx));
+    }
+
     fn diff_source(&self, id: &str) -> Option<DiffSource> {
         let path = id.strip_prefix(FILE_PREFIX)?;
         let tab = self.tabs.get(self.active)?;
@@ -407,11 +437,11 @@ impl ChangesView {
         let model = this.model.clone();
         let (e_diff, e_tab, e_get, e_patch) = (entity.clone(), entity.clone(), entity.clone(), entity.clone());
         let (s_diff, s_tab) = (source.clone(), source.clone());
-        menu.item(entry("Show Diff", "Ctrl+D").icon(Icon::new(icons::VCS_DIFF)).disabled(source.is_none()).on_click(move |_, _, cx| {
+        menu.item(crate::ui::file_menus::action_entry("Show Diff", "changes_view::ShowDiff", cx).icon(Icon::new(icons::VCS_DIFF)).disabled(source.is_none()).on_click(move |_, _, cx| {
             if let Some(source) = s_diff.clone() {
                 e_diff.update(cx, |this, cx| {
                     this.focus_root_of(f_diff.as_deref(), cx);
-                    cx.emit(ChangesEvent::OpenDiff(source))
+                    cx.emit(ChangesEvent::ShowDiff(source))
                 })
             }
         }))
@@ -555,7 +585,13 @@ impl Render for ChangesView {
             .child(self.render_toolbar(cx))
             .when_some(message, |el, (text, color)| el.child(div().p_3().text_sm().text_color(color).child(text)))
             .child(
-                div().flex_1().min_h_0().child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .key_context(TREE_CONTEXT)
+                    .on_action(cx.listener(|this, _: &ShowDiff, _, cx| this.show_diff(cx)))
+                    .on_action(cx.listener(|this, _: &ShowDiffOnEnter, _, cx| this.show_diff(cx)))
+                    .child(
                     tree(&self.tree, {
             let tree_state = self.tree.clone();
             move |ix, entry, _, _, _| {
@@ -580,7 +616,7 @@ impl Render for ChangesView {
                                         open_entity.update(cx, |this, cx| {
                                             if let Some(source) = this.diff_source(&format!("{FILE_PREFIX}{path}")) {
                                                 this.focus_root_of(Some(&path), cx);
-                                                cx.emit(ChangesEvent::OpenDiff(source));
+                                                cx.emit(ChangesEvent::ShowDiff(source));
                                             }
                                         });
                                     }

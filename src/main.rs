@@ -65,6 +65,7 @@ fn main() {
         ui::log_view::init(cx);
         ui::workspace::init(cx);
         ui::commit_view::init(cx);
+        ui::changes_view::init(cx);
         ui::branches_popup::init(cx);
         ui::spell_overlay::init(cx);
         ui::file_editor::init(cx);

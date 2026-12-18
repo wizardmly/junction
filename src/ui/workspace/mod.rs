@@ -319,9 +319,10 @@ pub struct Workspace {
     commit: Entity<CommitView>,
     /// The modal Commit Changes dialog is open (non-modal commit off).
     modal_commit: Rc<std::cell::Cell<bool>>,
-    /// The diff preview shows the Commit tool window's selection: Escape
-    /// closes it and goes back to the tree, as IntelliJ's preview does.
-    diff_from_commit: bool,
+    /// The tool window whose selection the diff preview shows (Commit or
+    /// Changes): Escape closes it and goes back to that tree, as IntelliJ's
+    /// preview does.
+    diff_preview_of: Option<ToolWindow>,
     stash: Entity<StashView>,
     shelf: Entity<ShelfView>,
     diff: Entity<DiffView>,
@@ -556,7 +557,13 @@ impl Workspace {
             cx.subscribe_in(&changes, window, |this, _, event: &crate::ui::changes_view::ChangesEvent, _window, cx| {
                 use crate::ui::changes_view::ChangesEvent;
                 match event {
-                    ChangesEvent::OpenDiff(source) => this.open_diff(source.clone(), cx),
+                    ChangesEvent::OpenDiff(source) | ChangesEvent::ShowDiff(source) => {
+                        this.open_diff(source.clone(), cx);
+                        this.diff_preview_of = Some(ToolWindow::Changes);
+                        if matches!(event, ChangesEvent::ShowDiff(_)) {
+                            this.diff.update(cx, |diff, cx| diff.focus(_window, cx));
+                        }
+                    }
                     ChangesEvent::OpenDiffInNewTab(source) => this.open_diff_in_new_tab(source.clone(), _window, cx),
                     ChangesEvent::Closed | ChangesEvent::Hide => {
                         this.tools.hide(ToolWindow::Changes);
@@ -569,7 +576,7 @@ impl Workspace {
                     let order = commit.read(cx).file_order().to_vec();
                     this.diff.update(cx, |diff, _| diff.set_file_order(order));
                     this.open_diff(source.clone(), cx);
-                    this.diff_from_commit = true;
+                    this.diff_preview_of = Some(ToolWindow::Commit);
                     // Not behind the modal Commit Changes dialog.
                     if matches!(event, CommitEvent::ShowDiff(_)) && !this.modal_commit.get() {
                         this.diff.update(cx, |diff, cx| diff.focus(window, cx));
@@ -871,7 +878,7 @@ impl Workspace {
             log,
             commit,
             modal_commit: Default::default(),
-            diff_from_commit: false,
+            diff_preview_of: None,
             stash,
             shelf,
             diff,
