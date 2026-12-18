@@ -150,7 +150,8 @@ fn key(target: &Target) -> String {
 impl StructureView {
     pub fn new(index: Entity<CodeIndex>, cx: &mut Context<Self>) -> Self {
         let subscriptions = vec![cx.subscribe(&index, |this, _, event: &IndexEvent, cx| {
-            if matches!(event, IndexEvent::Changed) {
+            let edited_here = matches!(event, IndexEvent::Edited(path) if this.path.as_deref() == Some(path.as_str()));
+            if matches!(event, IndexEvent::Changed) || edited_here {
                 this.stale = true;
                 if this.shown {
                     this.read(cx);
