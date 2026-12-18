@@ -5,7 +5,7 @@ features: [M9]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-find-word-at-caret
-pr:
+pr: 645
 claimed: 2026-12-18
 files: [src/domain/find_word.rs, src/ui/file_editor/editing.rs, src/ui/file_editor.rs, src/ui/keymap.rs]
 ---
