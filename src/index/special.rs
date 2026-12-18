@@ -271,7 +271,7 @@ pub fn receivers(index: &ProjectIndex, lang: Lang, text: &str, qualifier: &str, 
 }
 
 /// Where a special name leads.
-pub fn targets(index: &ProjectIndex, root: &std::path::Path, path: &str, lang: Lang, text: &str, offset: usize, special: Special) -> Vec<Target> {
+pub fn targets(index: &ProjectIndex, _root: &std::path::Path, path: &str, lang: Lang, text: &str, offset: usize, special: Special) -> Vec<Target> {
     let here = |at: usize, name: &str, label: &str| {
         let (line, col) = nav::position(text, at);
         vec![Target { path: path.to_owned(), line, col, name: name.to_owned(), label: format!("{label} · {}", lang.name()), container: None }]
@@ -308,8 +308,7 @@ pub fn targets(index: &ProjectIndex, root: &std::path::Path, path: &str, lang: L
                 let source = if target.path == path {
                     Some(text.to_owned())
                 } else {
-                    let file = if ProjectIndex::is_external(&target.path) { std::path::PathBuf::from(&target.path) } else { root.join(&target.path) };
-                    std::fs::read_to_string(file).ok()
+                    index.read_text(&target.path)
                 };
                 let Some(source) = source else { continue };
                 let target_lang = index.file(&target.path).map(|e| e.lang).unwrap_or(lang);
@@ -374,10 +373,7 @@ pub fn named_argument_uses(index: &ProjectIndex, root: &std::path::Path, path: &
     let mut texts: std::collections::HashMap<String, Option<String>> = std::collections::HashMap::new();
     let mut out = Vec::new();
     for u in nav::usages(index, root, &name, Some(lang)).into_iter().filter(|u| u.group != "Declarations").take(5000) {
-        let text = texts.entry(u.path.clone()).or_insert_with(|| {
-            let file = if ProjectIndex::is_external(&u.path) { std::path::PathBuf::from(&u.path) } else { root.join(&u.path) };
-            std::fs::read_to_string(file).ok().filter(|t| t.contains(function.as_str()))
-        });
+        let text = texts.entry(u.path.clone()).or_insert_with(|| index.read_text(&u.path).filter(|t| t.contains(function.as_str())));
         let Some(text) = text.as_deref() else { continue };
         let Some(at) = crate::domain::rename::offset_of(text, u.line, u.col) else { continue };
         let after = text[at + name.len().min(text.len() - at)..].trim_start();

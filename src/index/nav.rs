@@ -451,8 +451,8 @@ fn receiver_type(index: &ProjectIndex, lang: Lang, text: &str, start: usize, dep
             if s.container.as_deref().and_then(|c| c.rsplit(['.', ':']).next()) != Some(owner.as_str()) {
                 continue;
             }
-            let path = if ProjectIndex::is_external(p) { std::path::PathBuf::from(p) } else { index.root.join(p) };
-            let line = std::fs::read_to_string(&path).ok().and_then(|t| t.lines().nth(s.line as usize).map(str::to_owned))?;
+            // The lines the entry was built from: an open file's unsaved text.
+            let line = index.read_text(p).and_then(|t| t.lines().nth(s.line as usize).map(str::to_owned))?;
             if let Some(ty) = declared_type(&line, &name).or_else(|| return_type(&line, &name)) {
                 return Some(ty);
             }
@@ -703,8 +703,7 @@ fn element_type(index: &ProjectIndex, lang: Lang, text: &str, start: usize, dept
         if s.container.as_deref().and_then(|c| c.rsplit(['.', ':']).next()) != Some(owner.as_str()) {
             continue;
         }
-        let path = if ProjectIndex::is_external(p) { std::path::PathBuf::from(p) } else { index.root.join(p) };
-        let line = std::fs::read_to_string(&path).ok().and_then(|t| t.lines().nth(s.line as usize).map(str::to_owned))?;
+        let line = index.read_text(p).and_then(|t| t.lines().nth(s.line as usize).map(str::to_owned))?;
         if let Some(ty) = element(generic_type(&line, &name)) {
             return Some(ty);
         }
@@ -1267,7 +1266,7 @@ pub fn rename_hits(index: &ProjectIndex, root: &Path, word: &str) -> Vec<crate::
     let mut out = Vec::new();
     for path in stdout.lines() {
         let Some(entry) = index.files.get(path) else { continue };
-        let Ok(text) = std::fs::read_to_string(root.join(path)) else { continue };
+        let Some(text) = index.read_text(path) else { continue };
         out.extend(occurrences_in(path, &text, entry.lang, word));
     }
     out
@@ -1412,11 +1411,11 @@ impl<'a> SameSymbol<'a> {
 /// Marks the code occurrences that name another symbol of the same name
 /// than the one declared at `declaration`:`line` (see [`SameSymbol`]), as
 /// Android Studio leaves them out of a rename.
-pub fn mark_other_symbols(index: &ProjectIndex, root: &Path, declaration: &str, line: u32, word: &str, occurrences: &mut [crate::domain::rename::Occurrence]) {
+pub fn mark_other_symbols(index: &ProjectIndex, _root: &Path, declaration: &str, line: u32, word: &str, occurrences: &mut [crate::domain::rename::Occurrence]) {
     let Some(mut same) = SameSymbol::new(index, declaration, line, word) else { return };
     let mut texts: std::collections::HashMap<String, Option<String>> = std::collections::HashMap::new();
     for o in occurrences.iter_mut().filter(|o| o.code) {
-        let text = texts.entry(o.path.clone()).or_insert_with(|| std::fs::read_to_string(root.join(&o.path)).ok());
+        let text = texts.entry(o.path.clone()).or_insert_with(|| index.read_text(&o.path));
         let Some(text) = text.as_deref() else { continue };
         let Some(offset) = crate::domain::rename::offset_of(text, o.line, o.col) else { continue };
         o.other = same.other_at(&o.path, text, offset);
@@ -2468,6 +2467,19 @@ mod tests {
         assert_eq!(lambda_params(" when (it) { 1 -> 2 } }"), None);
         assert_eq!(unmatched_before("f(a, \"(\", g(b)) // (", 14, '(', ')'), Some(1));
         assert_eq!(qualifier("rs.filter { it > \"}\" }.first", 23).map(|q| q.0).as_deref(), Some("filter"));
+    }
+
+    #[test]
+    fn an_unsaved_files_members_are_typed_from_its_editor_text() {
+        let saved = "class Repo {\n    val items: Box = Box()\n}\n\nclass Box {\n    fun open() {}\n}\n";
+        let (dir, mut index) = project(&[("Repo.kt", saved)]);
+        // Open and edited, not saved: `items` moved down a line.
+        let edited = "class Repo {\n    // the box\n    val items: Box = Box()\n}\n\nclass Box {\n    fun open() {}\n}\n";
+        index.sync_text("Repo.kt", edited);
+        let text = "fun f(repo: Repo) {\n    repo.items.\n}\n";
+        let at = text.find("items.").unwrap() + "items.".len();
+        assert_eq!(member_receivers(&index, Lang::Kotlin, text, at).unwrap().first().map(String::as_str), Some("Box"));
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
