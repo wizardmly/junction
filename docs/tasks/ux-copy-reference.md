@@ -5,7 +5,7 @@ features: [M9]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-copy-reference
-pr:
+pr: 646
 claimed: 2026-12-18
 files: [src/domain/copy_reference.rs, src/index/reference.rs, src/ui/file_editor/editing.rs, src/ui/copy_path.rs, src/ui/workspace/files.rs, src/ui/keymap.rs]
 ---
