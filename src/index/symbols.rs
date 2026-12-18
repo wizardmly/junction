@@ -632,6 +632,27 @@ fn memchr_count(bytes: &[u8]) -> usize {
     bytes.iter().filter(|c| **c == b'\n').count()
 }
 
+/// [`extract`], remembered for the last few texts: Go to Declaration and
+/// Find Usages ask about the same file once per name, and parsing a big
+/// file takes milliseconds.
+pub fn extract_shared(lang: Lang, text: &str) -> std::sync::Arc<Vec<Symbol>> {
+    use std::sync::{Arc, Mutex};
+    type Recent = Vec<(Lang, u64, usize, Arc<Vec<Symbol>>)>;
+    static RECENT: Mutex<Recent> = Mutex::new(Vec::new());
+    let hash = super::store::text_hash(text);
+    let same = |e: &(Lang, u64, usize, Arc<Vec<Symbol>>)| e.0 == lang && e.1 == hash && e.2 == text.len();
+    if let Some(hit) = RECENT.lock().ok().and_then(|recent| recent.iter().find(|e| same(e)).map(|e| e.3.clone())) {
+        return hit;
+    }
+    let symbols = Arc::new(extract(lang, text));
+    if let Ok(mut recent) = RECENT.lock() {
+        recent.retain(|e| !same(e));
+        recent.insert(0, (lang, hash, text.len(), symbols.clone()));
+        recent.truncate(8);
+    }
+    symbols
+}
+
 pub fn extract(lang: Lang, text: &str) -> Vec<Symbol> {
     let Some(tree) = parse(lang, text) else { return Vec::new() };
     let symbols = extract_from(lang, text, &tree);

@@ -680,6 +680,10 @@ fn element_type(index: &ProjectIndex, lang: Lang, text: &str, start: usize, dept
 /// `name: List<Repo>`, `fun name(): List<Repo>`, `name = listOf(Repo(…))`,
 /// `List<Repo> name`: the generic type and its first type argument.
 fn generic_type(text: &str, name: &str) -> Option<(String, String)> {
+    let lines = lines_mentioning(text, name);
+    if lines.is_empty() {
+        return None;
+    }
     let name = regex::escape(name);
     let patterns = [
         format!(r"\b{name}\s*:\s*([A-Z]\w*)\s*<\s*(?:out\s+|in\s+)?([A-Z]\w*)"),
@@ -687,13 +691,13 @@ fn generic_type(text: &str, name: &str) -> Option<(String, String)> {
         format!(r"\b([A-Z]\w*)\s*<\s*(?:\?\s*extends\s+)?([A-Z]\w*)\s*>\s+{name}\b"),
     ];
     for pattern in patterns {
-        let Ok(re) = regex::Regex::new(&pattern) else { continue };
-        if let Some(c) = re.captures(text) {
+        let Some(re) = cached_regex(&pattern) else { continue };
+        if let Some(c) = lines.iter().find_map(|line| re.captures(line)) {
             return Some((c[1].to_owned(), c[2].to_owned()));
         }
     }
-    let re = regex::Regex::new(&format!(r"\b{name}\s*=\s*(list|mutableList|set|mutableSet|array|arrayList|sequence|hashSet)Of\s*(?:<\s*([A-Z]\w*)\s*>)?\s*\(\s*([A-Z]\w*)?")).ok()?;
-    let c = re.captures(text)?;
+    let re = cached_regex(&format!(r"\b{name}\s*=\s*(list|mutableList|set|mutableSet|array|arrayList|sequence|hashSet)Of\s*(?:<\s*([A-Z]\w*)\s*>)?\s*\(\s*([A-Z]\w*)?"))?;
+    let c = lines.iter().find_map(|line| re.captures(line))?;
     let outer = match &c[1] {
         "list" => "List",
         "mutableList" => "MutableList",
@@ -707,8 +711,55 @@ fn generic_type(text: &str, name: &str) -> Option<(String, String)> {
     Some((outer.to_owned(), element.as_str().to_owned()))
 }
 
+/// A regex built from `pattern`, compiled once per thread: the resolvers
+/// build theirs around a name and ask about the same names again and again.
+pub(crate) fn cached_regex(pattern: &str) -> Option<regex::Regex> {
+    use std::cell::RefCell;
+    thread_local! {
+        static COMPILED: RefCell<HashMap<String, regex::Regex>> = RefCell::new(HashMap::new());
+    }
+    COMPILED.with(|compiled| {
+        if let Some(re) = compiled.borrow().get(pattern) {
+            return Some(re.clone());
+        }
+        let re = regex::Regex::new(pattern).ok()?;
+        let mut compiled = compiled.borrow_mut();
+        if compiled.len() >= 1024 {
+            compiled.clear();
+        }
+        compiled.insert(pattern.to_owned(), re.clone());
+        Some(re)
+    })
+}
+
+/// The lines of `text` mentioning `name` as a whole word, in order: where
+/// a declaration of it can be, so the patterns needn't scan the rest.
+fn lines_mentioning<'a>(text: &'a str, name: &str) -> Vec<&'a str> {
+    let mut out: Vec<&str> = Vec::new();
+    let mut last_start = usize::MAX;
+    for (i, _) in text.match_indices(name) {
+        let before = text[..i].chars().next_back();
+        let after = text[i + name.len()..].chars().next();
+        if before.is_some_and(is_word_char) || after.is_some_and(is_word_char) {
+            continue;
+        }
+        let start = text[..i].rfind('\n').map_or(0, |n| n + 1);
+        if start == last_start {
+            continue;
+        }
+        last_start = start;
+        let end = text[i..].find('\n').map_or(text.len(), |n| i + n);
+        out.push(&text[start..end]);
+    }
+    out
+}
+
 /// `Type name`, `Type<…> name`, `name: Type`, `name = Type(` / `new Type(`.
 fn declared_type(text: &str, name: &str) -> Option<String> {
+    let lines = lines_mentioning(text, name);
+    if lines.is_empty() {
+        return None;
+    }
     let name = regex::escape(name);
     let patterns = [
         format!(r"\b([A-Z][\w]*)\s*(?:<[^;=(){{}}]*>)?(?:\[\])?\s*[*&]?\s*\b{name}\s*[;=,)]"),
@@ -716,8 +767,8 @@ fn declared_type(text: &str, name: &str) -> Option<String> {
         format!(r"\b{name}\s*(?::=|=)\s*(?:new\s+|&)?([A-Z]\w*)\s*[(<{{.]"),
     ];
     for pattern in patterns {
-        let Ok(re) = regex::Regex::new(&pattern) else { continue };
-        if let Some(c) = re.captures(text) {
+        let Some(re) = cached_regex(&pattern) else { continue };
+        if let Some(c) = lines.iter().find_map(|line| re.captures(line)) {
             return Some(c[1].to_owned());
         }
     }
@@ -727,7 +778,7 @@ fn declared_type(text: &str, name: &str) -> Option<String> {
 /// A method's return type from its declaration line: `Foo name(`, `fun name(): Foo`, `-> Foo`.
 fn return_type(line: &str, name: &str) -> Option<String> {
     let name = regex::escape(name);
-    let re = regex::Regex::new(&format!(r"(?:\b([A-Z]\w*)(?:<[^()]*>)?\s+{name}\s*\(|\b{name}\s*\([^)]*\)\s*(?::|->)\s*([A-Z]\w*))")).ok()?;
+    let re = cached_regex(&format!(r"(?:\b([A-Z]\w*)(?:<[^()]*>)?\s+{name}\s*\(|\b{name}\s*\([^)]*\)\s*(?::|->)\s*([A-Z]\w*))"))?;
     let c = re.captures(line)?;
     c.get(1).or(c.get(2)).map(|m| m.as_str().to_owned())
 }
@@ -2358,6 +2409,20 @@ mod tests {
         let t = definitions(&index, "Use.kt", Lang::Kotlin, text, text.rfind("load").unwrap());
         assert_eq!(t.iter().map(|t| t.path.as_str()).collect::<Vec<_>>(), ["Orders.kt"]);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn finds_lines_naming_a_word_and_reuses_parses() {
+        let text = "val repo: Repo = x\nval repos = 1 // repo\nprepo()\nfoo(repo, repo)\n";
+        assert_eq!(lines_mentioning(text, "repo"), ["val repo: Repo = x", "val repos = 1 // repo", "foo(repo, repo)"]);
+        assert_eq!(declared_type(text, "repo").as_deref(), Some("Repo"));
+        assert!(cached_regex(r"\brepo\b").is_some_and(|re| re.is_match("a repo")));
+        assert!(cached_regex("(").is_none());
+        let a = crate::index::symbols::extract_shared(Lang::Kotlin, "class A { fun f() {} }");
+        let b = crate::index::symbols::extract_shared(Lang::Kotlin, "class A { fun f() {} }");
+        assert!(std::sync::Arc::ptr_eq(&a, &b));
+        assert_eq!(a.len(), 2);
+        assert!(!std::sync::Arc::ptr_eq(&a, &crate::index::symbols::extract_shared(Lang::Kotlin, "class A { fun g() {} }")));
     }
 
     #[test]
