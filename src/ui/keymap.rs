@@ -223,6 +223,7 @@ pub const ENTRIES: &[Entry] = &[
     entry(E, "Scroll to Center", "file_editor::ScrollToCenter", "EditorScrollToCenter"),
     entry(E, "Increase Font Size in All Editors", "editing::IncreaseFontSizeGlobal", "EditorIncreaseFontSizeGlobal"),
     entry(E, "Decrease Font Size in All Editors", "editing::DecreaseFontSizeGlobal", "EditorDecreaseFontSizeGlobal"),
+    entry(E, "Reset Font Size in All Editors", "editing::ResetFontSizeGlobal", "EditorResetFontSizeGlobal"),
     entry(E, "Move Caret to Page Top", "file_editor::PageTop", "EditorMoveToPageTop"),
     entry(E, "Move Caret to Page Bottom", "file_editor::PageBottom", "EditorMoveToPageBottom"),
     entry(E, "Move Caret to Page Top with Selection", "file_editor::PageTopWithSelection", "EditorMoveToPageTopWithSelection"),

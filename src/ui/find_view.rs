@@ -790,7 +790,7 @@ impl Render for FindView {
                     .min_h_0()
                     .child(div().flex_1().min_w_0().h_full().child(list))
                     .when_some(self.preview.as_ref().filter(|_| self.show_preview), |el, (_, state)| {
-                        el.child(div().w(relative(0.45)).h_full().flex_shrink_0().border_l_1().border_color(palette.border).child(Editor::new(state).bordered(false).h_full()))
+                        el.child(div().w(relative(0.45)).h_full().flex_shrink_0().border_l_1().border_color(palette.border).child(Editor::new(state).bordered(false).h_full().text_size(gpui_kit::px(crate::ui::diff_panes::font_size()))))
                     }),
             )
             .into_any_element()

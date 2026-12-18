@@ -4065,6 +4065,7 @@ impl Render for FileEditor {
             .on_action(cx.listener(Self::find_prev_word_at_caret))
             .on_action(cx.listener(Self::increase_font_size_global))
             .on_action(cx.listener(Self::decrease_font_size_global))
+            .on_action(cx.listener(Self::reset_font_size_global))
             .on_action(cx.listener(Self::toggle_column_mode))
             .on_action(cx.listener(Self::fill_paragraph))
             .on_action(cx.listener(Self::sort_lines))
@@ -4217,6 +4218,9 @@ impl Render for FileEditor {
                     h_flex().size_full().children(annotation_gutter).child(div().flex_1().min_w_0().h_full().when(vector_design, |el| el.flex_none().w(px(0.)).overflow_hidden()).text_size(px(crate::ui::diff_panes::font_size())).child(
                     Editor::new(&self.state)
                         .h_full()
+                        // Settings › Editor › Font's size: the editor's own
+                        // style comes after the theme's code size it sets.
+                        .text_size(px(crate::ui::diff_panes::font_size()))
                         .bordered(false)
                         .readonly(read_only)
                         .context_menu_with(move |menu: NativeMenu, capabilities, _, cx| {

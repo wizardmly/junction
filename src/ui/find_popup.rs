@@ -896,7 +896,7 @@ impl FindPopup {
                             .child(common::icon(common::file_icon(path)))
                             .child(path.clone()),
                     )
-                    .child(div().flex_1().min_h_0().child(Editor::new(state).bordered(false).h_full()))
+                    .child(div().flex_1().min_h_0().child(Editor::new(state).bordered(false).h_full().text_size(gpui_kit::px(crate::ui::diff_panes::font_size()))))
             });
             v_flex()
                 .flex_1()

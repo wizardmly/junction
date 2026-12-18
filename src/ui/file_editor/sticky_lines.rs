@@ -78,7 +78,7 @@ impl FileEditor {
         // Opaque, so a line sliding out underneath doesn't show through.
         let hover = background.blend(cx.palette().hover);
         let theme = gpui_kit::component::ActiveTheme::theme(&**cx);
-        let (font, font_size) = (theme.mono_font_family.clone(), theme.mono_font_size);
+        let (font, font_size) = (theme.mono_font_family.clone(), gpui_kit::px(crate::ui::diff_panes::font_size()));
         let height = pinned.iter().map(|p| p.y + 1.).fold(0., f32::max);
         // The editor's top padding (gpui-component's Input, medium size):
         // text scrolls under it, so the panel covers it too.

@@ -69,6 +69,10 @@ pub struct Settings {
     pub commit_push_dialog_protected_only: bool,
     /// Editor › Font › Size, in tenths of a point (the editor, diff and merge viewers).
     pub editor_font_tenths: u32,
+    /// The size Reset Font Size in All Editors goes back to, once Increase /
+    /// Decrease Font Size in All Editors changed it (IntelliJ's
+    /// `fontSizeToResetEditor`); `None` while it is the size above.
+    pub editor_font_reset_tenths: Option<u32>,
     /// "Protected branches": force push is refused for these (comma-separated).
     pub protected_branches: String,
     /// Commit options remembered between commits.
@@ -631,6 +635,7 @@ impl Default for Settings {
             commit_push_dialog: true,
             commit_push_dialog_protected_only: false,
             editor_font_tenths: 125,
+            editor_font_reset_tenths: None,
             protected_branches: "master, main".into(),
             sign_off: false,
             run_hooks: true,
@@ -732,6 +737,11 @@ impl Settings {
         self.editor_font_tenths as f32 / 10.
     }
 
+    /// What Reset Font Size in All Editors goes back to.
+    pub fn editor_font_reset(&self) -> u32 {
+        self.editor_font_reset_tenths.unwrap_or(self.editor_font_tenths)
+    }
+
     pub fn is_protected(&self, branch: &str) -> bool {
         self.protected_branches.split(',').map(str::trim).any(|p| !p.is_empty() && (p == branch || glob(p, branch)))
     }
@@ -804,6 +814,11 @@ impl Settings {
                 "editor_font_size" => {
                     if let Ok(size) = value.parse::<f32>() {
                         settings.editor_font_tenths = (size.clamp(8., 32.) * 10.).round() as u32;
+                    }
+                }
+                "editor_font_size_to_reset" => {
+                    if let Ok(size) = value.parse::<f32>() {
+                        settings.editor_font_reset_tenths = Some((size.clamp(8., 32.) * 10.).round() as u32);
                     }
                 }
                 "protected_branches" => settings.protected_branches = value.to_owned(),
@@ -1018,6 +1033,9 @@ impl Settings {
             self.commit_push_dialog_protected_only,
             self.editor_font_size()
         ));
+        if let Some(tenths) = self.editor_font_reset_tenths {
+            text.push_str(&format!("editor_font_size_to_reset={}\n", tenths as f32 / 10.));
+        }
         let [l, r, b] = self.tool_window_sizes;
         text.push_str(&format!(
             "theme_dark={}\ncompact_mode={}\nreopen_projects={}\nconfirm_exit={}\nsync_on_activation={}\ntool_windows={}\ntool_window_sizes={l},{r},{b}\ncommit_group_by_module={}\ncommit_group_by_root={}\n",
@@ -1098,6 +1116,7 @@ mod tests {
             cherry_pick_suffix: false,
             commit_push_dialog_protected_only: true,
             editor_font_tenths: 140,
+            editor_font_reset_tenths: Some(125),
             gradle_distribution: [("/p".to_owned(), "/opt/gradle".to_owned())].into(),
             gradle_user_home: "/data/gradle".into(),
             gradle_offline: true,

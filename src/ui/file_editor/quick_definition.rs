@@ -222,7 +222,7 @@ fn open(
                             show(&keys_pages, &keys_current, (keys_current.get() + 1) % keys_pages.len(), window, cx);
                         }
                     })
-                    .child(Editor::new(&page.state).bordered(false).h_full()),
+                    .child(Editor::new(&page.state).bordered(false).h_full().text_size(gpui_kit::px(crate::ui::diff_panes::font_size()))),
             )
             .on_ok(move |_, window, cx| {
                 ok_edit(ok_target.clone(), window, cx);
