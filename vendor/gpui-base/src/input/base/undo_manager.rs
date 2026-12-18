@@ -9,6 +9,9 @@ const MAX_CHANGES_PER_TRANSACTION: usize = 1000;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum EditIntent {
     Typing,
+    /// Junction: typing in Overwrite mode, each keystroke replacing the
+    /// character after the last.
+    Overwrite,
     Backspace,
     DeleteForward,
     Atomic,
@@ -447,6 +450,11 @@ fn is_adjacent(intent: EditIntent, previous: &Change, current: &Change) -> bool 
                 && !current.new_text.contains(['\n', '\r'])
                 && previous.new_range.start <= current.old_range.start
                 && previous.new_range.end == current.old_range.end
+        }
+        EditIntent::Overwrite => {
+            !previous.new_text.contains(['\n', '\r'])
+                && !current.new_text.contains(['\n', '\r'])
+                && current.old_range.start == previous.new_range.end
         }
         EditIntent::Backspace => {
             previous.new_text.is_empty()

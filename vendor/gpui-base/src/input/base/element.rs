@@ -706,13 +706,22 @@ impl<M: InputModeKind> TextElement<M> {
             // Apply the final horizontal offset to every caret after cursor-follow and
             // deferred scrolling have been resolved, regardless of selection order.
             let cursor_x = bounds.left() + cursor_pos.x + line_number_width;
+            // Junction: Overwrite mode draws a block over the character the
+            // next keystroke replaces (half a line wide at the line end).
+            let width = if state.overwrite && selection.is_empty() {
+                let next = state.text.char_at(cursor).filter(|c| *c != '\n' && *c != '\r');
+                let next_x = next.map(|c| caret_for(cursor_row, cursor + c.len_utf8(), false)).filter(|p| p.y == cursor_pos.y).map(|p| p.x);
+                next_x.map_or(line_height / 2., |x| (x - cursor_pos.x).max(CURSOR_WIDTH))
+            } else {
+                CURSOR_WIDTH
+            };
             cursor_infos.push(CursorRenderInfo {
                 bounds: Bounds::new(
                     point(
                         cursor_x,
                         bounds.top() + cursor_pos.y + ((line_height - cursor_height) / 2.),
                     ),
-                    size(CURSOR_WIDTH, cursor_height),
+                    size(width, cursor_height),
                 ),
                 is_active,
             });
@@ -3462,7 +3471,9 @@ impl<M: InputModeKind> Element for TextElement<M> {
         // Paint blinking cursors (shared blink state for all carets)
         if focused && show_cursor {
             for cursor_info in prepaint.cursor_infos_with_scroll() {
-                window.paint_quad(fill(cursor_info.bounds, editor_style.caret));
+                // A block (Overwrite mode) lets the character show through.
+                let block = cursor_info.bounds.size.width > CURSOR_WIDTH;
+                window.paint_quad(fill(cursor_info.bounds, if block { editor_style.caret.opacity(0.5) } else { editor_style.caret }));
             }
         }
 

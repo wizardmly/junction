@@ -504,6 +504,9 @@ pub struct InputBaseState<M: InputModeKind> {
     pub(super) align_arguments: bool,
     /// Junction: see [`PasteHook`].
     pub(super) paste_hook: Option<PasteHook>,
+    /// Junction: IntelliJ's Overwrite mode (Insert): typed text replaces the
+    /// characters after the caret.
+    pub(super) overwrite: bool,
     /// Junction: IntelliJ's Column Selection Mode (Alt+Shift+Insert): a drag
     /// and Shift+arrows select a block.
     pub(super) column_mode: bool,
@@ -924,6 +927,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             parameter_indent: None,
             align_arguments: false,
             paste_hook: None,
+            overwrite: false,
             column_mode: false,
             column_keys: None,
             typed_hook: None,
@@ -4756,6 +4760,72 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.align_arguments = align;
     }
 
+    /// Junction: IntelliJ's Toggle Insert/Overwrite (`setInsertMode`).
+    pub fn toggle_overwrite(&mut self, cx: &mut Context<Self>) {
+        self.overwrite = !self.overwrite;
+        cx.notify();
+    }
+
+    pub fn is_overwrite(&self) -> bool {
+        self.overwrite
+    }
+
+    /// Junction: a keystroke in Overwrite mode, IntelliJ's
+    /// `insertStringAtCaret(…, toProcessOverwriteMode)`: a selection is
+    /// replaced, otherwise as many characters after each caret as were
+    /// typed, never past the line end. Typed plainly, as `TypedHandler`
+    /// does then: no pairing or skipping over closers.
+    fn overwrite_typed(&mut self, new_text: &str, intent: Option<EditIntent>, window: &mut Window, cx: &mut Context<Self>) {
+        self.selections.merge_overlapping();
+        let before: Vec<CursorSelection> = self.selections.iter().copied().collect();
+        let count = new_text.chars().count();
+        let mut edits: Vec<(Range<usize>, String)> = before
+            .iter()
+            .map(|sel| {
+                if sel.start != sel.end {
+                    return (sel.start..sel.end, new_text.to_owned());
+                }
+                let line_end = self.text.line_end_offset(self.text.offset_to_point(sel.start).row);
+                let mut end = sel.start;
+                for _ in 0..count {
+                    match self.text.char_at(end).filter(|_| end < line_end) {
+                        Some(c) => end += c.len_utf8(),
+                        None => break,
+                    }
+                }
+                (sel.start..end, new_text.to_owned())
+            })
+            .collect();
+        edits.sort_by_key(|(range, _)| range.start);
+        let selected = before.iter().any(|sel| sel.start != sel.end);
+        let intent = intent.unwrap_or(if selected { EditIntent::Atomic } else { EditIntent::Overwrite });
+        self.undo_manager.begin_transaction_with(intent);
+        self.undo_manager.set_pending_intent(intent);
+        self.replace_text_in_ranges(&edits, window, cx);
+        // Each caret after its text, keeping its id.
+        let mut shift = 0isize;
+        let mut carets = Vec::with_capacity(edits.len());
+        for (range, text) in &edits {
+            carets.push((range.start, (range.start as isize + shift) as usize + text.len()));
+            shift += text.len() as isize - range.len() as isize;
+        }
+        let after: Vec<CursorSelection> = before
+            .iter()
+            .map(|sel| {
+                let at = carets.iter().find(|(start, _)| *start == sel.start).map_or(sel.start, |&(_, at)| at);
+                CursorSelection::new(sel.id, at, at)
+            })
+            .collect();
+        self.selections.replace_all(after);
+        self.update_preferred_column();
+        self.undo_manager.record_selections(before, self.selections.iter().copied().collect());
+        self.undo_manager.commit_transaction();
+        let at = self.cursor() - new_text.len().min(self.cursor());
+        M::on_text_typed(self, &(at..at), new_text, window, cx);
+        self.scroll_to(self.cursor(), None, cx);
+        cx.notify();
+    }
+
     /// Junction: see [`PasteHook`]; `None` pastes the text as it is.
     pub fn set_paste_hook(&mut self, hook: Option<PasteHook>) {
         self.paste_hook = hook;
@@ -5618,7 +5688,7 @@ impl<M: InputModeKind> InputBaseState<M> {
     ) -> CursorSelection {
         match intent {
             EditIntent::Backspace => selection.place_at(range.end, None),
-            EditIntent::DeleteForward => selection.place_at(range.start, None),
+            EditIntent::DeleteForward | EditIntent::Overwrite => selection.place_at(range.start, None),
             EditIntent::Typing | EditIntent::Atomic => {}
         }
         selection
@@ -7052,6 +7122,18 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
             self.normalize_input(new_text)
         };
         let new_text: &str = &new_text;
+
+        if self.overwrite
+            && range_utf16.is_none()
+            && self.ime_marked_range.is_none()
+            && !self.silent_replace_text
+            && !self.replaying_history
+            && self.is_multi_line()
+            && !new_text.is_empty()
+            && !new_text.contains(['\n', '\r'])
+        {
+            return self.overwrite_typed(new_text, requested_intent, window, cx);
+        }
 
         let range = range_utf16
             .as_ref()
@@ -15161,6 +15243,35 @@ mod tests {
                 assert_eq!(ranges, vec![(1, 5), (8, 9)]);
             });
         });
+    }
+
+    #[gpui::test]
+    fn test_overwrite_mode_replaces_the_characters_after_each_caret(cx: &mut TestAppContext) {
+        let view = multi_line(cx);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        let input = view.input;
+
+        setup_cursors(&mut cx, &input, "|abc\nx|y\nk|");
+        let typed = |cx: &mut VisualTestContext, text: &'static str| {
+            cx.update(|window, cx| input.update(cx, |state, cx| state.replace_text_in_range(None, text, window, cx)));
+        };
+        cx.update(|_, cx| input.update(cx, |state, cx| state.toggle_overwrite(cx)));
+        typed(&mut cx, "(");
+        // Plain typing: no closer added; never past the line end.
+        assert_cursors(&mut cx, &input, "(|bc\nx(|\nk(|");
+        typed(&mut cx, "QQ");
+        assert_cursors(&mut cx, &input, "(QQ|\nx(QQ|\nk(QQ|");
+        // One undo for the run of keystrokes.
+        cx.update(|window, cx| input.update(cx, |state, cx| state.undo(&Undo, window, cx)));
+        assert_cursors(&mut cx, &input, "|abc\nx|y\nk|");
+        // A selection is replaced as in Insert mode.
+        setup_cursors(&mut cx, &input, "a|bcd");
+        cx.update(|_, cx| input.update(cx, |state, cx| { state.set_selection(1, 3); cx.notify() }));
+        typed(&mut cx, "Z");
+        assert_cursors(&mut cx, &input, "aZ|d");
+        cx.update(|_, cx| input.update(cx, |state, cx| state.toggle_overwrite(cx)));
+        typed(&mut cx, "Y");
+        assert_cursors(&mut cx, &input, "aZY|d");
     }
 
     #[gpui::test]
