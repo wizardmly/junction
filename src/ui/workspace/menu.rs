@@ -106,6 +106,7 @@ pub(super) fn main_menu(
                 let code = |label: &'static str, name: &'static str, action: Box<dyn gpui_kit::Action>, cx: &App| editor_command(&e3, label.into(), name, action, cx);
                 menu.item(code("Find Usages", "file_editor::FindUsages", Box::new(fe::FindUsages), cx))
                     .item(code("Show Usages", "file_editor::ShowUsages", Box::new(fe::ShowUsages), cx))
+                    .item(code("Find Usages in File", "file_editor::FindUsagesInFile", Box::new(fe::FindUsagesInFile), cx))
                     .item(code("Highlight Usages in File", "file_editor::HighlightUsagesInFile", Box::new(fe::HighlightUsagesInFile), cx))
             })
             .separator()

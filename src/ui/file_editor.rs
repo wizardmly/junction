@@ -29,6 +29,8 @@ pub(crate) mod overrides;
 mod problems;
 mod test_marks;
 mod caret_usages;
+mod usages_in_file;
+pub use usages_in_file::FindUsagesInFile;
 pub(crate) mod goto_error;
 pub(crate) mod method_nav;
 pub(crate) mod brace_match;
@@ -183,6 +185,7 @@ pub fn init(cx: &mut gpui_kit::App) {
         KeyBinding::new("secondary-shift-t", GotoTest, Some(CONTEXT)),
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-y" } else { "ctrl-shift-i" }, QuickDefinition, Some(CONTEXT)),
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-shift-f7" } else { "ctrl-shift-f7" }, HighlightUsagesInFile, Some(CONTEXT)),
+        KeyBinding::new(if cfg!(target_os = "macos") { "cmd-f7" } else { "ctrl-f7" }, FindUsagesInFile, Some(CONTEXT)),
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-alt-v" } else { "ctrl-alt-v" }, IntroduceVariable, Some(CONTEXT)),
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-alt-c" } else { "ctrl-alt-c" }, IntroduceConstant, Some(CONTEXT)),
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-alt-m" } else { "ctrl-alt-m" }, ExtractMethod, Some(CONTEXT)),
@@ -551,6 +554,8 @@ pub struct FileEditor {
     sticky_task: Option<gpui_kit::Task<()>>,
     import_hint_key: (usize, usize),
     caret_usages: caret_usages::CaretUsages,
+    /// Find Usages in File's usages, for F3 / Shift+F3.
+    usages_in_file: Option<usages_in_file::UsagesInFile>,
     braces: brace_match::BraceHighlight,
     stripe_lens: stripe_lens::StripeLens,
     /// Where F2 left the caret with a problem's description showing.
@@ -1127,6 +1132,7 @@ impl FileEditor {
             sticky_task: None,
             import_hint_key: (0, 0),
             caret_usages: Default::default(),
+            usages_in_file: None,
             braces: Default::default(),
             stripe_lens: Default::default(),
             error_popup_at: None,
@@ -2910,7 +2916,7 @@ impl FileEditor {
 
     /// F3 / Shift+F3: the next match of the last search, or of the word at the caret.
     fn step_search(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.find.read(cx).open && self.step_pinned_usages(forward, cx) {
+        if !self.find.read(cx).open && (self.step_usages_in_file(forward, window, cx) || self.step_pinned_usages(forward, cx)) {
             return;
         }
         if self.find.read(cx).query_text(cx).is_empty() || !self.find.read(cx).open {
@@ -2922,6 +2928,8 @@ impl FileEditor {
     }
 
     fn open_find(&mut self, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // A text search: F3 goes on with it, not with Find Usages in File.
+        self.usages_in_file = None;
         let selected = self.state.read(cx).selected_value().to_string();
         self.find.update(cx, |f, cx| f.show(replace, Some(selected), window, cx));
     }
@@ -3986,6 +3994,7 @@ impl Render for FileEditor {
             .on_action(cx.listener(|this, _: &GotoTest, window, cx| this.goto_test(window, cx)))
             .on_action(cx.listener(|this, _: &QuickDefinition, window, cx| this.quick_definition(window, cx)))
             .on_action(cx.listener(|this, _: &HighlightUsagesInFile, window, cx| this.highlight_usages_in_file(window, cx)))
+            .on_action(cx.listener(Self::find_usages_in_file))
             .on_action(cx.listener(|this, _: &goto_error::GotoNextError, window, cx| this.goto_error(true, window, cx)))
             .on_action(cx.listener(|this, _: &goto_error::GotoPreviousError, window, cx| this.goto_error(false, window, cx)))
             .on_action(cx.listener(|this, _: &goto_error::ShowErrorDescription, _, cx| this.show_error_description(cx)))
