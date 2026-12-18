@@ -18,12 +18,13 @@ use gpui_kit::{Context, KeyBinding, Window, actions};
 use super::FileEditor;
 use crate::domain::line_edit::{self, Edited};
 use crate::domain::word_expand;
+use crate::domain::find_word;
 
 actions!(
     editing,
     [ExpandToLevel1, ExpandToLevel2, ExpandToLevel3, ExpandToLevel4, ExpandToLevel5, ExpandAllToLevel1, ExpandAllToLevel2, ExpandAllToLevel3, ExpandAllToLevel4, ExpandAllToLevel5]
 );
-actions!(editing, [DuplicateLine, CommentLine, CommentBlock, MoveLineUp, MoveLineDown, MoveStatementUp, MoveStatementDown, MoveElementLeft, MoveElementRight, Inline, UnwrapRemove, SafeDelete, CollapseRegion, ExpandRegion, CollapseAllRegions, ExpandAllRegions, CollapseRegionRecursively, ExpandRegionRecursively, ExtendSelection, ShrinkSelection, JoinLines, SplitLine, AddCaretPerSelectedLine, StartNewLine, StartNewLineBefore, CompleteStatement, ToggleCase, ToggleColumnMode, FillParagraph, SortLines, ReverseLines, Transpose, CutLineEnd, PastePlain, PasteFromHistory, ToggleInsertState, CyclicExpandWord, CyclicExpandWordBackward, IncreaseFontSizeGlobal, DecreaseFontSizeGlobal, SelectNextOccurrence, UnselectOccurrence, SelectAllOccurrences]);
+actions!(editing, [DuplicateLine, CommentLine, CommentBlock, MoveLineUp, MoveLineDown, MoveStatementUp, MoveStatementDown, MoveElementLeft, MoveElementRight, Inline, UnwrapRemove, SafeDelete, CollapseRegion, ExpandRegion, CollapseAllRegions, ExpandAllRegions, CollapseRegionRecursively, ExpandRegionRecursively, ExtendSelection, ShrinkSelection, JoinLines, SplitLine, AddCaretPerSelectedLine, StartNewLine, StartNewLineBefore, CompleteStatement, ToggleCase, ToggleColumnMode, FillParagraph, SortLines, ReverseLines, Transpose, CutLineEnd, PastePlain, PasteFromHistory, ToggleInsertState, CyclicExpandWord, CyclicExpandWordBackward, FindWordAtCaret, FindPrevWordAtCaret, IncreaseFontSizeGlobal, DecreaseFontSizeGlobal, SelectNextOccurrence, UnselectOccurrence, SelectAllOccurrences]);
 
 /// In the editor's input, over the input's own bindings for these keys.
 const INPUT: &str = "FileEditor > Input";
@@ -81,6 +82,13 @@ pub fn init(cx: &mut gpui_kit::App) {
         KeyBinding::new(&format!("{font}-."), IncreaseFontSizeGlobal, Some(INPUT)),
         KeyBinding::new(&format!("{font}-,"), DecreaseFontSizeGlobal, Some(INPUT)),
     ]);
+    // Find Word at Caret: Ctrl+F3 / Ctrl+Shift+F3; none on macOS.
+    if !mac {
+        cx.bind_keys([
+            KeyBinding::new("ctrl-f3", FindWordAtCaret, Some(INPUT)),
+            KeyBinding::new("ctrl-shift-f3", FindPrevWordAtCaret, Some(INPUT)),
+        ]);
+    }
     // IntelliJ binds Transpose and Cut up to Line End on macOS only.
     if mac {
         cx.bind_keys([KeyBinding::new("ctrl-t", Transpose, Some(INPUT)), KeyBinding::new("ctrl-k", CutLineEnd, Some(INPUT))]);
@@ -470,6 +478,49 @@ impl FileEditor {
             return self.read_only_hint(window, cx);
         }
         self.state.update(cx, |state, cx| state.paste_plain(window, cx));
+    }
+
+    /// Find Word at Caret (Ctrl+F3), IntelliJ's `FindWordAtCaretAction`.
+    pub(super) fn find_word_at_caret(&mut self, _: &FindWordAtCaret, window: &mut Window, cx: &mut Context<Self>) {
+        self.find_word(true, window, cx);
+    }
+
+    /// Find Previous Word at Caret (Ctrl+Shift+F3).
+    pub(super) fn find_prev_word_at_caret(&mut self, _: &FindPrevWordAtCaret, window: &mut Window, cx: &mut Context<Self>) {
+        self.find_word(false, window, cx);
+    }
+
+    /// IntelliJ's `FindUtil.findWordAtCaret`: the selection or the word at
+    /// the caret, found case-sensitively below (above) the caret and
+    /// selected; an open find bar takes it as its text, so F3 goes on.
+    fn find_word(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        use gpui_kit::component::{notification::Notification, WindowExt as _};
+        struct NotFoundHint;
+        let text = self.text(cx);
+        let (selection, caret) = {
+            let state = self.state.read(cx);
+            (state.selected_range(), state.cursor())
+        };
+        let Some(range) = find_word::word_at_caret(&text, selection.clone(), caret) else { return };
+        let word = text[range].to_owned();
+        if self.find.read(cx).open {
+            self.find.update(cx, |f, cx| f.show(false, Some(word.clone()), window, cx));
+            self.focus(window, cx);
+        }
+        let from = if forward || selection.is_empty() { caret } else { selection.start };
+        match find_word::find(&text, &word, from, forward) {
+            find_word::Found::At(found) => self.state.update(cx, |state, cx| state.set_selected_range(found, cx)),
+            find_word::Found::NotFound { wraps } => {
+                let shown: String = word.chars().take(80).collect();
+                let mut message = format!("\"{shown}\" not found");
+                let (action, from_end) = if forward { ("file_editor::FindNext", "top") } else { ("file_editor::FindPrevious", "bottom") };
+                if let Some(keys) = wraps.then(|| crate::ui::keymap::first_shortcut(action, cx).flatten()).flatten() {
+                    message.push_str(&format!(", press {keys} to search from the {from_end}"));
+                }
+                window.push_notification(Notification::info(message).id::<NotFoundHint>(), cx);
+            }
+        }
+        cx.notify();
     }
 
     /// Cyclic Expand Word (Alt+/), IntelliJ's `HippieCompletionAction`.
