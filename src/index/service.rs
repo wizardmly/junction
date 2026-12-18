@@ -739,9 +739,7 @@ impl CodeIndex {
                 // A private Kotlin / Java member or top-level declaration:
                 // used only in its file, as IntelliJ's use scope has it.
                 if let Some((decl_path, decl_line)) = &declaration {
-                    let jvm = index.file(decl_path).is_some_and(|e| matches!(e.lang, Lang::Kotlin | Lang::Java));
-                    let source = if *decl_path == path { Some(text.clone()) } else { std::fs::read_to_string(root.join(decl_path)).ok() };
-                    if jvm && source.as_deref().and_then(|t| t.lines().nth(*decl_line as usize)).is_some_and(|line| nav::declared_private(line, &word)) {
+                    if private_to_file(&index, &root, decl_path, *decl_line, &word, (&path, &text)) {
                         found.retain(|u| u.path == *decl_path);
                     }
                 }
@@ -850,7 +848,7 @@ impl CodeIndex {
             // A language server's references are the symbol's, exactly.
             let server_hits = server_references(&lsp, &root, lang, &path, &text, offset);
             let (declaration, line) = match go_to.await {
-                Nav::Declaration => (path, nav::position(&text, offset).0),
+                Nav::Declaration => (path.clone(), nav::position(&text, offset).0),
                 Nav::Targets(targets) => {
                     let Some(target) = targets.first() else { return Err(format!("Cannot perform refactoring.\nCannot find declaration of '{word}'.")) };
                     if ProjectIndex::is_external(&target.path) {
@@ -866,6 +864,10 @@ impl CodeIndex {
                 .map_or("symbol", |s| s.kind.label())
                 .to_owned();
             let mut occurrences = nav::rename_hits(&index, &root, &word);
+            // A private declaration: renamed in its own file only.
+            if private_to_file(&index, &root, &declaration, line, &word, (&path, &text)) {
+                occurrences.retain(|o| o.path == declaration);
+            }
             if let Some(hits) = server_hits.filter(|h| !h.is_empty()) {
                 // The server's for code; the index's in comments and strings.
                 occurrences.retain(|o| !o.code);
@@ -1495,6 +1497,17 @@ fn symbol_declared_at(index: &ProjectIndex, path: &str, text: &str, offset: usiz
         let c_like = matches!(e.lang, Lang::C | Lang::Cpp | Lang::ObjC);
         e.symbols.iter().any(|s| s.line == line && s.col == col && s.name == word && (prototypes || !(c_like && s.decl)))
     })
+}
+
+/// Whether the Kotlin / Java declaration of `word` on `line` of `decl_path`
+/// is `private`, so only its own file can use it (IntelliJ's use scope).
+/// `open` is the editor's file and text.
+fn private_to_file(index: &ProjectIndex, root: &Path, decl_path: &str, line: u32, word: &str, open: (&str, &str)) -> bool {
+    if !index.file(decl_path).is_some_and(|e| matches!(e.lang, Lang::Kotlin | Lang::Java)) {
+        return false;
+    }
+    let source = if decl_path == open.0 { Some(open.1.to_owned()) } else { std::fs::read_to_string(root.join(decl_path)).ok() };
+    source.as_deref().and_then(|t| t.lines().nth(line as usize)).is_some_and(|l| nav::declared_private(l, word))
 }
 
 /// Brings the index up to an open file's unsaved text before a query

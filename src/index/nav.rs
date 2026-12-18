@@ -143,8 +143,9 @@ pub fn definitions(index: &ProjectIndex, path: &str, lang: Lang, text: &str, off
             // `this.x`, `super.x`, `self.x`.
             Some((q, at)) if q.chars().all(is_word_char) && range.start - at <= q.len() + 3 => super::special::receivers(index, lang, text, &q, at),
             Some(_) => Vec::new(),
-            // An unqualified member call: `this` is implied.
-            None if call && !as_type && word.starts_with(|c: char| c.is_lowercase()) => super::special::receivers(index, lang, text, "", range.start),
+            // An unqualified member call or property: `this` is implied
+            // (a member shadows a top-level declaration of its name).
+            None if !as_type && word.starts_with(|c: char| c.is_lowercase()) => super::special::receivers(index, lang, text, "", range.start),
             None => Vec::new(),
         },
     };
@@ -1971,6 +1972,20 @@ mod tests {
         let u = usages_with(&index, &dir, "count", Some(Lang::Kotlin), Some(("Counter.kt", edited)));
         let lines: Vec<(u32, &str)> = u.iter().map(|u| (u.line, u.text.as_str())).collect();
         assert_eq!(lines, [(4, "private var count = 0"), (5, "fun inc() { count += 1 }"), (7, "fun get() = count")]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn an_unqualified_property_is_the_enclosing_class_member() {
+        let counter = "package ex\n\nclass Counter {\n    private var count = 0\n    fun inc() { count += 1 }\n}\n";
+        let other = "package ex\n\ndata class Line(val count: Int)\nval count = 3\n";
+        let (dir, index) = project(&[("Counter.kt", counter), ("Line.kt", other)]);
+        let t = definitions(&index, "Counter.kt", Lang::Kotlin, counter, at(counter, "count +="));
+        assert_eq!(t.iter().map(|t| (t.path.as_str(), t.line)).collect::<Vec<_>>(), [("Counter.kt", 3)]);
+        // Outside any class declaring it: the top-level one and the member both stay candidates.
+        let free = "package ex\n\nfun f() = count\n";
+        let t = definitions(&index, "Free.kt", Lang::Kotlin, free, at(free, "count\n"));
+        assert!(t.iter().any(|t| t.path == "Line.kt" && t.line == 3), "{t:?}");
         std::fs::remove_dir_all(&dir).ok();
     }
 
