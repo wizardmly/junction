@@ -1011,6 +1011,15 @@ impl Workspace {
                 let path = project_path(self, path, cx);
                 self.annotate(path, revision.clone(), window, cx);
             }
+            DiffEvent::Escape => {
+                // IntelliJ's ChangesViewEditorDiffPreview.handleEscapeKey.
+                if diff == &self.diff && self.diff_from_commit && self.front == Front::Diff && self.active_group == 0 {
+                    self.close_front(Front::Diff, cx);
+                    if self.tools.is_open(ToolWindow::Commit) {
+                        self.commit.update(cx, |commit, cx| commit.focus_tree(window, cx));
+                    }
+                }
+            }
             DiffEvent::OpenInWindow => {
                 let view = diff.read(cx);
                 let (Some(repository), Some(source)) = (view.repository().cloned(), view.source().cloned()) else { return };
@@ -1096,6 +1105,7 @@ impl Workspace {
     pub(super) fn open_diff(&mut self, source: crate::ui::diff_view::DiffSource, cx: &mut Context<Self>) {
         use crate::ui::diff_view::DiffSource;
         self.save_before_diff(&source, cx);
+        self.diff_from_commit = false;
         let Some(mut repository) = self.model.read(cx).repository().cloned() else { return };
         // Local changes have paths relative to the project: in a multi-root
         // project the diff opens in the root that holds the file.

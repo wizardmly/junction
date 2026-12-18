@@ -172,6 +172,8 @@ pub enum DiffEvent {
     Annotate { path: String, revision: Option<String> },
     /// Show Diff in Separate Window.
     OpenInWindow,
+    /// Escape with nothing to cancel in the panes (closes a diff preview).
+    Escape,
 }
 
 impl gpui_kit::EventEmitter<DiffEvent> for DiffView {}
@@ -288,6 +290,12 @@ impl DiffView {
     }
 
     /// Closing the diff's editor tab.
+    /// Moves the keyboard into the panes (Show Diff from the Commit tool
+    /// window), so F7 and the caret keys work at once.
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        window.focus(&self.panes.focus, cx);
+    }
+
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.flush_save();
         self.source = None;
@@ -1352,6 +1360,7 @@ impl DiffView {
         let (left, right) = (panes.next().unwrap(), panes.next().unwrap());
         let entity = cx.entity();
         pane_area("diff-two-side", &self.panes.focus, cx)
+            .on_key_down(cx.listener(Self::on_escape))
             .child(self.panes.render_stripe(0, left_marks, thumb, cx))
             .child(left)
             .child(divider)
@@ -1523,6 +1532,7 @@ impl DiffView {
         let thumb = palette.text_disabled.opacity(0.25);
         let entity = cx.entity();
         pane_area("diff-unified", &self.panes.focus, cx)
+            .on_key_down(cx.listener(Self::on_escape))
             .child(pane)
             .child(self.panes.render_stripe(1, marks, thumb, cx))
             .context_menu(move |menu, window, cx| DiffView::context_menu(&entity, menu, window, cx))
@@ -1646,6 +1656,16 @@ fn side_colors(kind: RowKind, is_left: bool, unified: bool, palette: &Palette) -
         RowKind::Deleted | RowKind::Modified if is_left => Some((palette.diff_deleted, palette.diff_deleted_word)),
         RowKind::Inserted | RowKind::Modified if !is_left => Some((palette.diff_inserted, palette.diff_inserted_word)),
         _ => None,
+    }
+}
+
+impl DiffView {
+    /// Runs after the panes' own keys: Escape that cleared no selection.
+    fn on_escape(&mut self, event: &gpui_kit::KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let k = &event.keystroke;
+        if k.key == "escape" && !k.modifiers.modified() {
+            cx.emit(DiffEvent::Escape);
+        }
     }
 }
 
