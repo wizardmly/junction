@@ -5,7 +5,7 @@ features: [M9]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-cyclic-expand-word
-pr:
+pr: 644
 claimed: 2026-12-18
 files: [src/domain/word_expand.rs, src/ui/file_editor/editing.rs, src/ui/file_editor.rs, src/ui/keymap.rs]
 ---
