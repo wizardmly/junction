@@ -787,7 +787,7 @@ impl Render for SearchEverywhere {
                     .border_t_1()
                     .border_color(palette.border)
                     .child(h_flex().h(px(22.)).px_3().gap_1().text_xs().text_color(palette.text_secondary).child(common::icon(common::file_icon(path))).child(path.clone()))
-                    .child(div().flex_1().min_h_0().child(Editor::new(state).bordered(false).h_full()))
+                    .child(div().flex_1().min_h_0().child(Editor::new(state).bordered(false).h_full().text_size(gpui_kit::px(crate::ui::diff_panes::font_size()))))
             });
             v_flex().child(div().h(px(height)).border_t_1().border_color(palette.border).child(list)).children(preview).into_any_element()
         };

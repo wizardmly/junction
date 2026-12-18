@@ -134,7 +134,7 @@ impl FileEditor {
                                 .left(-pad_left)
                                 .w(input.size.width + pad_left + pad_right)
                                 .h(line_height * lines + pad_y * 2.)
-                                .child(Editor::new(&fragment).bordered(false).h_full()),
+                                .child(Editor::new(&fragment).bordered(false).h_full().text_size(gpui_kit::px(crate::ui::diff_panes::font_size()))),
                         ),
                 ),
             )

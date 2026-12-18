@@ -543,7 +543,12 @@ impl SettingsView {
         }
         next.code_style.set_builders(&self.builders.read(cx).value());
         if let Ok(size) = self.font_size.read(cx).value().trim().parse::<f32>() {
-            next.editor_font_tenths = (size.clamp(8., 32.) * 10.).round() as u32;
+            let tenths = (size.clamp(8., 32.) * 10.).round() as u32;
+            // A size set here is the one Reset Font Size goes back to.
+            if tenths != Settings::get(cx).editor_font_tenths {
+                next.editor_font_reset_tenths = None;
+            }
+            next.editor_font_tenths = tenths;
         }
         // Keep what changed elsewhere meanwhile (tool window sizes, View Options).
         let mut current = Settings::get(cx).clone();
@@ -591,6 +596,7 @@ fn copy_options(from: &Settings, to: &mut Settings) {
     to.commit_push_dialog = from.commit_push_dialog;
     to.commit_push_dialog_protected_only = from.commit_push_dialog_protected_only;
     to.editor_font_tenths = from.editor_font_tenths;
+    to.editor_font_reset_tenths = from.editor_font_reset_tenths;
     to.protected_branches = from.protected_branches.clone();
     to.sign_off = from.sign_off;
     to.run_hooks = from.run_hooks;

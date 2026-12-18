@@ -24,7 +24,7 @@ actions!(
     editing,
     [ExpandToLevel1, ExpandToLevel2, ExpandToLevel3, ExpandToLevel4, ExpandToLevel5, ExpandAllToLevel1, ExpandAllToLevel2, ExpandAllToLevel3, ExpandAllToLevel4, ExpandAllToLevel5]
 );
-actions!(editing, [DuplicateLine, CommentLine, CommentBlock, MoveLineUp, MoveLineDown, MoveStatementUp, MoveStatementDown, MoveElementLeft, MoveElementRight, Inline, UnwrapRemove, SafeDelete, CollapseRegion, ExpandRegion, CollapseAllRegions, ExpandAllRegions, CollapseRegionRecursively, ExpandRegionRecursively, ExtendSelection, ShrinkSelection, JoinLines, SplitLine, AddCaretPerSelectedLine, StartNewLine, StartNewLineBefore, CompleteStatement, ToggleCase, ToggleColumnMode, FillParagraph, SortLines, ReverseLines, Transpose, CutLineEnd, PastePlain, PasteFromHistory, ToggleInsertState, CyclicExpandWord, CyclicExpandWordBackward, FindWordAtCaret, FindPrevWordAtCaret, CopyReference, IncreaseFontSizeGlobal, DecreaseFontSizeGlobal, SelectNextOccurrence, UnselectOccurrence, SelectAllOccurrences]);
+actions!(editing, [DuplicateLine, CommentLine, CommentBlock, MoveLineUp, MoveLineDown, MoveStatementUp, MoveStatementDown, MoveElementLeft, MoveElementRight, Inline, UnwrapRemove, SafeDelete, CollapseRegion, ExpandRegion, CollapseAllRegions, ExpandAllRegions, CollapseRegionRecursively, ExpandRegionRecursively, ExtendSelection, ShrinkSelection, JoinLines, SplitLine, AddCaretPerSelectedLine, StartNewLine, StartNewLineBefore, CompleteStatement, ToggleCase, ToggleColumnMode, FillParagraph, SortLines, ReverseLines, Transpose, CutLineEnd, PastePlain, PasteFromHistory, ToggleInsertState, CyclicExpandWord, CyclicExpandWordBackward, FindWordAtCaret, FindPrevWordAtCaret, CopyReference, IncreaseFontSizeGlobal, DecreaseFontSizeGlobal, ResetFontSizeGlobal, SelectNextOccurrence, UnselectOccurrence, SelectAllOccurrences]);
 
 /// In the editor's input, over the input's own bindings for these keys.
 const INPUT: &str = "FileEditor > Input";
@@ -680,6 +680,19 @@ impl FileEditor {
         step_editor_font(-1, cx);
     }
 
+    /// Reset Font Size in All Editors, IntelliJ's `EditorResetFontSizeGlobal`
+    /// (`ResetFontSizeActionBase.AllEditorsStrategy`): the size before
+    /// Increase / Decrease Font Size in All Editors changed it.
+    pub(super) fn reset_font_size_global(&mut self, _: &ResetFontSizeGlobal, _: &mut Window, cx: &mut Context<Self>) {
+        let settings = crate::settings::Settings::get(cx);
+        if settings.editor_font_reset() != settings.editor_font_tenths {
+            crate::settings::Settings::update(cx, |s| {
+                s.editor_font_tenths = s.editor_font_reset();
+                s.editor_font_reset_tenths = None;
+            });
+        }
+    }
+
     /// IntelliJ's `ToggleCaseAction`: one direction for all the carets
     /// (lower case when any has an upper-case letter); Java and Kotlin
     /// string escapes keep their case.
@@ -886,8 +899,12 @@ fn text_hash(text: &str) -> u64 {
 
 fn step_editor_font(step: i32, cx: &mut Context<FileEditor>) {
     let tenths = crate::settings::Settings::get(cx).editor_font_tenths;
-    if let Some(tenths) = stepped_font_tenths(tenths, step) {
-        crate::settings::Settings::update(cx, |s| s.editor_font_tenths = tenths);
+    if let Some(next) = stepped_font_tenths(tenths, step) {
+        crate::settings::Settings::update(cx, |s| {
+            // The size before the first step is the one to reset to.
+            s.editor_font_reset_tenths.get_or_insert(tenths);
+            s.editor_font_tenths = next;
+        });
     }
 }
 
