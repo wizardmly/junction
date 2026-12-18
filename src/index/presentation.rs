@@ -109,8 +109,11 @@ pub fn completion_texts(lang: Lang, text: &str) -> HashMap<(u32, String), Comple
     };
     let src = |n: Node| squash(&text[n.byte_range()]);
     let mut put = |name: Node, params: Option<String>, ty: Option<String>, receiver: Option<String>| {
-        let companion = lang == Lang::Kotlin && in_companion(name);
-        out.insert((name.start_position().row as u32, text[name.byte_range()].to_owned()), CompletionText { params, ty, receiver, companion });
+        let class_level = match lang {
+            Lang::Kotlin => in_companion(name),
+            _ => java_static(name),
+        };
+        out.insert((name.start_position().row as u32, text[name.byte_range()].to_owned()), CompletionText { params, ty, receiver, class_level });
     };
     for node in descendants(tree.root_node()) {
         match (lang, node.kind()) {
@@ -179,9 +182,10 @@ pub struct CompletionText {
     pub ty: Option<String>,
     /// An extension's receiver type.
     pub receiver: Option<String>,
-    /// A Kotlin companion object's member: reached through the class's
-    /// name (`Repo.MAX`), not through an instance.
-    pub companion: bool,
+    /// Reached through the type's name (`Repo.MAX`), not an instance: a
+    /// Kotlin companion object's member, a Java `static` member (an
+    /// interface's fields are).
+    pub class_level: bool,
 }
 
 /// Whether a Kotlin declaration's nearest enclosing class-like declaration
@@ -196,6 +200,27 @@ fn in_companion(name: Node) -> bool {
         }
     }
     false
+}
+
+/// Whether the Java member whose name this is is static: declared so, or
+/// a field of an interface or annotation (implicitly static).
+fn java_static(name: Node) -> bool {
+    let mut decl = name.parent();
+    while let Some(d) = decl.filter(|d| !matches!(d.kind(), "method_declaration" | "field_declaration" | "constant_declaration")) {
+        decl = d.parent();
+        if matches!(d.kind(), "class_body" | "program") {
+            return false;
+        }
+    }
+    let Some(decl) = decl else { return false };
+    let fields_of_interface = matches!(decl.kind(), "field_declaration" | "constant_declaration")
+        && decl.parent().is_some_and(|b| matches!(b.kind(), "interface_body" | "annotation_type_body"));
+    let declared = children(decl).iter().any(|c| c.kind() == "modifiers" && {
+        let mut cursor = c.walk();
+        let found = c.children(&mut cursor).any(|m| m.kind() == "static");
+        found
+    });
+    fields_of_interface || declared
 }
 
 /// A Kotlin function's parameters as completion writes them: `name: Type`,
