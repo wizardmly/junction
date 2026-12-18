@@ -714,7 +714,9 @@ impl CodeIndex {
             }
             let mut found = {
                 let index = index.read().unwrap();
-                let mut found = nav::usages(&index, &root, &word, lang);
+                // This file as the editor has it, unsaved changes and all.
+                let open = (!ProjectIndex::is_external(&path)).then_some((path.as_str(), text.as_str()));
+                let mut found = nav::usages_with(&index, &root, &word, lang, open);
                 // From a library's source: that library's usages too.
                 if let Some(library) = ProjectIndex::is_external(&path).then(|| index.external.library_of(&path)).flatten() {
                     found.extend(nav::library_usages(&index, &library.files, &word));
@@ -734,6 +736,15 @@ impl CodeIndex {
                         _ => None,
                     }
                 };
+                // A private Kotlin / Java member or top-level declaration:
+                // used only in its file, as IntelliJ's use scope has it.
+                if let Some((decl_path, decl_line)) = &declaration {
+                    let jvm = index.file(decl_path).is_some_and(|e| matches!(e.lang, Lang::Kotlin | Lang::Java));
+                    let source = if *decl_path == path { Some(text.clone()) } else { std::fs::read_to_string(root.join(decl_path)).ok() };
+                    if jvm && source.as_deref().and_then(|t| t.lines().nth(*decl_line as usize)).is_some_and(|line| nav::declared_private(line, &word)) {
+                        found.retain(|u| u.path == *decl_path);
+                    }
+                }
                 if let Some(mut same) = declaration.and_then(|(p, l)| nav::SameSymbol::new(&index, &p, l, &word)) {
                     let mut texts: std::collections::HashMap<String, Option<String>> = std::collections::HashMap::new();
                     found.retain(|u| {

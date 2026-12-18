@@ -660,6 +660,13 @@ pub fn usage_ranges(root: &Path, usages: &[Usage], word: &str) -> Vec<Option<std
 /// Find Usages: whole-word occurrences in indexed source files (via
 /// `git grep`), plus the other side of any bridge the symbol crosses.
 pub fn usages(index: &ProjectIndex, root: &Path, word: &str, lang: Option<Lang>) -> Vec<Usage> {
+    usages_with(index, root, word, lang, None)
+}
+
+/// [`usages`], with `open` (a path and the editor's text, unsaved changes
+/// and all) read from that text rather than the saved file, as IntelliJ
+/// searches documents.
+pub fn usages_with(index: &ProjectIndex, root: &Path, word: &str, lang: Option<Lang>, open: Option<(&str, &str)>) -> Vec<Usage> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     // The symbol's own language family lists first.
@@ -675,7 +682,10 @@ pub fn usages(index: &ProjectIndex, root: &Path, word: &str, lang: Option<Lang>)
     for key in &keys {
         for (p, e, b) in index.bridges_keyed(key) {
             if seen.insert((p.to_owned(), b.line)) {
-                let text = line_of(root, p, b.line);
+                let text = match open {
+                    Some((path, text)) if path == p => text.lines().nth(b.line as usize).map(|l| l.trim().to_owned()).unwrap_or_default(),
+                    _ => line_of(root, p, b.line),
+                };
                 out.push(Usage { path: p.to_owned(), line: b.line, col: b.col, text, group: format!("{} ({})", b.label(), e.lang.name()) });
             }
         }
@@ -691,6 +701,9 @@ pub fn usages(index: &ProjectIndex, root: &Path, word: &str, lang: Option<Lang>)
     for line in stdout.lines() {
         let mut parts = line.splitn(4, ':');
         let (Some(path), Some(l), Some(c), Some(text)) = (parts.next(), parts.next(), parts.next(), parts.next()) else { continue };
+        if open.is_some_and(|(open, _)| open == path) {
+            continue;
+        }
         let Some((path, entry)) = index.files.get_key_value(path) else { continue };
         let (Ok(l), Ok(c)) = (l.parse::<u32>(), c.parse::<u32>()) else { continue };
         // git reports the first match's byte column; the line's later
@@ -702,9 +715,28 @@ pub fn usages(index: &ProjectIndex, root: &Path, word: &str, lang: Option<Lang>)
             _ => groups.push((path.as_str(), entry, hits.collect())),
         }
     }
+    // The open file's hits, from its text.
+    if let Some((open, text)) = open {
+        if let Some((path, entry)) = index.files.get_key_value(open) {
+            let hits: Vec<(u32, usize, String)> = text
+                .lines()
+                .enumerate()
+                .flat_map(|(l, line)| word_columns(line, word, 0).map(move |c| (l as u32, c, line.to_owned())))
+                .collect();
+            if !hits.is_empty() {
+                groups.push((path.as_str(), entry, hits));
+            }
+        }
+    }
     // Each file's comments and string literals: text there isn't a usage.
     // Files are read and scanned on every core.
-    let usages_in = |path: &str, entry: &super::store::FileEntry, hits: &[(u32, usize, String)]| usages_in_file(root, path, entry, hits, word);
+    let usages_in = |path: &str, entry: &super::store::FileEntry, hits: &[(u32, usize, String)]| {
+        let source = match open {
+            Some((open, text)) if open == path => text.to_owned(),
+            _ => std::fs::read_to_string(root.join(path)).unwrap_or_default(),
+        };
+        usages_in_file(&source, path, entry, hits, word)
+    };
     let next = std::sync::atomic::AtomicUsize::new(0);
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 8).min(groups.len().max(1));
     let mut per_file: Vec<(usize, Vec<Usage>)> = std::thread::scope(|scope| {
@@ -738,6 +770,12 @@ pub fn usages(index: &ProjectIndex, root: &Path, word: &str, lang: Option<Lang>)
     out
 }
 
+/// Whether `line` declares `word` with a `private` modifier before it
+/// (Kotlin / Java: `private var count = 0`, `private static int count;`).
+pub fn declared_private(line: &str, word: &str) -> bool {
+    word_columns(line, word, 0).next().is_some_and(|at| line[..at].split(|c: char| !is_word_char(c)).any(|w| w == "private"))
+}
+
 /// Byte columns of `word`'s whole-word occurrences in `line`, from `from`.
 fn word_columns<'a>(line: &'a str, word: &'a str, from: usize) -> impl Iterator<Item = usize> + 'a {
     let from = from.min(line.len());
@@ -749,10 +787,9 @@ fn word_columns<'a>(line: &'a str, word: &'a str, from: usize) -> impl Iterator<
 
 /// The usages among `hits` (0-based line, byte column, line text) in one
 /// file: not in its comments or strings, its declarations marked.
-fn usages_in_file(root: &Path, path: &str, entry: &super::store::FileEntry, hits: &[(u32, usize, String)], word: &str) -> Vec<Usage> {
-    let source = std::fs::read_to_string(root.join(path)).unwrap_or_default();
+fn usages_in_file(source: &str, path: &str, entry: &super::store::FileEntry, hits: &[(u32, usize, String)], word: &str) -> Vec<Usage> {
     let starts: Vec<usize> = std::iter::once(0).chain(source.match_indices('\n').map(|(i, _)| i + 1)).collect();
-    let skip = comments_and_strings(&source, entry.lang);
+    let skip = comments_and_strings(source, entry.lang);
     // Lines declaring `word`: the UTF-16 columns of the names.
     let mut declared: std::collections::HashMap<u32, Vec<u32>> = std::collections::HashMap::new();
     for s in entry.symbols.iter().filter(|s| s.name == word) {
@@ -1062,7 +1099,7 @@ pub fn library_usages(index: &ProjectIndex, files: &[String], word: &str) -> Vec
                                 }
                             }
                         }
-                        done.push((i, usages_in_file(Path::new("/"), path, entry, &hits, word)));
+                        done.push((i, usages_in_file(&text, path, entry, &hits, word)));
                     }
                     done
                 })
@@ -1924,6 +1961,27 @@ mod tests {
         let lines: Vec<(&str, u32)> = u.iter().map(|u| (u.path.as_str(), u.line)).collect();
         assert_eq!(lines, [("app/com/ex/Text.java", 5), ("app/com/ex/Main.kt", 4)]);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn usages_read_the_open_file_from_its_text() {
+        let saved = "package ex\n\nclass Counter {\n    private var count = 0\n    fun inc() { count += 1 }\n}\n";
+        let (dir, index) = project(&[("Counter.kt", saved)]);
+        let edited = "package ex\n\nclass Counter {\n    val extra = 2\n    private var count = 0\n    fun inc() { count += 1 }\n    // count\n    fun get() = count\n}\n";
+        let u = usages_with(&index, &dir, "count", Some(Lang::Kotlin), Some(("Counter.kt", edited)));
+        let lines: Vec<(u32, &str)> = u.iter().map(|u| (u.line, u.text.as_str())).collect();
+        assert_eq!(lines, [(4, "private var count = 0"), (5, "fun inc() { count += 1 }"), (7, "fun get() = count")]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn finds_private_declarations() {
+        assert!(declared_private("    private var count = 0", "count"));
+        assert!(declared_private("  private static final int count = 1;", "count"));
+        assert!(declared_private("private fun helper() {}", "helper"));
+        assert!(!declared_private("    var count = 0 // private", "count"));
+        assert!(!declared_private("    internal val privateCount = 0", "privateCount"));
+        assert!(!declared_private("fun inc() { count += 1 }", "count"));
     }
 
     #[test]
