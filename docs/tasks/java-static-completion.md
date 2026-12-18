@@ -5,7 +5,7 @@ features: [M7]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/java-static-completion
-pr:
+pr: 666
 claimed: 2026-12-18
 files: [src/index/presentation.rs, src/infra/index_code_model.rs, src/index/nav.rs, src/domain/completion.rs]
 ---
