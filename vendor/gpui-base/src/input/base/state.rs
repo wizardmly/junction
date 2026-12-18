@@ -5433,7 +5433,9 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.paste_clipboard(true, window, cx);
     }
 
-    fn paste_clipboard(&mut self, plain: bool, window: &mut Window, cx: &mut Context<Self>) {
+    /// Junction: `Paste`, or with `plain` Paste as Plain Text, run from
+    /// code (Paste from History).
+    pub fn paste_clipboard(&mut self, plain: bool, window: &mut Window, cx: &mut Context<Self>) {
         if !self.is_editable() {
             self.reject_readonly_edit(cx);
             return;

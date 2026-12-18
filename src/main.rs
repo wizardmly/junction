@@ -68,6 +68,7 @@ fn main() {
         ui::branches_popup::init(cx);
         ui::spell_overlay::init(cx);
         ui::file_editor::init(cx);
+        ui::clipboard_history::init(cx);
         ui::find_bar::init(cx);
         ui::completion::init(cx);
         // After every module bound its keys: Settings › Keymap's changes go over them.

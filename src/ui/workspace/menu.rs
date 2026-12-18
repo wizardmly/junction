@@ -85,6 +85,7 @@ pub(super) fn main_menu(
             .item(code("Copy Path/Reference…", "file_editor::CopyPathReference", Box::new(fe::CopyPathReference), cx))
             .item(code("Paste", "input::Paste", Box::new(input::Paste), cx))
             .item(code("Paste as Plain Text", "editing::PastePlain", Box::new(editing::PastePlain), cx))
+            .item(code("Paste from History…", "editing::PasteFromHistory", Box::new(editing::PasteFromHistory), cx))
             .item(code("Delete", "input::Delete", Box::new(input::Delete), cx))
             .separator()
             .submenu("Find", window, cx, move |menu, _, cx| {

@@ -22,7 +22,7 @@ actions!(
     editing,
     [ExpandToLevel1, ExpandToLevel2, ExpandToLevel3, ExpandToLevel4, ExpandToLevel5, ExpandAllToLevel1, ExpandAllToLevel2, ExpandAllToLevel3, ExpandAllToLevel4, ExpandAllToLevel5]
 );
-actions!(editing, [DuplicateLine, CommentLine, CommentBlock, MoveLineUp, MoveLineDown, MoveStatementUp, MoveStatementDown, MoveElementLeft, MoveElementRight, Inline, UnwrapRemove, SafeDelete, CollapseRegion, ExpandRegion, CollapseAllRegions, ExpandAllRegions, CollapseRegionRecursively, ExpandRegionRecursively, ExtendSelection, ShrinkSelection, JoinLines, SplitLine, AddCaretPerSelectedLine, StartNewLine, StartNewLineBefore, CompleteStatement, ToggleCase, ToggleColumnMode, FillParagraph, SortLines, ReverseLines, Transpose, CutLineEnd, PastePlain, IncreaseFontSizeGlobal, DecreaseFontSizeGlobal, SelectNextOccurrence, UnselectOccurrence, SelectAllOccurrences]);
+actions!(editing, [DuplicateLine, CommentLine, CommentBlock, MoveLineUp, MoveLineDown, MoveStatementUp, MoveStatementDown, MoveElementLeft, MoveElementRight, Inline, UnwrapRemove, SafeDelete, CollapseRegion, ExpandRegion, CollapseAllRegions, ExpandAllRegions, CollapseRegionRecursively, ExpandRegionRecursively, ExtendSelection, ShrinkSelection, JoinLines, SplitLine, AddCaretPerSelectedLine, StartNewLine, StartNewLineBefore, CompleteStatement, ToggleCase, ToggleColumnMode, FillParagraph, SortLines, ReverseLines, Transpose, CutLineEnd, PastePlain, PasteFromHistory, IncreaseFontSizeGlobal, DecreaseFontSizeGlobal, SelectNextOccurrence, UnselectOccurrence, SelectAllOccurrences]);
 
 /// In the editor's input, over the input's own bindings for these keys.
 const INPUT: &str = "FileEditor > Input";
@@ -67,6 +67,8 @@ pub fn init(cx: &mut gpui_kit::App) {
         KeyBinding::new(if mac { "ctrl-shift-g" } else { "alt-shift-j" }, UnselectOccurrence, Some(INPUT)),
         KeyBinding::new(if mac { "ctrl-cmd-g" } else { "ctrl-alt-shift-j" }, SelectAllOccurrences, Some(INPUT)),
         KeyBinding::new(if mac { "cmd-alt-shift-v" } else { "ctrl-alt-shift-v" }, PastePlain, Some(INPUT)),
+        KeyBinding::new(if mac { "cmd-shift-v" } else { "ctrl-shift-v" }, PasteFromHistory, Some(INPUT)),
+        KeyBinding::new(if mac { "cmd-shift-insert" } else { "ctrl-shift-insert" }, PasteFromHistory, Some(INPUT)),
     ]);
     // Increase / Decrease Font Size in All Editors: Alt+Shift+. / , (⌃⇧. /
     // ⌃⇧, on macOS); the keymap adds `alt->` / `alt-<`, as Linux reports them.
@@ -464,6 +466,23 @@ impl FileEditor {
             return self.read_only_hint(window, cx);
         }
         self.state.update(cx, |state, cx| state.paste_plain(window, cx));
+    }
+
+    /// Paste from History… (Ctrl+Shift+V), IntelliJ's `PasteFromHistoryAction`:
+    /// the clipboard history to choose from, pasted here with Paste or
+    /// Paste as Plain Text.
+    pub(super) fn paste_from_history(&mut self, _: &PasteFromHistory, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only() {
+            return self.read_only_hint(window, cx);
+        }
+        let state = self.state.downgrade();
+        crate::ui::clipboard_history::open(
+            std::rc::Rc::new(move |plain, window, cx| {
+                state.update(cx, |state, cx| state.paste_clipboard(plain, window, cx)).ok();
+            }),
+            window,
+            cx,
+        );
     }
 
     /// Increase / Decrease Font Size in All Editors, IntelliJ's

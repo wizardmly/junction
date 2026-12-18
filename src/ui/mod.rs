@@ -20,6 +20,7 @@ pub mod diff_view;
 pub mod diff_window;
 pub mod editor_window;
 pub mod copy_path;
+pub mod clipboard_history;
 pub mod text_buffer;
 pub mod text_panes;
 pub mod tool_windows;
