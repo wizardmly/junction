@@ -446,7 +446,7 @@ impl Workspace {
         };
     }
 
-    fn close_front(&mut self, front: Front, cx: &mut Context<Self>) {
+    pub(super) fn close_front(&mut self, front: Front, cx: &mut Context<Self>) {
         match front {
             Front::Editor(ix) => return self.close_tabs(vec![ix], cx),
             Front::Diff => self.diff.update(cx, |diff, cx| diff.clear(cx)),

@@ -39,7 +39,11 @@ use crate::ui::diff_view::DiffSource;
 mod menu;
 
 pub enum CommitEvent {
+    /// The selection changed: preview its diff, the keyboard stays in the tree.
     OpenDiff(DiffSource),
+    /// Show Diff, Enter or a double click: preview the diff and move the
+    /// keyboard into it (IntelliJ's `performDiffAction`).
+    ShowDiff(DiffSource),
     OpenDiffInNewTab(DiffSource),
     /// "Commit and Push…" committed; show the Push dialog next.
     OpenPush,
@@ -80,6 +84,8 @@ pub fn init(cx: &mut gpui_kit::App) {
         KeyBinding::new("secondary-enter", CommitChanges, Some("CommitView > Input")),
         KeyBinding::new("secondary-alt-k", CommitAndPush, Some("CommitView > Input")),
         KeyBinding::new("secondary-d", ShowDiff, Some(TREE_CONTEXT)),
+        // IntelliJ's Enter in the changes tree: the diff, as Show Diff.
+        KeyBinding::new("enter", ShowDiff, Some(TREE_CONTEXT)),
         KeyBinding::new("secondary-alt-z", RollbackFiles, Some(TREE_CONTEXT)),
         KeyBinding::new("secondary-alt-a", AddToVcs, Some(TREE_CONTEXT)),
         KeyBinding::new("delete", DeleteFiles, Some(TREE_CONTEXT)),
@@ -1136,9 +1142,20 @@ impl CommitView {
     }
 
     fn on_show_diff(&mut self, _: &ShowDiff, _: &mut Window, cx: &mut Context<Self>) {
+        self.show_diff(cx);
+    }
+
+    /// Show Diff (Ctrl+D, the toolbar button, Enter, a double click): the
+    /// selected file's diff, with the keyboard in it.
+    fn show_diff(&mut self, cx: &mut Context<Self>) {
         if let Some(source) = self.last_selection.clone().and_then(|id| self.diff_source(&id)) {
-            cx.emit(CommitEvent::OpenDiff(source));
+            cx.emit(CommitEvent::ShowDiff(source));
         }
+    }
+
+    /// Escape in the diff preview closes it and comes back here.
+    pub fn focus_tree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.tree.update(cx, |tree, cx| tree.focus(window, cx));
     }
 
     fn on_rollback(&mut self, _: &RollbackFiles, window: &mut Window, cx: &mut Context<Self>) {
@@ -1247,13 +1264,7 @@ impl CommitView {
                 tool_button("commit-rollback", icons::VCS_REVERT, "Rollback…")
                     .on_click(cx.listener(|this, _, window, cx| this.rollback(None, window, cx))),
             )
-            .child(tool_button("commit-diff", icons::VCS_DIFF, "Show Diff").on_click(cx.listener(
-                |this, _, _, cx| {
-                    if let Some(source) = this.last_selection.clone().and_then(|id| this.diff_source(&id)) {
-                        cx.emit(CommitEvent::OpenDiff(source));
-                    }
-                },
-            )))
+            .child(tool_button("commit-diff", icons::VCS_DIFF, "Show Diff").on_click(cx.listener(|this, _, _, cx| this.show_diff(cx))))
             .child(
                 tool_button("commit-shelve", icons::VCS_CHANGELIST, "Shelve Changes…")
                     .on_click(cx.listener(|this, _, window, cx| this.shelve(window, cx))),
@@ -1401,7 +1412,18 @@ impl CommitView {
                     .split_once(':')
                     .and_then(|(_, rest)| rest.strip_prefix(common::REPO_PREFIX))
                     .and_then(|prefix| repo_branches.get(prefix).cloned());
-                ListItem::new(ix).py_0().px_1().h(px(row_height())).child(
+                let (open_entity, is_file) = (entity.clone(), file.is_some());
+                ListItem::new(ix)
+                    .py_0()
+                    .px_1()
+                    .h(px(row_height()))
+                    // IntelliJ's double click on a file: its diff, with the keyboard in it.
+                    .on_click(move |event, _, cx| {
+                        if is_file && event.click_count() == 2 {
+                            open_entity.update(cx, |this, cx| this.show_diff(cx));
+                        }
+                    })
+                    .child(
                     h_flex()
                         .w_full()
                         .gap_1()

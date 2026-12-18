@@ -184,7 +184,7 @@ pub(super) fn commit_menu(
         }))
         .item(action_entry("Show Diff", "commit_view::ShowDiff", cx).icon(Icon::new(icons::VCS_DIFF)).disabled(d_diff.is_none()).on_click(move |_, _, cx| {
             if let Some(source) = d_diff.clone() {
-                e_diff.update(cx, |_, cx| cx.emit(CommitEvent::OpenDiff(source)))
+                e_diff.update(cx, |_, cx| cx.emit(CommitEvent::ShowDiff(source)))
             }
         }))
         .item(entry("Show Diff in a New Tab", "").icon(Icon::new(icons::VCS_DIFF)).disabled(d_tab.is_none()).on_click(move |_, _, cx| {

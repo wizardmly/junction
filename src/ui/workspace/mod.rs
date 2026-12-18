@@ -319,6 +319,9 @@ pub struct Workspace {
     commit: Entity<CommitView>,
     /// The modal Commit Changes dialog is open (non-modal commit off).
     modal_commit: Rc<std::cell::Cell<bool>>,
+    /// The diff preview shows the Commit tool window's selection: Escape
+    /// closes it and goes back to the tree, as IntelliJ's preview does.
+    diff_from_commit: bool,
     stash: Entity<StashView>,
     shelf: Entity<ShelfView>,
     diff: Entity<DiffView>,
@@ -562,10 +565,15 @@ impl Workspace {
                 }
             }),
             cx.subscribe_in(&commit, window, |this, commit, event: &CommitEvent, window, cx| match event {
-                CommitEvent::OpenDiff(source) => {
+                CommitEvent::OpenDiff(source) | CommitEvent::ShowDiff(source) => {
                     let order = commit.read(cx).file_order().to_vec();
                     this.diff.update(cx, |diff, _| diff.set_file_order(order));
-                    this.open_diff(source.clone(), cx)
+                    this.open_diff(source.clone(), cx);
+                    this.diff_from_commit = true;
+                    // Not behind the modal Commit Changes dialog.
+                    if matches!(event, CommitEvent::ShowDiff(_)) && !this.modal_commit.get() {
+                        this.diff.update(cx, |diff, cx| diff.focus(window, cx));
+                    }
                 }
                 CommitEvent::OpenDiffInNewTab(source) => this.open_diff_in_new_tab(source.clone(), window, cx),
                 CommitEvent::RefreshDiff => {
@@ -863,6 +871,7 @@ impl Workspace {
             log,
             commit,
             modal_commit: Default::default(),
+            diff_from_commit: false,
             stash,
             shelf,
             diff,
