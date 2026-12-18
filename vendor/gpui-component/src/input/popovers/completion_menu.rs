@@ -389,7 +389,11 @@ impl CompletionMenu {
         cx.notify();
     }
 
-    fn origin(&self, cx: &App) -> Option<Point<Pixels>> {
+    /// Where the menu goes, relative to the editor's input bounds: its
+    /// top-left corner below the caret's line, moved left so the items' text
+    /// starts under the typed prefix (IntelliJ's `LookupUi.calculatePosition`
+    /// shifts by the cell renderer's text indent); and the line's height.
+    fn origin(&self, text_indent: Pixels, cx: &App) -> Option<(Point<Pixels>, Pixels)> {
         let editor = self.editor.upgrade()?;
         let editor = editor.read(cx);
         let Some((cursor_bounds, line_height)) = editor.cursor_layout() else {
@@ -398,12 +402,27 @@ impl CompletionMenu {
         let cursor_origin = cursor_bounds.origin;
 
         let scroll_origin = editor.scroll_offset();
+        // How far the caret is past the start of the prefix being completed.
+        let cursor = editor.cursor();
+        let start = self.trigger_start_offset.unwrap_or(self.offset).min(cursor);
+        let typed = match (editor.range_to_bounds(&(start..start)), editor.range_to_bounds(&(cursor..cursor))) {
+            (Some(from), Some(to)) if from.origin.y == to.origin.y => (to.origin.x - from.origin.x).max(px(0.)),
+            _ => px(0.),
+        };
 
-        Some(
+        Some((
             scroll_origin + cursor_origin - editor.input_bounds().origin
-                + Point::new(-px(4.), line_height + px(4.)),
-        )
+                + Point::new(-typed - text_indent, line_height),
+            line_height,
+        ))
     }
+}
+
+/// Junction: whether a lookup `height` tall goes above the caret's line,
+/// with `below` and `above` the room on either side: only when it doesn't
+/// fit below and there is more room above (IntelliJ's `LookupUi`).
+fn goes_above(height: Pixels, below: Pixels, above: Pixels) -> bool {
+    height > below && above > below
 }
 
 impl Render for CompletionMenu {
@@ -417,7 +436,11 @@ impl Render for CompletionMenu {
             return Empty.into_any_element();
         }
 
-        let Some(pos) = self.origin(cx) else {
+        // The item's padding, and its kind icon and the gap after it.
+        let icons = cx.try_global::<CompletionKindIcons>().is_some();
+        let rem = window.rem_size();
+        let text_indent = rem * if icons { 2. } else { 0.5 };
+        let Some((pos, line_height)) = self.origin(text_indent, cx) else {
             return Empty.into_any_element();
         };
 
@@ -438,6 +461,18 @@ impl Render for CompletionMenu {
             None => MAX_MENU_HEIGHT,
         };
         let abs_pos = editor.read(cx).input_bounds().origin + pos;
+        // IntelliJ's lookup goes above the caret's line when it doesn't fit
+        // below and there is more room above; it never covers the line.
+        let (rows, font) = {
+            let delegate = self.list.read(cx).delegate();
+            (delegate.items.len() as f32, delegate.font_size.unwrap_or(rem * 0.75))
+        };
+        let height = ((font + rem * 0.5) * rows).min(max_height) + rem * 0.5;
+        let viewport = window.viewport_size().height;
+        let line_top = abs_pos.y - line_height;
+        let below = viewport - abs_pos.y - px(8.);
+        let above = line_top - px(8.);
+        let flip = goes_above(height, below, above);
         // Junction: as wide as the window allows; near its right edge the
         // menu moves left to stay inside (IntelliJ's lookup does).
         let max_width = configured_max.min(window.bounds().size.width - px(16.));
@@ -446,7 +481,11 @@ impl Render for CompletionMenu {
                 > window.bounds().size.width;
 
         deferred(
-            anchored().position(abs_pos).snap_to_window_with_margin(px(8.)).child(
+            anchored()
+                .when(flip, |this| this.anchor(gpui::Anchor::BottomLeft))
+                .position(if flip { Point::new(abs_pos.x, line_top) } else { abs_pos })
+                .snap_to_window_with_margin(px(8.))
+                .child(
             div()
                 .flex()
                 .flex_row()
@@ -491,6 +530,14 @@ impl Render for CompletionMenu {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_lookup_goes_above_only_without_room_below() {
+        assert!(!goes_above(px(200.), px(300.), px(500.)));
+        assert!(goes_above(px(200.), px(100.), px(500.)));
+        // Little room either way: below, as IntelliJ keeps it there.
+        assert!(!goes_above(px(200.), px(150.), px(120.)));
+    }
 
     #[gpui::test]
     fn hiding_an_old_menu_does_not_dismiss_a_new_completion_response(
