@@ -5,7 +5,7 @@ features: [M9]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-lookup-font-size
-pr:
+pr: 651
 claimed: 2026-12-18
 files: [vendor/gpui-component/src/input/popovers/completion_menu.rs, vendor/gpui-base/src/input/base/layout.rs, vendor/gpui-base/src/input/base/element.rs, vendor/gpui-base/src/input/base/state.rs]
 ---
