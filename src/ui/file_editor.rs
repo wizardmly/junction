@@ -691,13 +691,24 @@ impl HoverProvider for IndexProvider {
             }
         }
         let task = self.index.read(cx).hover(self.path.clone(), text.to_string(), offset, cx);
-        cx.spawn(async move |_| {
-            Ok(task.await.map(|value| lsp_types::Hover {
-                contents: lsp_types::HoverContents::Markup(lsp_types::MarkupContent { kind: lsp_types::MarkupKind::Markdown, value }),
-                range: None,
-            }))
-        })
+        markdown_hover(task, cx)
     }
+
+    /// A completion item's: the index's documentation, on text that is not
+    /// the file's, so neither the index nor a language server keeps it.
+    fn completion_documentation(&self, text: &Rope, offset: usize, _: &mut Window, cx: &mut gpui_kit::App) -> gpui_kit::Task<anyhow::Result<Option<lsp_types::Hover>>> {
+        let task = self.index.read(cx).preview_hover(self.path.clone(), text.to_string(), offset, cx);
+        markdown_hover(task, cx)
+    }
+}
+
+fn markdown_hover(task: gpui_kit::Task<Option<String>>, cx: &mut gpui_kit::App) -> gpui_kit::Task<anyhow::Result<Option<lsp_types::Hover>>> {
+    cx.spawn(async move |_| {
+        Ok(task.await.map(|value| lsp_types::Hover {
+            contents: lsp_types::HoverContents::Markup(lsp_types::MarkupContent { kind: lsp_types::MarkupKind::Markdown, value }),
+            range: None,
+        }))
+    })
 }
 
 fn line_start(text: &str, line: usize) -> usize {

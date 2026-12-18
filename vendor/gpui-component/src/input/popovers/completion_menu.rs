@@ -3,7 +3,8 @@ use std::rc::Rc;
 use gpui::{
     Action, AnyElement, App, AppContext, Context, DismissEvent, Empty, Entity, EventEmitter, Global,
     Half as _, HighlightStyle, InteractiveElement as _, IntoElement, ParentElement, Pixels, Point,
-    Render, RenderOnce, SharedString, Styled, StyledText, Subscription, WeakEntity, Window,
+    Render, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled, StyledText, Subscription, Task,
+    WeakEntity, Window,
     anchored, deferred, div, prelude::FluentBuilder, px, relative,
 };
 use lsp_types::CompletionItem;
@@ -218,6 +219,14 @@ pub struct CompletionMenu {
     /// The offset of the first character that triggered the completion.
     pub(crate) trigger_start_offset: Option<usize>,
     query: SharedString,
+    /// Junction: Quick Documentation beside the menu, for the selected item
+    /// (IntelliJ's `LookupPopupContext`): the item list's generation and
+    /// the item it was asked for, and what came back.
+    docs: bool,
+    generation: u64,
+    doc_for: Option<(u64, usize)>,
+    doc: Option<String>,
+    _doc_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -262,6 +271,11 @@ impl CompletionMenu {
                 open: false,
                 trigger_start_offset: None,
                 query: SharedString::default(),
+                docs: false,
+                generation: 0,
+                doc_for: None,
+                doc: None,
+                _doc_task: None,
                 _subscriptions,
             }
         })
@@ -337,6 +351,10 @@ impl CompletionMenu {
     pub(crate) fn hide(&mut self, cx: &mut Context<Self>) {
         self.open = false;
         self.trigger_start_offset = None;
+        self.docs = false;
+        self.doc_for = None;
+        self.doc = None;
+        self._doc_task = None;
         cx.notify();
     }
 
@@ -365,10 +383,25 @@ impl CompletionMenu {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let items = items.into();
+        let items: Vec<CompletionItem> = items.into();
         self.offset = offset;
         self.open = true;
-        let font_size = self.editor.upgrade().and_then(|editor| editor.read(cx).font_size());
+        let editor = self.editor.upgrade();
+        let font_size = editor.as_ref().and_then(|editor| editor.read(cx).font_size());
+        self.docs = editor.is_some_and(|editor| editor.read(cx).completion_menu_state().docs);
+        // Junction: the same items again (Quick Documentation was asked for)
+        // keep the selection.
+        let same = {
+            let delegate = self.list.read(cx).delegate();
+            delegate.query == self.query
+                && delegate.items.len() == items.len()
+                && delegate.items.iter().zip(&items).all(|(a, b)| **a == *b)
+        };
+        if same {
+            cx.notify();
+            return;
+        }
+        self.generation = self.generation.wrapping_add(1);
         self.list.update(cx, |this, cx| {
             this.delegate_mut().font_size = font_size;
             let longest_ix = items
@@ -387,6 +420,39 @@ impl CompletionMenu {
         });
 
         cx.notify();
+    }
+
+    /// Junction: looks up the documentation of the selected item, once per
+    /// item: the editor's hover provider on the text as it would read with
+    /// the item picked. The last one shown stays until the new one comes.
+    fn request_doc(&mut self, ix: usize, item: &CompletionItem, window: &mut Window, cx: &mut Context<Self>) {
+        let key = (self.generation, ix);
+        if self.doc_for == Some(key) {
+            return;
+        }
+        self.doc_for = Some(key);
+        let Some(editor) = self.editor.upgrade() else {
+            return;
+        };
+        let range = self.trigger_start_offset.unwrap_or(self.offset)..self.offset;
+        let (text, offset, provider) = {
+            let editor = editor.read(cx);
+            let (text, offset) = editor.completion_preview(item, range);
+            (text, offset, editor.lsp().hover_provider.clone())
+        };
+        let Some(provider) = provider else {
+            return;
+        };
+        let task = provider.completion_documentation(&text, offset, window, cx);
+        self._doc_task = Some(cx.spawn(async move |this, cx| {
+            let doc = task.await.ok().flatten().map(super::hover_popover::hover_markdown);
+            _ = this.update(cx, |this, cx| {
+                if this.doc_for == Some(key) {
+                    this.doc = doc;
+                    cx.notify();
+                }
+            });
+        }));
     }
 
     /// Where the menu goes, relative to the editor's input bounds: its
@@ -418,6 +484,20 @@ impl CompletionMenu {
     }
 }
 
+/// IntelliJ's lookup documentation: `lookupDocPopupWidth` and
+/// `lookupDocPopupMinHeight`.
+const DOC_WIDTH: f32 = 450.;
+const DOC_MIN_HEIGHT: f32 = 300.;
+
+/// Junction: whether the documentation goes right of a list at `x` that is
+/// `list` wide: when it fits there, else left when it fits there, else on
+/// the roomier side (IntelliJ tries `Position.RIGHT`, then `LEFT`).
+fn doc_side_right(x: Pixels, list: Pixels, doc: Pixels, window: Pixels) -> bool {
+    let right = window - (x + list + POPOVER_GAP);
+    let left = x - POPOVER_GAP;
+    right >= doc || left < doc && right >= left
+}
+
 /// Junction: whether a lookup `height` tall goes above the caret's line,
 /// with `below` and `above` the room on either side: only when it doesn't
 /// fit below and there is more room above (IntelliJ's `LookupUi`).
@@ -444,12 +524,18 @@ impl Render for CompletionMenu {
             return Empty.into_any_element();
         };
 
-        let selected_documentation = self
-            .list
-            .read(cx)
-            .delegate()
-            .selected_item()
-            .and_then(|item| item.documentation.clone());
+        let selected = {
+            let delegate = self.list.read(cx).delegate();
+            delegate.selected_item().cloned().map(|item| (delegate.selected_ix, item))
+        };
+        let selected_documentation = match &selected {
+            Some((_, item)) if item.documentation.is_some() => item.documentation.clone(),
+            Some((ix, item)) if self.docs => {
+                self.request_doc(*ix, item, window, cx);
+                self.doc.clone().map(lsp_types::Documentation::String)
+            }
+            _ => None,
+        };
 
         let Some(editor) = self.editor.upgrade() else {
             return Empty.into_any_element();
@@ -476,9 +562,25 @@ impl Render for CompletionMenu {
         // Junction: as wide as the window allows; near its right edge the
         // menu moves left to stay inside (IntelliJ's lookup does).
         let max_width = configured_max.min(window.bounds().size.width - px(16.));
-        let vertical_layout =
-            abs_pos.x + configured_max + POPOVER_GAP + configured_max + POPOVER_GAP
-                > window.bounds().size.width;
+        // Junction: the documentation goes beside the list, 450px wide, to
+        // its right when that fits and else to its left, lined up with the
+        // list's top (its bottom when the list is above the caret), as
+        // tall as the list but at least 300px (IntelliJ's
+        // `LookupPopupBoundsHandler`).
+        let doc_width = px(DOC_WIDTH);
+        let list_width = {
+            let delegate = self.list.read(cx).delegate();
+            let chars = delegate.items.iter().map(|item| {
+                item.label.chars().count()
+                    + item.label_details.as_ref().map_or(0, |d| {
+                        d.detail.as_ref().map_or(0, |s| s.chars().count()) + d.description.as_ref().map_or(0, |s| s.chars().count() + 2)
+                    })
+                    + item.detail.as_ref().map_or(0, |d| d.chars().count() + 2)
+            });
+            (font * 0.6 * chars.max().unwrap_or(0) as f32 + text_indent + rem).clamp(px(120.), max_width)
+        };
+        let doc_on_right = doc_side_right(abs_pos.x, list_width, doc_width, window.bounds().size.width);
+        let doc_height = px(DOC_MIN_HEIGHT).max(height);
 
         deferred(
             anchored()
@@ -487,11 +589,7 @@ impl Render for CompletionMenu {
                 .snap_to_window_with_margin(px(8.))
                 .child(
             div()
-                .flex()
-                .flex_row()
-                .gap(POPOVER_GAP)
-                .items_start()
-                .when(vertical_layout, |this| this.flex_col())
+                .relative()
                 .child(
                     editor_popover("completion-menu", cx)
                         .max_w(max_width)
@@ -499,21 +597,30 @@ impl Render for CompletionMenu {
                         .child(List::new(&self.list).max_h(max_height)),
                 )
                 .when_some(selected_documentation, |this, documentation| {
-                    let mut doc = match documentation {
+                    let doc = match documentation {
                         lsp_types::Documentation::String(s) => s.clone(),
                         lsp_types::Documentation::MarkupContent(mc) => mc.value.clone(),
                     };
-                    if vertical_layout {
-                        doc = doc.split("\n").next().unwrap_or_default().to_string();
-                    }
-
                     this.child(
-                        div().child(
-                            editor_popover("completion-menu", cx)
-                                .w(configured_max)
-                                .px_2()
-                                .child(render_markdown("doc", doc, window, cx)),
-                        ),
+                        div()
+                            .absolute()
+                            .when(doc_on_right, |this| this.left(relative(1.)).ml(POPOVER_GAP))
+                            .when(!doc_on_right, |this| this.right(relative(1.)).mr(POPOVER_GAP))
+                            .when(flip, |this| this.bottom_0())
+                            .when(!flip, |this| this.top_0())
+                            .child(
+                                editor_popover("completion-doc", cx)
+                                    .w(doc_width)
+                                    .max_h(doc_height)
+                                    .px_2()
+                                    .child(
+                                        div()
+                                            .id("completion-doc-scroll")
+                                            .max_h(doc_height)
+                                            .overflow_y_scroll()
+                                            .child(render_markdown("doc", doc, window, cx)),
+                                    ),
+                            ),
                     )
                 })
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| {
@@ -530,6 +637,16 @@ impl Render for CompletionMenu {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_documentation_goes_right_of_the_lookup_unless_only_left_has_room() {
+        let window = px(1600.);
+        assert!(doc_side_right(px(300.), px(200.), px(450.), window));
+        assert!(!doc_side_right(px(1000.), px(200.), px(450.), window));
+        // Neither fits: the roomier side.
+        assert!(doc_side_right(px(100.), px(200.), px(450.), px(600.)));
+        assert!(!doc_side_right(px(300.), px(200.), px(450.), px(600.)));
+    }
 
     #[test]
     fn the_lookup_goes_above_only_without_room_below() {

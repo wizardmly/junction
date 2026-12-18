@@ -10,6 +10,10 @@ pub struct CompletionMenuState {
     pub trigger_start_offset: Option<usize>,
     pub query: String,
     pub items: Vec<CompletionItem>,
+    /// Junction: Quick Documentation was asked for while the menu is open,
+    /// so the selected item's documentation shows beside it until it closes
+    /// (IntelliJ's `LookupPopupContext`).
+    pub docs: bool,
     revision: u64,
 }
 
@@ -79,8 +83,62 @@ impl InputBaseState<EditorMode> {
         self.extras.context_menu_content.completion.items = items;
         self.extras.context_menu_content.completion.open =
             !self.extras.context_menu_content.completion.items.is_empty();
+        let open = self.extras.context_menu_content.completion.open;
+        self.extras.context_menu_content.completion.docs &= open;
         self.extras.context_menu_content.completion.bump();
         cx.notify();
+    }
+
+    /// Junction: Quick Documentation while the completion menu is open:
+    /// the selected item's documentation shows beside the menu, following
+    /// the selection, until the menu closes. False when no menu is open.
+    pub fn show_completion_docs(&mut self, cx: &mut Context<Self>) -> bool {
+        let menu = &mut self.extras.context_menu_content.completion;
+        if !menu.open {
+            return false;
+        }
+        if !menu.docs {
+            menu.docs = true;
+            menu.bump();
+            cx.notify();
+        }
+        true
+    }
+
+    /// Junction: the text as it would read with `item` picked in place of
+    /// `fallback_range`, and where the item's word starts in it: what the
+    /// item's documentation is looked up on. Additional edits (an import)
+    /// are left out, so the lines stay where they are.
+    pub fn completion_preview(&self, item: &CompletionItem, fallback_range: Range<usize>) -> (Rope, usize) {
+        let (range, new_text) = self.completion_edit(item, fallback_range);
+        let new_text = new_text.replacen("$0", "", 1);
+        let mut text = self.text.clone();
+        text.replace(range.clone(), &new_text);
+        (text, range.start)
+    }
+
+    /// The range an item replaces and the text it puts there.
+    fn completion_edit(&self, item: &CompletionItem, fallback_range: Range<usize>) -> (Range<usize>, String) {
+        let mut range = fallback_range;
+        let mut new_text = item.label.clone();
+        if let Some(edit) = item.text_edit.as_ref() {
+            match edit {
+                lsp_types::CompletionTextEdit::Edit(edit) => {
+                    new_text.clone_from(&edit.new_text);
+                    range = self.text.position_to_offset(&edit.range.start)
+                        ..self.text.position_to_offset(&edit.range.end);
+                }
+                lsp_types::CompletionTextEdit::InsertAndReplace(edit) => {
+                    new_text.clone_from(&edit.new_text);
+                    range = self.text.position_to_offset(&edit.replace.start)
+                        ..self.text.position_to_offset(&edit.replace.end);
+                }
+            }
+        } else if let Some(insert_text) = item.insert_text.as_ref() {
+            new_text.clone_from(insert_text);
+            range = range.end..range.end;
+        }
+        (range, new_text)
     }
 
     pub fn present_code_actions(&mut self, items: Vec<CodeActionItem>, cx: &mut Context<Self>) {
@@ -152,6 +210,7 @@ impl InputBaseState<EditorMode> {
     pub fn dismiss_completion_overlay(&mut self, cx: &mut Context<Self>) {
         if self.extras.context_menu_content.completion.open {
             self.extras.context_menu_content.completion.open = false;
+            self.extras.context_menu_content.completion.docs = false;
             cx.notify();
         }
     }
@@ -170,25 +229,7 @@ impl InputBaseState<EditorMode> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let mut range = fallback_range;
-        let mut new_text = item.label.clone();
-        if let Some(edit) = item.text_edit.as_ref() {
-            match edit {
-                lsp_types::CompletionTextEdit::Edit(edit) => {
-                    new_text.clone_from(&edit.new_text);
-                    range = self.text.position_to_offset(&edit.range.start)
-                        ..self.text.position_to_offset(&edit.range.end);
-                }
-                lsp_types::CompletionTextEdit::InsertAndReplace(edit) => {
-                    new_text.clone_from(&edit.new_text);
-                    range = self.text.position_to_offset(&edit.replace.start)
-                        ..self.text.position_to_offset(&edit.replace.end);
-                }
-            }
-        } else if let Some(insert_text) = item.insert_text.as_ref() {
-            new_text.clone_from(insert_text);
-            range = range.end..range.end;
-        }
+        let (range, mut new_text) = self.completion_edit(item, fallback_range);
         // Junction: also apply the item's additional edits (an auto-import),
         // which all lie before the completed word, and keep the caret after it.
         let extra: Vec<(Range<usize>, String)> = item
