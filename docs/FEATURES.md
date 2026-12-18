@@ -87,6 +87,7 @@
 | Checkout Revision | M2 | ✅ |
 | Show Repository at Revision | M4 | ✅（提交右键 → 显示该版本的文件树，双击打开只读编辑器） |
 | Compare with Local | M3 | ✅（提交详情里文件的右键菜单也有 Compare with Local / Compare Before with Local） |
+| Changes 工具窗口（Changes Between X and local / X and Y）的 diff 预览 | M3 | ✅（选中文件只预览、焦点留在树上；Show Diff（Ctrl+D、右键菜单，快捷键跟随键位表）/ Enter / 双击文件打开预览并把焦点移进 diff，F7 直接可用；预览里 Esc 关闭预览、焦点回到树，同 IntelliJ `ChangesBrowserToolWindowTreeEditorDiffPreview`。Linux 实测） |
 | Reset Current Branch to Here…（Soft / Mixed / Hard / Keep） | M2 | ✅ |
 | Revert Commit | M3 | ✅（冲突走进行中操作横幅） |
 | Undo Commit（最新的未推送提交） | M2 | ✅ |

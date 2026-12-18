@@ -1012,11 +1012,16 @@ impl Workspace {
                 self.annotate(path, revision.clone(), window, cx);
             }
             DiffEvent::Escape => {
-                // IntelliJ's ChangesViewEditorDiffPreview.handleEscapeKey.
-                if diff == &self.diff && self.diff_from_commit && self.front == Front::Diff && self.active_group == 0 {
+                // IntelliJ's ChangesViewEditorDiffPreview / TreeHandlerEditorDiffPreview.handleEscapeKey.
+                let Some(owner) = self.diff_preview_of else { return };
+                if diff == &self.diff && self.front == Front::Diff && self.active_group == 0 {
                     self.close_front(Front::Diff, cx);
-                    if self.tools.is_open(ToolWindow::Commit) {
-                        self.commit.update(cx, |commit, cx| commit.focus_tree(window, cx));
+                    if self.tools.is_open(owner) {
+                        match owner {
+                            ToolWindow::Commit => self.commit.update(cx, |commit, cx| commit.focus_tree(window, cx)),
+                            ToolWindow::Changes => self.changes.update(cx, |changes, cx| changes.focus_tree(window, cx)),
+                            _ => {}
+                        }
                     }
                 }
             }
@@ -1105,7 +1110,7 @@ impl Workspace {
     pub(super) fn open_diff(&mut self, source: crate::ui::diff_view::DiffSource, cx: &mut Context<Self>) {
         use crate::ui::diff_view::DiffSource;
         self.save_before_diff(&source, cx);
-        self.diff_from_commit = false;
+        self.diff_preview_of = None;
         let Some(mut repository) = self.model.read(cx).repository().cloned() else { return };
         // Local changes have paths relative to the project: in a multi-root
         // project the diff opens in the root that holds the file.

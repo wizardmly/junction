@@ -357,11 +357,13 @@ pub const ENTRIES: &[Entry] = &[
 ];
 
 // IntelliJ exposes one Diff.ShowDiff action. Junction has separate listeners
-// for the Commit tree and Log, each with its own binding context.
+// for the Commit tree, the Changes tool window and Log, each with its own
+// binding context.
 fn binding_entries() -> impl Iterator<Item = Entry> {
     ENTRIES.iter().copied().flat_map(|entry| {
-        let log = (entry.ij == "Diff.ShowDiff").then_some(Entry { action: "git_log::ShowDiff", ..entry });
-        std::iter::once(entry).chain(log)
+        let show_diff = entry.ij == "Diff.ShowDiff";
+        let others = ["git_log::ShowDiff", "changes_view::ShowDiff"].into_iter().filter(move |_| show_diff);
+        std::iter::once(entry).chain(others.map(move |action| Entry { action, ..entry }))
     })
 }
 
@@ -773,7 +775,7 @@ mod tests {
         assert!(k.resolve(&settings, km::MAC_OS, &sync).is_empty());
         assert!(k.resolve(&settings, "child", &apply).is_empty());
         assert_eq!(k.inherited(&settings, "custom", &apply), ["ctrl-f10"]);
-        for id in ["git_log::ShowDiff", "commit_view::ShowDiff"] {
+        for id in ["git_log::ShowDiff", "commit_view::ShowDiff", "changes_view::ShowDiff"] {
             assert_eq!(k.resolve(&settings, "child", &action(id)), ["alt-d"]);
             assert_eq!(k.resolve(&settings, km::DEFAULT, &action(id)), ["ctrl-d"]);
         }
