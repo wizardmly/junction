@@ -63,16 +63,18 @@ impl<'a> IndexCodeModel<'a> {
         static CACHE: std::sync::OnceLock<std::sync::Mutex<Cache>> = std::sync::OnceLock::new();
         const KEEP: usize = 64;
         let cache = CACHE.get_or_init(Default::default);
-        if let Some((_, texts)) = cache.lock().ok().and_then(|c| c.get(path).filter(|(mtime, _)| *mtime == entry.mtime).cloned()) {
+        // An open file's unsaved text, whose lines the entry has, is keyed
+        // by its hash (its entry's mtime is 0 for every edit).
+        let key = self.index.edited_hash(path).unwrap_or(entry.mtime);
+        if let Some((_, texts)) = cache.lock().ok().and_then(|c| c.get(path).filter(|(k, _)| *k == key).cloned()) {
             return texts;
         }
-        let full = if ProjectIndex::is_external(path) { PathBuf::from(path) } else { self.index.root.join(path) };
-        let texts = std::sync::Arc::new(std::fs::read_to_string(full).map(|text| presentation::completion_texts(entry.lang, &text)).unwrap_or_default());
+        let texts = std::sync::Arc::new(self.index.read_text(path).map(|text| presentation::completion_texts(entry.lang, &text)).unwrap_or_default());
         if let Ok(mut cache) = cache.lock() {
             if cache.len() >= KEEP {
                 cache.clear();
             }
-            cache.insert(path.to_owned(), (entry.mtime, texts.clone()));
+            cache.insert(path.to_owned(), (key, texts.clone()));
         }
         texts
     }

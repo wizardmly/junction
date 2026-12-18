@@ -65,6 +65,11 @@ pub struct ProjectIndex {
     /// entry's mtime then.
     #[serde(skip)]
     synced: HashMap<String, (u64, u64)>,
+    /// The unsaved editor text of files whose entries were built from it
+    /// (mtime 0), so what reads their lines reads the lines the entries
+    /// point at ([`read_text`](Self::read_text)).
+    #[serde(skip)]
+    edited: HashMap<String, Arc<str>>,
 }
 
 pub(crate) fn text_hash(text: &str) -> u64 {
@@ -637,6 +642,9 @@ impl ProjectIndex {
             }
             self.map(rel, &edited);
             self.files.insert(rel.to_owned(), edited);
+            self.edited.insert(rel.to_owned(), Arc::from(text));
+        } else {
+            self.edited.remove(rel);
         }
         let mtime = self.files.get(rel).map_or(0, |e| e.mtime);
         self.synced.insert(rel.to_owned(), (hash, mtime));
@@ -647,6 +655,24 @@ impl ProjectIndex {
     pub fn insert_for_test(&mut self, path: &str, entry: FileEntry) {
         self.map(path, &entry);
         self.files.insert(path.to_owned(), entry);
+    }
+
+    /// A project file's text as its entry was built from: the unsaved
+    /// editor text when the entry came from it, else the file on disk;
+    /// a library file (absolute path) from disk.
+    pub fn read_text(&self, path: &str) -> Option<String> {
+        if let Some(text) = self.edited.get(path).filter(|_| self.files.get(path).is_some_and(|e| e.mtime == 0)) {
+            return Some(text.to_string());
+        }
+        let full = if Self::is_external(path) { PathBuf::from(path) } else { self.root.join(path) };
+        std::fs::read_to_string(full).ok()
+    }
+
+    /// The hash of [`read_text`](Self::read_text)'s unsaved text, when the
+    /// entry came from one: a cache keyed by the entry's mtime can't tell
+    /// two edits apart (both are 0).
+    pub fn edited_hash(&self, path: &str) -> Option<u64> {
+        self.edited.get(path).filter(|_| self.files.get(path).is_some_and(|e| e.mtime == 0)).map(|t| text_hash(t))
     }
 
     /// A project or library file's entry.
@@ -792,11 +818,15 @@ mod tests {
         assert!(index.indexes_text("A.kt", edited));
         assert_eq!(line_of(&index, "f"), Some(2));
         assert_eq!(line_of(&index, "g"), Some(3));
+        // What reads the entry's lines reads the text they came from.
+        assert_eq!(index.read_text("A.kt").as_deref(), Some(edited));
+        assert!(index.edited_hash("A.kt").is_some());
 
         // Changes discarded: back to the saved file.
         index.sync_text("A.kt", saved);
         assert_eq!(line_of(&index, "f"), Some(1));
         assert!(index.symbols_named("g").next().is_none());
+        assert_eq!(index.read_text("A.kt").as_deref(), Some(saved));
         // Files the index doesn't have stay out of it.
         index.sync_text("B.kt", "class B");
         assert!(index.file("B.kt").is_none());
