@@ -5,7 +5,7 @@ features: [M9]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-menu-first-shortcut
-pr:
+pr: 648
 claimed: 2026-12-18
 files: [vendor/gpui-component/src/kbd.rs, vendor/gpui-component/src/menu/popup_menu.rs, vendor/gpui-component/src/tooltip.rs, src/ui/keymap.rs]
 ---
