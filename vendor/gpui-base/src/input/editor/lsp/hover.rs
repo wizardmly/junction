@@ -19,6 +19,19 @@ pub trait HoverProvider {
         _window: &mut Window,
         _cx: &mut App,
     ) -> Task<Result<Option<lsp_types::Hover>>>;
+
+    /// Junction: the documentation of a completion item, looked up in `text`
+    /// as it would read with the item picked (`offset` is where its word
+    /// starts). The text is not the editor's, so nothing should keep it.
+    fn completion_documentation(
+        &self,
+        text: &Rope,
+        offset: usize,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Task<Result<Option<lsp_types::Hover>>> {
+        self.hover(text, offset, window, cx)
+    }
 }
 
 impl InputBaseState<EditorMode> {

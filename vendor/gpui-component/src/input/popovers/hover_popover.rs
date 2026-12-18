@@ -38,21 +38,7 @@ impl HoverPopover {
 
 impl Render for HoverPopover {
     fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
-        let contents = match self.hover.contents.clone() {
-            lsp_types::HoverContents::Scalar(scalar) => match scalar {
-                lsp_types::MarkedString::String(s) => s,
-                lsp_types::MarkedString::LanguageString(ls) => ls.value,
-            },
-            lsp_types::HoverContents::Array(arr) => arr
-                .into_iter()
-                .map(|item| match item {
-                    lsp_types::MarkedString::String(s) => s,
-                    lsp_types::MarkedString::LanguageString(ls) => ls.value,
-                })
-                .collect::<Vec<_>>()
-                .join("\n\n"),
-            lsp_types::HoverContents::Markup(markup) => markup.value,
-        };
+        let contents = hover_markdown((*self.hover).clone());
 
         Popover::new(
             "hover-popover",
@@ -263,5 +249,24 @@ impl Element for Popover {
                 });
             }
         })
+    }
+}
+
+/// The hover's contents as one markdown text.
+pub(crate) fn hover_markdown(hover: lsp_types::Hover) -> String {
+    match hover.contents {
+        lsp_types::HoverContents::Scalar(scalar) => match scalar {
+            lsp_types::MarkedString::String(s) => s,
+            lsp_types::MarkedString::LanguageString(ls) => ls.value,
+        },
+        lsp_types::HoverContents::Array(arr) => arr
+            .into_iter()
+            .map(|item| match item {
+                lsp_types::MarkedString::String(s) => s,
+                lsp_types::MarkedString::LanguageString(ls) => ls.value,
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n"),
+        lsp_types::HoverContents::Markup(markup) => markup.value,
     }
 }

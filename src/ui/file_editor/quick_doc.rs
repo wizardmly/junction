@@ -1,7 +1,8 @@
 //! Quick Documentation from the keyboard, as IntelliJ's Ctrl+Q (F1 on
 //! macOS): the hover's documentation for the symbol at the caret, shown at
 //! once and kept open while the pointer moves. It goes on Escape, a click
-//! elsewhere, focus leaving the editor or the caret moving.
+//! elsewhere, focus leaving the editor or the caret moving. With the
+//! completion list open it is the selected item's, beside the list.
 
 use gpui_kit::{Context, Window};
 
@@ -9,6 +10,11 @@ use super::FileEditor;
 
 impl FileEditor {
     pub(super) fn show_quick_doc(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // In the completion list: the selected item's documentation beside
+        // it (IntelliJ's `LookupPopupContext`).
+        if self.state.update(cx, |state, cx| state.show_completion_docs(cx)) {
+            return;
+        }
         let caret = self.state.read(cx).cursor();
         self.quick_doc_caret = Some(caret);
         self.state.update(cx, |state, cx| state.show_hover_at(caret, window, cx));

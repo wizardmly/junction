@@ -643,6 +643,17 @@ impl CodeIndex {
     /// Quick Documentation: the server's hover, else the declaration and its
     /// doc comment.
     pub fn hover(&self, path: String, text: String, offset: usize, cx: &App) -> Task<Option<String>> {
+        self.hover_in(path, text, offset, true, cx)
+    }
+
+    /// Quick Documentation in `text` that is not the editor's (a completion
+    /// item put in, IntelliJ's lookup documentation): the index answers
+    /// from it without taking it in, and no language server is asked.
+    pub fn preview_hover(&self, path: String, text: String, offset: usize, cx: &App) -> Task<Option<String>> {
+        self.hover_in(path, text, offset, false, cx)
+    }
+
+    fn hover_in(&self, path: String, text: String, offset: usize, editor_text: bool, cx: &App) -> Task<Option<String>> {
         if let Some((catalog, entry, _)) = catalog_entry_at(&self.catalogs.read().unwrap(), &path, &text, offset) {
             let value = catalog.describe(&entry);
             let value = if value.is_empty() { String::new() } else { format!("\n\n```\n{value}\n```") };
@@ -665,8 +676,10 @@ impl CodeIndex {
         let (index, lsp, documents) = (self.index.clone(), self.lsp.clone(), self.documents.clone());
         cx.background_spawn(async move {
             nav::word_at(&text, offset)?;
-            sync_editor_text(&index, &path, &text);
-            if let Some(client) = (!ProjectIndex::is_external(&path)).then(|| lsp.client(lang, &root.join(&path))).flatten() {
+            if editor_text {
+                sync_editor_text(&index, &path, &text);
+            }
+            if let Some(client) = (editor_text && !ProjectIndex::is_external(&path)).then(|| lsp.client(lang, &root.join(&path))).flatten() {
                 let (line, col) = nav::position(&text, offset);
                 if let Ok(Some(markdown)) = client.hover(&root.join(&path), lang, &text, line, col, Duration::from_secs(2)) {
                     return Some(markdown);
