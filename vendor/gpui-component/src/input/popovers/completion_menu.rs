@@ -98,21 +98,31 @@ impl RenderOnce for CompletionMenuItem {
         let item = self.item;
 
         let deprecated = item.deprecated.unwrap_or(false);
-        let muted = if self.selected { cx.theme().accent_foreground.opacity(0.75) } else { cx.theme().muted_foreground };
+        let muted = cx.theme().muted_foreground;
         let matched_len = item
             .filter_text
             .as_ref()
             .map(|s| s.len())
             .unwrap_or(self.highlight_prefix.len())
             .min(item.label.len());
-
-        let highlights = vec![(
-            0..matched_len,
-            HighlightStyle {
-                color: Some(cx.theme().blue),
-                ..Default::default()
-            },
-        )];
+        // Junction: the letters the typed text matched, as IntelliJ's
+        // lookup marks them (`Mat` in `MarkupType`: `Ma` and `T`); the
+        // typed length when they can't be told.
+        let query = item.filter_text.as_deref().unwrap_or(&self.highlight_prefix);
+        let fragments = matched_fragments(query, &item.label).unwrap_or_else(|| vec![0..matched_len]);
+        let highlights = fragments
+            .into_iter()
+            .filter(|r| item.label.is_char_boundary(r.start) && item.label.is_char_boundary(r.end))
+            .map(|range| {
+                (
+                    range,
+                    HighlightStyle {
+                        color: Some(cx.theme().blue),
+                        ..Default::default()
+                    },
+                )
+            })
+            .collect::<Vec<_>>();
 
         h_flex()
             .id(self.ix)
@@ -125,11 +135,11 @@ impl RenderOnce for CompletionMenuItem {
             .line_height(relative(1.))
             .rounded(cx.theme().radius.half())
             .when(item.deprecated.unwrap_or(false), |this| this.line_through())
-            .hover(|this| this.bg(cx.theme().accent.opacity(0.8)))
-            .when(self.selected, |this| {
-                this.bg(cx.theme().tokens.accent)
-                    .text_color(cx.theme().accent_foreground)
-            })
+            // Junction: IntelliJ's `CompletionPopup.selectionBackground`
+            // (the new UI's list selection, #2E436E dark, #D4E2FF light),
+            // with the text keeping its colors.
+            .hover(|this| this.bg(cx.theme().list_hover))
+            .when(self.selected, |this| this.bg(cx.theme().list_active))
             .when_some(cx.try_global::<CompletionKindIcons>().map(|icons| icons.0.clone()), |this, icon_of| {
                 // A blank of the same width keeps the labels lined up.
                 let icon = icon_of(&item);
@@ -484,6 +494,38 @@ impl CompletionMenu {
     }
 }
 
+/// Junction: the byte ranges of `label` that `query` matched, prefix or
+/// camel humps (each typed letter continues the word or starts a later
+/// one), case-insensitively; as Junction's completion ranks them.
+fn matched_fragments(query: &str, label: &str) -> Option<Vec<std::ops::Range<usize>>> {
+    if query.is_empty() {
+        return Some(Vec::new());
+    }
+    let n: Vec<(usize, char)> = label.char_indices().collect();
+    let starts: Vec<bool> = (0..n.len())
+        .map(|i| {
+            i == 0
+                || n[i].1.is_uppercase() && !n[i - 1].1.is_uppercase()
+                || n[i - 1].1 == '_'
+                || n[i].1.is_ascii_digit() && !n[i - 1].1.is_ascii_digit()
+        })
+        .collect();
+    let mut out: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut ni = 0;
+    for (pi, c) in query.chars().enumerate() {
+        let continues = ni < n.len() && n[ni].1.eq_ignore_ascii_case(&c) && (pi == 0 || !c.is_uppercase() || starts[ni]);
+        let at = if continues { ni } else { (ni..n.len()).find(|&i| starts[i] && n[i].1.eq_ignore_ascii_case(&c))? };
+        let (start, ch) = n[at];
+        let end = start + ch.len_utf8();
+        match out.last_mut() {
+            Some(last) if last.end == start => last.end = end,
+            _ => out.push(start..end),
+        }
+        ni = at + 1;
+    }
+    Some(out)
+}
+
 /// IntelliJ's lookup documentation: `lookupDocPopupWidth` and
 /// `lookupDocPopupMinHeight`.
 const DOC_WIDTH: f32 = 450.;
@@ -646,6 +688,14 @@ mod tests {
         // Neither fits: the roomier side.
         assert!(doc_side_right(px(100.), px(200.), px(450.), px(600.)));
         assert!(!doc_side_right(px(300.), px(200.), px(450.), px(600.)));
+    }
+
+    #[test]
+    fn typed_letters_are_marked_where_they_matched() {
+        assert_eq!(matched_fragments("Mat", "MarkupType"), Some(vec![0..2, 6..7]));
+        assert_eq!(matched_fragments("lo", "load()"), Some(vec![0..2]));
+        assert_eq!(matched_fragments("gUD", "getUserData"), Some(vec![0..1, 3..4, 7..8]));
+        assert_eq!(matched_fragments("xyz", "load"), None);
     }
 
     #[test]
