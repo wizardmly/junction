@@ -5,7 +5,7 @@ features: [M7]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/kotlin-lambda-receivers
-pr:
+pr: 658
 claimed: 2026-12-18
 files: [src/index/nav.rs]
 ---
