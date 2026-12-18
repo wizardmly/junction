@@ -5,7 +5,7 @@ features: [M8]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/find-action-disabled
-pr:
+pr: 662
 claimed: 2026-12-18
 files: [src/ui/search_everywhere.rs, src/ui/workspace/search.rs, src/ui/workspace/menu.rs]
 ---
