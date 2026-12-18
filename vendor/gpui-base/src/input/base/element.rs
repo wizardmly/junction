@@ -2865,6 +2865,7 @@ impl<M: InputModeKind> Element for TextElement<M> {
             visible_top,
             visible_range_offset,
             line_height,
+            font_size: text_size,
             wrap_width,
             wrapping_indent,
             line_number_width,

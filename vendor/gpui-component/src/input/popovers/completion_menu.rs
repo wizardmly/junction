@@ -33,6 +33,9 @@ struct ContextMenuDelegate {
     menu: Entity<CompletionMenu>,
     items: Vec<Rc<CompletionItem>>,
     selected_ix: usize,
+    /// Junction: the editor's font size; IntelliJ draws the lookup in the
+    /// editor font (`LookupCellRenderer`), so it follows the font size.
+    font_size: Option<Pixels>,
 }
 
 impl ContextMenuDelegate {
@@ -53,6 +56,7 @@ struct CompletionMenuItem {
     children: Vec<AnyElement>,
     selected: bool,
     highlight_prefix: SharedString,
+    font_size: Option<Pixels>,
 }
 
 impl CompletionMenuItem {
@@ -63,6 +67,7 @@ impl CompletionMenuItem {
             children: vec![],
             selected: false,
             highlight_prefix: "".into(),
+            font_size: None,
         }
     }
 
@@ -112,7 +117,10 @@ impl RenderOnce for CompletionMenuItem {
             .id(self.ix)
             .gap_2()
             .p_1()
-            .text_xs()
+            .map(|this| match self.font_size {
+                Some(size) => this.text_size(size),
+                None => this.text_xs(),
+            })
             .line_height(relative(1.))
             .rounded(cx.theme().radius.half())
             .when(item.deprecated.unwrap_or(false), |this| this.line_through())
@@ -174,7 +182,9 @@ impl ListDelegate for ContextMenuDelegate {
         _: &mut Context<ListState<Self>>,
     ) -> Option<Self::Item> {
         let item = self.items.get(ix.row)?;
-        Some(CompletionMenuItem::new(ix.row, item.clone()).highlight_prefix(self.query.clone()))
+        let mut item = CompletionMenuItem::new(ix.row, item.clone()).highlight_prefix(self.query.clone());
+        item.font_size = self.font_size;
+        Some(item)
     }
 
     fn set_selected_index(
@@ -227,6 +237,7 @@ impl CompletionMenu {
                 menu: view,
                 items: vec![],
                 selected_ix: 0,
+                font_size: None,
             };
 
             let list = cx.new(|cx| ListState::new(menu, window, cx));
@@ -357,7 +368,9 @@ impl CompletionMenu {
         let items = items.into();
         self.offset = offset;
         self.open = true;
+        let font_size = self.editor.upgrade().and_then(|editor| editor.read(cx).font_size());
         self.list.update(cx, |this, cx| {
+            this.delegate_mut().font_size = font_size;
             let longest_ix = items
                 .iter()
                 .enumerate()
@@ -419,6 +432,11 @@ impl Render for CompletionMenu {
             return Empty.into_any_element();
         };
         let configured_max = editor.read(cx).lsp().completion_menu.max_width;
+        // Junction: the same number of rows when the editor font grows.
+        let max_height = match self.list.read(cx).delegate().font_size {
+            Some(size) => MAX_MENU_HEIGHT * (size / px(12.)).max(1.),
+            None => MAX_MENU_HEIGHT,
+        };
         let abs_pos = editor.read(cx).input_bounds().origin + pos;
         // Junction: as wide as the window allows; near its right edge the
         // menu moves left to stay inside (IntelliJ's lookup does).
@@ -439,7 +457,7 @@ impl Render for CompletionMenu {
                     editor_popover("completion-menu", cx)
                         .max_w(max_width)
                         .min_w(px(120.))
-                        .child(List::new(&self.list).max_h(MAX_MENU_HEIGHT)),
+                        .child(List::new(&self.list).max_h(max_height)),
                 )
                 .when_some(selected_documentation, |this, documentation| {
                     let mut doc = match documentation {

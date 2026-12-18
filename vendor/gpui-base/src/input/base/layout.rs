@@ -19,6 +19,8 @@ pub(super) struct LastLayout {
     pub(super) visible_range_offset: Range<usize>,
     pub(super) lines: Rc<Vec<LineLayout>>,
     pub(super) line_height: Pixels,
+    /// Junction: the editor font's size, for popups drawn in it.
+    pub(super) font_size: Pixels,
     pub(super) wrap_width: Option<Pixels>,
     pub(super) wrapping_indent: WrappingIndent,
     pub(super) line_number_width: Pixels,
