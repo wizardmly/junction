@@ -646,7 +646,7 @@ impl CodeIndex {
             }
         }
         let (Some(root), Some(lang)) = (self.root.clone(), Self::lang_of(&path, &text)) else { return Task::ready(None) };
-        let (index, lsp) = (self.index.clone(), self.lsp.clone());
+        let (index, lsp, documents) = (self.index.clone(), self.lsp.clone(), self.documents.clone());
         cx.background_spawn(async move {
             nav::word_at(&text, offset)?;
             sync_editor_text(&index, &path, &text);
@@ -685,7 +685,7 @@ impl CodeIndex {
             };
             let target = targets.first()?;
             // This file's unsaved text, where the index's lines are.
-            let source = if target.path == path { text.clone() } else { std::fs::read_to_string(root.join(&target.path)).ok()? };
+            let source = if target.path == path { text.clone() } else { Self::read_file(Some(&root), &documents, &target.path)? };
             let declaration = super::quick_doc::declaration(&source, target.line)?;
             let mut out = format!("```{}\n{declaration}\n```\n", lang.language_id());
             if let Some(doc) = super::quick_doc::doc_comment(&source, target.line) {
@@ -725,7 +725,7 @@ impl CodeIndex {
             }
         }
         let lang = Self::lang_of(&path, &text);
-        let (index, lsp) = (self.index.clone(), self.lsp.clone());
+        let (index, lsp, documents) = (self.index.clone(), self.lsp.clone(), self.documents.clone());
         cx.background_spawn(async move {
             let Some((word, _)) = nav::word_at(&text, offset) else { return (String::new(), Vec::new()) };
             sync_editor_text(&index, &path, &text);
@@ -753,9 +753,12 @@ impl CodeIndex {
             }
             let mut found = {
                 let index = index.read().unwrap();
-                // This file as the editor has it, unsaved changes and all.
-                let open = (!ProjectIndex::is_external(&path)).then_some((path.as_str(), text.as_str()));
-                let mut found = nav::usages_with(&index, &root, &word, lang, open);
+                // The open files as the editors have them, unsaved changes and all.
+                let mut open = documents.read().map(|d| d.clone()).unwrap_or_default();
+                if !ProjectIndex::is_external(&path) {
+                    open.insert(path.clone(), text.clone());
+                }
+                let mut found = nav::usages_with(&index, &root, &word, lang, &open);
                 // From a library's source: that library's usages too.
                 if let Some(library) = ProjectIndex::is_external(&path).then(|| index.external.library_of(&path)).flatten() {
                     found.extend(nav::library_usages(&index, &library.files, &word));
@@ -785,7 +788,7 @@ impl CodeIndex {
                 if let Some(mut same) = declaration.and_then(|(p, l)| nav::SameSymbol::new(&index, &p, l, &word)) {
                     let mut texts: std::collections::HashMap<String, Option<String>> = std::collections::HashMap::new();
                     found.retain(|u| {
-                        let file = texts.entry(u.path.clone()).or_insert_with(|| if u.path == path { Some(text.clone()) } else { std::fs::read_to_string(root.join(&u.path)).ok() });
+                        let file = texts.entry(u.path.clone()).or_insert_with(|| if u.path == path { Some(text.clone()) } else { Self::read_file(Some(&root), &documents, &u.path) });
                         let at = file.as_deref().and_then(|t| crate::domain::rename::offset_of(t, u.line, u.col).map(|o| (t, o)));
                         at.is_none_or(|(t, o)| same.other_at(&u.path, t, o).is_none())
                     });
