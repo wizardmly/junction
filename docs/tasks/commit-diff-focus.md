@@ -5,7 +5,7 @@ features: "提交 / Changes：Diff 预览"
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/commit-diff-focus
-pr:
+pr: 669
 claimed: 2026-12-18
 files:
   - src/ui/commit_view.rs
