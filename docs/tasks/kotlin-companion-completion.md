@@ -5,7 +5,7 @@ features: [M7]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/kotlin-companion-completion
-pr:
+pr: 664
 claimed: 2026-12-18
 files: [src/domain/completion.rs, src/usecase/complete_code.rs, src/usecase/import_class.rs, src/infra/index_code_model.rs, src/index/presentation.rs, src/index/nav.rs]
 ---
