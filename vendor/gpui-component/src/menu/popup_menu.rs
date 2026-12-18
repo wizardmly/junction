@@ -1120,7 +1120,7 @@ impl PopupMenu {
         &self,
         action: Option<Box<dyn Action>>,
         window: &mut Window,
-        _: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) -> Option<Kbd> {
         let action = action?;
 
@@ -1140,8 +1140,9 @@ impl PopupMenu {
         ]
         .into_iter()
         .flatten()
-        .find_map(|handle| Kbd::binding_for_action_in(action.as_ref(), handle, window))
-        .or_else(|| Kbd::global_binding_for_action(action.as_ref(), window))
+        // Junction: the keymap's first shortcut, as IntelliJ's menus show.
+        .find_map(|handle| Kbd::preferred_binding_for_action_in(action.as_ref(), handle, window, cx))
+        .or_else(|| Kbd::preferred_global_binding_for_action(action.as_ref(), window, cx))
         .map(|this| {
             this.p_0()
                 .flex_nowrap()

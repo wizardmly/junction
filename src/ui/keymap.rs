@@ -529,6 +529,8 @@ pub fn init(cx: &mut App) {
     }
     let current = code.clone();
     cx.set_global(Keymap { bundled: BundledKeymaps::load(), code, contexts, current, aliases: HashMap::new(), settings: KeymapSettings::default(), default_keymap });
+    // Menus and tooltips show an action's first shortcut, as IntelliJ's do.
+    cx.set_global(gpui_kit::component::kbd::ShortcutOrder(Rc::new(|name, cx| cx.try_global::<Keymap>()?.current.get(name).cloned())));
     apply(settings, false, cx);
 }
 
