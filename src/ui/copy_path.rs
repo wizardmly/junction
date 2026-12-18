@@ -66,6 +66,25 @@ pub fn roots_of(root: &Path, path: &str) -> (String, Option<String>) {
     (module.clone(), source)
 }
 
+/// The file part of Copy Reference's `file:line` (IntelliJ's
+/// `FqnUtil.getFileFqn` with Java's provider): the path from the file's
+/// source root, else from the project; a library file's absolute path.
+pub fn file_fqn(root: Option<&Path>, path: &str) -> String {
+    match root {
+        Some(root) if !Path::new(path).is_absolute() => match roots_of(root, path).1 {
+            Some(source) => relative(path, &source),
+            None => path.to_owned(),
+        },
+        _ => path.replace('\\', "/"),
+    }
+}
+
+/// The popup's Copy Reference row: the caret's qualified name, else the
+/// file and line.
+pub fn reference_entry(reference: String) -> CopyEntry {
+    CopyEntry { label: "Copy Reference".into(), shortcut: "Ctrl+Alt+Shift+C", value: reference, icon: None, group_start: false }
+}
+
 fn relative(path: &str, root: &str) -> String {
     if root.is_empty() { path.to_owned() } else { path.strip_prefix(&format!("{root}/")).unwrap_or(path).to_owned() }
 }
@@ -265,6 +284,9 @@ mod tests {
         assert_eq!(roots_of(&dir, "app/src/main/AndroidManifest.xml"), ("app/src/main".into(), None));
         assert_eq!(roots_of(&dir, "core/src/lib.rs"), ("core".into(), Some("core/src".into())));
         assert_eq!(roots_of(&dir, "README.md"), (String::new(), None));
+        assert_eq!(file_fqn(Some(&dir), "app/src/main/java/top/A.kt"), "top/A.kt");
+        assert_eq!(file_fqn(Some(&dir), "app/build.gradle.kts"), "app/build.gradle.kts");
+        assert_eq!(file_fqn(None, "README.md"), "README.md");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

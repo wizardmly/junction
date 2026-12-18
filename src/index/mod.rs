@@ -55,3 +55,4 @@ pub mod special;
 pub mod lsp;
 pub mod service;
 pub mod text_search;
+pub mod reference;

@@ -121,9 +121,20 @@ impl Workspace {
                 self.schedule_session_save(cx);
             }
             FileEditorEvent::CopyPathReference => {
+                // Copy Reference last, as IntelliJ's popup has it.
                 let editor = view.read(cx);
-                let (path, lines) = (editor.path().to_owned(), editor.url_lines(cx));
-                crate::ui::copy_path::open_for(&self.model, vec![path], Some(lines), None, window, cx);
+                let (path, lines, reference) = (editor.path().to_owned(), editor.url_lines(cx), editor.reference(cx));
+                let model = self.model.clone();
+                cx.spawn_in(window, async move |_, cx| {
+                    let (reference, _) = reference.await;
+                    cx.update(|window, cx| {
+                        let mut entries = crate::ui::copy_path::entries(model.read(cx), &[path], Some(lines));
+                        entries.push(crate::ui::copy_path::reference_entry(reference));
+                        crate::ui::copy_path::open(entries, None, window, cx);
+                    })
+                    .ok();
+                })
+                .detach();
             }
             FileEditorEvent::Deleted => {
                 // Closed without saving: saving would bring the file back.
