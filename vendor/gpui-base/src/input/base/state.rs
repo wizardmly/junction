@@ -714,6 +714,12 @@ impl<M: InputModeKind> InputBaseState<M> {
         Some((layout.cursor_bounds?, layout.line_height))
     }
 
+    /// Junction: the size of the editor font as last laid out, so the
+    /// completion lookup can use it as IntelliJ's `LookupCellRenderer` does.
+    pub fn font_size(&self) -> Option<Pixels> {
+        self.last_layout.as_ref().map(|layout| layout.font_size)
+    }
+
     pub fn input_bounds(&self) -> Bounds<Pixels> {
         self.input_bounds
     }
