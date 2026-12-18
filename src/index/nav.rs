@@ -2,7 +2,7 @@
 //! Language servers answer first when available (see `lsp`); this is the
 //! fallback and the cross-language part no single server knows.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use super::bridge::Role;
@@ -661,13 +661,13 @@ pub fn usage_ranges(root: &Path, usages: &[Usage], word: &str) -> Vec<Option<std
 /// Find Usages: whole-word occurrences in indexed source files (via
 /// `git grep`), plus the other side of any bridge the symbol crosses.
 pub fn usages(index: &ProjectIndex, root: &Path, word: &str, lang: Option<Lang>) -> Vec<Usage> {
-    usages_with(index, root, word, lang, None)
+    usages_with(index, root, word, lang, &HashMap::new())
 }
 
-/// [`usages`], with `open` (a path and the editor's text, unsaved changes
-/// and all) read from that text rather than the saved file, as IntelliJ
+/// [`usages`], with the open files' texts (`open`, by path: the editors',
+/// unsaved changes and all) read rather than the saved files, as IntelliJ
 /// searches documents.
-pub fn usages_with(index: &ProjectIndex, root: &Path, word: &str, lang: Option<Lang>, open: Option<(&str, &str)>) -> Vec<Usage> {
+pub fn usages_with(index: &ProjectIndex, root: &Path, word: &str, lang: Option<Lang>, open: &HashMap<String, String>) -> Vec<Usage> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     // The symbol's own language family lists first.
@@ -683,9 +683,9 @@ pub fn usages_with(index: &ProjectIndex, root: &Path, word: &str, lang: Option<L
     for key in &keys {
         for (p, e, b) in index.bridges_keyed(key) {
             if seen.insert((p.to_owned(), b.line)) {
-                let text = match open {
-                    Some((path, text)) if path == p => text.lines().nth(b.line as usize).map(|l| l.trim().to_owned()).unwrap_or_default(),
-                    _ => line_of(root, p, b.line),
+                let text = match open.get(p) {
+                    Some(text) => text.lines().nth(b.line as usize).map(|l| l.trim().to_owned()).unwrap_or_default(),
+                    None => line_of(root, p, b.line),
                 };
                 out.push(Usage { path: p.to_owned(), line: b.line, col: b.col, text, group: format!("{} ({})", b.label(), e.lang.name()) });
             }
@@ -702,7 +702,7 @@ pub fn usages_with(index: &ProjectIndex, root: &Path, word: &str, lang: Option<L
     for line in stdout.lines() {
         let mut parts = line.splitn(4, ':');
         let (Some(path), Some(l), Some(c), Some(text)) = (parts.next(), parts.next(), parts.next(), parts.next()) else { continue };
-        if open.is_some_and(|(open, _)| open == path) {
+        if open.contains_key(path) {
             continue;
         }
         let Some((path, entry)) = index.files.get_key_value(path) else { continue };
@@ -716,8 +716,8 @@ pub fn usages_with(index: &ProjectIndex, root: &Path, word: &str, lang: Option<L
             _ => groups.push((path.as_str(), entry, hits.collect())),
         }
     }
-    // The open file's hits, from its text.
-    if let Some((open, text)) = open {
+    // The open files' hits, from their texts.
+    for (open, text) in open {
         if let Some((path, entry)) = index.files.get_key_value(open) {
             let hits: Vec<(u32, usize, String)> = text
                 .lines()
@@ -732,9 +732,9 @@ pub fn usages_with(index: &ProjectIndex, root: &Path, word: &str, lang: Option<L
     // Each file's comments and string literals: text there isn't a usage.
     // Files are read and scanned on every core.
     let usages_in = |path: &str, entry: &super::store::FileEntry, hits: &[(u32, usize, String)]| {
-        let source = match open {
-            Some((open, text)) if open == path => text.to_owned(),
-            _ => std::fs::read_to_string(root.join(path)).unwrap_or_default(),
+        let source = match open.get(path) {
+            Some(text) => text.to_owned(),
+            None => std::fs::read_to_string(root.join(path)).unwrap_or_default(),
         };
         usages_in_file(&source, path, entry, hits, word)
     };
@@ -1969,7 +1969,8 @@ mod tests {
         let saved = "package ex\n\nclass Counter {\n    private var count = 0\n    fun inc() { count += 1 }\n}\n";
         let (dir, index) = project(&[("Counter.kt", saved)]);
         let edited = "package ex\n\nclass Counter {\n    val extra = 2\n    private var count = 0\n    fun inc() { count += 1 }\n    // count\n    fun get() = count\n}\n";
-        let u = usages_with(&index, &dir, "count", Some(Lang::Kotlin), Some(("Counter.kt", edited)));
+        let open = HashMap::from([("Counter.kt".to_owned(), edited.to_owned())]);
+        let u = usages_with(&index, &dir, "count", Some(Lang::Kotlin), &open);
         let lines: Vec<(u32, &str)> = u.iter().map(|u| (u.line, u.text.as_str())).collect();
         assert_eq!(lines, [(4, "private var count = 0"), (5, "fun inc() { count += 1 }"), (7, "fun get() = count")]);
         std::fs::remove_dir_all(&dir).ok();

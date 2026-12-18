@@ -82,6 +82,15 @@ fn bench_backend() {
     if let Some(rel) = idx.files.keys().nth(idx.files.len() / 2).cloned() {
         time("index refresh one file", || idx.refresh_file(&rel));
     }
+    // An edit in the largest source file: what each pause in typing costs.
+    if let Some((rel, _)) = idx.files.iter().filter(|(_, e)| e.size < 2 * 1024 * 1024).max_by_key(|(_, e)| e.size).map(|(p, e)| (p.clone(), e.size)) {
+        let saved = std::fs::read_to_string(root.join(&rel)).unwrap_or_default();
+        let edited = format!("// edited\n{saved}");
+        println!("  edit in {rel} ({} lines)", saved.lines().count());
+        time("index sync edited text", || idx.sync_text(&rel, &edited));
+        time("index check synced text", || idx.indexes_text(&rel, &edited));
+        time("index sync saved text", || idx.sync_text(&rel, &saved));
+    }
     time("search symbols 'sched'", || index::nav::search_symbols(&idx, "sched", false, false, 200));
     time("search symbols 'kmalloc'", || index::nav::search_symbols(&idx, "kmalloc", false, false, 200));
     time("search files 'core.c'", || index::nav::search_files(&idx, "core.c", false, 200));
