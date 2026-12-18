@@ -417,9 +417,7 @@ impl CompletionMenu {
             let longest_ix = items
                 .iter()
                 .enumerate()
-                .max_by_key(|(_, item)| {
-                    item.label.len() + item.detail.as_ref().map(|d| d.len()).unwrap_or(0)
-                })
+                .max_by_key(|(_, item)| shown_len(item))
                 .map(|(ix, _)| ix)
                 .unwrap_or(0);
 
@@ -492,6 +490,18 @@ impl CompletionMenu {
             line_height,
         ))
     }
+}
+
+/// Junction: how many characters a row shows: the name, its tail text
+/// (parameters), its type text and its detail, with the gaps between. The
+/// menu is measured on its longest row, so a tail isn't cut while there is
+/// room (IntelliJ's lookup widens to its widest item).
+fn shown_len(item: &CompletionItem) -> usize {
+    item.label.chars().count()
+        + item.label_details.as_ref().map_or(0, |d| {
+            d.detail.as_ref().map_or(0, |s| s.chars().count()) + d.description.as_ref().map_or(0, |s| s.chars().count() + 2)
+        })
+        + item.detail.as_ref().map_or(0, |d| d.chars().count() + 2)
 }
 
 /// Junction: the byte ranges of `label` that `query` matched, prefix or
@@ -612,13 +622,7 @@ impl Render for CompletionMenu {
         let doc_width = px(DOC_WIDTH);
         let list_width = {
             let delegate = self.list.read(cx).delegate();
-            let chars = delegate.items.iter().map(|item| {
-                item.label.chars().count()
-                    + item.label_details.as_ref().map_or(0, |d| {
-                        d.detail.as_ref().map_or(0, |s| s.chars().count()) + d.description.as_ref().map_or(0, |s| s.chars().count() + 2)
-                    })
-                    + item.detail.as_ref().map_or(0, |d| d.chars().count() + 2)
-            });
+            let chars = delegate.items.iter().map(|item| shown_len(item));
             (font * 0.6 * chars.max().unwrap_or(0) as f32 + text_indent + rem).clamp(px(120.), max_width)
         };
         let doc_on_right = doc_side_right(abs_pos.x, list_width, doc_width, window.bounds().size.width);
@@ -688,6 +692,16 @@ mod tests {
         // Neither fits: the roomier side.
         assert!(doc_side_right(px(100.), px(200.), px(450.), px(600.)));
         assert!(!doc_side_right(px(300.), px(200.), px(450.), px(600.)));
+    }
+
+    #[test]
+    fn the_longest_row_counts_its_parameters_and_type() {
+        let item = |label: &str, tail: Option<&str>, ty: Option<&str>| CompletionItem {
+            label: label.into(),
+            label_details: Some(lsp_types::CompletionItemLabelDetails { detail: tail.map(Into::into), description: ty.map(Into::into) }),
+            ..Default::default()
+        };
+        assert!(shown_len(&item("use", Some("(Stat s)"), Some("void"))) > shown_len(&item("size", None, Some("int"))));
     }
 
     #[test]
