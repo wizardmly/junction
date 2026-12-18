@@ -1375,7 +1375,13 @@ impl FileEditor {
             if debounce {
                 cx.background_executor().timer(std::time::Duration::from_millis(400)).await;
             }
-            let Ok(task) = this.update(cx, |this, cx| index.read(cx).gutter_marks(path, this.text(cx), cx)) else { return };
+            let Ok(task) = this.update(cx, |this, cx| {
+                let text = this.text(cx);
+                // Unsaved changes: later queries and the Structure view read them.
+                let unsaved = (text != this.saved && !this.read_only()).then(|| text.clone());
+                index.update(cx, |index, cx| index.edited(path.clone(), unsaved, cx));
+                index.read(cx).gutter_marks(path, text, cx)
+            }) else { return };
             let marks = task.await;
             this.update(cx, |this, cx| {
                 // Room for two icons where a member both overrides and is overridden.
@@ -3363,6 +3369,9 @@ impl FileEditor {
                 self.format = TextFormat::of(&text);
                 self.apply_indent(&text, cx);
                 self.saved = text;
+                if let Some(index) = &self.code_index {
+                    index.update(cx, |index, cx| index.edited(self.path.clone(), None, cx));
+                }
                 cx.emit(FileEditorEvent::FilesChanged);
                 cx.emit(FileEditorEvent::Saved(self.path.clone()));
             }

@@ -617,11 +617,12 @@ impl ProjectIndex {
     /// changes, as IntelliJ's PSI follows the document: navigation in an
     /// edited file otherwise lands on the lines the saved file had. The
     /// entry gets mtime 0, so the next scan reads the saved file again.
-    pub fn sync_text(&mut self, rel: &str, text: &str) {
-        let Some(entry) = self.files.get(rel) else { return };
+    /// Returns whether the entry's symbols changed.
+    pub fn sync_text(&mut self, rel: &str, text: &str) -> bool {
+        let Some(entry) = self.files.get(rel) else { return false };
         let hash = text_hash(text);
         if self.synced.get(rel) == Some(&(hash, entry.mtime)) {
-            return;
+            return false;
         }
         let saved = entry.mtime != 0
             && entry.size == text.len() as u64
@@ -639,6 +640,7 @@ impl ProjectIndex {
         }
         let mtime = self.files.get(rel).map_or(0, |e| e.mtime);
         self.synced.insert(rel.to_owned(), (hash, mtime));
+        !saved
     }
 
     #[cfg(test)]

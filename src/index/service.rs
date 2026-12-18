@@ -27,6 +27,9 @@ pub enum IndexEvent {
     ServerProblems,
     /// Another build variant was picked: other source sets count.
     Variants,
+    /// An open file's unsaved text was indexed (its path): its
+    /// declarations moved, though nothing on disk changed.
+    Edited(String),
 }
 
 pub struct CodeIndex {
@@ -64,6 +67,9 @@ pub struct CodeIndex {
     /// "N files, M symbols indexed…", counted once per change rather than
     /// on every frame of the status bar.
     counts: std::cell::RefCell<Option<String>>,
+    /// The open files' unsaved texts, by path: what IntelliJ calls the
+    /// documents, read before the files on disk.
+    documents: Arc<RwLock<HashMap<String, String>>>,
 }
 
 impl EventEmitter<IndexEvent> for CodeIndex {}
@@ -114,7 +120,40 @@ impl CodeIndex {
             server_revision: 0,
             server_task: None,
             counts: Default::default(),
+            documents: Arc::default(),
         }
+    }
+
+    /// An open file's text after an edit (`None` once it is saved or
+    /// closed): later reads of the file see it, and the index follows it,
+    /// so the Structure view and the gutter show the declarations where
+    /// they are now.
+    pub fn edited(&mut self, path: String, text: Option<String>, cx: &mut Context<Self>) {
+        if ProjectIndex::is_external(&path) {
+            return;
+        }
+        let Ok(mut documents) = self.documents.write() else { return };
+        let Some(text) = text else {
+            documents.remove(&path);
+            return;
+        };
+        if documents.get(&path) == Some(&text) {
+            return;
+        }
+        documents.insert(path.clone(), text.clone());
+        drop(documents);
+        let index = self.index.clone();
+        cx.spawn(async move |this, cx| {
+            let changed = cx.background_spawn({
+                let path = path.clone();
+                async move { sync_editor_text(&index, &path, &text) }
+            })
+            .await;
+            if changed {
+                this.update(cx, |_, cx| cx.emit(IndexEvent::Edited(path))).ok();
+            }
+        })
+        .detach();
     }
 
     /// Reads what the servers published again when it changed: their
@@ -987,13 +1026,18 @@ impl CodeIndex {
         })
     }
 
-    /// The text of `path` (relative to the project) on disk.
+    /// The text of `path` (relative to the project): the editor's when it
+    /// has unsaved changes, else the file's on disk.
     pub fn file_text(&self, path: &str) -> Option<String> {
-        Self::read_file(self.root.as_deref(), path)
+        Self::read_file(self.root.as_deref(), &self.documents, path)
     }
 
-    /// A file's text, its own path or one relative to the project.
-    fn read_file(root: Option<&Path>, path: &str) -> Option<String> {
+    /// A file's text, its own path or one relative to the project; an open
+    /// file's unsaved text first.
+    fn read_file(root: Option<&Path>, documents: &RwLock<HashMap<String, String>>, path: &str) -> Option<String> {
+        if let Some(text) = documents.read().ok().and_then(|d| d.get(path).cloned()) {
+            return Some(text);
+        }
         let file = Path::new(path);
         let file = if file.is_absolute() { file.to_path_buf() } else { root?.join(file) };
         std::fs::read_to_string(file).ok()
@@ -1003,16 +1047,17 @@ impl CodeIndex {
     /// `path`, by name. Off the main thread: it reads the files.
     pub fn callers_of(this: &Entity<Self>, path: String, offset: usize, ancestors: Vec<String>, cx: &mut App) -> Task<Vec<super::call_hierarchy::CallNode>> {
         let root = this.read(cx).root.clone();
+        let documents = this.read(cx).documents.clone();
         let this = this.clone();
         cx.spawn(async move |cx| {
-            let read_root = root.clone();
+            let (read_root, read_documents) = (root.clone(), documents.clone());
             let file = path.clone();
-            let Some(text) = cx.background_spawn(async move { Self::read_file(read_root.as_deref(), &file) }).await else { return Vec::new() };
+            let Some(text) = cx.background_spawn(async move { Self::read_file(read_root.as_deref(), &read_documents, &file) }).await else { return Vec::new() };
             let usages = this.read_with(cx, |index, cx| index.usages(path, text, offset, cx));
             let (_, usages) = usages.await;
             cx.background_spawn(async move {
                 let places = usages.into_iter().filter(|u| u.group != "Declarations").map(|u| (u.path, u.line, u.col, (u.line, u.col))).collect();
-                let mut nodes = super::call_hierarchy::group_by_function(places, &ancestors, &|p| Self::read_file(root.as_deref(), p));
+                let mut nodes = super::call_hierarchy::group_by_function(places, &ancestors, &|p| Self::read_file(root.as_deref(), &documents, p));
                 nodes.sort_by(|a, b| a.name.cmp(&b.name));
                 nodes
             })
@@ -1024,10 +1069,11 @@ impl CodeIndex {
     /// calls, in order, each resolved to its declaration.
     pub fn callees_of(this: &Entity<Self>, path: String, offset: usize, ancestors: Vec<String>, cx: &mut App) -> Task<Vec<super::call_hierarchy::CallNode>> {
         let root = this.read(cx).root.clone();
+        let documents = this.read(cx).documents.clone();
         let this = this.clone();
         cx.spawn(async move |cx| {
-            let (read_root, file) = (root.clone(), path.clone());
-            let Some(text) = cx.background_spawn(async move { Self::read_file(read_root.as_deref(), &file) }).await else { return Vec::new() };
+            let (read_root, read_documents, file) = (root.clone(), documents.clone(), path.clone());
+            let Some(text) = cx.background_spawn(async move { Self::read_file(read_root.as_deref(), &read_documents, &file) }).await else { return Vec::new() };
             let lang = Lang::from_path(&path);
             let calls: Vec<usize> = lang.map(|lang| super::call_hierarchy::calls_in(lang, &text, offset)).unwrap_or_default();
             let tasks: Vec<_> = this.read_with(cx, |index, cx| calls.iter().map(|&o| index.definitions(path.clone(), text.clone(), o, cx)).collect());
@@ -1039,7 +1085,7 @@ impl CodeIndex {
                 }
             }
             cx.background_spawn(async move {
-                let mut nodes = super::call_hierarchy::group_by_function(places, &ancestors, &|p| Self::read_file(root.as_deref(), p));
+                let mut nodes = super::call_hierarchy::group_by_function(places, &ancestors, &|p| Self::read_file(root.as_deref(), &documents, p));
                 nodes.extend(super::call_hierarchy::unresolved_callees(&path, &text, &unresolved));
                 nodes
             })
@@ -1242,7 +1288,8 @@ impl CodeIndex {
             Some(root) => root.join(path),
             None => PathBuf::from(path),
         };
-        std::fs::read_to_string(full).map(|text| super::presentation::member_texts(lang, &text)).unwrap_or_default()
+        let open = self.documents.read().ok().and_then(|d| d.get(path).cloned());
+        open.or_else(|| std::fs::read_to_string(full).ok()).map(|text| super::presentation::member_texts(lang, &text)).unwrap_or_default()
     }
 
     /// File Structure's Inherited members of `path`'s types (see
@@ -1513,12 +1560,13 @@ fn private_to_file(index: &ProjectIndex, root: &Path, decl_path: &str, line: u32
 /// Brings the index up to an open file's unsaved text before a query
 /// reads it (`ProjectIndex::sync_text`); the read lock covers the usual
 /// case where it already is.
-fn sync_editor_text(index: &RwLock<ProjectIndex>, path: &str, text: &str) {
+fn sync_editor_text(index: &RwLock<ProjectIndex>, path: &str, text: &str) -> bool {
     if ProjectIndex::is_external(path) || index.read().map_or(true, |i| i.indexes_text(path, text)) {
-        return;
+        return false;
     }
-    if let Ok(mut index) = index.write() {
-        index.sync_text(path, text);
+    match index.write() {
+        Ok(mut index) => index.sync_text(path, text),
+        Err(_) => false,
     }
 }
 
