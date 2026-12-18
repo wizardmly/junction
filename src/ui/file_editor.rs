@@ -4052,6 +4052,7 @@ impl Render for FileEditor {
             .on_action(cx.listener(Self::cyclic_expand_word))
             .on_action(cx.listener(Self::cyclic_expand_word_backward))
             .on_action(cx.listener(Self::find_word_at_caret))
+            .on_action(cx.listener(Self::copy_reference))
             .on_action(cx.listener(Self::find_prev_word_at_caret))
             .on_action(cx.listener(Self::increase_font_size_global))
             .on_action(cx.listener(Self::decrease_font_size_global))
@@ -4267,7 +4268,7 @@ impl Render for FileEditor {
                             let menu = menu
                                 .submenu("Copy / Paste Special", {
                                     // IntelliJ's Copy.Paste.Special: Paste as Plain Text after the copies.
-                                    let special = NativeMenu::new().menu("Copy Path/Reference…", Box::new(CopyPathReference));
+                                    let special = NativeMenu::new().menu("Copy Reference", Box::new(editing::CopyReference)).menu("Copy Path/Reference…", Box::new(CopyPathReference));
                                     if read_only {
                                         special
                                     } else {

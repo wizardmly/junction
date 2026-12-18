@@ -161,6 +161,7 @@ pub const ENTRIES: &[Entry] = &[
     entry(EDIT, "Copy", "input::Copy", "$Copy"),
     entry(EDIT, "Paste", "input::Paste", "$Paste"),
     entry(EDIT, "Paste as Plain Text", "editing::PastePlain", "EditorPasteSimple"),
+    entry(EDIT, "Copy Reference", "editing::CopyReference", "CopyReference"),
     entry(EDIT, "Paste from History…", "editing::PasteFromHistory", "PasteMultiple"),
     entry(E, "Toggle Insert/Overwrite", "editing::ToggleInsertState", "EditorToggleInsertState"),
     entry(E, "Cyclic Expand Word", "editing::CyclicExpandWord", "HippieCompletion"),

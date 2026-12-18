@@ -24,7 +24,7 @@ actions!(
     editing,
     [ExpandToLevel1, ExpandToLevel2, ExpandToLevel3, ExpandToLevel4, ExpandToLevel5, ExpandAllToLevel1, ExpandAllToLevel2, ExpandAllToLevel3, ExpandAllToLevel4, ExpandAllToLevel5]
 );
-actions!(editing, [DuplicateLine, CommentLine, CommentBlock, MoveLineUp, MoveLineDown, MoveStatementUp, MoveStatementDown, MoveElementLeft, MoveElementRight, Inline, UnwrapRemove, SafeDelete, CollapseRegion, ExpandRegion, CollapseAllRegions, ExpandAllRegions, CollapseRegionRecursively, ExpandRegionRecursively, ExtendSelection, ShrinkSelection, JoinLines, SplitLine, AddCaretPerSelectedLine, StartNewLine, StartNewLineBefore, CompleteStatement, ToggleCase, ToggleColumnMode, FillParagraph, SortLines, ReverseLines, Transpose, CutLineEnd, PastePlain, PasteFromHistory, ToggleInsertState, CyclicExpandWord, CyclicExpandWordBackward, FindWordAtCaret, FindPrevWordAtCaret, IncreaseFontSizeGlobal, DecreaseFontSizeGlobal, SelectNextOccurrence, UnselectOccurrence, SelectAllOccurrences]);
+actions!(editing, [DuplicateLine, CommentLine, CommentBlock, MoveLineUp, MoveLineDown, MoveStatementUp, MoveStatementDown, MoveElementLeft, MoveElementRight, Inline, UnwrapRemove, SafeDelete, CollapseRegion, ExpandRegion, CollapseAllRegions, ExpandAllRegions, CollapseRegionRecursively, ExpandRegionRecursively, ExtendSelection, ShrinkSelection, JoinLines, SplitLine, AddCaretPerSelectedLine, StartNewLine, StartNewLineBefore, CompleteStatement, ToggleCase, ToggleColumnMode, FillParagraph, SortLines, ReverseLines, Transpose, CutLineEnd, PastePlain, PasteFromHistory, ToggleInsertState, CyclicExpandWord, CyclicExpandWordBackward, FindWordAtCaret, FindPrevWordAtCaret, CopyReference, IncreaseFontSizeGlobal, DecreaseFontSizeGlobal, SelectNextOccurrence, UnselectOccurrence, SelectAllOccurrences]);
 
 /// In the editor's input, over the input's own bindings for these keys.
 const INPUT: &str = "FileEditor > Input";
@@ -74,6 +74,7 @@ pub fn init(cx: &mut gpui_kit::App) {
         KeyBinding::new("alt-/", CyclicExpandWord, Some(INPUT)),
         KeyBinding::new("alt-shift-/", CyclicExpandWordBackward, Some(INPUT)),
         KeyBinding::new(if mac { "cmd-shift-insert" } else { "ctrl-shift-insert" }, PasteFromHistory, Some(INPUT)),
+        KeyBinding::new(if mac { "cmd-alt-shift-c" } else { "ctrl-alt-shift-c" }, CopyReference, Some(INPUT)),
     ]);
     // Increase / Decrease Font Size in All Editors: Alt+Shift+. / , (⌃⇧. /
     // ⌃⇧, on macOS); the keymap adds `alt->` / `alt-<`, as Linux reports them.
@@ -478,6 +479,54 @@ impl FileEditor {
             return self.read_only_hint(window, cx);
         }
         self.state.update(cx, |state, cx| state.paste_plain(window, cx));
+    }
+
+    /// Copy Reference (Ctrl+Alt+Shift+C), IntelliJ's `CopyReferenceAction`:
+    /// the qualified name of the declaration at the caret or the one it
+    /// refers to, else `file:line`, with "has been copied" in a hint.
+    pub(super) fn copy_reference(&mut self, _: &CopyReference, window: &mut Window, cx: &mut Context<Self>) {
+        let task = self.reference(cx);
+        cx.spawn_in(window, async move |_, cx| {
+            let (reference, qualified) = task.await;
+            cx.update(|window, cx| {
+                use gpui_kit::component::{notification::Notification, WindowExt as _};
+                struct CopiedHint;
+                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(reference.clone()));
+                let message = if qualified { format!("Reference to '{reference}' has been copied.") } else { format!("{reference} has been copied") };
+                window.push_notification(Notification::info(message).id::<CopiedHint>(), cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// What Copy Reference copies, and whether it is a qualified name:
+    /// the declaration named at the caret, else the one Go to Declaration
+    /// finds for it, else this file and the caret's line.
+    pub fn reference(&self, cx: &gpui_kit::App) -> gpui_kit::Task<(String, bool)> {
+        use crate::index::{reference, service::CodeIndex};
+        use gpui_kit::AppContext as _;
+        let text = self.text(cx);
+        let (offset, line) = {
+            let state = self.state.read(cx);
+            (state.cursor(), state.cursor_position().line)
+        };
+        let path = self.path.clone();
+        let root = self.code_index.as_ref().and_then(|i| i.read(cx).root().map(std::path::Path::to_path_buf));
+        let fallback = (format!("{}:{}", crate::ui::copy_path::file_fqn(root.as_deref(), &path), line + 1), false);
+        let lang = CodeIndex::lang_of(&path, &text);
+        if let Some(name) = lang.and_then(|lang| reference::qualified_name_at(&path, lang, &text, offset)) {
+            return gpui_kit::Task::ready((name, true));
+        }
+        let Some(index) = self.code_index.as_ref().filter(|_| lang.is_some()) else { return gpui_kit::Task::ready(fallback) };
+        let nav = index.read(cx).go_to(path.clone(), text.clone(), offset, cx);
+        cx.background_spawn(async move {
+            let found = match nav.await {
+                crate::index::service::Nav::Targets(targets) => targets.first().and_then(|t| reference::qualified_name_of(root.as_deref(), t, (&path, &text))),
+                crate::index::service::Nav::Declaration => None,
+            };
+            found.map(|name| (name, true)).unwrap_or(fallback)
+        })
     }
 
     /// Find Word at Caret (Ctrl+F3), IntelliJ's `FindWordAtCaretAction`.
