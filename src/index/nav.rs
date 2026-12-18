@@ -135,17 +135,22 @@ pub fn definitions(index: &ProjectIndex, path: &str, lang: Lang, text: &str, off
     let call = text[range.end..].trim_start().starts_with('(');
     // The receiver's type and its supertypes, nearest first.
     let receivers: Vec<String> = match receiver_type(index, lang, text, range.start, 0) {
-        Some(receiver) => {
-            let supers: Vec<String> = index.symbols_named(&receiver).filter(|(_, _, s)| s.kind.is_type()).flat_map(|(_, _, s)| s.supers.clone()).collect();
-            std::iter::once(receiver).chain(super::special::super_chain(index, &supers)).collect()
-        }
+        Some(receiver) => with_supers(index, receiver),
         None => match qualifier(text, range.start) {
-            // `this.x`, `super.x`, `self.x`.
-            Some((q, at)) if q.chars().all(is_word_char) && range.start - at <= q.len() + 3 => super::special::receivers(index, lang, text, &q, at),
+            // `this.x`, `super.x`, `self.x`; `this` in `x.apply { … }` is `x`.
+            Some((q, at)) if q.chars().all(is_word_char) && range.start - at <= q.len() + 3 => match (q == "this").then(|| scope_receiver(index, lang, text, at)).flatten() {
+                Some(scope) => with_supers(index, scope),
+                None => super::special::receivers(index, lang, text, &q, at),
+            },
             Some(_) => Vec::new(),
             // An unqualified member call or property: `this` is implied
-            // (a member shadows a top-level declaration of its name).
-            None if !as_type && word.starts_with(|c: char| c.is_lowercase()) => super::special::receivers(index, lang, text, "", range.start),
+            // (a member shadows a top-level declaration of its name), the
+            // receiver of an enclosing `with` / `apply` / `run` first.
+            None if !as_type && word.starts_with(|c: char| c.is_lowercase()) => {
+                let mut out = scope_receiver(index, lang, text, range.start).map(|scope| with_supers(index, scope)).unwrap_or_default();
+                out.extend(super::special::receivers(index, lang, text, "", range.start));
+                out
+            }
             None => Vec::new(),
         },
     };
@@ -337,26 +342,16 @@ fn qualifier(text: &str, start: usize) -> Option<(String, usize)> {
     let before = text[..start].trim_end();
     let before = before.strip_suffix("?.").or_else(|| before.strip_suffix("!!.")).or_else(|| before.strip_suffix('.')).or_else(|| before.strip_suffix("->")).or_else(|| before.strip_suffix("::"))?;
     let mut before = before.trim_end().trim_end_matches(['?', '!']);
+    // `items.filter { … }.bar`: the call taking the trailing lambda.
+    if let Some(inner) = before.strip_suffix('}') {
+        before = inner[..unmatched_before(inner, inner.len(), '{', '}')?].trim_end();
+    }
     // `foo(a, b).bar`: the call's name stands in for its result;
     // `(x as Foo).bar`: the parenthesized expression's last word.
     if let Some(inner) = before.strip_suffix(')') {
-        // Parentheses in string arguments don't count.
-        let (mut depth, mut quoted) = (1, None);
-        let open = inner.char_indices().rev().find(|&(i, c)| {
-            let escaped = inner[..i].ends_with('\\');
-            match (quoted, c) {
-                (Some(q), _) if c == q && !escaped => quoted = None,
-                (Some(_), _) => {}
-                (None, '"' | '\'') if !escaped => quoted = Some(c),
-                (None, ')') => depth += 1,
-                (None, '(') => depth -= 1,
-                _ => {}
-            }
-            depth == 0
-        });
-        before = match open {
-            Some((i, _)) if inner[..i].trim_end().ends_with(is_word_char) => inner[..i].trim_end(),
-            Some((i, _)) => inner[i + 1..].trim_end().trim_end_matches(['?', '!', ')']),
+        before = match unmatched_before(inner, inner.len(), '(', ')') {
+            Some(i) if inner[..i].trim_end().ends_with(is_word_char) => inner[..i].trim_end(),
+            Some(i) => inner[i + 1..].trim_end().trim_end_matches(['?', '!', ')']),
             None => inner.trim_end_matches(['?', '!', ')']),
         };
     }
@@ -372,10 +367,15 @@ fn qualifier(text: &str, start: usize) -> Option<(String, usize)> {
 pub fn member_receivers(index: &ProjectIndex, lang: Lang, text: &str, start: usize) -> Option<Vec<String>> {
     let (q, at) = qualifier(text, start)?;
     if let Some(receiver) = receiver_type(index, lang, text, start, 0) {
-        let supers: Vec<String> = index.symbols_named(&receiver).filter(|(_, _, s)| s.kind.is_type()).flat_map(|(_, _, s)| s.supers.clone()).collect();
-        return Some(std::iter::once(receiver).chain(super::special::super_chain(index, &supers)).collect());
+        return Some(with_supers(index, receiver));
     }
     Some(if q.chars().all(is_word_char) && start - at <= q.len() + 3 { super::special::receivers(index, lang, text, &q, at) } else { Vec::new() })
+}
+
+/// A type and its supertypes, nearest first.
+fn with_supers(index: &ProjectIndex, ty: String) -> Vec<String> {
+    let supers: Vec<String> = index.symbols_named(&ty).filter(|(_, _, s)| s.kind.is_type()).flat_map(|(_, _, s)| s.supers.clone()).collect();
+    std::iter::once(ty).chain(super::special::super_chain(index, &supers)).collect()
 }
 
 /// The declared type of the receiver of the member at `start`, from the
@@ -383,12 +383,28 @@ pub fn member_receivers(index: &ProjectIndex, lang: Lang, text: &str, start: usi
 /// the index has no types.
 fn receiver_type(index: &ProjectIndex, lang: Lang, text: &str, start: usize, depth: usize) -> Option<String> {
     let (name, at) = qualifier(text, start)?;
-    if matches!(name.as_str(), "this" | "self" | "super" | "Self") {
+    // `self()` is an ordinary method in Kotlin and Java.
+    if matches!(name.as_str(), "this" | "super") || matches!(name.as_str(), "self" | "Self") && !matches!(lang, Lang::Kotlin | Lang::Java) || depth > 6 {
         return None;
     }
     // A type or namespace: `System.out`, `Build.VERSION`, `std::vector`.
     if name.starts_with(|c: char| c.is_uppercase()) || matches!(lang, Lang::Cpp | Lang::Rust) && text[at + name.len()..].trim_start().starts_with("::") {
         return Some(name);
+    }
+    if lang == Lang::Kotlin {
+        let call = text[at + name.len()..].trim_start().starts_with(['(', '{']);
+        // `repos.first()`: an element of the collection.
+        if call && ELEMENT.contains(&name.as_str()) {
+            if let Some(ty) = element_type(index, lang, text, at, depth + 1) {
+                return Some(ty);
+            }
+        }
+        // `it` and lambda parameters shadow the file's other declarations.
+        if !call {
+            if let Some(ty) = lambda_param_type(index, lang, text, at, &name, depth + 1) {
+                return Some(ty);
+            }
+        }
     }
     if let Some(ty) = declared_type(text, &name) {
         return Some(ty);
@@ -408,6 +424,287 @@ fn receiver_type(index: &ProjectIndex, lang: Lang, text: &str, start: usize, dep
         }
     }
     None
+}
+
+/// Kotlin scope functions passing their receiver to the lambda as `it`.
+const IT_SCOPE: &[&str] = &["let", "also", "takeIf", "takeUnless"];
+/// Kotlin scope functions making their receiver the lambda's `this`.
+const THIS_SCOPE: &[&str] = &["apply", "run", "with"];
+/// Collection functions passing each element to their lambda (the
+/// `…Indexed` ones pass its index first).
+const EACH: &[&str] = &[
+    "forEach", "forEachIndexed", "map", "mapIndexed", "mapNotNull", "mapIndexedNotNull", "flatMap", "filter", "filterIndexed", "filterNot", "any", "all", "none", "first", "firstOrNull", "last", "lastOrNull", "find", "findLast", "single", "singleOrNull", "onEach", "sortedBy", "sortedByDescending", "groupBy", "associateBy", "associateWith", "count", "sumOf", "maxBy", "maxByOrNull", "minBy", "minByOrNull", "maxOf", "minOf", "partition", "takeWhile", "dropWhile", "distinctBy", "collect", "removeIf", "removeAll", "retainAll", "indexOfFirst", "indexOfLast",
+];
+/// Collection functions returning one of the elements.
+const ELEMENT: &[&str] = &["first", "firstOrNull", "last", "lastOrNull", "single", "singleOrNull", "get", "getOrNull", "getOrElse", "elementAt", "elementAtOrNull", "random", "randomOrNull", "find", "findLast", "removeAt", "removeFirst", "removeLast", "maxBy", "maxByOrNull", "minBy", "minByOrNull"];
+/// Collection functions returning a collection of the same elements.
+const SAME_ELEMENTS: &[&str] = &["filter", "filterNot", "filterNotNull", "filterIndexed", "sorted", "sortedBy", "sortedByDescending", "sortedWith", "reversed", "distinct", "distinctBy", "take", "takeLast", "takeWhile", "drop", "dropLast", "dropWhile", "shuffled", "toList", "toMutableList", "toSet", "toMutableSet", "asSequence", "asIterable", "onEach", "plus", "minus"];
+/// Generic types whose first type argument is their element.
+const CONTAINERS: &[&str] = &[
+    "List", "MutableList", "ArrayList", "Set", "MutableSet", "HashSet", "LinkedHashSet", "Collection", "MutableCollection", "Iterable", "Sequence", "Array", "Flow", "StateFlow", "MutableStateFlow", "SharedFlow", "MutableSharedFlow", "ArrayDeque", "Deque", "Queue",
+];
+
+/// The code characters of a line: not in a string or char literal, and
+/// before a `//` comment.
+fn code_chars(line: &str) -> Vec<(usize, char)> {
+    let mut out = Vec::new();
+    let mut quoted: Option<char> = None;
+    let mut chars = line.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        match quoted {
+            Some(_) if c == '\\' => {
+                chars.next();
+            }
+            Some(q) if c == q => quoted = None,
+            Some(_) => {}
+            None => match c {
+                '"' | '\'' => quoted = Some(c),
+                '/' if chars.peek().is_some_and(|&(_, n)| n == '/') => break,
+                _ => out.push((i, c)),
+            },
+        }
+    }
+    out
+}
+
+/// The `open` before `end` that isn't closed before it, skipping nested
+/// pairs, strings and line comments.
+fn unmatched_before(text: &str, end: usize, open: char, close: char) -> Option<usize> {
+    let mut depth = 0;
+    let mut line_end = end;
+    loop {
+        let line_start = text[..line_end].rfind('\n').map_or(0, |i| i + 1);
+        for (i, c) in code_chars(&text[line_start..line_end]).into_iter().rev() {
+            if c == close {
+                depth += 1;
+            } else if c == open {
+                if depth == 0 {
+                    return Some(line_start + i);
+                }
+                depth -= 1;
+            }
+        }
+        if line_start == 0 {
+            return None;
+        }
+        line_end = line_start - 1;
+    }
+}
+
+/// The call a Kotlin lambda is passed to: `name(args) { … }` or `name { … }`.
+struct LambdaCall {
+    name: String,
+    /// Where the name starts.
+    start: usize,
+    /// The arguments in parentheses, if any.
+    args: Option<std::ops::Range<usize>>,
+}
+
+/// What a `{` opens.
+enum Brace {
+    /// A lambda passed to a call.
+    Lambda(LambdaCall),
+    /// A function's, class's, accessor's or `init` body: no lambda
+    /// parameter reaches past it.
+    Declaration,
+    /// A control-flow block or anything else.
+    Other,
+}
+
+fn brace_kind(text: &str, brace: usize) -> Brace {
+    let mut pre = text[..brace].trim_end();
+    let mut args = None;
+    if let Some(inner) = pre.strip_suffix(')') {
+        let Some(open) = unmatched_before(inner, inner.len(), '(', ')') else { return Brace::Other };
+        args = Some(open + 1..inner.len());
+        pre = inner[..open].trim_end();
+    }
+    if pre.ends_with(':') {
+        return Brace::Declaration;
+    }
+    let begin = pre.rfind(|c: char| !is_word_char(c)).map_or(0, |i| i + pre[i..].chars().next().unwrap().len_utf8());
+    let name = &pre[begin..];
+    if name.is_empty() {
+        return Brace::Other;
+    }
+    if matches!(name, "init" | "get" | "set") || pre[..begin].trim_end().ends_with(':') {
+        return Brace::Declaration;
+    }
+    // `fun f(…) {`, `fun Repo.f() {`, `class A {`, `object B {`; not
+    // `fun f() = list.map {`.
+    let line = &text[text[..begin].rfind('\n').map_or(0, |i| i + 1)..begin];
+    let declared = ["fun", "class", "object", "interface", "constructor"].iter().any(|k| {
+        line.match_indices(k).any(|(i, _)| {
+            let before = line[..i].chars().next_back();
+            let after = line[i + k.len()..].chars().next();
+            !before.is_some_and(is_word_char) && !after.is_some_and(is_word_char) && !line[i..].contains(['=', '('])
+        })
+    });
+    if declared {
+        return Brace::Declaration;
+    }
+    if matches!(name, "if" | "else" | "when" | "for" | "while" | "do" | "try" | "catch" | "finally") {
+        return Brace::Other;
+    }
+    Brace::Lambda(LambdaCall { name: name.to_owned(), start: begin, args })
+}
+
+/// A lambda's declared parameters (`{ a, b: T -> … }`), with their written
+/// types; `None` when it declares none and has `it`.
+fn lambda_params(body: &str) -> Option<Vec<(String, Option<String>)>> {
+    let arrow = body.find("->")?;
+    let head = &body[..arrow];
+    if !head.chars().all(|c| is_word_char(c) || c.is_whitespace() || matches!(c, ',' | ':' | '<' | '>' | '?' | '.' | '(' | ')')) {
+        return None;
+    }
+    let mut params = Vec::new();
+    let (mut depth, mut from) = (0, 0);
+    for (i, c) in head.char_indices().chain(std::iter::once((head.len(), ','))) {
+        match c {
+            '<' | '(' => depth += 1,
+            '>' | ')' => depth -= 1,
+            ',' if depth == 0 => {
+                let param = head[from..i].trim();
+                // `(a, b)` destructures: neither name is the element.
+                let (name, ty) = match param.split_once(':') {
+                    Some((n, t)) => (n.trim(), t.trim().split(|c: char| !is_word_char(c)).next().filter(|t| t.starts_with(|c: char| c.is_uppercase()))),
+                    None => (param, None),
+                };
+                params.push((if name.starts_with('(') { String::new() } else { name.to_owned() }, ty.map(str::to_owned)));
+                from = i + 1;
+            }
+            _ => {}
+        }
+    }
+    Some(params)
+}
+
+/// The type of `name` at `at` when it is a parameter of an enclosing
+/// Kotlin lambda: `r?.let { it }`, `repos.map { it }`, `forEach { r -> r }`.
+fn lambda_param_type(index: &ProjectIndex, lang: Lang, text: &str, at: usize, name: &str, depth: usize) -> Option<String> {
+    let mut end = at;
+    for _ in 0..16 {
+        let brace = unmatched_before(text, end, '{', '}')?;
+        match brace_kind(text, brace) {
+            Brace::Declaration => return None,
+            Brace::Other => {}
+            Brace::Lambda(call) => {
+                let params = lambda_params(&text[brace + 1..]);
+                let slot = match &params {
+                    None => (name == "it").then_some(0),
+                    Some(params) => params.iter().position(|(p, _)| p == name),
+                };
+                if let Some(slot) = slot {
+                    if let Some(ty) = params.as_ref().and_then(|p| p[slot].1.clone()) {
+                        return Some(ty);
+                    }
+                    let call_name = call.name.as_str();
+                    if IT_SCOPE.contains(&call_name) && slot == 0 {
+                        return receiver_type(index, lang, text, call.start, depth + 1);
+                    }
+                    let element = if call_name.ends_with("Indexed") || call_name == "mapIndexedNotNull" { 1 } else { 0 };
+                    if EACH.contains(&call_name) && slot == element {
+                        return element_type(index, lang, text, call.start, depth + 1);
+                    }
+                    return None;
+                }
+            }
+        }
+        end = brace;
+    }
+    None
+}
+
+/// Inside `with(x) { … }`, `x.apply { … }` or `x.run { … }` around `at`:
+/// the type of `x`, the lambda's implicit `this`.
+fn scope_receiver(index: &ProjectIndex, lang: Lang, text: &str, at: usize) -> Option<String> {
+    if lang != Lang::Kotlin {
+        return None;
+    }
+    let mut end = at;
+    for _ in 0..16 {
+        let brace = unmatched_before(text, end, '{', '}')?;
+        match brace_kind(text, brace) {
+            Brace::Declaration => return None,
+            Brace::Lambda(call) if THIS_SCOPE.contains(&call.name.as_str()) => {
+                let ty = match call.args {
+                    // The argument's type, as the receiver of a member after it.
+                    Some(args) if call.name == "with" => {
+                        let probe = format!("{}.x", &text[..args.end]);
+                        receiver_type(index, lang, &probe, args.end + 1, 1)
+                    }
+                    _ => receiver_type(index, lang, text, call.start, 1),
+                };
+                if ty.is_some() {
+                    return ty;
+                }
+            }
+            _ => {}
+        }
+        end = brace;
+    }
+    None
+}
+
+/// The element type of the collection receiving the member at `start`:
+/// `repos.first()` with `repos: List<Repo>` → `Repo`.
+fn element_type(index: &ProjectIndex, lang: Lang, text: &str, start: usize, depth: usize) -> Option<String> {
+    let (name, at) = qualifier(text, start)?;
+    if depth > 6 {
+        return None;
+    }
+    let call = text[at + name.len()..].trim_start().starts_with(['(', '{']);
+    // `repos.filter { … }.first()`: the same elements.
+    if call && SAME_ELEMENTS.contains(&name.as_str()) {
+        return element_type(index, lang, text, at, depth + 1);
+    }
+    let element = |found: Option<(String, String)>| found.filter(|(outer, _)| CONTAINERS.contains(&outer.as_str())).map(|(_, e)| e);
+    if let Some(ty) = element(generic_type(text, &name)) {
+        return Some(ty);
+    }
+    // A member of another receiver: `holder.repos.first()`.
+    let owner = receiver_type(index, lang, text, at, depth + 1)?;
+    for (p, _, s) in index.symbols_named(&name) {
+        if s.container.as_deref().and_then(|c| c.rsplit(['.', ':']).next()) != Some(owner.as_str()) {
+            continue;
+        }
+        let path = if ProjectIndex::is_external(p) { std::path::PathBuf::from(p) } else { index.root.join(p) };
+        let line = std::fs::read_to_string(&path).ok().and_then(|t| t.lines().nth(s.line as usize).map(str::to_owned))?;
+        if let Some(ty) = element(generic_type(&line, &name)) {
+            return Some(ty);
+        }
+    }
+    None
+}
+
+/// `name: List<Repo>`, `fun name(): List<Repo>`, `name = listOf(Repo(…))`,
+/// `List<Repo> name`: the generic type and its first type argument.
+fn generic_type(text: &str, name: &str) -> Option<(String, String)> {
+    let name = regex::escape(name);
+    let patterns = [
+        format!(r"\b{name}\s*:\s*([A-Z]\w*)\s*<\s*(?:out\s+|in\s+)?([A-Z]\w*)"),
+        format!(r"\b{name}\s*\([^)]*\)\s*:\s*([A-Z]\w*)\s*<\s*(?:out\s+)?([A-Z]\w*)"),
+        format!(r"\b([A-Z]\w*)\s*<\s*(?:\?\s*extends\s+)?([A-Z]\w*)\s*>\s+{name}\b"),
+    ];
+    for pattern in patterns {
+        let Ok(re) = regex::Regex::new(&pattern) else { continue };
+        if let Some(c) = re.captures(text) {
+            return Some((c[1].to_owned(), c[2].to_owned()));
+        }
+    }
+    let re = regex::Regex::new(&format!(r"\b{name}\s*=\s*(list|mutableList|set|mutableSet|array|arrayList|sequence|hashSet)Of\s*(?:<\s*([A-Z]\w*)\s*>)?\s*\(\s*([A-Z]\w*)?")).ok()?;
+    let c = re.captures(text)?;
+    let outer = match &c[1] {
+        "list" => "List",
+        "mutableList" => "MutableList",
+        "set" | "hashSet" => "Set",
+        "mutableSet" => "MutableSet",
+        "array" => "Array",
+        "arrayList" => "ArrayList",
+        _ => "Sequence",
+    };
+    let element = c.get(2).or(c.get(3))?;
+    Some((outer.to_owned(), element.as_str().to_owned()))
 }
 
 /// `Type name`, `Type<…> name`, `name: Type`, `name = Type(` / `new Type(`.
@@ -2024,6 +2321,53 @@ mod tests {
         assert_eq!(qualifier("a.b(c(1), 2).d", 13).map(|q| q.0).as_deref(), Some("b"));
         assert_eq!(qualifier("foo().d", 6).map(|q| q.0).as_deref(), Some("foo"));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn kotlin_lambdas_scopes_and_elements_type_their_receivers() {
+        let repo = "package ex\n\nclass Repo(val id: Int) {\n    fun load(): Int = id\n    fun self(): Repo = this\n}\n\nclass Holder {\n    val repo: Repo = Repo(1)\n    val repos: List<Repo> = emptyList()\n    fun get(): Repo = repo\n}\n";
+        let other = "package ex\n\nclass Orders {\n    fun load() = 0\n    fun self(): Orders = this\n}\n";
+        let (dir, index) = project(&[("Repo.kt", repo), ("Orders.kt", other)]);
+        let cases = [
+            "fun x(r: Repo) = r.self().load()",
+            "fun x(r: Repo?) = r?.let { it.load() }",
+            "fun x(r: Repo) = r.also {\n    println(\"{ it }\") // }\n    it.load()\n}",
+            "fun x(r: Repo) = with(r) { load() }",
+            "fun x(r: Repo) = r.apply { this.load() }",
+            "fun x(o: Orders, r: Repo) = o.run { r.run { load() } }",
+            "fun x(rs: List<Repo>) = rs.first().load()",
+            "fun x(rs: List<Repo>) = rs.filter { it.id > 0 }.sortedBy { it.id }.lastOrNull()?.load()",
+            "fun x(h: Holder) = h.repos.first().load()",
+            "fun x() { val rs = listOf(Repo(1))\n    rs.map { it.load() } }",
+            "fun x(rs: List<Repo>) = rs.forEachIndexed { i, r -> r.load() }",
+            "fun x(rs: List<Repo>, os: List<Orders>) = os.forEach { o -> rs.forEach { it.load() } }",
+            "fun x(rs: List<Repo>) = rs.map { r: Repo -> r.load() }",
+            "fun x(rs: Array<Repo>) = rs.any { when (it.id) { 1 -> true\n else -> it.load() > 0 } }",
+        ];
+        for c in cases {
+            let text = format!("package ex\n\n{c}\n");
+            let t = definitions(&index, "Use.kt", Lang::Kotlin, &text, text.rfind("load").unwrap());
+            assert_eq!(t.iter().map(|t| (t.path.as_str(), t.line)).collect::<Vec<_>>(), [("Repo.kt", 3)], "{c}");
+        }
+        // An `it` of the outer lambda isn't an inner one's named parameter.
+        let text = "package ex\n\nfun x(o: Orders, rs: List<Repo>) = o.let { rs.forEach { r -> it.load() } }\n";
+        let t = definitions(&index, "Use.kt", Lang::Kotlin, text, text.rfind("load").unwrap());
+        assert_eq!(t.iter().map(|t| t.path.as_str()).collect::<Vec<_>>(), ["Orders.kt"]);
+        // A function's own parameter isn't a lambda's.
+        let text = "package ex\n\nfun x(it: Orders) {\n    it.load()\n}\n";
+        let t = definitions(&index, "Use.kt", Lang::Kotlin, text, text.rfind("load").unwrap());
+        assert_eq!(t.iter().map(|t| t.path.as_str()).collect::<Vec<_>>(), ["Orders.kt"]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn reads_lambda_parameters() {
+        assert_eq!(lambda_params(" it.load() }"), None);
+        assert_eq!(lambda_params(" a, b: Repo -> a }"), Some(vec![("a".into(), None), ("b".into(), Some("Repo".into()))]));
+        assert_eq!(lambda_params(" (k, v), m: Map<String, Int> -> }"), Some(vec![(String::new(), None), ("m".into(), Some("Map".into()))]));
+        assert_eq!(lambda_params(" when (it) { 1 -> 2 } }"), None);
+        assert_eq!(unmatched_before("f(a, \"(\", g(b)) // (", 14, '(', ')'), Some(1));
+        assert_eq!(qualifier("rs.filter { it > \"}\" }.first", 23).map(|q| q.0).as_deref(), Some("filter"));
     }
 
     #[test]
