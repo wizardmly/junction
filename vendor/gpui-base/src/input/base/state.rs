@@ -567,6 +567,10 @@ pub struct InputBaseState<M: InputModeKind> {
     pub(crate) scroll_handle: ScrollHandle,
     /// The deferred scroll offset to apply on next layout.
     pub(crate) deferred_scroll_offset: Option<Point<Pixels>>,
+    /// Junction: a navigation scroll to the caret waiting for the next
+    /// layout (`true`: even when the caret is in view), see
+    /// `scroll_caret_to_center_on_layout`.
+    pub(crate) pending_center: Option<bool>,
     /// The size of the scrollable content.
     pub(crate) scroll_size: gpui::Size<Pixels>,
     pub(super) editor_scrollbar_snapshot: Cell<Option<EditorScrollbarSnapshot>>,
@@ -956,6 +960,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             editor_paddings: Edges::default(),
             gutter_extra: px(0.),
             deferred_scroll_offset: None,
+            pending_center: None,
             placeholder: SharedString::default(),
             mask_pattern: MaskPattern::default(),
             mask_pattern_set: false,
@@ -9514,6 +9519,55 @@ mod tests {
             input.update(cx, |state, cx| {
                 state.move_to(0, None, cx);
                 state.scroll_caret_to_center(cx);
+            })
+        });
+        cx.run_until_parked();
+        input.read_with(&cx, |state, _| assert_eq!(state.scroll_handle.offset().y, px(0.)));
+    }
+
+    #[gpui::test]
+    fn test_navigation_scroll_waits_for_the_layout(cx: &mut TestAppContext) {
+        let input_view = InputView::new(cx);
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+        let input = input_view.input;
+        let text = (0..200).map(|row| format!("line {row}")).collect::<Vec<_>>().join("\n");
+        let at = |row: usize| text.find(&format!("line {row}\n")).unwrap();
+        let (caret, near, top) = (at(100), at(102), at(2));
+        // Before the first layout (a file just opened): scrolled by the
+        // size it is laid out at.
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_value(text.clone(), window, cx);
+                state.move_to(caret, None, cx);
+                state.scroll_caret_to_center_on_layout(false, cx);
+            });
+        });
+        cx.run_until_parked();
+        let third = |state: &InputBaseState<EditorMode>, row: f32| {
+            let line_height = state.last_layout.as_ref().unwrap().line_height;
+            -(line_height * row - state.input_bounds.size.height / 3.)
+        };
+        input.read_with(&cx, |state, _| {
+            assert_eq!(state.scroll_handle.offset().y, third(state, 100.));
+            assert!(state.pending_center.is_none());
+        });
+        // A row in view stays put, unless the scroll is IntelliJ's `CENTER`.
+        cx.update(|_, cx| {
+            input.update(cx, |state, cx| {
+                state.move_to(near, None, cx);
+                state.scroll_caret_to_center_on_layout(false, cx);
+            })
+        });
+        cx.run_until_parked();
+        input.read_with(&cx, |state, _| assert_eq!(state.scroll_handle.offset().y, third(state, 100.)));
+        cx.update(|_, cx| input.update(cx, |state, cx| state.scroll_caret_to_center_on_layout(true, cx)));
+        cx.run_until_parked();
+        input.read_with(&cx, |state, _| assert_eq!(state.scroll_handle.offset().y, third(state, 102.)));
+        // Out of view, near the top: as far up as the text goes.
+        cx.update(|_, cx| {
+            input.update(cx, |state, cx| {
+                state.move_to(top, None, cx);
+                state.scroll_caret_to_center_on_layout(false, cx);
             })
         });
         cx.run_until_parked();

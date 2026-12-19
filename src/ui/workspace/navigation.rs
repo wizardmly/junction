@@ -160,7 +160,20 @@ impl Workspace {
         Some((editor.path().to_owned(), line, col))
     }
 
+    /// Opens a file at a navigation target, scrolled as IntelliJ's
+    /// `OpenFileDescriptor`: to a third of the way down even when in view.
     pub(super) fn open_at(&mut self, path: String, line: u32, col: u32, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_file(path, None, window, cx);
+        if let Some(editor) = self.editor().cloned() {
+            editor.update(cx, |editor, cx| editor.navigate_to(line, col, window, cx));
+        }
+    }
+
+    /// Opens a file at a place scrolled only when out of view: a place it
+    /// was left (Back / Forward, edit locations, a restored session, where
+    /// IntelliJ puts the editor's own state back) or the debugger's
+    /// execution point (`MAKE_VISIBLE`).
+    pub(super) fn reopen_at(&mut self, path: String, line: u32, col: u32, window: &mut Window, cx: &mut Context<Self>) {
         self.open_file(path, None, window, cx);
         if let Some(editor) = self.editor().cloned() {
             editor.update(cx, |editor, cx| editor.go_to(line, col, window, cx));
@@ -181,14 +194,14 @@ impl Workspace {
         let here = self.current_position(cx);
         self.recent_places.extend_visit(here.clone());
         let Some((path, line, col)) = self.nav.back(here) else { return };
-        self.open_at(path, line, col, window, cx);
+        self.reopen_at(path, line, col, window, cx);
     }
 
     pub(super) fn navigate_forward(&mut self, _: &NavigateForward, window: &mut Window, cx: &mut Context<Self>) {
         let here = self.current_position(cx);
         self.recent_places.extend_visit(here.clone());
         let Some((path, line, col)) = self.nav.forward(here) else { return };
-        self.open_at(path, line, col, window, cx);
+        self.reopen_at(path, line, col, window, cx);
     }
 
     pub(super) fn picker_callback(&self, cx: &mut Context<Self>) -> Rc<dyn Fn(crate::index::nav::Target, &mut Window, &mut gpui_kit::App)> {
@@ -352,7 +365,7 @@ impl Workspace {
             return;
         };
         self.nav.jumped_from(here);
-        self.open_at(place.path.clone(), place.line, place.col, window, cx);
+        self.reopen_at(place.path.clone(), place.line, place.col, window, cx);
         let at = self.current_position(cx).unwrap_or((place.path.clone(), place.line, place.col));
         self.edit_walk = Some((places, next, at));
     }
@@ -369,7 +382,7 @@ impl Workspace {
         };
         let place = places[i - 1].clone();
         self.nav.jumped_from(here);
-        self.open_at(place.path.clone(), place.line, place.col, window, cx);
+        self.reopen_at(place.path.clone(), place.line, place.col, window, cx);
         let at = self.current_position(cx).unwrap_or((place.path.clone(), place.line, place.col));
         self.edit_walk = Some((places, i - 1, at));
     }
@@ -562,7 +575,7 @@ impl Workspace {
                     .update(cx, |this, cx| {
                         this.nav.remember((path.clone(), here.0, here.1));
                         this.recent_places.visit((path.clone(), here.0, here.1));
-                        editor.update(cx, |e, cx| e.go_to(target_line, col.saturating_sub(1), window, cx));
+                        editor.update(cx, |e, cx| e.navigate_to(target_line, col.saturating_sub(1), window, cx));
                     })
                     .ok();
             }

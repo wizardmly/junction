@@ -544,23 +544,65 @@ impl<M: InputModeKind> InputBaseState<M> {
         let Some(line_height) = self.last_layout.as_ref().map(|l| l.line_height) else {
             return;
         };
-        let cursor = self.cursor();
-        let row = self.caret_display_row(cursor, self.line_end_affinity_at(cursor));
-        let caret_y = line_height * row as f32;
-        let height = self.input_bounds.size.height;
-        let one_third = caret_y - height / 3.;
-        let top_bound = caret_y - line_height * self.cursor_surrounding_lines.unwrap_or(1) as f32;
-        let top = if one_third < top_bound {
-            one_third
-        } else {
-            caret_y - (height - line_height).max(px(0.)) / 2.
-        };
+        let top = self.caret_center_top(line_height, self.input_bounds.size.height);
         let mut offset = self
             .deferred_scroll_offset
             .take()
             .unwrap_or_else(|| self.scroll_handle.offset());
         offset.y = -top.max(px(0.));
         self.update_scroll_offset(Some(offset), cx);
+    }
+
+    /// Junction: IntelliJ's navigation scroll (`OpenFileDescriptor` runs
+    /// `scrollToCaret` in `runWhenLoaded`): the caret's row to where
+    /// `scroll_caret_to_center` puts it, decided at the next layout with
+    /// that frame's viewport, so a file just opened, or an editor shown
+    /// again at another height, scrolls by its real size. `always` is
+    /// `ScrollType.CENTER` (scroll even when the caret is in view);
+    /// otherwise only a caret out of view (or within the scroll offset of
+    /// an edge) scrolls, as `MAKE_VISIBLE`.
+    pub fn scroll_caret_to_center_on_layout(&mut self, always: bool, cx: &mut Context<Self>) {
+        if self.is_single_line() {
+            return;
+        }
+        self.pending_center = Some(always || self.pending_center == Some(true));
+        cx.notify();
+    }
+
+    /// Junction: applies `scroll_caret_to_center_on_layout` with the line
+    /// height and viewport height being laid out, as a deferred offset.
+    pub(super) fn apply_pending_center(&mut self, line_height: Pixels, height: Pixels) {
+        let Some(always) = self.pending_center.take() else {
+            return;
+        };
+        let mut offset = self.deferred_scroll_offset.unwrap_or_else(|| self.scroll_handle.offset());
+        if !always {
+            let cursor = self.cursor();
+            let caret_y = line_height * self.caret_display_row(cursor, self.line_end_affinity_at(cursor)) as f32;
+            let margin = line_height * self.cursor_surrounding_lines.unwrap_or(1) as f32;
+            let top = -offset.y;
+            if caret_y - margin >= top && caret_y + line_height + margin <= top + height {
+                return;
+            }
+        }
+        offset.y = -self.caret_center_top(line_height, height).max(px(0.));
+        self.deferred_scroll_offset = Some(offset);
+    }
+
+    /// Top of the viewport that puts the caret's row a third of the way
+    /// down (`ScrollPositionCalculatorImpl`'s `centerPosition`), or in the
+    /// middle when the scroll offset's rows above it wouldn't show.
+    fn caret_center_top(&self, line_height: Pixels, height: Pixels) -> Pixels {
+        let cursor = self.cursor();
+        let row = self.caret_display_row(cursor, self.line_end_affinity_at(cursor));
+        let caret_y = line_height * row as f32;
+        let one_third = caret_y - height / 3.;
+        let top_bound = caret_y - line_height * self.cursor_surrounding_lines.unwrap_or(1) as f32;
+        if one_third < top_bound {
+            one_third
+        } else {
+            caret_y - (height - line_height).max(px(0.)) / 2.
+        }
     }
 
     /// The first and last display rows wholly inside the viewport (a row cut

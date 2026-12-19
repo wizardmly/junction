@@ -391,13 +391,17 @@ impl Workspace {
         use crate::ui::debug_service::DebugServiceEvent;
         match event {
             DebugServiceEvent::Show => self.tools.open(ToolWindow::Debug),
-            DebugServiceEvent::Navigate { path, line } => {
+            DebugServiceEvent::Navigate { path, line, center } => {
                 let root = self.model.read(cx).project_root().map(std::path::Path::to_path_buf);
                 let path = match root.as_deref().and_then(|r| path.strip_prefix(r).ok()) {
                     Some(rel) => rel.to_string_lossy().replace('\\', "/"),
                     None => path.to_string_lossy().into_owned(),
                 };
-                self.open_at(path, *line, 0, window, cx);
+                if *center {
+                    self.open_at(path, *line, 0, window, cx);
+                } else {
+                    self.reopen_at(path, *line, 0, window, cx);
+                }
             }
             DebugServiceEvent::Error { title, message } => window.push_notification(Notification::error(message.clone()).title(title.clone()), cx),
             DebugServiceEvent::HotSwap { message, failed: true } => window.push_notification(Notification::error(message.clone()).title("HotSwap failed"), cx),

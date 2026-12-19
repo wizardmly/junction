@@ -2818,6 +2818,10 @@ impl<M: InputModeKind> Element for TextElement<M> {
             window,
             cx,
         );
+        if self.state.read(cx).pending_center.is_some() {
+            let height = bounds.size.height;
+            self.state.update(cx, |state, _| state.apply_pending_center(line_height, height));
+        }
         let state = self.state.read(cx);
 
         let (visible_range, visible_buffer_lines, visible_top) =
