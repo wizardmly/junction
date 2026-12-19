@@ -662,6 +662,9 @@ struct Previous {
     head: Option<usize>,
     /// Its text as laid out.
     line: String,
+    /// A line of closers (`}`, `)`): the continuation of the line that
+    /// opened the outermost one.
+    closer_reason: Reason,
 }
 
 /// An open bracket: the indent of its line and of its content, in
@@ -2126,6 +2129,12 @@ fn reformat_pass(flavor: Flavor, text: &str, only: Option<Range<usize>>, indents
     let mut stack: Vec<Open> = Vec::new();
     // The last code line.
     let mut previous: Option<Previous> = None;
+    // Each line's continuation, or for a line of closers the one of the
+    // line that opened what they close (`}` after `combine(…) {` under `=`).
+    let mut line_reasons: Vec<Reason> = vec![Reason::None; raw.len()];
+    // Line comments just put out, waiting for the code line they belong to
+    // (indexes into `out`).
+    let mut pending_comments: Vec<usize> = Vec::new();
     let mut blank_run = 0;
     // A statement head left open on its line: the depth before it and its indent.
     let mut split_head: Option<(usize, usize)> = None;
@@ -2165,6 +2174,7 @@ fn reformat_pass(flavor: Flavor, text: &str, only: Option<Range<usize>>, indents
         }
         if trimmed.is_empty() {
             blank_run += 1;
+            pending_comments.clear();
             if selected && matches!(starts, State::Code) {
                 // Before a `}`, in a class body (or the file), or in code.
                 let next = raw.iter().zip(&lines).skip(ix + 1).find(|(l, _)| !l.trim().is_empty());
@@ -2208,11 +2218,14 @@ fn reformat_pass(flavor: Flavor, text: &str, only: Option<Range<usize>>, indents
         }
         let mut closed_to = None;
         let mut closes_header = false;
+        // The line the outermost closer's bracket opened on.
+        let mut closed_from = None;
         // The first closer's `(` column when it's aligned under it.
         let mut bracket_col = None;
         for n in 0..leading_closers {
             if let Some(open) = stack.pop() {
                 closed_to = Some(open.line_indent);
+                closed_from = Some(open.line);
                 closes_header = open.header;
                 if n == 0 {
                     bracket_col = open.bracket;
@@ -2332,6 +2345,13 @@ fn reformat_pass(flavor: Flavor, text: &str, only: Option<Range<usize>>, indents
                 indent = match &previous {
                     Some(p) if !p.opened && p.depth == stack.len() && p.reason != Reason::None && reason != Reason::Header => {
                         if p.reason == reason && reason != Reason::Assign { p.indent } else { p.indent + size }
+                    }
+                    // `.call` after a line of closers: the expression they
+                    // close goes on, from where it started (`combine(…) { }`
+                    // under `=`: one deeper than `combine`; under another
+                    // `.call`: beside it).
+                    Some(p) if reason == Reason::Chain && !p.opened && p.depth == stack.len() && p.reason == Reason::None && p.closer_reason != Reason::None => {
+                        if p.closer_reason == Reason::Chain { p.indent } else { p.indent + size }
                     }
                     _ => indent + size,
                 };
@@ -2488,6 +2508,22 @@ fn reformat_pass(flavor: Flavor, text: &str, only: Option<Range<usize>>, indents
                 }
             }
         }
+        // IntelliJ indents a comment before a `.call` with the call: the
+        // comment lines just before one move to its indent.
+        let comment_only = is_code_line && trimmed.starts_with("//");
+        if is_code_line && !comment_only {
+            if continued == Reason::Chain && selected {
+                for &at in &pending_comments {
+                    out[at] = format!("{}{}", pad(indent), out[at].trim_start());
+                }
+            }
+            pending_comments.clear();
+        } else if !comment_only {
+            pending_comments.clear();
+        }
+        if comment_only && selected && !first_column {
+            pending_comments.push(out.len());
+        }
         out.push(line_out);
         choppable.push(selected && is_code_line);
         if is_code_line {
@@ -2496,8 +2532,9 @@ fn reformat_pass(flavor: Flavor, text: &str, only: Option<Range<usize>>, indents
                 .filter(|(i, _)| !info.comment.get(*i).copied().unwrap_or(false))
                 .map(|(i, c)| if info.code.get(i).copied().unwrap_or(false) { c } else { '_' })
                 .collect();
-            // A comment between a head and its body: the body is still to come.
-            if !(body_line && code_text.trim().is_empty()) {
+            // A comment line leaves the code before it as what the next
+            // line goes on from: a head's body, a `.call` after `}`.
+            if !code_text.trim().is_empty() {
                 let code = code_text.trim();
                 let mut head = statement_head(code).then_some(indent);
                 // A head over lines: `if (a &&` … `b)`.
@@ -2510,7 +2547,9 @@ fn reformat_pass(flavor: Flavor, text: &str, only: Option<Range<usize>>, indents
                 if head.is_none() && stack.len() > depth && opens_head(code) {
                     split_head = Some((depth, indent));
                 }
-                previous = Some(Previous { code: code_text.trim_end().to_owned(), opened: stack.len() > depth, depth: stack.len(), reason: continued, indent, head, line: out.last().cloned().unwrap_or_default() });
+                let closer_reason = closed_from.filter(|_| continued == Reason::None).map_or(Reason::None, |l| line_reasons.get(l).copied().unwrap_or(Reason::None));
+                line_reasons[ix] = if continued == Reason::None { closer_reason } else { continued };
+                previous = Some(Previous { code: code_text.trim_end().to_owned(), opened: stack.len() > depth, depth: stack.len(), reason: continued, indent, head, line: out.last().cloned().unwrap_or_default(), closer_reason });
             }
             // A `case …:` label: what follows is its body.
             let in_case_list = case_list.is_some();
@@ -10229,6 +10268,39 @@ mod corpus {
         let total: usize = unstable.iter().map(|(_, n)| n).sum();
         println!("unstable: {} files, {total} lines", unstable.len());
         assert!(unstable.is_empty(), "a second Reformat Code pass changed {total} lines in {} files", unstable.len());
+    }
+}
+
+
+
+#[cfg(test)]
+mod chain_continuation_tests {
+    use super::*;
+
+    /// A `.call` after `combine(…) { … }` that continues a property's
+    /// initializer: one indent deeper than `combine`, as IntelliJ (and
+    /// nowinandroid's ForYouViewModel) has it; a `.call` after another
+    /// call's closing brace stays beside it.
+    #[test]
+    fn a_call_after_closers_goes_on_from_where_the_expression_started() {
+        let text = "class A {\n    val s: Int =\n        combine(\n            a,\n        ) { x ->\n            x\n        }\n            .stateIn(\n                scope = s,\n            )\n}\n";
+        assert_eq!(reformat(ImportStyle::Kotlin, text, None), text);
+        let text = "fun f() {\n    x\n        .map {\n            it\n        }\n        .filter { true }\n    foo(\n        a,\n    )\n        .bar()\n}\n";
+        assert_eq!(reformat(ImportStyle::Kotlin, text, None), text);        // A comment between the `}` and the `.call` (TimeZoneMonitor).
+        let text = "val f =\n    callbackFlow {\n        send(1)\n    }\n        // Only changes.\n        .distinctUntilChanged()\n        .conflate()\n";
+        assert_eq!(reformat(ImportStyle::Kotlin, text, None), text);
+    }
+
+    /// A comment before a chained call is indented with the call (nowinandroid's
+    /// SearchViewModel).
+    #[test]
+    fn a_comment_before_a_chained_call_goes_with_the_call() {
+        let text = "fun f() {\n    if (c) {\n        g(q)\n            // note\n            // more\n            .map { it }\n    }\n}\n";
+        assert_eq!(reformat(ImportStyle::Kotlin, text, None), text);
+        let moved = "fun f() {\n    val x = g(q)\n    // note\n        .map { it }\n    // other\n\n    h()\n}\n";
+        assert_eq!(reformat(ImportStyle::Kotlin, moved, None), "fun f() {\n    val x = g(q)\n        // note\n        .map { it }\n    // other\n\n    h()\n}\n");
+        let java = "class A {\n    void f() {\n        list.stream()\n                // note\n                .map(x -> x)\n                .count();\n    }\n}\n";
+        assert_eq!(reformat(ImportStyle::Java, java, None), java);
     }
 }
 
