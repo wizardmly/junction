@@ -1,0 +1,110 @@
+//! Rename in the editor, IntelliJ's in-place rename (`VariableInplaceRenamer`,
+//! Settings › Editor › Code Editing › Refactorings › In the editor): Shift+F6
+//! on a local variable or a parameter whose uses are all in this file
+//! selects its name, and every use follows as it's typed. Enter (or the
+//! caret leaving the name) finishes; an invalid name is put back with
+//! IntelliJ's "Inserted identifier is not valid"; Escape puts the old name
+//! back (`InplaceRefactoring.revertState`); Shift+F6 again opens the Rename
+//! dialog for more options.
+
+use gpui_kit::{Context, Window};
+
+use super::FileEditor;
+use crate::domain::live_templates::Session;
+
+/// A rename in place: the text before it, and the name it had.
+pub(super) struct RenameInPlace {
+    original: String,
+    name: String,
+}
+
+impl FileEditor {
+    /// Starts renaming `name` in place at `occurrences` (0-based line,
+    /// UTF-16 column). False when they no longer find the name in the text
+    /// (it changed meanwhile): the dialog renames then.
+    pub(crate) fn rename_in_place(&mut self, name: &str, occurrences: &[(u32, u32)], cx: &mut Context<Self>) -> bool {
+        if self.read_only() || occurrences.is_empty() {
+            return false;
+        }
+        let text = self.text(cx);
+        let mut ranges = Vec::new();
+        for &(line, col) in occurrences {
+            let Some(start) = crate::domain::rename::offset_of(&text, line, col) else { return false };
+            let range = start..start + name.len();
+            if text.get(range.clone()) != Some(name) {
+                return false;
+            }
+            ranges.push(range);
+        }
+        ranges.sort_by_key(|r| r.start);
+        ranges.dedup();
+        // The name at the caret is the one edited; the rest follow it.
+        let cursor = self.state.read(cx).cursor();
+        let primary = ranges.iter().position(|r| r.start <= cursor && cursor <= r.end).unwrap_or(0);
+        let first = ranges.remove(primary);
+        ranges.insert(0, first.clone());
+        self.state.update(cx, |state, cx| state.set_selected_range(first.clone(), cx));
+        self.start_template(Session { stops: vec![ranges], current: 0, end: first.end }, cx);
+        self.renaming = Some(RenameInPlace { original: text, name: name.to_owned() });
+        true
+    }
+
+    /// Whether a name is being renamed in place.
+    pub(super) fn renaming(&self) -> bool {
+        self.renaming.is_some() && self.template.is_some()
+    }
+
+    /// The old name back everywhere: the text as it was, in one edit.
+    pub(super) fn revert_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(rename) = self.renaming.take() else { return };
+        self.template = None;
+        let current = self.text(cx);
+        let cursor = self.state.read(cx).cursor();
+        let target = rename.original;
+        let prefix = current.bytes().zip(target.bytes()).take_while(|(a, b)| a == b).count();
+        let mut prefix = prefix;
+        while !current.is_char_boundary(prefix) || !target.is_char_boundary(prefix) {
+            prefix -= 1;
+        }
+        let mut suffix = current.bytes().rev().zip(target.bytes().rev()).take_while(|(a, b)| a == b).count().min(current.len() - prefix).min(target.len() - prefix);
+        while suffix > 0 && (!current.is_char_boundary(current.len() - suffix) || !target.is_char_boundary(target.len() - suffix)) {
+            suffix -= 1;
+        }
+        let caret = cursor.min(prefix + target.len() - prefix - suffix);
+        self.state.update(cx, |state, cx| {
+            state.set_selected_range(prefix..current.len() - suffix, cx);
+            state.replace(&target[prefix..target.len() - suffix], window, cx);
+            state.set_selected_range(caret..caret, cx);
+        });
+        cx.notify();
+    }
+
+    /// Escape while renaming: the old name back.
+    pub(super) fn rename_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.renaming() {
+            return false;
+        }
+        self.revert_rename(window, cx);
+        true
+    }
+
+    /// Enter while renaming: done, the caret where it is; a name that isn't
+    /// one goes back to the old.
+    pub(super) fn rename_enter(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.renaming() {
+            return false;
+        }
+        let typed = self.template_places().and_then(|p| p.first().cloned()).and_then(|r| self.state.read(cx).value().get(r).map(str::to_owned)).unwrap_or_default();
+        let extension = self.path.rsplit('.').next().unwrap_or_default().to_owned();
+        let unchanged = self.renaming.as_ref().is_some_and(|r| r.name == typed);
+        if !unchanged && crate::domain::rename::check_name(&extension, &typed).is_err() {
+            self.revert_rename(window, cx);
+            Self::hint("Rename", "Inserted identifier is not valid", window, cx);
+            return true;
+        }
+        self.template = None;
+        self.renaming = None;
+        cx.notify();
+        true
+    }
+}

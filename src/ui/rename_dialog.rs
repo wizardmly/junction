@@ -166,6 +166,10 @@ pub fn open(
             true
         })
     });
+    // The name selected, as IntelliJ's `RenameDialog` (`selectNameWithoutExtension`):
+    // typing replaces it.
+    let name_len = focus.read(cx).value().len();
+    focus.update(cx, |state, cx| state.set_selected_range(0..name_len, cx));
     dialogs::focus_input(&focus, window, cx);
 }
 

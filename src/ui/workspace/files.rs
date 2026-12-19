@@ -195,9 +195,9 @@ impl Workspace {
                 self.show_find_window(cx);
                 cx.notify();
             }
-            FileEditorEvent::Rename { text, offset } => {
+            FileEditorEvent::Rename { text, offset, dialog } => {
                 let Some(path) = self.editor().map(|e| e.read(cx).path().to_owned()) else { return };
-                self.rename_symbol(path, text.clone(), *offset, window, cx);
+                self.rename_symbol(path, text.clone(), *offset, *dialog, window, cx);
             }
             FileEditorEvent::FilesWritten(paths) => {
                 let paths = paths.clone();
@@ -658,14 +658,25 @@ impl Workspace {
         }
     }
 
-    fn rename_symbol(&mut self, path: String, text: String, offset: usize, window: &mut Window, cx: &mut Context<Self>) {
+    fn rename_symbol(&mut self, path: String, text: String, offset: usize, dialog: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.save_all_editors(cx);
-        let task = self.code_index.read(cx).rename_target(path, text, offset, cx);
+        let task = self.code_index.read(cx).rename_target(path.clone(), text, offset, cx);
         cx.spawn_in(window, async move |this, cx| {
             let target = task.await;
             this.update_in(cx, |this, window, cx| match target {
                 Err(message) => window.push_notification(Notification::info(message).title("Rename"), cx),
                 Ok(target) => {
+                    // In the editor (IntelliJ's default for a local variable or
+                    // a parameter all of whose uses are in its file): renamed in place.
+                    let in_file = target.occurrences.iter().all(|o| o.path == path && o.code && o.other.is_none());
+                    if !dialog && in_file && matches!(target.kind.as_str(), "variable" | "parameter") && crate::settings::Settings::get(cx).diff.refactor_in_editor {
+                        let places: Vec<(u32, u32)> = target.occurrences.iter().map(|o| (o.line, o.col)).collect();
+                        if let Some(editor) = this.editor().cloned().filter(|e| e.read(cx).path() == path) {
+                            if editor.update(cx, |e, cx| e.rename_in_place(&target.name, &places, cx)) {
+                                return;
+                            }
+                        }
+                    }
                     let workspace = cx.entity().downgrade();
                     let model = this.model.clone();
                     let kind = target.kind.clone();
