@@ -5,7 +5,7 @@ features: 导航 / Find Usages
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/find-usage-types-more
-pr:
+pr: 686
 claimed: 2026-12-19
 files:
   - src/index/usage_types.rs
