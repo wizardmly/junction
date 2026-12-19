@@ -1484,10 +1484,12 @@ impl FileEditor {
 
     /// `go_to` for navigation (Go to Declaration, Find Usages, Go to
     /// Line): the line scrolls to a third of the way down even when in
-    /// view, as IntelliJ's `OpenFileDescriptor` (`ScrollType.CENTER`).
+    /// view, as IntelliJ's `OpenFileDescriptor` (`ScrollType.CENTER`), and
+    /// collapsed folds touching it open (`unfoldCurrentLine`).
     pub fn navigate_to(&mut self, line: u32, col: u32, window: &mut Window, cx: &mut Context<Self>) {
         self.state.update(cx, |state, cx| {
             state.set_cursor_position(lsp_position(line, col), window, cx);
+            state.unfold_line(line as usize, cx);
             state.scroll_caret_to_center_on_layout(true, cx);
         });
     }

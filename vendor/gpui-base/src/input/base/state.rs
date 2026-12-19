@@ -11644,6 +11644,47 @@ mod tests {
         });
     }
 
+    #[gpui::test]
+    fn test_unfold_line_opens_folds_touching_it(cx: &mut TestAppContext) {
+        use crate::input::FoldRange;
+
+        let view = InputView::<EditorMode>::new(cx);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        let input = view.input;
+        // Two bodies collapsed into `{...}`, and a fold with no placeholder.
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_value("fun a() {\n  x\n}\nfun b() {\n  y\n}\nq\nr\ns\nt", window, cx);
+                state.apply_highlighter_fold_candidates(
+                    vec![FoldRange::new(0, 2), FoldRange::new(3, 5), FoldRange::new(6, 8)],
+                    cx,
+                );
+                for line in [0, 3, 6] {
+                    state.display_map.set_folded(line, true);
+                }
+            });
+        });
+        cx.update(|_, cx| {
+            input.update(cx, |state, cx| {
+                // The declaration's own line opens its body, and nothing else.
+                assert!(state.unfold_line(0, cx));
+                assert!(!state.display_map.is_folded_at(0));
+                assert!(state.display_map.is_folded_at(3));
+                // The line after the closing brace touches no fold.
+                assert!(!state.unfold_line(9, cx));
+                // A fold without a placeholder keeps its first line in view.
+                assert!(!state.unfold_line(6, cx));
+                assert!(state.display_map.is_folded_at(6));
+                assert!(state.unfold_line(7, cx));
+                assert!(!state.display_map.is_folded_at(6));
+                // The closing brace's line, part of the placeholder, opens it.
+                assert!(state.unfold_line(5, cx));
+                assert!(!state.display_map.is_folded_at(3));
+                assert!(!state.unfold_line(42, cx));
+            });
+        });
+    }
+
     /// Losing focus hides the hover popover but keeps the decorations.
     ///
     /// Both used to be dropped by one call, so clicking away threw away
@@ -16017,6 +16058,42 @@ impl InputBaseState<crate::input::EditorMode> {
         }
 
         for start_line in covering {
+            self.display_map.set_folded(start_line, false);
+        }
+        cx.notify();
+        true
+    }
+
+    /// Junction: opens every collapsed fold that touches a buffer line, as
+    /// IntelliJ's navigation does (`OpenFileDescriptor.unfoldCurrentLine`:
+    /// regions intersecting the line's range, ends included), so a
+    /// declaration whose body is folded into `{...}` opens when navigated
+    /// to. A fold with no placeholder keeps its first and last lines in
+    /// view, so only a line inside it opens it.
+    ///
+    /// Returns whether any fold was opened.
+    pub fn unfold_line(&mut self, line: usize, cx: &mut Context<Self>) -> bool {
+        if line >= self.text.lines_len() {
+            return false;
+        }
+        let (start, end) = (self.text.line_start_offset(line), self.text.line_end_offset(line));
+        let touching: Vec<usize> = self
+            .display_map
+            .folded_ranges()
+            .iter()
+            .filter(|fold| match self.display_map.collapsed_fold_at(fold.start_line) {
+                Some((fold, placeholder)) => {
+                    let span = self.display_map.collapsed_span(&fold, &placeholder);
+                    span.start <= end && start <= span.end
+                }
+                None => line > fold.start_line && line < fold.end_line,
+            })
+            .map(|fold| fold.start_line)
+            .collect();
+        if touching.is_empty() {
+            return false;
+        }
+        for start_line in touching {
             self.display_map.set_folded(start_line, false);
         }
         cx.notify();
