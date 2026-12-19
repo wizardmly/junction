@@ -257,6 +257,28 @@ pub fn definitions(index: &ProjectIndex, path: &str, lang: Lang, text: &str, off
     // The nearest type in the receiver's hierarchy declaring it wins.
     if let Some(tier) = candidates.iter().map(|(s, _)| s / RECEIVER).max().filter(|t| *t > 0) {
         candidates.retain(|(s, _)| s / RECEIVER == tier);
+        // Same-named receiver types of other packages (`a.Repo`, `b.Repo`):
+        // the file's imports and package tell which one it is, as the
+        // compiler resolves the receiver's type.
+        if jvm {
+            let member_of = |t: &Target| -> Option<String> {
+                let owner = t.container.as_deref()?.rsplit(['.', ':']).next()?;
+                let declared = index.file(&t.path).is_some_and(|e| e.symbols.iter().any(|s| s.kind.is_type() && s.name == owner));
+                (declared && receivers.iter().any(|r| r == owner)).then(|| owner.to_owned())
+            };
+            let mut owners: Vec<String> = candidates.iter().filter_map(|(_, t)| member_of(t)).collect();
+            owners.sort();
+            owners.dedup();
+            for owner in owners {
+                for packages in jvm_type_scopes(text, 0, &owner) {
+                    let inside = |t: &Target| packages.iter().any(|p| in_jvm_package(&t.path, p));
+                    if candidates.iter().any(|(_, t)| member_of(t).as_deref() == Some(owner.as_str()) && inside(t)) {
+                        candidates.retain(|(_, t)| member_of(t).as_deref() != Some(owner.as_str()) || inside(t));
+                        break;
+                    }
+                }
+            }
+        }
     }
     // Unrelated library symbols only count when nothing better exists.
     let strong = candidates.iter().any(|(s, t)| !ProjectIndex::is_external(&t.path) || *s >= IMPORTED);
@@ -1322,7 +1344,10 @@ pub struct SameSymbol<'a> {
     is_type: bool,
     is_constructor: bool,
     owner: Option<String>,
+    /// The declaring type's full container (`Outer.Repo`).
+    container: Option<String>,
     chains: std::collections::HashMap<String, Vec<String>>,
+    packages: std::collections::HashMap<String, String>,
 }
 
 fn owner_of(container: &Option<String>) -> Option<String> {
@@ -1333,7 +1358,7 @@ impl<'a> SameSymbol<'a> {
     /// None when nothing named `word` is declared there.
     pub fn new(index: &'a ProjectIndex, declaration: &str, line: u32, word: &str) -> Option<Self> {
         let ours = index.file(declaration)?.symbols.iter().find(|s| s.name == word && s.line == line)?;
-        Some(SameSymbol { index, declaration: declaration.to_owned(), line, word: word.to_owned(), is_type: ours.kind.is_type(), is_constructor: ours.kind == SymbolKind::Constructor, owner: owner_of(&ours.container), chains: Default::default() })
+        Some(SameSymbol { index, declaration: declaration.to_owned(), line, word: word.to_owned(), is_type: ours.kind.is_type(), is_constructor: ours.kind == SymbolKind::Constructor, owner: owner_of(&ours.container), container: ours.container.clone(), chains: Default::default(), packages: Default::default() })
     }
 
     fn chain(&mut self, ty: &str) -> Vec<String> {
@@ -1347,10 +1372,29 @@ impl<'a> SameSymbol<'a> {
             .clone()
     }
 
-    /// A member of `container` stands for ours: the same type, or one above or below it.
-    fn related(&mut self, container: &Option<String>) -> bool {
+    /// The package a project file declares.
+    fn package(&mut self, path: &str) -> String {
+        let index = self.index;
+        self.packages.entry(path.to_owned()).or_insert_with(|| index.read_text(path).map(|t| crate::domain::debugger::package_of(&t)).unwrap_or_default()).clone()
+    }
+
+    /// Whether a type named like ours, declared as `container` in `path`,
+    /// is our type and not a same-named one of another package or outer
+    /// class.
+    fn same_type(&mut self, path: &str, container: &Option<String>) -> bool {
+        if container != &self.container {
+            return false;
+        }
+        let declaration = self.declaration.clone();
+        path == declaration || self.package(path) == self.package(&declaration)
+    }
+
+    /// A member of `container` in `path` stands for ours: the same type,
+    /// or one above or below it.
+    fn related(&mut self, path: &str, container: &Option<String>) -> bool {
         match (owner_of(container), self.owner.clone()) {
-            (Some(a), Some(b)) => a == b || self.chain(&a).contains(&b) || self.chain(&b).contains(&a),
+            (Some(a), Some(b)) if a == b => self.same_type(path, container),
+            (Some(a), Some(b)) => self.chain(&a).contains(&b) || self.chain(&b).contains(&a),
             _ => false,
         }
     }
@@ -1378,7 +1422,7 @@ impl<'a> SameSymbol<'a> {
             if !function || (p == self.declaration && s.line == self.line) || owner_of(&s.container) == self.owner || ProjectIndex::is_external(p) {
                 continue;
             }
-            if self.related(&s.container) {
+            if self.related(p, &s.container) {
                 out.push((p.to_owned(), s.line, s.col));
             }
         }
@@ -1430,14 +1474,14 @@ impl<'a> SameSymbol<'a> {
         }
         // Another declaration of the name: an override, or another symbol.
         if let Some(s) = entry.symbols.iter().find(|s| s.name == self.word && s.line == line && s.col == col) {
-            let ours = self.constructor_of_ours(path, s.kind, &s.container) || !self.is_type && !s.kind.is_type() && self.related(&s.container);
+            let ours = self.constructor_of_ours(path, s.kind, &s.container) || !self.is_type && !s.kind.is_type() && self.related(path, &s.container);
             return (!ours).then(|| self.describe(&s.container));
         }
         let targets = definitions(index, path, lang, text, offset);
         if targets.is_empty() || targets.iter().any(|t| self.is_ours(t)) {
             return None;
         }
-        let related = targets.iter().any(|t| self.related(&t.container));
+        let related = targets.iter().any(|t| self.related(&t.path, &t.container));
         // Constructors aren't inherited: another class's of the same name is another symbol.
         (self.is_type || self.is_constructor || !related).then(|| self.describe(&targets[0].container))
     }
@@ -2283,6 +2327,22 @@ mod tests {
         let mut found = SameSymbol::new(&index, "ex/Square.kt", 3, "area").unwrap().overrides();
         found.sort();
         assert_eq!(found.iter().map(|(p, l, _)| (p.as_str(), *l)).collect::<Vec<_>>(), [("ex/Shape.kt", 3), ("ex/Tile.kt", 3)]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_same_named_class_of_another_package_is_another_type() {
+        let ours = "package demo\n\nclass Repo {\n    fun load() = 1\n}\n";
+        let theirs = "package other\n\nclass Repo {\n    fun load() = 2\n}\n";
+        let uses = "package other\n\nfun use(r: Repo) = r.load()\n";
+        let (dir, index) = project(&[("demo/Repo.kt", ours), ("other/Repo.kt", theirs), ("other/Use.kt", uses)]);
+        let mut same = SameSymbol::new(&index, "demo/Repo.kt", 3, "load").unwrap();
+        assert_eq!(same.other_at("other/Repo.kt", theirs, theirs.find("load").unwrap()), Some("Repo.load".to_owned()));
+        assert_eq!(same.other_at("other/Use.kt", uses, uses.rfind("load").unwrap()), Some("Repo.load".to_owned()));
+        assert!(same.overrides().is_empty());
+        // An import of ours from the other package names ours.
+        let imported = "package other\n\nimport demo.Repo\n\nfun use(r: Repo) = r.load()\n";
+        assert_eq!(same.other_at("other/Use.kt", imported, imported.rfind("load").unwrap()), None);
         std::fs::remove_dir_all(&dir).ok();
     }
 
