@@ -812,6 +812,10 @@ impl CodeIndex {
                 if let Some((decl_path, decl_line)) = &declaration {
                     if let Some((from, to)) = private_scope(&index, &root, decl_path, *decl_line, &word, (&path, &text)) {
                         found.retain(|u| u.path == *decl_path && (from..=to).contains(&u.line));
+                    } else if let Some(module) = internal_module(&index, &root, decl_path, *decl_line, &word, (&path, &text)) {
+                        // An `internal` Kotlin declaration: its Gradle module only.
+                        let mut cache = std::collections::HashMap::new();
+                        found.retain(|u| nav::gradle_module(&root, &u.path, &mut cache) == module);
                     }
                 }
                 if let Some(mut same) = declaration.and_then(|(p, l)| nav::SameSymbol::new(&index, &p, l, &word)) {
@@ -938,6 +942,10 @@ impl CodeIndex {
             // A private declaration: renamed in its own class or file only.
             if let Some((from, to)) = private_scope(&index, &root, &declaration, line, &word, (&path, &text)) {
                 occurrences.retain(|o| o.path == declaration && (from..=to).contains(&o.line));
+            } else if let Some(module) = internal_module(&index, &root, &declaration, line, &word, (&path, &text)) {
+                // An `internal` declaration: renamed in its Gradle module only.
+                let mut cache = std::collections::HashMap::new();
+                occurrences.retain(|o| nav::gradle_module(&root, &o.path, &mut cache) == module);
             }
             if let Some(hits) = server_hits.filter(|h| !h.is_empty()) {
                 // The server's for code; the index's in comments and strings.
@@ -1594,6 +1602,16 @@ fn private_scope(index: &ProjectIndex, root: &Path, decl_path: &str, line: u32, 
         return None;
     }
     nav::private_lines(entry.lang, &entry.symbols, &lines, line, word)
+}
+
+/// A Kotlin declaration written `internal`: its Gradle module's folder,
+/// the only place it can be used (IntelliJ's module use scope; the
+/// module's test sources too).
+fn internal_module(index: &ProjectIndex, root: &Path, decl_path: &str, line: u32, word: &str, open: (&str, &str)) -> Option<String> {
+    index.file(decl_path).filter(|e| e.lang == Lang::Kotlin)?;
+    let source = if decl_path == open.0 { Some(open.1.to_owned()) } else { std::fs::read_to_string(root.join(decl_path)).ok() }?;
+    let declaration = source.lines().nth(line as usize)?;
+    nav::declared_with(declaration, word, "internal").then(|| nav::gradle_module(root, decl_path, &mut std::collections::HashMap::new()))
 }
 
 /// Brings the index up to an open file's unsaved text before a query
