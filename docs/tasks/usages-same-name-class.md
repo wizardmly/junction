@@ -5,7 +5,7 @@ features: "Find Usages（Alt+F7）；Rename（Shift+F6）"
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/usages-same-name-class
-pr:
+pr: 675
 claimed: 2026-12-19
 files:
   - src/index/nav.rs
