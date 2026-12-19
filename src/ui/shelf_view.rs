@@ -8,13 +8,13 @@ use gpui_kit::component::{
     Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex,
     input::{Input, InputState},
     list::ListItem,
-    menu::{ContextMenuExt as _, PopupMenuItem},
+    menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem},
     scroll::ScrollableElement as _,
     tree::{TreeState, tree},
     v_flex, v_resizable, resizable_panel,
 };
 use gpui_kit::{
-    AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement, ParentElement as _,
+    App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement, ParentElement as _,
     PathPromptOptions, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
     div, prelude::FluentBuilder as _, px,
 };
@@ -29,7 +29,7 @@ use crate::git::changelists::Changelists;
 use crate::git::patch::{self, ApplyOutcome, Shelf};
 use crate::model::{RepoEvent, RepoModel};
 use crate::theme::ActivePalette as _;
-use crate::ui::common::{self, FILE_PREFIX, row_height, tool_button};
+use crate::ui::common::{self, DIR_PREFIX, FILE_PREFIX, row_height, tool_button};
 use crate::ui::dialogs::{focus_input, footer};
 use crate::ui::diff_view::DiffSource;
 
@@ -37,6 +37,7 @@ pub enum ShelfEvent {
     OpenDiff(DiffSource),
     /// Show Diff: the diff with the keyboard in it.
     ShowDiff(DiffSource),
+    OpenDiffInNewTab(DiffSource),
 }
 
 impl EventEmitter<ShelfEvent> for ShelfView {}
@@ -117,6 +118,72 @@ impl ShelfView {
         }
     }
 
+    /// The shelved files under the tree row `id`: the file, or a folder's files.
+    fn files_of(&self, id: &str) -> Vec<String> {
+        if let Some(path) = id.strip_prefix(FILE_PREFIX) {
+            return vec![path.to_owned()];
+        }
+        let prefix = id.strip_prefix(DIR_PREFIX).map(|d| format!("{d}/"));
+        let mut files: Vec<String> = self.kinds.keys().filter(|p| prefix.as_ref().is_none_or(|d| p.starts_with(d.as_str()))).cloned().collect();
+        files.sort();
+        files
+    }
+
+    /// The file tree's context menu, as IntelliJ's `SavedPatchesChangesBrowser`:
+    /// Show Diff, Show Diff in a New Tab, Compare with Local, then Unshelve
+    /// and Unshelve and Remove for the row's files.
+    fn file_menu(menu: PopupMenu, entity: &Entity<Self>, id: &str, cx: &App) -> PopupMenu {
+        let this = entity.read(cx);
+        let files = this.files_of(id);
+        let shelf = this.current().cloned();
+        let has_commit = shelf.as_ref().is_some_and(|s| !s.commit.is_empty());
+        let deleted = shelf.as_ref().is_some_and(|s| s.deleted);
+        let first = files.first().map(|f| format!("{FILE_PREFIX}{f}"));
+        let local = files.first().zip(this.owner_repository(cx)).is_some_and(|(f, r)| r.root().join(f).is_file());
+        let with = |f: fn(&mut ShelfView, Option<&str>, Vec<String>, &mut Context<ShelfView>)| {
+            let (entity, first, files) = (entity.clone(), first.clone(), files.clone());
+            move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut App| entity.update(cx, |this, cx| f(this, first.as_deref(), files.clone(), cx))
+        };
+        menu.item(crate::ui::file_menus::action_entry("Show Diff", "changes_view::ShowDiff", cx).icon(Icon::new(icons::VCS_DIFF)).disabled(!has_commit || files.is_empty()).on_click(with(|this, first, _, cx| {
+            if let Some(source) = this.file_diff(first, cx) {
+                cx.emit(ShelfEvent::ShowDiff(source));
+            }
+        })))
+        .item(crate::ui::file_menus::entry("Show Diff in a New Tab", "").icon(Icon::new(icons::VCS_DIFF)).disabled(!has_commit || files.is_empty()).on_click(with(|this, first, _, cx| {
+            if let Some(source) = this.file_diff(first, cx) {
+                cx.emit(ShelfEvent::OpenDiffInNewTab(source));
+            }
+        })))
+        .item(crate::ui::file_menus::entry("Compare with Local", "").disabled(!has_commit || !local).on_click(with(|this, first, _, cx| {
+            if let Some(DiffSource::Between { new, path, .. }) = this.file_diff(first, cx) {
+                cx.emit(ShelfEvent::ShowDiff(DiffSource::Between { old: new.unwrap_or_default(), new: None, path, old_path: None }));
+            }
+        })))
+        .separator()
+        .item(crate::ui::file_menus::entry("Unshelve", "").icon(Icon::new(icons::VCS_PUSH)).disabled(!has_commit || files.is_empty()).on_click(with(|this, _, files, cx| this.unshelve_files(files, false, cx))))
+        .item(crate::ui::file_menus::entry("Unshelve and Remove", "").disabled(!has_commit || deleted || files.is_empty()).on_click(with(|this, _, files, cx| this.unshelve_files(files, true, cx))))
+    }
+
+    /// Unshelve / Unshelve and Remove for some of the shelf's files.
+    fn unshelve_files(&mut self, paths: Vec<String>, remove: bool, cx: &mut Context<Self>) {
+        let Some(shelf) = self.current().cloned() else { return };
+        let Some(repository) = self.owner_repository(cx) else { return };
+        self.model.update(cx, |model, cx| {
+            model.run_operation_in(repository, "Unshelve", move |repo| {
+                let outcome = patch::unshelve(repo, &shelf, Some(&paths), true)?;
+                if remove && outcome != ApplyOutcome::Conflicts {
+                    patch::remove_from_shelf(repo, &shelf, &paths)?;
+                }
+                let what = if paths.len() == 1 { paths[0].clone() } else { format!("{} files", paths.len()) };
+                Ok(match outcome {
+                    ApplyOutcome::Clean => format!("Unshelved {what} from \u{201c}{}\u{201d}", shelf.name),
+                    ApplyOutcome::Merged => format!("Unshelved {what} from \u{201c}{}\u{201d} with a three-way merge", shelf.name),
+                    ApplyOutcome::Conflicts => format!("Unshelved {what} from \u{201c}{}\u{201d} with conflicts", shelf.name),
+                })
+            }, cx)
+        });
+    }
+
     /// Escape in the diff preview closes it and comes back here.
     pub fn focus_tree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.files.update(cx, |tree, cx| tree.focus(window, cx));
@@ -136,7 +203,7 @@ impl ShelfView {
     }
 
     /// The selected shelf's repository.
-    fn owner_repository(&self, cx: &Context<Self>) -> Option<crate::git::Repository> {
+    fn owner_repository(&self, cx: &App) -> Option<crate::git::Repository> {
         self.current_ix()
             .and_then(|ix| self.roots.get(self.owner[ix]))
             .map(|(r, _)| r.clone())
@@ -528,12 +595,14 @@ impl Render for ShelfView {
             let path = item.id.strip_prefix(FILE_PREFIX).map(str::to_owned);
             let color = path.as_ref().and_then(|p| kinds.get(p)).map_or(palette.text, |k| common::change_color(*k, palette));
             let open = entity.clone();
+            let (menu_entity, menu_id) = (entity.clone(), item.id.to_string());
             ListItem::new(ix).py_0().px_1().h(px(row_height())).on_click(move |event, _, cx| {
                 if event.click_count() == 2 {
                     open.update(cx, |this, cx| this.show_diff(cx));
                 }
             }).child(
                 h_flex()
+                    .w_full()
                     .gap_1()
                     .pl(px(entry.depth() as f32 * 14.))
                     .text_sm()
@@ -546,7 +615,8 @@ impl Render for ShelfView {
                         .small()
                         .text_color(palette.text_secondary),
                     )
-                    .child(div().text_color(color).child(item.label.clone())),
+                    .child(div().text_color(color).child(item.label.clone()))
+                    .context_menu(move |menu, _, cx| Self::file_menu(menu, &menu_entity, &menu_id, cx)),
             )
         }
         });

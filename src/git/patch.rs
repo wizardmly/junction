@@ -366,6 +366,48 @@ pub fn unshelve(repository: &Repository, shelf: &Shelf, paths: Option<&[String]>
     Ok(outcome)
 }
 
+/// Unshelve and Remove for some of a shelf's files: takes `paths` (and
+/// the old sides of their renames) out of it, as IntelliJ's
+/// `UnshelveChangesAndRemoveAction`; a shelf left empty moves to Recently
+/// Deleted. Returns the updated shelf.
+pub fn remove_from_shelf(repository: &Repository, shelf: &Shelf, paths: &[String]) -> Result<Shelf> {
+    if shelf.commit.is_empty() {
+        bail!("Cannot remove files from an imported patch");
+    }
+    let mut reset: Vec<String> = paths.to_vec();
+    for f in shelf_files(repository, shelf)? {
+        if let Some(old) = f.old_path.filter(|_| paths.contains(&f.path)) {
+            reset.push(old);
+        }
+    }
+    let index = TempIndex::new(repository);
+    let env = index.env();
+    repository.run_with_env(["read-tree", shelf.commit.as_str()], &env)?;
+    let mut args = vec!["reset".to_owned(), "-q".to_owned(), shelf.base.clone(), "--".to_owned()];
+    args.extend(reset.iter().cloned());
+    repository.run_with_env(&args, &env)?;
+    let tree = repository.run_with_env(["write-tree"], &env)?.trim().to_owned();
+    let base_tree = repository.run(["rev-parse", &format!("{}^{{tree}}", shelf.base)])?.trim().to_owned();
+    if tree == base_tree {
+        set_deleted(repository, shelf, true)?;
+        return Ok(Shelf { deleted: true, ..shelf.clone() });
+    }
+    let commit = repository.run_with_input(["commit-tree", tree.as_str(), "-p", shelf.base.as_str()], Some(&shelf.name))?.trim().to_owned();
+    let dir = shelf_dir(repository).join(&shelf.id);
+    std::fs::write(dir.join("shelved.patch"), between(repository, &shelf.base, &commit, false)?)?;
+    let added = std::fs::read_to_string(dir.join("added")).unwrap_or_default();
+    let kept: Vec<&str> = added.split('\0').filter(|p| !p.is_empty() && !reset.iter().any(|r| r == p)).collect();
+    if kept.is_empty() {
+        std::fs::remove_file(dir.join("added")).ok();
+    } else {
+        std::fs::write(dir.join("added"), kept.join("\0"))?;
+    }
+    let updated = Shelf { commit, ..shelf.clone() };
+    write_info(&dir, &updated)?;
+    repository.run(["update-ref", &format!("refs/junction/shelf/{}", shelf.id), &updated.commit])?;
+    Ok(updated)
+}
+
 /// Delete moves a shelf to Recently Deleted; deleting it there removes it.
 pub fn delete_shelf(repository: &Repository, shelf: &Shelf) -> Result<()> {
     if !shelf.deleted {
@@ -539,6 +581,29 @@ mod tests {
         assert_eq!(unshelve(&repository, &shelf, None, false).unwrap(), ApplyOutcome::Clean);
         assert_eq!(std::fs::read_to_string(dir.0.join("new.txt")).unwrap(), "fresh\n");
         assert!(shelves(&repository)[0].deleted);
+    }
+
+    #[test]
+    fn unshelve_and_remove_takes_files_out_of_the_shelf() {
+        let (dir, repository) = repo();
+        std::fs::write(dir.0.join("a.txt"), "one\nTWO\n").unwrap();
+        std::fs::write(dir.0.join("b.txt"), "bee\n").unwrap();
+        git(&dir, &["add", "b.txt"]);
+        let shelf = shelve(&repository, &["a.txt".to_owned(), "b.txt".to_owned()], "work", false).unwrap();
+
+        let only_a = vec!["a.txt".to_owned()];
+        assert_eq!(unshelve(&repository, &shelf, Some(&only_a), true).unwrap(), ApplyOutcome::Clean);
+        let shelf = remove_from_shelf(&repository, &shelf, &only_a).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.0.join("a.txt")).unwrap(), "one\nTWO\n");
+        assert!(!shelf.deleted);
+        let names: Vec<_> = shelf_files(&repository, &shelf).unwrap().into_iter().map(|f| f.path).collect();
+        assert_eq!(names, ["b.txt"]);
+        assert_eq!(shelves(&repository)[0].commit, shelf.commit);
+        assert!(!std::fs::read_to_string(shelf.patch_path(&repository)).unwrap().contains("TWO"));
+
+        // Taking the last file out empties the shelf into Recently Deleted.
+        let shelf = remove_from_shelf(&repository, &shelf, &["b.txt".to_owned()]).unwrap();
+        assert!(shelf.deleted && shelves(&repository)[0].deleted);
     }
 
     #[test]
