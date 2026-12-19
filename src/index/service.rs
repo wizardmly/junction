@@ -1604,14 +1604,14 @@ fn private_scope(index: &ProjectIndex, root: &Path, decl_path: &str, line: u32, 
     nav::private_lines(entry.lang, &entry.symbols, &lines, line, word)
 }
 
-/// A Kotlin declaration written `internal`: its Gradle module's folder,
-/// the only place it can be used (IntelliJ's module use scope; the
-/// module's test sources too).
+/// A Kotlin declaration that is `internal` (written so, or in an internal
+/// class or object): its Gradle module's folder, the only place it can be
+/// used (IntelliJ's module use scope; the module's test sources too).
 fn internal_module(index: &ProjectIndex, root: &Path, decl_path: &str, line: u32, word: &str, open: (&str, &str)) -> Option<String> {
-    index.file(decl_path).filter(|e| e.lang == Lang::Kotlin)?;
+    let entry = index.file(decl_path).filter(|e| e.lang == Lang::Kotlin)?;
     let source = if decl_path == open.0 { Some(open.1.to_owned()) } else { std::fs::read_to_string(root.join(decl_path)).ok() }?;
-    let declaration = source.lines().nth(line as usize)?;
-    nav::declared_with(declaration, word, "internal").then(|| nav::gradle_module(root, decl_path, &mut std::collections::HashMap::new()))
+    let lines: Vec<&str> = source.lines().collect();
+    nav::effectively_internal(&entry.symbols, &lines, line, word).then(|| nav::gradle_module(root, decl_path, &mut std::collections::HashMap::new()))
 }
 
 /// Brings the index up to an open file's unsaved text before a query
