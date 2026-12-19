@@ -5,7 +5,7 @@ features: "代码编辑器 › Reformat Code"
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/reformat-elvis-after-chain
-pr:
+pr: 692
 claimed: 2026-12-19
 files:
   - src/domain/reformat.rs
