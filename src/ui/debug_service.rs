@@ -27,7 +27,10 @@ pub enum DebugServiceEvent {
     /// A debug session started: the Debug window shows it.
     Show,
     /// Paused: the editor goes to the execution point.
-    Navigate { path: PathBuf, line: u32 },
+    /// `center`: scroll even when the line is in view (`ScrollType.CENTER`);
+    /// otherwise only when out of view, as IntelliJ's execution point on
+    /// the top frame (`MAKE_VISIBLE`).
+    Navigate { path: PathBuf, line: u32, center: bool },
     Error { title: String, message: String },
     /// HotSwap finished: IntelliJ's notification.
     HotSwap { message: String, failed: bool },
@@ -466,7 +469,7 @@ impl DebugService {
 
     /// Opens a breakpoint's line in the editor.
     pub fn show_source(&mut self, file: &str, line: u32, cx: &mut Context<Self>) {
-        cx.emit(DebugServiceEvent::Navigate { path: PathBuf::from(file), line });
+        cx.emit(DebugServiceEvent::Navigate { path: PathBuf::from(file), line, center: true });
     }
 
     /// Toggle Line Breakpoint (Ctrl+F8, a click on the line number).
@@ -879,7 +882,7 @@ impl DebugService {
                 run.frame = 0;
                 self.load_variables(cx);
                 if let Some((path, line)) = self.execution_point(cx) {
-                    cx.emit(DebugServiceEvent::Navigate { path, line });
+                    cx.emit(DebugServiceEvent::Navigate { path, line, center: false });
                 }
             }
             SessionEvent::Resumed => {
@@ -1047,7 +1050,7 @@ impl DebugService {
         run.frame = ix;
         self.load_variables(cx);
         if let Some((path, line)) = self.execution_point(cx) {
-            cx.emit(DebugServiceEvent::Navigate { path, line });
+            cx.emit(DebugServiceEvent::Navigate { path, line, center: ix != 0 });
         }
         cx.notify();
     }

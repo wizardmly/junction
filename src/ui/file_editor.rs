@@ -1472,32 +1472,24 @@ impl FileEditor {
     }
 
     /// Moves the cursor to a 0-based line and UTF-16 column. A line out of
-    /// view scrolls to a third of the way down, as IntelliJ's navigation.
+    /// view scrolls to a third of the way down at the next layout (with the
+    /// size the editor is shown at then), as IntelliJ's `MAKE_VISIBLE`: for
+    /// carets put back (Back, a restored session, a reloaded tab).
     pub fn go_to(&mut self, line: u32, col: u32, window: &mut Window, cx: &mut Context<Self>) {
-        self.state.update(cx, |state, cx| state.set_cursor_position(lsp_position(line, col), window, cx));
-        self.center_line(line as usize, 0, window, cx);
+        self.state.update(cx, |state, cx| {
+            state.set_cursor_position(lsp_position(line, col), window, cx);
+            state.scroll_caret_to_center_on_layout(false, cx);
+        });
     }
 
-    fn center_line(&mut self, line: usize, attempt: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let state = self.state.read(cx);
-        let (Some(_), Some(height)) = (state.visible_row_range(), state.line_height()) else {
-            // A file just opened isn't laid out yet: after its first frame.
-            if attempt < 4 {
-                cx.on_next_frame(window, move |this, window, cx| this.center_line(line, attempt + 1, window, cx));
-            }
-            return;
-        };
-        // In display rows: folded regions (the imports) and soft wraps
-        // make them differ from the lines.
-        let rows = ((state.input_bounds().size.height / height) as usize).max(1);
-        let row = state.display_row_of_line(line);
-        let first = (-state.scroll_offset().y / height).max(0.) as usize;
-        if row > first && row + 2 <= first + rows || row < rows / 2 && first == 0 {
-            return;
-        }
-        // Where IntelliJ's navigation scrolls (`ScrollType.CENTER`): a third
-        // of the way down, as Scroll to Center.
-        self.state.update(cx, |state, cx| state.scroll_caret_to_center(cx));
+    /// `go_to` for navigation (Go to Declaration, Find Usages, Go to
+    /// Line): the line scrolls to a third of the way down even when in
+    /// view, as IntelliJ's `OpenFileDescriptor` (`ScrollType.CENTER`).
+    pub fn navigate_to(&mut self, line: u32, col: u32, window: &mut Window, cx: &mut Context<Self>) {
+        self.state.update(cx, |state, cx| {
+            state.set_cursor_position(lsp_position(line, col), window, cx);
+            state.scroll_caret_to_center_on_layout(true, cx);
+        });
     }
 
     /// (line, UTF-16 column) of the cursor, for navigation history.

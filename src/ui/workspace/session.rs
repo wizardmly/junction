@@ -92,7 +92,7 @@ impl Workspace {
     /// revision) at its caret, pinned as it was.
     fn reopen_tab(&mut self, tab: &SessionTab, window: &mut Window, cx: &mut Context<Self>) {
         match &tab.revision {
-            None => self.open_at(tab.path.clone(), tab.line, tab.col, window, cx),
+            None => self.reopen_at(tab.path.clone(), tab.line, tab.col, window, cx),
             Some(revision) => {
                 self.open_file(tab.path.clone(), Some(revision.clone()), window, cx);
                 let shown = self.editor().cloned().filter(|e| e.read(cx).path() == tab.path && e.read(cx).revision() == Some(revision.as_str()));
