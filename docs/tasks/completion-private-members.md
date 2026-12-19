@@ -5,7 +5,7 @@ features: "代码补全（Ctrl+Space）"
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/completion-private-members
-pr:
+pr: 678
 claimed: 2026-12-19
 files:
   - src/index/presentation.rs
