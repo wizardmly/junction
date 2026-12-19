@@ -26,7 +26,224 @@ pub fn qualified_name_at(path: &str, lang: Lang, text: &str, offset: usize) -> O
     let scopes = scopes(lang, node, text)?;
     let package = crate::domain::debugger::package_of(text);
     let facade = (lang == Lang::Kotlin).then(|| copy_reference::kotlin_facade(path, text));
-    copy_reference::qualified_name(&package, facade.as_deref(), &scopes, &decl)
+    let name = copy_reference::qualified_name(&package, facade.as_deref(), &scopes, &decl)?;
+    // IntelliJ's JavaQualifiedNameProvider: an overloaded method gets its
+    // parameter types (`#run(int, java.lang.String)`).
+    if lang == Lang::Java && matches!(node.kind(), "method_declaration" | "constructor_declaration") && java_overloaded(node, word, text) {
+        let types = JavaTypes::new(tree.root_node(), &package, text);
+        return Some(format!("{name}{}", types.parameter_string(node)));
+    }
+    Some(name)
+}
+
+/// `MethodSignatureUtil.hasOverloads`: another method or constructor of
+/// the same class has the name.
+fn java_overloaded(method: Node, word: &str, text: &str) -> bool {
+    let Some(body) = method.parent() else { return false };
+    let mut cursor = body.walk();
+    let same = body
+        .named_children(&mut cursor)
+        .filter(|c| matches!(c.kind(), "method_declaration" | "constructor_declaration"))
+        .filter(|c| c.child_by_field_name("name").is_some_and(|n| &text[n.byte_range()] == word))
+        .count();
+    same > 1
+}
+
+/// `java.lang` classes a simple name means without an import.
+const JAVA_LANG: &[&str] = &[
+    "AutoCloseable", "Boolean", "Byte", "CharSequence", "Character", "Class", "ClassLoader", "Cloneable", "Comparable", "Deprecated",
+    "Double", "Enum", "Error", "Exception", "Float", "FunctionalInterface", "IllegalArgumentException", "IllegalStateException",
+    "IndexOutOfBoundsException", "Integer", "InterruptedException", "Iterable", "Long", "Math", "NullPointerException", "Number",
+    "Object", "Override", "Process", "Record", "Runnable", "RuntimeException", "SafeVarargs", "Short", "StackTraceElement", "String",
+    "StringBuffer", "StringBuilder", "SuppressWarnings", "System", "Thread", "ThreadLocal", "Throwable", "UnsupportedOperationException", "Void",
+];
+
+/// Writes Java types the way `PsiType.getCanonicalText` does: classes by
+/// their qualified names, from the file's imports, its own classes,
+/// `java.lang` and its package.
+struct JavaTypes<'a> {
+    text: &'a str,
+    package: &'a str,
+    /// `import a.b.Foo;`: `Foo` → `a.b.Foo`.
+    imports: std::collections::HashMap<&'a str, &'a str>,
+    /// `import a.b.*;` (not `java.lang.*`): a name may come from one, so
+    /// an unknown name isn't taken to be in the file's package.
+    on_demand: bool,
+    /// The file's classes, nested ones too: simple name → qualified name.
+    classes: std::collections::HashMap<&'a str, String>,
+}
+
+impl<'a> JavaTypes<'a> {
+    fn new(root: Node<'a>, package: &'a str, text: &'a str) -> Self {
+        let mut imports = std::collections::HashMap::new();
+        let mut on_demand = false;
+        let mut cursor = root.walk();
+        for import in root.named_children(&mut cursor).filter(|c| c.kind() == "import_declaration") {
+            let source = &text[import.byte_range()];
+            if source.contains("static") {
+                continue;
+            }
+            let mut c = import.walk();
+            let Some(path) = import.named_children(&mut c).find(|n| matches!(n.kind(), "scoped_identifier" | "identifier")) else { continue };
+            let path = &text[path.byte_range()];
+            if source.contains('*') {
+                on_demand |= path != "java.lang";
+            } else if let Some(simple) = path.rsplit('.').next() {
+                imports.insert(simple, path);
+            }
+        }
+        let mut classes = std::collections::HashMap::new();
+        Self::collect_classes(root, package, text, &mut classes);
+        Self { text, package, imports, on_demand, classes }
+    }
+
+    fn collect_classes(node: Node<'a>, prefix: &str, text: &'a str, out: &mut std::collections::HashMap<&'a str, String>) {
+        let mut cursor = node.walk();
+        for child in node.named_children(&mut cursor) {
+            let class = matches!(child.kind(), "class_declaration" | "interface_declaration" | "enum_declaration" | "record_declaration" | "annotation_type_declaration");
+            if class {
+                let Some(name) = child.child_by_field_name("name") else { continue };
+                let name = &text[name.byte_range()];
+                let qualified = if prefix.is_empty() { name.to_owned() } else { format!("{prefix}.{name}") };
+                out.entry(name).or_insert_with(|| qualified.clone());
+                if let Some(body) = child.child_by_field_name("body") {
+                    Self::collect_classes(body, &qualified, text, out);
+                }
+            } else if matches!(child.kind(), "class_body" | "interface_body" | "enum_body" | "enum_body_declarations" | "annotation_type_body") {
+                Self::collect_classes(child, prefix, text, out);
+            }
+        }
+    }
+
+    /// `(int, java.lang.String)`, as `JavaQualifiedNameProvider.getParameterString`.
+    fn parameter_string(&self, method: Node<'a>) -> String {
+        let type_params = Self::type_parameters(method, self.text);
+        let mut types = Vec::new();
+        if let Some(params) = method.child_by_field_name("parameters") {
+            let mut cursor = params.walk();
+            for param in params.named_children(&mut cursor) {
+                match param.kind() {
+                    "formal_parameter" => {
+                        let Some(ty) = param.child_by_field_name("type") else { continue };
+                        let mut text = self.canonical(ty, &type_params);
+                        // `String names[]`: the dimensions after the name.
+                        if let Some(dims) = param.child_by_field_name("dimensions") {
+                            text.push_str(&self.dimensions(dims));
+                        }
+                        types.push(text);
+                    }
+                    "spread_parameter" => {
+                        let mut c = param.walk();
+                        let ty = param.named_children(&mut c).find(|n| !matches!(n.kind(), "modifiers" | "variable_declarator"));
+                        if let Some(ty) = ty {
+                            types.push(format!("{}...", self.canonical(ty, &type_params)));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        format!("({})", types.join(", "))
+    }
+
+    /// The type parameters in scope at `method`: its own and its classes'.
+    fn type_parameters(method: Node<'a>, text: &'a str) -> Vec<&'a str> {
+        let mut out = Vec::new();
+        let mut at = Some(method);
+        while let Some(node) = at {
+            if let Some(params) = node.child_by_field_name("type_parameters") {
+                let mut cursor = params.walk();
+                for param in params.named_children(&mut cursor) {
+                    let mut c = param.walk();
+                    if let Some(name) = param.named_children(&mut c).find(|n| matches!(n.kind(), "type_identifier" | "identifier")) {
+                        out.push(&text[name.byte_range()]);
+                    }
+                }
+            }
+            at = node.parent();
+        }
+        out
+    }
+
+    fn dimensions(&self, dims: Node) -> String {
+        "[]".repeat(self.text[dims.byte_range()].matches('[').count())
+    }
+
+    fn canonical(&self, ty: Node<'a>, type_params: &[&str]) -> String {
+        let text = &self.text[ty.byte_range()];
+        match ty.kind() {
+            "type_identifier" => self.resolve(text, type_params),
+            "scoped_type_identifier" => {
+                // `java.io.File`: a package first, written as it is.
+                let written: String = text.split_whitespace().collect();
+                let first = written.split('.').next().unwrap_or_default();
+                if first.starts_with(|c: char| c.is_ascii_lowercase()) && !self.classes.contains_key(first) && !self.imports.contains_key(first) {
+                    return written;
+                }
+                let mut cursor = ty.walk();
+                let parts: Vec<Node> = ty.named_children(&mut cursor).collect();
+                match parts.as_slice() {
+                    [scope, name] => format!("{}.{}", self.canonical(*scope, type_params), &self.text[name.byte_range()]),
+                    _ => text.split_whitespace().collect(),
+                }
+            }
+            "generic_type" => {
+                let mut cursor = ty.walk();
+                let mut out = String::new();
+                for part in ty.named_children(&mut cursor) {
+                    if part.kind() == "type_arguments" {
+                        let mut c = part.walk();
+                        let args: Vec<String> = part.named_children(&mut c).map(|a| self.canonical(a, type_params)).collect();
+                        out.push_str(&format!("<{}>", args.join(",")));
+                    } else {
+                        out.push_str(&self.canonical(part, type_params));
+                    }
+                }
+                out
+            }
+            "array_type" => {
+                let element = ty.child_by_field_name("element").map(|e| self.canonical(e, type_params)).unwrap_or_default();
+                let dims = ty.child_by_field_name("dimensions").map(|d| self.dimensions(d)).unwrap_or_default();
+                format!("{element}{dims}")
+            }
+            "wildcard" => {
+                let mut cursor = ty.walk();
+                let bound = ty.named_children(&mut cursor).find(|n| !matches!(n.kind(), "super" | "annotation" | "marker_annotation"));
+                match bound {
+                    None => "?".into(),
+                    Some(bound) if text.contains("super") => format!("? super {}", self.canonical(bound, type_params)),
+                    Some(bound) => format!("? extends {}", self.canonical(bound, type_params)),
+                }
+            }
+            "annotated_type" => {
+                let mut cursor = ty.walk();
+                let inner = ty.named_children(&mut cursor).filter(|n| !matches!(n.kind(), "annotation" | "marker_annotation")).last();
+                inner.map(|n| self.canonical(n, type_params)).unwrap_or_default()
+            }
+            // Primitives and anything else as written.
+            _ => text.split_whitespace().collect::<Vec<_>>().join(" "),
+        }
+    }
+
+    /// A simple class name's qualified name, or the name when it can't be told.
+    fn resolve(&self, name: &str, type_params: &[&str]) -> String {
+        if type_params.contains(&name) {
+            return name.to_owned();
+        }
+        if let Some(qualified) = self.classes.get(name) {
+            return qualified.clone();
+        }
+        if let Some(path) = self.imports.get(name) {
+            return (*path).to_owned();
+        }
+        if JAVA_LANG.contains(&name) {
+            return format!("java.lang.{name}");
+        }
+        if self.on_demand || self.package.is_empty() {
+            return name.to_owned();
+        }
+        format!("{}.{name}", self.package)
+    }
 }
 
 /// The qualified name of a Go to Declaration target: its file read from
@@ -203,5 +420,28 @@ mod tests {
         assert_eq!(q("call").as_deref(), Some("a.b.Main.Api#call"));
         assert_eq!(q("value").as_deref(), Some("a.b.Main.Ann#value"));
         assert_eq!(qualified_name_at("x.rs", Lang::Rust, "fn main() {}", 3), None);
+    }
+
+    #[test]
+    fn an_overloaded_java_method_gets_its_canonical_parameter_types() {
+        let java = "package a.b;\n\nimport java.util.List;\nimport java.util.Map;\nimport c.d.Remote;\n\nclass Main<T> {\n  Main() {}\n  Main(int size) {}\n  void run() {}\n  void run(int x, String name) {}\n  <K> void run(List<String> xs, Map.Entry<? extends Number, ? super K> e, T item) {}\n  void run(int[] a, String names[], Object... rest) {}\n  void run(Remote r, Inner i, Helper h, java.io.File f) {}\n  void single(String s) {}\n  static class Inner {}\n}\n";
+        let q = |marker| at("Main.java", Lang::Java, java, marker);
+        assert_eq!(q("Main() {}").as_deref(), Some("a.b.Main#Main()"));
+        assert_eq!(q("Main(int").as_deref(), Some("a.b.Main#Main(int)"));
+        assert_eq!(q("run() {}").as_deref(), Some("a.b.Main#run()"));
+        assert_eq!(q("run(int x").as_deref(), Some("a.b.Main#run(int, java.lang.String)"));
+        assert_eq!(
+            q("run(List").as_deref(),
+            Some("a.b.Main#run(java.util.List<java.lang.String>, java.util.Map.Entry<? extends java.lang.Number,? super K>, T)")
+        );
+        assert_eq!(q("run(int[]").as_deref(), Some("a.b.Main#run(int[], java.lang.String[], java.lang.Object...)"));
+        // An imported class, the file's own nested one, one of its package,
+        // a qualified one.
+        assert_eq!(q("run(Remote").as_deref(), Some("a.b.Main#run(c.d.Remote, a.b.Main.Inner, a.b.Helper, java.io.File)"));
+        // Not overloaded: no parameters, as before.
+        assert_eq!(q("single").as_deref(), Some("a.b.Main#single"));
+        // With an on-demand import a name may come from there: it stays simple.
+        let star = "package a;\nimport x.*;\nclass C { void f(Thing t) {} void f() {} }\n";
+        assert_eq!(at("C.java", Lang::Java, star, "f(Thing").as_deref(), Some("a.C#f(Thing)"));
     }
 }
