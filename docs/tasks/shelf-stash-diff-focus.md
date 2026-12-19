@@ -5,7 +5,7 @@ features: "Shelf / Stash 工具窗口（2.5 节）"
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/shelf-stash-diff-focus
-pr:
+pr: 676
 claimed: 2026-12-19
 files:
   - src/ui/shelf_view.rs
