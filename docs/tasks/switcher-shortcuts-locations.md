@@ -5,7 +5,7 @@ features: [Recent Files（Ctrl+E）, Recent Locations（Ctrl+Shift+E）]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/switcher-shortcuts-locations
-pr:
+pr: 694
 claimed: 2026-12-19
 files: [src/ui/switcher.rs, src/ui/workspace/navigation.rs, src/ui/recent_locations.rs]
 ---
