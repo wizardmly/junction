@@ -41,7 +41,9 @@ pub enum ChangesEvent {
 
 gpui_kit::actions!(changes_view, [ShowDiff, ShowDiffOnEnter]);
 
-const TREE_CONTEXT: &str = "ChangesTree";
+/// The file trees whose Show Diff (Ctrl+D, Enter) focuses the diff:
+/// Changes, Shelf and Stash, as IntelliJ's `ChangesTree`.
+pub const TREE_CONTEXT: &str = "ChangesTree";
 
 pub fn init(cx: &mut App) {
     cx.bind_keys([

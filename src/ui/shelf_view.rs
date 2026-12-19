@@ -35,6 +35,8 @@ use crate::ui::diff_view::DiffSource;
 
 pub enum ShelfEvent {
     OpenDiff(DiffSource),
+    /// Show Diff: the diff with the keyboard in it.
+    ShowDiff(DiffSource),
 }
 
 impl EventEmitter<ShelfEvent> for ShelfView {}
@@ -70,22 +72,8 @@ impl ShelfView {
                 let selected = files.read(cx).selected_item().map(|i| i.id.clone());
                 if selected != this.last_file {
                     this.last_file = selected.clone();
-                    let path = selected.as_deref().and_then(|id| id.strip_prefix(FILE_PREFIX)).map(str::to_owned);
-                    if let (Some(path), Some(shelf)) = (path, this.current()) {
-                        if !shelf.commit.is_empty() {
-                            let shelf = shelf.clone();
-                            // The shelf's root becomes the active one: the diff opens there.
-                            if let Some(root) = this.owner_repository(cx).map(|r| r.root().to_path_buf()) {
-                                this.model.update(cx, |m, cx| m.focus_root_at(&root, cx));
-                            }
-                            let old_path = this.old_paths.get(&path).cloned();
-                            cx.emit(ShelfEvent::OpenDiff(DiffSource::Between {
-                                old: shelf.base.clone(),
-                                new: Some(shelf.commit.clone()),
-                                path,
-                                old_path,
-                            }));
-                        }
+                    if let Some(source) = this.file_diff(selected.as_deref(), cx) {
+                        cx.emit(ShelfEvent::OpenDiff(source));
                     }
                 }
             }),
@@ -106,6 +94,32 @@ impl ShelfView {
         };
         this.reload(cx);
         this
+    }
+
+    /// The diff of the shelved file `id` (a file row's id); its shelf's
+    /// root becomes the active one, as the diff opens there.
+    fn file_diff(&self, id: Option<&str>, cx: &mut Context<Self>) -> Option<DiffSource> {
+        let path = id?.strip_prefix(FILE_PREFIX)?.to_owned();
+        let shelf = self.current().filter(|s| !s.commit.is_empty())?.clone();
+        if let Some(root) = self.owner_repository(cx).map(|r| r.root().to_path_buf()) {
+            self.model.update(cx, |m, cx| m.focus_root_at(&root, cx));
+        }
+        let old_path = self.old_paths.get(&path).cloned();
+        Some(DiffSource::Between { old: shelf.base.clone(), new: Some(shelf.commit.clone()), path, old_path })
+    }
+
+    /// Show Diff (Ctrl+D, Enter, a double click): the selected file's
+    /// diff with the keyboard in it, as IntelliJ's `ShelveEditorDiffPreview`.
+    fn show_diff(&mut self, cx: &mut Context<Self>) {
+        let selected = self.files.read(cx).selected_item().map(|i| i.id.clone());
+        if let Some(source) = self.file_diff(selected.as_deref(), cx) {
+            cx.emit(ShelfEvent::ShowDiff(source));
+        }
+    }
+
+    /// Escape in the diff preview closes it and comes back here.
+    pub fn focus_tree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.files.update(cx, |tree, cx| tree.focus(window, cx));
     }
 
     fn key(&self, ix: usize) -> String {
@@ -505,6 +519,7 @@ impl Render for ShelfView {
 
         let kinds = self.kinds.clone();
         let tree_palette = palette.clone();
+        let entity = cx.entity();
         let files = tree(&self.files, {
             let tree_state = self.files.clone();
             move |ix, entry, _, _, _| {
@@ -512,7 +527,12 @@ impl Render for ShelfView {
             let item = entry.item();
             let path = item.id.strip_prefix(FILE_PREFIX).map(str::to_owned);
             let color = path.as_ref().and_then(|p| kinds.get(p)).map_or(palette.text, |k| common::change_color(*k, palette));
-            ListItem::new(ix).py_0().px_1().h(px(row_height())).child(
+            let open = entity.clone();
+            ListItem::new(ix).py_0().px_1().h(px(row_height())).on_click(move |event, _, cx| {
+                if event.click_count() == 2 {
+                    open.update(cx, |this, cx| this.show_diff(cx));
+                }
+            }).child(
                 h_flex()
                     .gap_1()
                     .pl(px(entry.depth() as f32 * 14.))
@@ -561,7 +581,12 @@ impl Render for ShelfView {
                 div().flex_1().min_h_0().child(
                     v_resizable("shelf-split")
                         .child(resizable_panel().child(div().id("shelf-list").size_full().overflow_y_scrollbar().child(list)))
-                        .child(resizable_panel().size(px(220.)).child(files.size_full())),
+                        .child(resizable_panel().size(px(220.)).child(div()
+                            .size_full()
+                            .key_context(crate::ui::changes_view::TREE_CONTEXT)
+                            .on_action(cx.listener(|this, _: &crate::ui::changes_view::ShowDiff, _, cx| this.show_diff(cx)))
+                            .on_action(cx.listener(|this, _: &crate::ui::changes_view::ShowDiffOnEnter, _, cx| this.show_diff(cx)))
+                            .child(files.size_full()))),
                 ),
             )
     }

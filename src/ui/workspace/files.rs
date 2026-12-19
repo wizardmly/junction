@@ -1016,12 +1016,21 @@ impl Workspace {
                 let Some(owner) = self.diff_preview_of else { return };
                 if diff == &self.diff && self.front == Front::Diff && self.active_group == 0 {
                     self.close_front(Front::Diff, cx);
-                    if self.tools.is_open(owner) {
-                        match owner {
-                            ToolWindow::Commit => self.commit.update(cx, |commit, cx| commit.focus_tree(window, cx)),
-                            ToolWindow::Changes => self.changes.update(cx, |changes, cx| changes.focus_tree(window, cx)),
-                            _ => {}
+                    // Shelf and Stash are Commit tool window tabs, or Git
+                    // tool window tabs with non-modal commit off.
+                    let tab_shown = |this: &Self, left: LeftTab, bottom: BottomTab| {
+                        if Settings::get(cx).non_modal_commit {
+                            this.tools.is_open(ToolWindow::Commit) && this.left_tab == left
+                        } else {
+                            this.tools.is_open(ToolWindow::Git) && this.bottom_tab == bottom
                         }
+                    };
+                    match owner {
+                        PreviewOwner::Commit if self.tools.is_open(ToolWindow::Commit) => self.commit.update(cx, |commit, cx| commit.focus_tree(window, cx)),
+                        PreviewOwner::Changes if self.tools.is_open(ToolWindow::Changes) => self.changes.update(cx, |changes, cx| changes.focus_tree(window, cx)),
+                        PreviewOwner::Shelf if tab_shown(self, LeftTab::Shelf, BottomTab::Shelf) => self.shelf.update(cx, |shelf, cx| shelf.focus_tree(window, cx)),
+                        PreviewOwner::Stash if tab_shown(self, LeftTab::Stash, BottomTab::Stash) => self.stash.update(cx, |stash, cx| stash.focus_tree(window, cx)),
+                        _ => {}
                     }
                 }
             }

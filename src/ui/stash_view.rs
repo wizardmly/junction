@@ -28,6 +28,8 @@ use crate::ui::diff_view::DiffSource;
 
 pub enum StashEvent {
     OpenDiff(DiffSource),
+    /// Show Diff: the diff with the keyboard in it.
+    ShowDiff(DiffSource),
 }
 
 impl EventEmitter<StashEvent> for StashView {}
@@ -59,10 +61,8 @@ impl StashView {
                 let selected = files.read(cx).selected_item().map(|i| i.id.clone());
                 if selected != this.last_file {
                     this.last_file = selected.clone();
-                    let path = selected.as_deref().and_then(|id| id.strip_prefix(FILE_PREFIX)).map(str::to_owned);
-                    if let (Some(path), Some(stash)) = (path, this.selected.and_then(|ix| this.stashes.get(ix)).cloned()) {
-                        this.focus_owner(cx);
-                        cx.emit(StashEvent::OpenDiff(DiffSource::Commit { hash: stash.hash.clone(), path, old_path: None }));
+                    if let Some(source) = this.file_diff(selected.as_deref(), cx) {
+                        cx.emit(StashEvent::OpenDiff(source));
                     }
                 }
             }),
@@ -87,6 +87,29 @@ impl StashView {
     fn focus_owner(&self, cx: &mut Context<Self>) {
         let Some((repository, _)) = self.selected.and_then(|ix| self.owners.get(ix)).cloned() else { return };
         self.model.update(cx, |m, cx| m.focus_root_at(repository.root(), cx));
+    }
+
+    /// The diff of the stashed file `id` (a file row's id); its stash's
+    /// root becomes the active one.
+    fn file_diff(&self, id: Option<&str>, cx: &mut Context<Self>) -> Option<DiffSource> {
+        let path = id?.strip_prefix(FILE_PREFIX)?.to_owned();
+        let stash = self.selected.and_then(|ix| self.stashes.get(ix))?.clone();
+        self.focus_owner(cx);
+        Some(DiffSource::Commit { hash: stash.hash, path, old_path: None })
+    }
+
+    /// Show Diff (Ctrl+D, Enter, a double click): the selected file's
+    /// diff with the keyboard in it, as IntelliJ's stash tree does.
+    fn show_diff(&mut self, cx: &mut Context<Self>) {
+        let selected = self.files.read(cx).selected_item().map(|i| i.id.clone());
+        if let Some(source) = self.file_diff(selected.as_deref(), cx) {
+            cx.emit(StashEvent::ShowDiff(source));
+        }
+    }
+
+    /// Escape in the diff preview closes it and comes back here.
+    pub fn focus_tree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.files.update(cx, |tree, cx| tree.focus(window, cx));
     }
 
     fn owner(&self, cx: &Context<Self>) -> Option<crate::git::Repository> {
@@ -299,6 +322,7 @@ impl Render for StashView {
 
         let kinds = self.kinds.clone();
         let tree_palette = palette.clone();
+        let open_entity = cx.entity();
         let files = tree(&self.files, {
             let tree_state = self.files.clone();
             move |ix, entry, _, _, _| {
@@ -306,7 +330,12 @@ impl Render for StashView {
             let item = entry.item();
             let path = item.id.strip_prefix(FILE_PREFIX).map(str::to_owned);
             let color = path.as_ref().and_then(|p| kinds.get(p)).map_or(palette.text, |k| common::change_color(*k, palette));
-            ListItem::new(ix).py_0().px_1().h(px(row_height())).child(
+            let open = open_entity.clone();
+            ListItem::new(ix).py_0().px_1().h(px(row_height())).on_click(move |event, _, cx| {
+                if event.click_count() == 2 {
+                    open.update(cx, |this, cx| this.show_diff(cx));
+                }
+            }).child(
                 h_flex()
                     .gap_1()
                     .pl(px(entry.depth() as f32 * 14.))
@@ -360,7 +389,12 @@ impl Render for StashView {
                 div().flex_1().min_h_0().child(
                     v_resizable("stash-split")
                         .child(resizable_panel().child(div().id("stash-list").size_full().overflow_y_scrollbar().child(list)))
-                        .child(resizable_panel().size(px(220.)).child(files.size_full())),
+                        .child(resizable_panel().size(px(220.)).child(div()
+                            .size_full()
+                            .key_context(crate::ui::changes_view::TREE_CONTEXT)
+                            .on_action(cx.listener(|this, _: &crate::ui::changes_view::ShowDiff, _, cx| this.show_diff(cx)))
+                            .on_action(cx.listener(|this, _: &crate::ui::changes_view::ShowDiffOnEnter, _, cx| this.show_diff(cx)))
+                            .child(files.size_full()))),
                 ),
             )
     }
