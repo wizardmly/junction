@@ -19,6 +19,7 @@ pub mod named_arguments;
 pub mod android_theme;
 pub mod path_length;
 pub mod default_folds;
+pub mod custom_folding;
 pub mod fold_levels;
 pub mod ansi;
 pub mod editorconfig;

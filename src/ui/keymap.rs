@@ -214,6 +214,7 @@ pub const ENTRIES: &[Entry] = &[
     entry(NAV, "Next Method", "file_editor::MethodDown", "MethodDown"),
     entry(NAV, "Previous Method", "file_editor::MethodUp", "MethodUp"),
     entry(NAV, "Move Caret to Matching Brace", "file_editor::MatchBrace", "EditorMatchBrace"),
+    entry(NAV, "Custom Folding…", "file_editor::GotoCustomRegion", "GotoCustomRegion"),
     entry(E, "Move Caret to Code Block Start", "file_editor::CodeBlockStart", "EditorCodeBlockStart"),
     entry(E, "Move Caret to Code Block End", "file_editor::CodeBlockEnd", "EditorCodeBlockEnd"),
     entry(E, "Move Caret to Code Block Start with Selection", "file_editor::CodeBlockStartWithSelection", "EditorCodeBlockStartWithSelection"),

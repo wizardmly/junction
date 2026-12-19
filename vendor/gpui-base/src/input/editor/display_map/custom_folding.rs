@@ -112,6 +112,18 @@ pub(crate) fn custom_regions(text: &Rope) -> Vec<FoldRange> {
     regions
 }
 
+/// Junction: the custom regions of `text` with their placeholders, by start
+/// line, for Navigate › Custom Folding (`GotoCustomRegionAction`).
+pub fn custom_regions_with_names(text: &Rope) -> Vec<(FoldRange, String)> {
+    custom_regions(text)
+        .into_iter()
+        .map(|r| {
+            let name = region_placeholder(&text.slice_line(r.start_line).to_string(), &text.slice_line(r.end_line).to_string());
+            (r, name.unwrap_or_else(|| "...".into()))
+        })
+        .collect()
+}
+
 /// Whether `line` opens a custom region of either style, for telling a custom
 /// region's candidate from the syntax tree's.
 pub(crate) fn is_region_start(line: &str) -> bool {
