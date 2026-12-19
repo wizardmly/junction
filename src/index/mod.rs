@@ -35,6 +35,7 @@ pub mod import_function;
 pub mod inline_function;
 pub mod safe_delete;
 pub mod unwrap;
+pub mod usage_types;
 pub mod surround;
 pub mod catches;
 pub mod types;
