@@ -192,7 +192,10 @@ impl CodeModel for IndexCodeModel<'_> {
                         } else {
                             !class_level && !m.kind.is_type() && m.kind != SymbolKind::EnumMember
                         };
-                    if !offered {
+                    // A private member is out of reach from another file
+                    // (IntelliJ's first completion leaves out what isn't
+                    // accessible).
+                    if !offered || text.is_some_and(|t| t.private) && path != self.path {
                         continue;
                     }
                     let mut c = Candidate::new(m.name.clone(), kind_of(m.kind), scope);
@@ -453,7 +456,8 @@ mod tests {
             names.sort();
             names
         };
-        assert_eq!(names("repo."), ["id", "load", "reset"]);
+        // `id` is private to Repo.
+        assert_eq!(names("repo."), ["load", "reset"]);
         assert_eq!(names("Repo."), ["MAX", "Nested", "count", "create"]);
         assert_eq!(names("Keys."), ["NAME"]);
         assert_eq!(names("keys."), ["open"]);
@@ -461,7 +465,7 @@ mod tests {
 
     #[test]
     fn a_kotlin_value_reaches_instance_members_and_a_type_name_its_companion() {
-        let repo = "package a\n\nclass Repo(val id: Int) {\n    companion object {\n        const val MAX = 1\n        fun create() = Repo(MAX)\n    }\n    class Nested\n    fun load(): Int = id\n}\n\nclass Named {\n    companion object Factory {\n        fun make() = Named()\n    }\n    val size = 0\n}\n\nobject Util {\n    fun help() {}\n}\n";
+        let repo = "package a\n\nclass Repo(val id: Int, private val dao: Int) {\n    private val cache = 0\n    private fun reload() {}\n    companion object {\n        const val MAX = 1\n        fun create() = Repo(MAX)\n    }\n    class Nested\n    fun load(): Int = id\n}\n\nclass Named {\n    companion object Factory {\n        fun make() = Named()\n    }\n    val size = 0\n}\n\nobject Util {\n    fun help() {}\n}\n";
         let (_dir, index) = project(&[("a/Repo.kt", repo)]);
         let model = IndexCodeModel::new(&index, Lang::Kotlin, "a/Main.kt");
         let names = |text: &str| {
@@ -470,11 +474,18 @@ mod tests {
             names.sort();
             names
         };
+        // Its private members are out of reach here.
         assert_eq!(names("package a\nfun f() = Repo(1)."), ["id", "load"]);
         assert_eq!(names("package a\nfun f() = Repo."), ["MAX", "Nested", "create"]);
         assert_eq!(names("package a\nfun f() = Named."), ["Factory", "make"]);
         assert_eq!(names("package a\nfun f() = Named()."), ["size"]);
         assert_eq!(names("package a\nfun f() = Util."), ["help"]);
+        // In Repo's own file they are offered.
+        let own = IndexCodeModel::new(&index, Lang::Kotlin, "a/Repo.kt");
+        let text = format!("{repo}fun g(r: Repo) = r.");
+        let mut names: Vec<String> = complete_code::complete(&own, &text, text.len(), false, Some(ImportStyle::Kotlin)).items.into_iter().map(|c| c.candidate.name).collect();
+        names.sort();
+        assert_eq!(names, ["cache", "dao", "id", "load", "reload"]);
     }
 
     #[test]
