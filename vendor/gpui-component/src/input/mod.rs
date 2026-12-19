@@ -38,7 +38,7 @@ pub use gpui_base::input::{
     RangeDecorationStyle, Redo, Replace, Rope, RopeExt, RopeLines, Search, SelectAll, SelectToEnd,
     SelectToEndOfLine, SelectToNextWordEnd, SelectToPreviousWordStart, SelectToStart,
     SelectToStartOfLine, Selection, ShowCharacterPalette, ShowDocumentHandler, TabSize,
-    TextDecoration, TextDecorationCollection, TextareaState, ToggleCodeActions, TypedEdit, TypedHook, LinkedNames, PasteHook, SmartBackspace, Undo,
+    TextDecoration, TextDecorationCollection, TextareaState, ToggleCodeActions, TypedEdit, TypedHook, LinkedNames, PasteHook, SmartBackspace, CaretScroll, Undo,
     WrappingIndent,
 };
 pub use gpui_base::input::{EditorMode, InputMode, InputModeKind, TextareaMode};

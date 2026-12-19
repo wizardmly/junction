@@ -3,9 +3,10 @@
 //! IntelliJ does; Show Error Description (Ctrl+F1, ⌘F1 on macOS) shows the
 //! description of the problem at the caret.
 
+use gpui_kit::component::input::CaretScroll;
 use gpui_kit::{Context, KeyBinding, Window, actions};
 
-use super::FileEditor;
+use super::{FileEditor, lsp_position};
 
 actions!(file_editor, [GotoNextError, GotoPreviousError, ShowErrorDescription]);
 
@@ -28,8 +29,24 @@ impl FileEditor {
             return;
         };
         let start = problems[ix].start;
-        self.go_to(start.line, start.col, window, cx);
+        self.go_to_problem(start.line, start.col, forward, window, cx);
         self.show_error_description(cx);
+    }
+
+    /// The caret to a problem as `GotoNextErrorHandler.navigateToError`:
+    /// when it moves, the view scrolls `CENTER_DOWN` going forward
+    /// (`CENTER_UP` going back), so a problem below the third of the view
+    /// comes up to it, and a collapsed fold hiding the problem opens.
+    fn go_to_problem(&mut self, line: u32, col: u32, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let to = lsp_position(line, col);
+        self.state.update(cx, |state, cx| {
+            if state.cursor_position() == to {
+                return;
+            }
+            state.set_cursor_position(to, window, cx);
+            state.unfold_at(to, cx);
+            state.scroll_caret_on_layout(if forward { CaretScroll::CenterDown } else { CaretScroll::CenterUp }, cx);
+        });
     }
 
     /// The description of the problem at the caret (or just before it, at
