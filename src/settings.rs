@@ -292,6 +292,9 @@ pub struct DiffSettings {
     pub fold_file_header: bool,
     /// The same for Imports.
     pub fold_imports: bool,
+    /// The same for Custom folding regions (off by default, like IntelliJ;
+    /// `<editor-fold defaultstate="collapsed">` folds either way).
+    pub fold_custom_regions: bool,
     /// Editor › General › Highlight on Caret Movement: Highlight usages of
     /// element at caret (on by default, like IntelliJ).
     pub highlight_usages_at_caret: bool,
@@ -389,6 +392,7 @@ impl Default for DiffSettings {
             fold_android_strings: true,
             fold_file_header: true,
             fold_imports: true,
+            fold_custom_regions: false,
             highlight_usages_at_caret: true,
             show_code_lens: true,
             next_error_errors_first: true,
@@ -517,7 +521,7 @@ impl Breadcrumbs {
 }
 
 impl DiffSettings {
-    fn fields(&mut self) -> [(&'static str, &mut bool); 44] {
+    fn fields(&mut self) -> [(&'static str, &mut bool); 45] {
         [
             ("diff_smart_end", &mut self.smart_end),
             ("diff_insert_pair_brace", &mut self.insert_pair_brace),
@@ -551,6 +555,7 @@ impl DiffSettings {
             ("diff_fold_android_strings", &mut self.fold_android_strings),
             ("diff_fold_file_header", &mut self.fold_file_header),
             ("diff_fold_imports", &mut self.fold_imports),
+            ("diff_fold_custom_regions", &mut self.fold_custom_regions),
             ("diff_refactor_in_editor", &mut self.refactor_in_editor),
             ("diff_optimize_imports_java", &mut self.optimize_imports_java),
             ("diff_optimize_imports_kotlin", &mut self.optimize_imports_kotlin),

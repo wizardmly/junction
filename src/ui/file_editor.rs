@@ -927,8 +927,10 @@ impl FileEditor {
         let initial = content.clone();
         // Settings › Editor › General: line numbers, whitespaces, indent guides, soft wrap.
         let view = crate::settings::Settings::get(cx).diff.clone();
-        // Code Folding › Fold by default: the file header and the imports.
-        let default_folds = crate::domain::default_folds::default_fold_lines(&initial, view.fold_file_header, view.fold_imports);
+        // Code Folding › Fold by default: the file header, the imports and
+        // the custom regions folded by default.
+        let mut default_folds = crate::domain::default_folds::default_fold_lines(&initial, view.fold_file_header, view.fold_imports);
+        default_folds.extend(gpui_kit::component::input::custom_regions_folded_by_default(&initial, view.fold_custom_regions));
         let state = cx.new(|cx| {
             EditorState::new(window, cx)
                 .language(language)

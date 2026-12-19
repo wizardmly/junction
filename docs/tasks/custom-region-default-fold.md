@@ -2,7 +2,7 @@
 id: custom-region-default-fold
 title: 自定义折叠区域按 defaultstate="collapsed" 和设置默认折起
 features: [自定义折叠区域, 默认折叠]
-status: claimed
+status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/custom-region-default-fold
 pr:

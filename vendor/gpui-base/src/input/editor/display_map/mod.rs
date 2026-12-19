@@ -24,7 +24,7 @@ pub(crate) use self::text_wrapper::LineLayout;
 
 // Re-export FoldRange and extract_fold_ranges
 pub use folding::FoldRange;
-pub use custom_folding::custom_regions_with_names;
+pub use custom_folding::{custom_regions_folded_by_default, custom_regions_with_names};
 
 /// Position in the buffer (logical text).
 ///
