@@ -1,0 +1,27 @@
+---
+id: log-diff-focus
+title: Git Log 里 Show Diff（Ctrl+D / Enter / 双击 / 右键）把焦点移到 diff
+features: "Git Log：提交详情的变更树、文件历史"
+status: claimed
+owner: Claude（项目线程）/ 替 Megan 干活
+branch: task/log-diff-focus
+pr:
+claimed: 2026-12-19
+files:
+  - src/ui/log_view/mod.rs
+  - src/ui/log_view/details.rs
+  - src/ui/log_view/history.rs
+  - src/ui/workspace/mod.rs
+---
+
+## 要做什么
+
+接着 commit-diff-focus（#669）、changes-diff-focus（#670）：Git Log 提交详情的变更树里，双击文件、右键 Show Diff / Compare with Local 打开 diff，但焦点留在 Log 里；Ctrl+D 和 Enter 在变更树里没有反应。文件历史里 Ctrl+D / 双击也一样不给焦点。
+
+IntelliJ：`ChangesBrowserBase` 的 `setDoubleClickAndEnterKeyHandler(onDoubleClick)` → `showDiff()`，走预览的 `performDiffAction` 或独立 diff，都会把焦点移进 diff；Ctrl+D 是同一个 Show Diff。选中文件只预览，不抢焦点。
+
+## 进度
+
+### 2026-12-19
+
+- 认领。
