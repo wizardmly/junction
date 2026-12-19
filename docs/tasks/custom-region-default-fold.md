@@ -5,7 +5,7 @@ features: [自定义折叠区域, 默认折叠]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/custom-region-default-fold
-pr:
+pr: 695
 claimed: 2026-12-19
 files: [vendor/gpui-base/src/input/editor/display_map/custom_folding.rs, src/ui/file_editor.rs, src/settings.rs, src/ui/settings_dialog.rs]
 ---
