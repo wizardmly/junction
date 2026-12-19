@@ -39,6 +39,16 @@ pub struct SwitcherTool {
     pub icon: Icon,
     /// Its Alt+digit, if it has one (orders the list).
     pub digit: Option<char>,
+    /// Its activation shortcut, shown at the row's end ("" for none).
+    pub shortcut: String,
+}
+
+/// Shortcut texts the popup shows.
+pub struct Shortcuts {
+    /// Recent Locations, at the end of its row.
+    pub recent_locations: String,
+    /// Recent Files, beside "Show edited only" (pressing it again toggles).
+    pub recent_files: String,
 }
 
 /// What the popup does with a pick or a Delete.
@@ -47,6 +57,8 @@ pub struct Actions {
     pub close_file: Rc<dyn Fn(String, &mut Window, &mut App)>,
     pub activate_tool: Rc<dyn Fn(ToolWindow, &mut Window, &mut App)>,
     pub hide_tool: Rc<dyn Fn(ToolWindow, &mut Window, &mut App)>,
+    /// Opens Recent Locations, edited ones only when the flag is set.
+    pub recent_locations: Rc<dyn Fn(bool, &mut Window, &mut App)>,
 }
 
 pub struct Switcher {
@@ -59,6 +71,9 @@ pub struct Switcher {
     query: String,
     shown_files: Vec<usize>,
     shown_tools: Vec<usize>,
+    /// Whether the Recent Locations row ends the tool window list.
+    shown_locations: bool,
+    shortcuts: Shortcuts,
     /// Whether the selection is in the tool window list.
     in_tools: bool,
     selected: usize,
@@ -69,7 +84,7 @@ pub struct Switcher {
 }
 
 impl Switcher {
-    pub fn open(recent: Vec<SwitcherFile>, edited: Vec<SwitcherFile>, tools: Vec<SwitcherTool>, current: Option<String>, actions: Actions, window: &mut Window, cx: &mut App) {
+    pub fn open(recent: Vec<SwitcherFile>, edited: Vec<SwitcherFile>, tools: Vec<SwitcherTool>, current: Option<String>, shortcuts: Shortcuts, actions: Actions, window: &mut Window, cx: &mut App) {
         let tools = sort_tools(tools);
         let view = cx.new(|cx| {
             let mut this = Self {
@@ -81,6 +96,8 @@ impl Switcher {
                 query: String::new(),
                 shown_files: Vec::new(),
                 shown_tools: Vec::new(),
+                shown_locations: false,
+                shortcuts,
                 in_tools: false,
                 selected: 0,
                 files_scroll: ScrollHandle::new(),
@@ -112,17 +129,29 @@ impl Switcher {
         let query = self.query.clone();
         self.shown_files = (0..self.files().len()).filter(|&i| query.is_empty() || speed_match(&query, &self.files()[i].name).is_some()).collect();
         self.shown_tools = (0..self.tools.len()).filter(|&i| query.is_empty() || speed_match(&query, &self.tools[i].title).is_some()).collect();
+        // IntelliJ adds the row after the tool windows (when there are any),
+        // and the speed search filters it with them.
+        self.shown_locations = !self.tools.is_empty() && (query.is_empty() || speed_match(&query, self.locations_title()).is_some());
+    }
+
+    /// The Recent Locations row's text, IntelliJ's `SwitcherRecentLocations`.
+    fn locations_title(&self) -> &'static str {
+        if self.edited_only { "Recently Edited Locations" } else { "Recent Locations" }
+    }
+
+    fn tool_rows(&self) -> usize {
+        self.shown_tools.len() + usize::from(self.shown_locations)
     }
 
     /// The file before the current one, as IntelliJ: Ctrl+E Enter switches back.
     fn select_initial(&mut self) {
-        self.in_tools = self.shown_files.is_empty() && !self.shown_tools.is_empty();
+        self.in_tools = self.shown_files.is_empty() && self.tool_rows() > 0;
         let first_is_current = self.shown_files.first().is_some_and(|&i| Some(&self.files()[i].path) == self.current.as_ref());
         self.selected = usize::from(!self.in_tools && first_is_current && self.shown_files.len() > 1);
     }
 
     fn rows(&self) -> usize {
-        if self.in_tools { self.shown_tools.len() } else { self.shown_files.len() }
+        if self.in_tools { self.tool_rows() } else { self.shown_files.len() }
     }
 
     fn scroll_to_selected(&self) {
@@ -142,7 +171,7 @@ impl Switcher {
 
     /// Left / Right: to the other list, at the same row where it can.
     fn switch_list(&mut self, to_tools: bool, cx: &mut Context<Self>) {
-        let n = if to_tools { self.shown_tools.len() } else { self.shown_files.len() };
+        let n = if to_tools { self.tool_rows() } else { self.shown_files.len() };
         if self.in_tools == to_tools || n == 0 {
             return;
         }
@@ -167,7 +196,7 @@ impl Switcher {
         if self.query.is_empty() {
             self.select_initial();
         } else {
-            self.in_tools = self.shown_files.is_empty() && !self.shown_tools.is_empty();
+            self.in_tools = self.shown_files.is_empty() && self.tool_rows() > 0;
             self.selected = 0;
         }
         self.scroll_to_selected();
@@ -176,6 +205,11 @@ impl Switcher {
 
     fn pick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.in_tools {
+            if self.shown_locations && self.selected == self.shown_tools.len() {
+                window.close_dialog(cx);
+                (self.actions.recent_locations)(self.edited_only, window, cx);
+                return;
+            }
             let Some(tool) = self.shown_tools.get(self.selected).map(|&i| self.tools[i].tool) else { return };
             window.close_dialog(cx);
             (self.actions.activate_tool)(tool, window, cx);
@@ -209,7 +243,7 @@ impl Switcher {
         (self.actions.close_file)(path, window, cx);
         self.refilter();
         if self.shown_files.is_empty() {
-            self.in_tools = !self.shown_tools.is_empty();
+            self.in_tools = self.tool_rows() > 0;
             self.selected = 0;
         } else {
             self.selected = self.selected.min(self.shown_files.len() - 1);
@@ -219,6 +253,9 @@ impl Switcher {
 
     fn status_text(&self) -> String {
         if self.in_tools {
+            if self.shown_locations && self.selected == self.shown_tools.len() {
+                return if self.edited_only { "Open recently edited locations" } else { "Open recent locations" }.to_owned();
+            }
             return self.shown_tools.get(self.selected).map(|&i| format!("Activate tool window: {}", self.tools[i].title)).unwrap_or_default();
         }
         self.shown_files.get(self.selected).map(|&i| self.files()[i].location.clone()).unwrap_or_default()
@@ -241,6 +278,13 @@ impl Switcher {
             .when(!selected, |el| el.hover(|el| el.bg(palette.hover)))
     }
 
+    /// A shortcut at a row's end: dimmed, plain on the selected row
+    /// (IntelliJ's SHORTCUT_ATTRIBUTES).
+    fn shortcut(&self, text: &str, selected: bool, cx: &Context<Self>) -> gpui_kit::AnyElement {
+        let palette = cx.palette();
+        div().flex_none().pl_2().text_color(if selected { palette.text } else { palette.text_secondary }).child(text.to_owned()).into_any_element()
+    }
+
     fn label(&self, text: &str, color: Option<Hsla>, cx: &Context<Self>) -> gpui_kit::AnyElement {
         let palette = cx.palette();
         let ranges = if self.query.is_empty() { Vec::new() } else { speed_match(&self.query, text).unwrap_or_default() };
@@ -255,8 +299,11 @@ impl Switcher {
 }
 
 impl Render for Switcher {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = cx.palette().clone();
+        // IntelliJ shows every row of both lists (`visibleRowCount =
+        // itemsCount`); they scroll only when the window is too short.
+        let list_max = (window.viewport_size().height - px(160.)).max(px(200.));
         let files: Vec<_> = self
             .shown_files
             .iter()
@@ -280,9 +327,12 @@ impl Render for Switcher {
             .enumerate()
             .map(|(row, &i)| {
                 let t = &self.tools[i];
-                self.row(("switcher-tool", row), self.in_tools && row == self.selected, cx)
+                let selected = self.in_tools && row == self.selected;
+                self.row(("switcher-tool", row), selected, cx)
                     .child(common::icon(t.icon.clone()).flex_none())
                     .child(self.label(&t.title, None, cx))
+                    .child(div().flex_1())
+                    .when(!t.shortcut.is_empty(), |el| el.child(self.shortcut(&t.shortcut, selected, cx)))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.in_tools = true;
                         this.selected = row;
@@ -290,6 +340,22 @@ impl Render for Switcher {
                     }))
             })
             .collect();
+        let locations = self.shown_locations.then(|| {
+            let row = self.shown_tools.len();
+            let selected = self.in_tools && row == self.selected;
+            // IntelliJ draws a line above it, except while it is selected.
+            div().when(!self.shown_tools.is_empty(), |el| el.mt_1().pt_1().when(!selected, |el| el.border_t_1().border_color(palette.border))).child(
+                self.row(("switcher-locations", 0), selected, cx)
+                    .child(self.label(self.locations_title(), None, cx))
+                    .child(div().flex_1())
+                    .when(!self.edited_only && !self.shortcuts.recent_locations.is_empty(), |el| el.child(self.shortcut(&self.shortcuts.recent_locations, selected, cx)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.in_tools = true;
+                        this.selected = row;
+                        this.pick(window, cx);
+                    })),
+            )
+        });
         let empty = |text: &'static str| div().px(px(12.)).py_1().text_sm().text_color(palette.text_secondary).child(text);
         let no_files = if !self.query.is_empty() { "Nothing found" } else if self.edited_only { "No recently edited files" } else { "No recent files" };
         v_flex()
@@ -310,6 +376,8 @@ impl Render for Switcher {
                     "up" => this.step(-1, cx),
                     "pagedown" => this.step(10.min(this.rows().saturating_sub(1 + this.selected)) as isize, cx),
                     "pageup" => this.step(-(10.min(this.selected) as isize), cx),
+                    "home" => this.step(-(this.selected as isize), cx),
+                    "end" => this.step(this.rows().saturating_sub(1 + this.selected) as isize, cx),
                     "left" => this.switch_list(true, cx),
                     "right" => this.switch_list(false, cx),
                     "delete" | "backspace" => this.delete(window, cx),
@@ -356,21 +424,22 @@ impl Render for Switcher {
                             .label("Show edited only")
                             .checked(self.edited_only)
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_edited(cx))),
-                    ),
+                    )
+                    .when(!self.shortcuts.recent_files.is_empty(), |el| el.child(div().text_sm().text_color(palette.text_secondary).child(self.shortcuts.recent_files.clone()))),
             )
             .child(
                 h_flex()
                     .items_start()
-                    .max_h(px(440.))
+                    .max_h(list_max)
                     .child(
                         div()
                             .relative()
                             .flex_none()
-                            .w(px(210.))
+                            .min_w(px(210.))
                             .h_full()
                             .border_r_1()
                             .border_color(palette.border)
-                            .child(v_flex().id("switcher-tools").py_1().max_h(px(440.)).overflow_y_scroll().track_scroll(&self.tools_scroll).when(tools.is_empty(), |el| el.child(empty("No tool windows"))).children(tools))
+                            .child(v_flex().id("switcher-tools").py_1().max_h(list_max).overflow_y_scroll().track_scroll(&self.tools_scroll).when(tools.is_empty() && locations.is_none(), |el| el.child(empty("No tool windows"))).children(tools).children(locations))
                             .vertical_scrollbar(&self.tools_scroll),
                     )
                     .child(
@@ -378,7 +447,7 @@ impl Render for Switcher {
                             .relative()
                             .flex_1()
                             .min_w_0()
-                            .child(v_flex().id("switcher-files").py_1().max_h(px(440.)).overflow_y_scroll().track_scroll(&self.files_scroll).when(files.is_empty(), |el| el.child(empty(no_files))).children(files))
+                            .child(v_flex().id("switcher-files").py_1().max_h(list_max).overflow_y_scroll().track_scroll(&self.files_scroll).when(files.is_empty(), |el| el.child(empty(no_files))).children(files))
                             .vertical_scrollbar(&self.files_scroll),
                     ),
             )

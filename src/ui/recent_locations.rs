@@ -1,7 +1,7 @@
 //! Recent Locations (Ctrl+Shift+E), as IntelliJ's popup: the places
 //! visited and changed lately, newest first, each with its file, the
 //! function or class it is in, and a few lines of code around it. Typing
-//! filters by file name and code; "Show changed only" (or Ctrl+Shift+E
+//! filters by file name and code; "Show edited only" (or Ctrl+Shift+E
 //! again) keeps the places edited.
 
 use std::collections::HashMap;
@@ -77,7 +77,7 @@ pub struct RecentLocations {
 impl RecentLocations {
     /// `on_remove` forgets a place deleted from the list (Delete, as
     /// IntelliJ's).
-    pub fn open(locations: Vec<Location>, on_pick: Rc<dyn Fn(Target, &mut Window, &mut App)>, on_remove: Rc<dyn Fn(String, u32, &mut App)>, window: &mut Window, cx: &mut App) {
+    pub fn open(locations: Vec<Location>, changed_only: bool, on_pick: Rc<dyn Fn(Target, &mut Window, &mut App)>, on_remove: Rc<dyn Fn(String, u32, &mut App)>, window: &mut Window, cx: &mut App) {
         let view = cx.new(|cx| {
             let input = cx.new(|cx| InputState::new(window, cx).placeholder("Type to filter by file name or code"));
             let sub = cx.subscribe_in(&input, window, |this: &mut Self, _, event: &InputEvent, _, cx| {
@@ -88,7 +88,7 @@ impl RecentLocations {
             let mut this = Self {
                 locations,
                 shown: Vec::new(),
-                changed_only: false,
+                changed_only,
                 input,
                 selected: 0,
                 scroll: ScrollHandle::new(),
@@ -108,7 +108,7 @@ impl RecentLocations {
         window.open_dialog(cx, move |dialog, _, cx| {
             let confirm = confirm.clone();
             let changed_only = shown.read(cx).changed_only;
-            dialog.title(if changed_only { "Recently Changed Locations" } else { "Recent Locations" }).w(px(640.)).child(shown.clone()).on_ok(move |_, window, cx| {
+            dialog.title(if changed_only { "Recently Edited Locations" } else { "Recent Locations" }).w(px(640.)).child(shown.clone()).on_ok(move |_, window, cx| {
                 confirm.update(cx, |this, cx| this.pick(this.selected, window, cx));
                 false
             })
@@ -236,10 +236,12 @@ impl Render for RecentLocations {
                     .child(div().flex_1().child(Input::new(&self.input).small()))
                     .child(
                         Checkbox::new("recent-changed-only")
-                            .label("Show changed only")
+                            .label("Show edited only")
                             .checked(self.changed_only)
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_changed(cx))),
-                    ),
+                    )
+                    // IntelliJ puts the toggle's shortcut, dimmed, after the label.
+                    .when_some(crate::ui::keymap::first_shortcut("workspace::RecentLocations", cx).flatten(), |el, shortcut| el.child(div().text_sm().text_color(palette.text_secondary).child(shortcut))),
             )
             .child(
                 div()
