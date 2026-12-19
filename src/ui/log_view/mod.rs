@@ -55,8 +55,12 @@ actions!(
         ExtendLast, SelectAll, CopyRevision, GoToHash, BranchConfirm, ShowDiff
     ]
 );
+// The changes tree's own Enter (not a keymap shortcut, so rebinding Show Diff keeps it).
+actions!(git_log, [ShowDiffOnEnter]);
 
 const CONTEXT: &str = "GitLog";
+/// The commit details' changes tree.
+const CHANGES_CONTEXT: &str = "GitLogChanges";
 const BRANCHES_CONTEXT: &str = "GitLogBranches";
 
 pub fn init(cx: &mut App) {
@@ -75,12 +79,17 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("secondary-c", CopyRevision, Some(CONTEXT)),
         KeyBinding::new("secondary-f", GoToHash, Some(CONTEXT)),
         KeyBinding::new("secondary-d", ShowDiff, Some(CONTEXT)),
+        KeyBinding::new("secondary-d", ShowDiff, Some(CHANGES_CONTEXT)),
+        KeyBinding::new("enter", ShowDiffOnEnter, Some(CHANGES_CONTEXT)),
         KeyBinding::new("enter", BranchConfirm, Some(BRANCHES_CONTEXT)),
     ]);
 }
 
 pub enum LogEvent {
+    /// A selection changed: preview the diff, the keyboard stays in the Log.
     OpenDiff(DiffSource),
+    /// Show Diff, Enter, a double click: the diff with the keyboard in it.
+    ShowDiff(DiffSource),
     /// Annotate with Git Blame: a path at a revision (`None` for the work tree).
     Annotate { path: String, revision: Option<String> },
     /// Open Repository Version (`revision`) or Edit Source (`None`).

@@ -129,6 +129,16 @@ impl LogView {
         }
     }
 
+    /// Show Diff (Ctrl+D, Enter) in the changes tree: the selected file's
+    /// diff with the keyboard in it, as IntelliJ's `ChangesBrowserBase.showDiff`.
+    fn show_change_diff(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.last_change_selection.clone() else { return };
+        self.focus_change_root(&id, cx);
+        if let Some(source) = self.diff_source_for(&id, cx) {
+            cx.emit(LogEvent::ShowDiff(source));
+        }
+    }
+
     pub(super) fn diff_source_for(&self, id: &str, cx: &App) -> Option<DiffSource> {
         let path = id.strip_prefix(FILE_PREFIX)?;
         let old_path = self.change_kinds.get(path).and_then(|(_, old)| old.clone());
@@ -202,7 +212,13 @@ impl LogView {
                     }),
             )
             .child(
-                div().flex_1().min_h_0().child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .key_context(super::CHANGES_CONTEXT)
+                    .on_action(cx.listener(|this, _: &super::ShowDiff, _, cx| this.show_change_diff(cx)))
+                    .on_action(cx.listener(|this, _: &super::ShowDiffOnEnter, _, cx| this.show_change_diff(cx)))
+                    .child(
                     tree(&self.changes, {
             let tree_state = self.changes.clone();
             move |ix, entry, _, _, _| {
@@ -226,7 +242,7 @@ impl LogView {
                                         entity.update(cx, |this, cx| {
                                             this.focus_change_root(&format!("{FILE_PREFIX}{path}"), cx);
                                             if let Some(source) = this.diff_source_for(&format!("{FILE_PREFIX}{path}"), cx) {
-                                                cx.emit(LogEvent::OpenDiff(source));
+                                                cx.emit(LogEvent::ShowDiff(source));
                                             }
                                         });
                                     }
@@ -480,11 +496,11 @@ pub(super) fn change_menu(
     let (h_blame, h_here) = (hash.clone(), hash.clone());
     let (m_get, m_revert) = (model.clone(), model.clone());
     let (p_get, h_get, p_revert, h_revert) = (path.clone(), hash.clone(), path.clone(), hash.clone());
-    menu.item(PopupMenuItem::new("Show Diff").on_click(move |_, _, cx| {
+    menu.item(PopupMenuItem::new("Show Diff").action(Box::new(super::ShowDiff)).on_click(move |_, _, cx| {
         e_diff.update(cx, |this, cx| {
             this.focus_change_root(&format!("{FILE_PREFIX}{p_diff}"), cx);
             if let Some(source) = this.diff_source_for(&format!("{FILE_PREFIX}{p_diff}"), cx) {
-                cx.emit(LogEvent::OpenDiff(source));
+                cx.emit(LogEvent::ShowDiff(source));
             }
         })
     }))
@@ -492,7 +508,7 @@ pub(super) fn change_menu(
         let (entity, path, hash) = (entity.clone(), path.clone(), hash.clone());
         move |_, _, cx| {
             let source = DiffSource::Between { old: hash.clone(), new: None, path: path.clone(), old_path: None };
-            entity.update(cx, |_, cx| cx.emit(LogEvent::OpenDiff(source)))
+            entity.update(cx, |_, cx| cx.emit(LogEvent::ShowDiff(source)))
         }
     }))
     // The file as it was before the commit, at its old path if renamed.
@@ -500,7 +516,7 @@ pub(super) fn change_menu(
         let (entity, path, hash, old_path) = (entity.clone(), path.clone(), hash.clone(), old_path.clone());
         move |_, _, cx| {
             let source = DiffSource::Between { old: format!("{hash}^"), new: None, path: path.clone(), old_path: old_path.clone() };
-            entity.update(cx, |_, cx| cx.emit(LogEvent::OpenDiff(source)))
+            entity.update(cx, |_, cx| cx.emit(LogEvent::ShowDiff(source)))
         }
     }))
     .item(PopupMenuItem::new("Open Repository Version").on_click({
