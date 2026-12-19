@@ -5,7 +5,7 @@ features: 编辑器内核测试
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/vendor-stale-tests
-pr:
+pr: 685
 claimed: 2026-12-19
 files:
   - vendor/gpui-base/src/input/base/state.rs
