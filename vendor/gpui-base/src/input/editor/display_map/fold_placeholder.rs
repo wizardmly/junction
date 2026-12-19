@@ -28,6 +28,8 @@ pub(crate) enum PlaceholderKind {
     RawString,
     /// An XML element, `<tag...>`, or comment, `<!--...-->`.
     Xml,
+    /// A custom region (`//region Name` … `//endregion`), shown as its name.
+    Custom,
 }
 
 /// A collapsed fold: the start line up to `start`, the placeholder, then the
@@ -54,6 +56,11 @@ impl FoldPlaceholder {
             PlaceholderKind::ExpressionBody { space } => if space { " {...}" } else { "{...}" }.into(),
             PlaceholderKind::RawString => raw_string_label(text, fold, kotlin),
             PlaceholderKind::Xml => "...".into(),
+            PlaceholderKind::Custom => super::custom_folding::region_placeholder(
+                &text.slice_line(fold.start_line).to_string(),
+                &text.slice_line(fold.end_line).to_string(),
+            )
+            .unwrap_or_else(|| "...".into()),
         }
     }
 }
@@ -121,6 +128,11 @@ pub(crate) fn fold_placeholder(text: &Rope, fold: &FoldRange) -> Option<FoldPlac
     let head = first.trim_start();
     let last_indent = last.len() - last.trim_start().len();
 
+    // `CustomFoldingBuilder`: the whole region, opening comment to closing
+    // one, collapses into the region's name.
+    if super::custom_folding::region_placeholder(&first, &last).is_some() {
+        return Some(FoldPlaceholder { start: indent, end: last.trim_end().len(), kind: PlaceholderKind::Custom });
+    }
     if head.starts_with("import ") && last.trim_start().starts_with("import ") {
         return Some(FoldPlaceholder {
             start: indent + "import ".len(),

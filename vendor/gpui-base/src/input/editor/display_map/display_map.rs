@@ -29,6 +29,9 @@ use crate::input::rope_ext::RopeExt as _;
 pub struct DisplayMap {
     wrap_map: WrapMap,
     fold_map: FoldMap,
+    /// Junction: whether the text has custom regions (`//region`), so an edit
+    /// anywhere looks for them again.
+    custom_regions: bool,
 }
 
 impl DisplayMap {
@@ -36,6 +39,7 @@ impl DisplayMap {
         Self {
             wrap_map: WrapMap::new(font, font_size, wrap_width),
             fold_map: FoldMap::new(),
+            custom_regions: false,
         }
     }
 
@@ -138,8 +142,14 @@ impl DisplayMap {
     /// keeping a declaration's `{ }` body rather than the whole declaration
     /// (see `prefer_brace_bodies`). `text` is the editor's: the wrap map may
     /// not have it yet when the first parse comes in.
+    /// Custom regions (`//region` … `//endregion`) are found in the text and
+    /// join them.
     pub fn set_fold_candidates_in(&mut self, text: &Rope, candidates: Vec<FoldRange>) {
-        self.set_fold_candidates(super::prefer_brace_bodies(text, candidates));
+        let custom = super::custom_folding::custom_regions(text);
+        self.custom_regions = !custom.is_empty();
+        // First, so a custom region wins a start line it shares.
+        let candidates = custom.into_iter().chain(super::prefer_brace_bodies(text, candidates)).collect();
+        self.set_fold_candidates(candidates);
     }
 
     /// Set a fold at the given start_line (must be in candidates)
@@ -254,6 +264,14 @@ impl DisplayMap {
         let new_candidates = super::prefer_brace_bodies(new_text, extract_fold_ranges(edit_byte_range, new_text));
         self.fold_map
             .merge_candidates_for_edit(new_start_line, new_end_line, new_candidates);
+        // Junction: custom regions span any lines, so they're looked for in
+        // the whole text again, but only when the text has some or the
+        // edited lines could hold a marker.
+        if self.custom_regions || super::custom_folding::mentions_marker(new_text, new_start_line..=new_end_line) {
+            let custom = super::custom_folding::custom_regions(new_text);
+            self.custom_regions = !custom.is_empty();
+            self.fold_map.replace_custom_regions(new_text, custom);
+        }
     }
 
     /// Update text (incremental or full)
