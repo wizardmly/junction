@@ -47,8 +47,17 @@ impl FileEditor {
         }));
     }
 
-    /// The pinned lines over the top of the editor.
+    /// The pinned lines over the top of the editor. The editor keeps the
+    /// caret out from under them (`set_top_inset`), as IntelliJ's scrolling
+    /// takes the sticky panel's height off the view.
     pub(super) fn render_sticky_lines(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let panel = self.sticky_panel(cx);
+        let inset = panel.as_ref().map_or(gpui_kit::px(0.), |(_, inset)| *inset);
+        self.state.update(cx, |state, _| state.set_top_inset(inset));
+        panel.map(|(panel, _)| panel)
+    }
+
+    fn sticky_panel(&self, cx: &mut Context<Self>) -> Option<(impl IntoElement + use<>, gpui_kit::Pixels)> {
         if self.sticky_scopes.is_empty() || !crate::settings::Settings::get(cx).diff.sticky_lines {
             return None;
         }
@@ -137,7 +146,7 @@ impl FileEditor {
             .collect();
         let state = self.state.clone();
         let lang = crate::index::lang::Lang::from_path(&self.path);
-        Some(
+        Some((
             deferred(
                 anchored().position(point(input.left(), input.top() - pad)).child(
                     div()
@@ -172,7 +181,8 @@ impl FileEditor {
                 ),
             )
             .with_priority(0),
-        )
+            line_height * height,
+        ))
     }
 
     /// A click on a pinned line: the caret goes to the line's text and the

@@ -553,6 +553,7 @@ impl<M: InputModeKind> TextElement<M> {
             viewport_visible_lines(bounds.size.height, line_height),
             line_height,
         );
+        let top_inset = state.top_inset.min(bounds.size.height / 2.);
 
         // Resolve a cursor or selection endpoint to a content-space position.
         let visible_buffer_lines = &last_layout.visible_buffer_lines;
@@ -670,9 +671,10 @@ impl<M: InputModeKind> TextElement<M> {
                         {
                             // cursor is out of bottom
                             bounds.size.height - top_bottom_margin - cursor_pos.y
-                        } else if scroll_offset.y + cursor_pos.y < top_bottom_margin {
-                            // cursor is out of top
-                            (top_bottom_margin - cursor_pos.y).min(px(0.))
+                        } else if scroll_offset.y + cursor_pos.y < top_bottom_margin + top_inset {
+                            // cursor is out of top (Junction: or under what
+                            // the application draws over it, sticky lines)
+                            (top_bottom_margin + top_inset - cursor_pos.y).min(px(0.))
                         } else {
                             scroll_offset.y
                         };

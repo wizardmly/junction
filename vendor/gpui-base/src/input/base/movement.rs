@@ -580,8 +580,8 @@ impl<M: InputModeKind> InputBaseState<M> {
             let cursor = self.cursor();
             let caret_y = line_height * self.caret_display_row(cursor, self.line_end_affinity_at(cursor)) as f32;
             let margin = line_height * self.cursor_surrounding_lines.unwrap_or(1) as f32;
-            let top = -offset.y;
-            if caret_y - margin >= top && caret_y + line_height + margin <= top + height {
+            let top = -offset.y + self.top_inset;
+            if caret_y - margin >= top && caret_y + line_height + margin <= -offset.y + height {
                 return;
             }
         }
@@ -592,7 +592,14 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// Top of the viewport that puts the caret's row a third of the way
     /// down (`ScrollPositionCalculatorImpl`'s `centerPosition`), or in the
     /// middle when the scroll offset's rows above it wouldn't show.
+    /// The rows under `top_inset` are left out of the view, as IntelliJ
+    /// takes the sticky panel's height off the view and the target.
     fn caret_center_top(&self, line_height: Pixels, height: Pixels) -> Pixels {
+        let inset = self.top_inset.min(height - line_height).max(px(0.));
+        self.caret_center_top_in(line_height, height - inset) - inset
+    }
+
+    fn caret_center_top_in(&self, line_height: Pixels, height: Pixels) -> Pixels {
         let cursor = self.cursor();
         let row = self.caret_display_row(cursor, self.line_end_affinity_at(cursor));
         let caret_y = line_height * row as f32;
