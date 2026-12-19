@@ -34,6 +34,7 @@ pub use usages_in_file::FindUsagesInFile;
 pub(crate) mod goto_error;
 pub(crate) mod method_nav;
 pub(crate) mod custom_folding;
+mod rename_in_place;
 pub(crate) mod brace_match;
 pub(crate) mod scrolling;
 mod double_modifier;
@@ -262,8 +263,9 @@ pub enum FileEditorEvent {
     FindUsages { text: String, offset: usize },
     /// Show Usages (Ctrl+Alt+F7): the same usages in a popup at `at`.
     ShowUsages { text: String, offset: usize, at: Option<Point<Pixels>> },
-    /// Refactor › Rename (Shift+F6) of the identifier at this offset.
-    Rename { text: String, offset: usize },
+    /// Refactor › Rename (Shift+F6) of the identifier at this offset; in
+    /// the editor when it can be, unless `dialog`.
+    Rename { text: String, offset: usize, dialog: bool },
     /// A refactoring's preview in the Find tool window (Safe Delete's
     /// usages in comments and strings): Do Refactor runs `run`.
     PreviewRefactoring { word: String, header: String, occurrences: Vec<crate::domain::rename::Occurrence>, run: std::rc::Rc<dyn Fn(Vec<crate::domain::rename::Occurrence>, &mut Window, &mut gpui_kit::App)> },
@@ -588,6 +590,7 @@ pub struct FileEditor {
     template: Option<templates::TemplateState>,
     /// In-place Introduce Variable, while its name is being edited.
     in_place: Option<in_place::InPlace>,
+    renaming: Option<rename_in_place::RenameInPlace>,
     context_focus: gpui_kit::FocusHandle,
     popup_focus: gpui_kit::FocusHandle,
     /// The file couldn't be read: no editing, saving or reloading.
@@ -1165,6 +1168,7 @@ impl FileEditor {
             context_actions: None,
             template: None,
             in_place: None,
+            renaming: None,
             context_focus: cx.focus_handle(),
             popup_focus: cx.focus_handle(),
             error,
@@ -1533,7 +1537,10 @@ impl FileEditor {
         cx.emit(FileEditorEvent::FindUsages { text, offset });
     }
 
-    fn rename_element(&mut self, _: &RenameElement, _: &mut Window, cx: &mut Context<Self>) {
+    fn rename_element(&mut self, _: &RenameElement, window: &mut Window, cx: &mut Context<Self>) {
+        if self.renaming() {
+            return self.rename_with_dialog(window, cx);
+        }
         self.rename(cx);
     }
 
@@ -1544,7 +1551,16 @@ impl FileEditor {
         }
         let text = self.text(cx);
         let offset = self.state.read(cx).cursor();
-        cx.emit(FileEditorEvent::Rename { text, offset });
+        cx.emit(FileEditorEvent::Rename { text, offset, dialog: false });
+    }
+
+    /// Shift+F6 again while renaming in place: the old name back, and the
+    /// Rename dialog with its options, as IntelliJ's in-place rename does.
+    fn rename_with_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.revert_rename(window, cx);
+        let text = self.text(cx);
+        let offset = self.state.read(cx).cursor();
+        cx.emit(FileEditorEvent::Rename { text, offset, dialog: true });
     }
 
     fn optimize_imports_action(&mut self, _: &OptimizeImports, window: &mut Window, cx: &mut Context<Self>) {
@@ -3976,7 +3992,7 @@ impl Render for FileEditor {
                 }
             }))
             .capture_action(cx.listener(|this, _: &gpui_kit::component::input::Enter, window, cx| {
-                if !this.state.read(cx).is_completion_menu_open(cx) && this.template_enter(window, cx) {
+                if !this.state.read(cx).is_completion_menu_open(cx) && (this.rename_enter(window, cx) || this.template_enter(window, cx)) {
                     cx.stop_propagation();
                 }
             }))
@@ -3997,8 +4013,8 @@ impl Render for FileEditor {
                     cx.stop_propagation();
                 }
             }))
-            .capture_action(cx.listener(|this, _: &gpui_kit::component::input::Escape, _, cx| {
-                if this.template_escape(cx) {
+            .capture_action(cx.listener(|this, _: &gpui_kit::component::input::Escape, window, cx| {
+                if this.rename_escape(window, cx) || this.template_escape(cx) {
                     cx.stop_propagation();
                 } else if !this.state.read(cx).is_completion_menu_open(cx) && (this.close_quick_doc(cx) || this.close_parameter_info(cx) || this.close_context_info(cx) || this.dismiss_import_hint(cx)) {
                     cx.stop_propagation();

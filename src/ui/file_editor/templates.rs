@@ -236,6 +236,7 @@ impl FileEditor {
         let text = self.state.read(cx).value().to_string();
         self.template = (!session.stops.is_empty()).then_some(TemplateState { session, text, syncing: false, lookups, complete: Vec::new() });
         self.in_place = None;
+        self.renaming = None;
         cx.notify();
     }
 
