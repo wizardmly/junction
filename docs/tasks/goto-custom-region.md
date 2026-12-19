@@ -5,7 +5,7 @@ features: "代码编辑器 › 折叠 / 导航"
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/goto-custom-region
-pr:
+pr: 690
 claimed: 2026-12-19
 files:
   - src/ui/file_editor/custom_folding.rs
