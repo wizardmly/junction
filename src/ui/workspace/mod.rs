@@ -289,6 +289,15 @@ enum LeftTab {
     Shelf,
 }
 
+/// The file tree whose selection the diff preview shows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PreviewOwner {
+    Commit,
+    Changes,
+    Shelf,
+    Stash,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BottomTab {
     /// Non-modal commit off: the Commit tool window's tabs move here, as
@@ -319,10 +328,10 @@ pub struct Workspace {
     commit: Entity<CommitView>,
     /// The modal Commit Changes dialog is open (non-modal commit off).
     modal_commit: Rc<std::cell::Cell<bool>>,
-    /// The tool window whose selection the diff preview shows (Commit or
-    /// Changes): Escape closes it and goes back to that tree, as IntelliJ's
-    /// preview does.
-    diff_preview_of: Option<ToolWindow>,
+    /// The file tree whose selection the diff preview shows (Commit,
+    /// Changes, Shelf or Stash): Escape closes it and goes back to that
+    /// tree, as IntelliJ's preview does.
+    diff_preview_of: Option<PreviewOwner>,
     stash: Entity<StashView>,
     shelf: Entity<ShelfView>,
     diff: Entity<DiffView>,
@@ -563,7 +572,7 @@ impl Workspace {
                 match event {
                     ChangesEvent::OpenDiff(source) | ChangesEvent::ShowDiff(source) => {
                         this.open_diff(source.clone(), cx);
-                        this.diff_preview_of = Some(ToolWindow::Changes);
+                        this.diff_preview_of = Some(PreviewOwner::Changes);
                         if matches!(event, ChangesEvent::ShowDiff(_)) {
                             this.diff.update(cx, |diff, cx| diff.focus(_window, cx));
                         }
@@ -580,7 +589,7 @@ impl Workspace {
                     let order = commit.read(cx).file_order().to_vec();
                     this.diff.update(cx, |diff, _| diff.set_file_order(order));
                     this.open_diff(source.clone(), cx);
-                    this.diff_preview_of = Some(ToolWindow::Commit);
+                    this.diff_preview_of = Some(PreviewOwner::Commit);
                     // Not behind the modal Commit Changes dialog.
                     if matches!(event, CommitEvent::ShowDiff(_)) && !this.modal_commit.get() {
                         this.diff.update(cx, |diff, cx| diff.focus(window, cx));
@@ -787,11 +796,21 @@ impl Workspace {
                     CompileEvent::Status | CompileEvent::ProblemsChanged => cx.notify(),
                 }
             }),
-            cx.subscribe(&stash, |this, _, event: &StashEvent, cx| match event {
-                StashEvent::OpenDiff(source) => this.open_diff(source.clone(), cx),
+            cx.subscribe_in(&stash, window, |this, _, event: &StashEvent, window, cx| {
+                let (StashEvent::OpenDiff(source) | StashEvent::ShowDiff(source)) = event;
+                this.open_diff(source.clone(), cx);
+                this.diff_preview_of = Some(PreviewOwner::Stash);
+                if matches!(event, StashEvent::ShowDiff(_)) {
+                    this.diff.update(cx, |diff, cx| diff.focus(window, cx));
+                }
             }),
-            cx.subscribe(&shelf, |this, _, event: &ShelfEvent, cx| match event {
-                ShelfEvent::OpenDiff(source) => this.open_diff(source.clone(), cx),
+            cx.subscribe_in(&shelf, window, |this, _, event: &ShelfEvent, window, cx| {
+                let (ShelfEvent::OpenDiff(source) | ShelfEvent::ShowDiff(source)) = event;
+                this.open_diff(source.clone(), cx);
+                this.diff_preview_of = Some(PreviewOwner::Shelf);
+                if matches!(event, ShelfEvent::ShowDiff(_)) {
+                    this.diff.update(cx, |diff, cx| diff.focus(window, cx));
+                }
             }),
             cx.subscribe_in(&model, window, |this, _, event, window, cx| Self::on_repo_event(this, event, window, cx)),
             // Panels are drawn from their last frame until they change; the
