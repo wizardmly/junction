@@ -11761,6 +11761,48 @@ mod tests {
         });
     }
 
+    /// `//region Name` … `//endregion` folds like IntelliJ's custom regions:
+    /// found in the text without the syntax tree, collapsed into the name,
+    /// and looked for again when an edit changes them.
+    #[gpui::test]
+    fn test_custom_regions_fold_into_their_names(cx: &mut TestAppContext) {
+        use crate::input::FoldRange;
+
+        let view = InputView::<EditorMode>::new(cx);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        let input = view.input;
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_value("class A {\n    //region Getters\n    fun a() = 1\n    //endregion\n}", window, cx);
+                state.apply_highlighter_fold_candidates(Vec::new(), cx);
+                assert!(state.display_map.is_fold_candidate(1));
+                state.display_map.set_folded(1, true);
+                assert!(state.display_map.is_buffer_line_hidden(2));
+                assert!(state.display_map.is_buffer_line_hidden(3));
+                let (fold, placeholder) = state.display_map.collapsed_fold_at(1).unwrap();
+                assert_eq!(placeholder.label(&state.text, &fold, true), "Getters");
+                assert_eq!(state.display_map.collapsed_span(&fold, &placeholder), 14..62);
+
+                // A new region in an edit is found without the syntax tree.
+                state.display_map.set_folded(1, false);
+                let end = state.text.len() - 1;
+                state.replace_text_in_range_silent(Some(state.range_to_utf16(&(end..end))), "    //region B\n    //endregion\n", window, cx);
+                let text = state.text.clone();
+                state.display_map.update_fold_candidates_for_edit(|_, _| Vec::new(), end..text.len() - 1, &text);
+                assert!(state.display_map.is_fold_candidate(1));
+                assert!(state.display_map.is_fold_candidate(4));
+
+                // Uncommenting the first region's closing line drops the
+                // region, though the edit is not on its first line.
+                let at = text.line_start_offset(3) + 4;
+                state.replace_text_in_range_silent(Some(state.range_to_utf16(&(at..at + 2))), "", window, cx);
+                let text = state.text.clone();
+                state.display_map.update_fold_candidates_for_edit(|_, _| Vec::new(), at..at, &text);
+                assert_eq!(state.display_map.fold_candidates(), &[FoldRange::new(4, 5)]);
+            });
+        });
+    }
+
     #[gpui::test]
     fn test_unfold_line_opens_folds_touching_it(cx: &mut TestAppContext) {
         use crate::input::FoldRange;

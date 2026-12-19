@@ -200,6 +200,28 @@ impl FoldMap {
         self.candidates.dedup_by_key(|r| r.start_line);
     }
 
+    /// Junction: replaces the custom-region candidates (those starting on a
+    /// region's opening comment in `text`) with `regions`. A folded region
+    /// follows its new end, or opens when it's gone.
+    pub(super) fn replace_custom_regions(&mut self, text: &ropey::Rope, regions: Vec<FoldRange>) {
+        use crate::input::RopeExt as _;
+        let is_custom = |line: usize| super::custom_folding::is_region_start(&text.slice_line(line).to_string());
+        self.candidates.retain(|c| !regions.iter().any(|r| r.start_line == c.start_line) && !is_custom(c.start_line));
+        for fold in &mut self.folded {
+            if let Some(region) = regions.iter().find(|r| r.start_line == fold.start_line) {
+                if fold.end_line != region.end_line {
+                    fold.end_line = region.end_line;
+                    self.needs_rebuild = true;
+                }
+            }
+        }
+        let before = self.folded.len();
+        self.folded.retain(|f| regions.iter().any(|r| r.start_line == f.start_line) || !is_custom(f.start_line));
+        self.needs_rebuild |= self.folded.len() != before;
+        self.candidates.extend(regions);
+        self.candidates.sort_by_key(|r| r.start_line);
+    }
+
     /// Set a fold at the given start_line (must be in candidates)
     pub(super) fn set_folded(&mut self, start_line: usize, folded: bool) {
         if folded {
