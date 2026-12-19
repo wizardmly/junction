@@ -769,7 +769,10 @@ impl CodeIndex {
                         if let Some(source) = source {
                             let target_lang = index.file(&t.path).map_or(lang, |e| e.lang);
                             if let Some(decl) = super::special::byte_offset(&source, t.line, t.col) {
-                                return (word, parameter_usages(&index, &root, &t.path, &source, decl, target_lang));
+                                let mut found = parameter_usages(&index, &root, &t.path, &source, decl, target_lang);
+                                let own = t.path.clone();
+                                classify_usages(&index, &mut found, super::usage_types::Target::Variable, |p| if p == own { Some(source.clone()) } else { Self::read_file(Some(&root), &documents, p) });
+                                return (word, found);
                             }
                         }
                     }
@@ -778,7 +781,9 @@ impl CodeIndex {
             // A parameter or local variable: its uses in its scope.
             if let Some((lang, local)) = lang.and_then(|lang| super::locals::resolve(lang, &text, offset).map(|l| (lang, l))).filter(|(_, l)| !l.member) {
                 let index = index.read().unwrap();
-                return (word, parameter_usages(&index, &root, &path, &text, local.decl, lang));
+                let mut found = parameter_usages(&index, &root, &path, &text, local.decl, lang);
+                classify_usages(&index, &mut found, super::usage_types::Target::Variable, |_| Some(text.clone()));
+                return (word, found);
             }
             let mut found = {
                 let index = index.read().unwrap();
@@ -796,6 +801,7 @@ impl CodeIndex {
             };
             // Only the symbol's: uses resolving to another of its name go
             // (another class's `add`, a parameter), as IntelliJ finds references.
+            let mut target = super::usage_types::Target::Unknown;
             if let Some(lang) = lang {
                 let index = index.read().unwrap();
                 let declaration = if symbol_declared_at(&index, &path, &text, offset, true) {
@@ -818,6 +824,11 @@ impl CodeIndex {
                         found.retain(|u| nav::gradle_module(&root, &u.path, &mut cache) == module);
                     }
                 }
+                // What the symbol is, for the usage types below.
+                target = declaration
+                    .as_ref()
+                    .and_then(|(p, l)| index.file(p)?.symbols.iter().find(|s| s.line == *l && s.name == word).map(|s| super::usage_types::Target::of(s.kind)))
+                    .unwrap_or(super::usage_types::Target::Unknown);
                 if let Some(mut same) = declaration.and_then(|(p, l)| nav::SameSymbol::new(&index, &p, l, &word)) {
                     let mut texts: std::collections::HashMap<String, Option<String>> = std::collections::HashMap::new();
                     found.retain(|u| {
@@ -826,6 +837,12 @@ impl CodeIndex {
                         at.is_none_or(|(t, o)| same.other_at(&u.path, t, o).is_none())
                     });
                 }
+            }
+            // IntelliJ's Group by Usage Type: Kotlin / Java uses grouped by
+            // what they are (Function call, Value read, …), not by language.
+            if lang.is_some() {
+                let index = index.read().unwrap();
+                classify_usages(&index, &mut found, target, |p| if p == path { Some(text.clone()) } else { Self::read_file(Some(&root), &documents, p) });
             }
             // `buildSrc` names used in Groovy build scripts (not indexed).
             let declared: Vec<(String, u32)> = found.iter().filter(|u| u.group == "Declarations" && !super::groovy_scripts::is_groovy_script(&u.path)).map(|u| (u.path.clone(), u.line)).collect();
@@ -842,7 +859,7 @@ impl CodeIndex {
                         for r in refs {
                             let rel = r.path.strip_prefix(&root).map(|p| p.to_string_lossy().replace('\\', "/")).unwrap_or_else(|_| r.path.to_string_lossy().into_owned());
                             if let Some(u) = found.iter_mut().find(|u| u.path == rel && u.line == r.line) {
-                                if u.group != "Declarations" {
+                                if u.group == lang.name() {
                                     u.group = format!("{} (verified)", lang.name());
                                 }
                                 continue;
@@ -1914,4 +1931,35 @@ mod tests {
         assert_eq!(reader.read("A.kt").as_deref(), Some("saved"));
         std::fs::remove_dir_all(&dir).ok();
     }
+}
+
+/// Gives the Kotlin / Java uses in `found` (grouped by language so far)
+/// IntelliJ's usage types as their groups, reading each file once
+/// (`read`), and sorts them as the Find window groups them: declarations
+/// first, then the groups by name, as `UsageTypeGroup` compares.
+fn classify_usages(index: &ProjectIndex, found: &mut Vec<Usage>, target: super::usage_types::Target, mut read: impl FnMut(&str) -> Option<String>) {
+    use super::lang::Lang;
+    let mut by_file: std::collections::HashMap<String, Vec<usize>> = std::collections::HashMap::new();
+    for (i, u) in found.iter().enumerate() {
+        let lang = index.file(&u.path).map(|e| e.lang).or_else(|| Lang::from_path(&u.path));
+        if let Some(lang @ (Lang::Kotlin | Lang::Java)) = lang
+            && u.group == lang.name()
+        {
+            by_file.entry(u.path.clone()).or_default().push(i);
+        }
+    }
+    if by_file.is_empty() {
+        return;
+    }
+    for (path, uses) in by_file {
+        let lang = index.file(&path).map(|e| e.lang).or_else(|| Lang::from_path(&path)).unwrap_or(Lang::Kotlin);
+        let Some(text) = read(&path) else { continue };
+        let Some(tree) = super::symbols::parse(lang, &text) else { continue };
+        for i in uses {
+            if let Some(at) = crate::domain::rename::offset_of(&text, found[i].line, found[i].col) {
+                found[i].group = super::usage_types::usage_type(lang, &tree, &text, at, target).to_owned();
+            }
+        }
+    }
+    found.sort_by(|a, b| (a.group != "Declarations", &a.group, &a.path, a.line, a.col).cmp(&(b.group != "Declarations", &b.group, &b.path, b.line, b.col)));
 }
