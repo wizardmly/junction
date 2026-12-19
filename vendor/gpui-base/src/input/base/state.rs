@@ -571,6 +571,9 @@ pub struct InputBaseState<M: InputModeKind> {
     /// layout (`true`: even when the caret is in view), see
     /// `scroll_caret_to_center_on_layout`.
     pub(crate) pending_center: Option<bool>,
+    /// Junction: how much of the viewport's top the application covers
+    /// (Sticky Lines), kept clear of the caret when scrolling to it.
+    pub(crate) top_inset: Pixels,
     /// The size of the scrollable content.
     pub(crate) scroll_size: gpui::Size<Pixels>,
     pub(super) editor_scrollbar_snapshot: Cell<Option<EditorScrollbarSnapshot>>,
@@ -961,6 +964,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             gutter_extra: px(0.),
             deferred_scroll_offset: None,
             pending_center: None,
+            top_inset: px(0.),
             placeholder: SharedString::default(),
             mask_pattern: MaskPattern::default(),
             mask_pattern_set: false,
@@ -5375,9 +5379,12 @@ impl<M: InputModeKind> InputBaseState<M> {
             } else {
                 line_height
             };
-        if row_offset_y - edge_height + line_height < -scroll_offset.y {
+        // Junction: the rows under `top_inset` (sticky lines) count as out
+        // of view, as IntelliJ's `stickyPanelAdjust`.
+        let inset = self.top_inset.min(bounds.size.height / 2.);
+        if row_offset_y - edge_height + line_height < -scroll_offset.y + inset {
             // Scroll up
-            scroll_offset.y = -row_offset_y + edge_height - line_height;
+            scroll_offset.y = -row_offset_y + edge_height - line_height + inset;
         } else if row_offset_y + edge_height > -scroll_offset.y + bounds.size.height {
             // Scroll down
             scroll_offset.y = -(row_offset_y - bounds.size.height + edge_height);
@@ -9572,6 +9579,45 @@ mod tests {
         });
         cx.run_until_parked();
         input.read_with(&cx, |state, _| assert_eq!(state.scroll_handle.offset().y, px(0.)));
+    }
+
+    #[gpui::test]
+    fn test_top_inset_keeps_the_caret_out_from_under_it(cx: &mut TestAppContext) {
+        let input_view = InputView::new(cx);
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+        let input = input_view.input;
+        let text = (0..200).map(|row| format!("line {row}")).collect::<Vec<_>>().join("\n");
+        let at = |row: usize| text.find(&format!("line {row}\n")).unwrap();
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_value(text.clone(), window, cx);
+                state.move_to(at(100), None, cx);
+                state.scroll_caret_to_center_on_layout(true, cx);
+            });
+        });
+        cx.run_until_parked();
+        let (line_height, height) = input.read_with(&cx, |state, _| {
+            (state.last_layout.as_ref().unwrap().line_height, state.input_bounds.size.height)
+        });
+        let inset = line_height * 3.;
+        // Navigation centers in what the inset leaves of the view.
+        cx.update(|_, cx| {
+            input.update(cx, |state, cx| {
+                state.set_top_inset(inset);
+                state.scroll_caret_to_center_on_layout(true, cx);
+            })
+        });
+        cx.run_until_parked();
+        let top = line_height * 100. - (height - inset) / 3. - inset;
+        input.read_with(&cx, |state, _| assert_eq!(state.scroll_handle.offset().y, -top));
+        // A caret moved up under the inset scrolls back out.
+        let first = (top / line_height).ceil() as usize;
+        cx.update(|_, cx| input.update(cx, |state, cx| state.move_to(at(first + 1), None, cx)));
+        cx.run_until_parked();
+        input.read_with(&cx, |state, _| {
+            let caret_top = line_height * (first + 1) as f32 + state.scroll_handle.offset().y;
+            assert!(caret_top >= inset, "caret at {caret_top:?}, inset {inset:?}");
+        });
     }
 
     #[gpui::test]
@@ -16062,6 +16108,15 @@ impl InputBaseState<crate::input::EditorMode> {
         }
         cx.notify();
         true
+    }
+
+    /// Junction: the height of what the application draws over the top of
+    /// the viewport (IntelliJ's sticky lines panel). Scrolls to the caret
+    /// treat it as outside the view, as IntelliJ's
+    /// `ScrollingModelImpl.stickyPanelAdjust`: a caret moved under it
+    /// scrolls out, and navigation centers in the rest of the view.
+    pub fn set_top_inset(&mut self, inset: Pixels) {
+        self.top_inset = inset.max(px(0.));
     }
 
     /// Junction: opens every collapsed fold that touches a buffer line, as
