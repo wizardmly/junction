@@ -5,7 +5,7 @@ features: "编辑器：Copy Reference"
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/copy-reference-overloads
-pr:
+pr: 672
 claimed: 2026-12-19
 files:
   - src/index/reference.rs
