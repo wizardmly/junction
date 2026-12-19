@@ -11970,14 +11970,11 @@ mod tests {
         cx.update(crate::init);
         let view = InputView::<EditorMode>::new(cx);
         let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        // Junction: Alt+Shift+drag adds a caret and selects from it
+        // (IntelliJ's EditorAddOrRemoveCaret), not a block.
         for modifiers in [
             gpui::Modifiers {
                 alt: true,
-                ..Default::default()
-            },
-            gpui::Modifiers {
-                alt: true,
-                shift: true,
                 ..Default::default()
             },
             #[cfg(target_os = "linux")]
@@ -12100,7 +12097,6 @@ mod tests {
         });
         let modifiers = gpui::Modifiers {
             alt: true,
-            shift: true,
             ..Default::default()
         };
         cx.simulate_mouse_down(start, MouseButton::Left, modifiers);
@@ -12319,10 +12315,13 @@ mod tests {
             let layout = state.last_layout.as_ref().unwrap();
             bounds.origin + point(layout.line_number_width + px(2.), layout.line_height * 1.5)
         });
+        // Junction: IntelliJ adds a caret with Alt+Shift+click; Alt+click
+        // alone only places the caret (the start of an Alt+drag block).
         cx.simulate_click(
             position,
             gpui::Modifiers {
                 alt: true,
+                shift: true,
                 ..Default::default()
             },
         );
@@ -12408,7 +12407,9 @@ mod tests {
                 let boundary = line.wrapped_lines[0].end;
                 state.move_to_with_affinity(boundary, None, true, cx);
                 state.select_to_end_of_line(&SelectToEndOfLine, window, cx);
-                assert_eq!(state.selected_range(), boundary..state.text.len());
+                // Junction: End stops before the trailing whitespace first, as
+                // IntelliJ's `EditorActionUtil.moveCaretToLineEnd`.
+                assert_eq!(state.selected_range(), boundary..state.text.len() - 1);
             });
         });
     }

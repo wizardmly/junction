@@ -55,6 +55,7 @@
 ```sh
 cargo run --release -- /path/to/repo     # 不传路径时打开当前目录
 cargo test                               # 单元测试
+(cd vendor/gpui-base && cargo test --offline --lib)   # 编辑器内核（gpui-base）的单测，它不在 workspace 里，改了 vendor 时要跑
 ```
 
 - **Linux 依赖**：`libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libvulkan-dev libfontconfig-dev libssl-dev`。在无 GPU 的容器里跑还要 `mesa-vulkan-drivers`（否则 “Failed to create surface”）。
