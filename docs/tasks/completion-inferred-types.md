@@ -5,7 +5,7 @@ features: [M7]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/completion-inferred-types
-pr:
+pr: 683
 claimed: 2026-12-19
 files: [src/index/presentation.rs]
 ---
