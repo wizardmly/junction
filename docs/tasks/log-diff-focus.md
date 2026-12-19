@@ -5,7 +5,7 @@ features: "Git Log：提交详情的变更树、文件历史"
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/log-diff-focus
-pr:
+pr: 671
 claimed: 2026-12-19
 files:
   - src/ui/log_view/mod.rs
