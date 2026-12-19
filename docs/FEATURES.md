@@ -73,7 +73,7 @@
 |---|---|---|
 | 变更文件树：按目录分组、按模块分组、扁平列表；文件状态颜色（新增绿、修改蓝、删除灰、重命名） | M1 | ✅（详情上方工具条：Expand All、Collapse All、View Options › Group By Directory / Module，都关时为扁平列表；状态颜色，重命名显示 from 旧路径） |
 | 详情：完整提交信息、hash、作者/提交者、日期、包含该提交的分支、标签 | M1 | ✅（作者与提交者不同时显示提交者；超过 5 个分支时 Show all 展开全部；hash 和作者行是一段文字，面板窄时折行，不再截断，hash 是链接，点了在日志里选中该提交（2026-12-07，Linux 实测）） |
-| 双击文件打开 Diff；Diff 预览（编辑器区或面板内） | M2 | ✅ |
+| 双击文件打开 Diff；Diff 预览（编辑器区或面板内） | M2 | ✅（选中文件只预览、焦点留在 Log；双击、Enter、Ctrl+D（跟随键位表）、右键 Show Diff / Compare with Local / Compare Before with Local 打开 diff 并把焦点移进去，同 IntelliJ `ChangesBrowserBase.showDiff`；文件历史里的 Ctrl+D、双击、Compare with Local 也一样。Linux 实测） |
 | 多选提交时显示合并后的变更 | M3 | ✅ |
 | 签名信息（GPG 验证） | M4 | ✅（详情面板显示 Verified / Bad / 无法校验 与签名者、key；GPG 与 SSH 签名） |
 | 提交信息里的 issue 链接 / URL 可点击 | M3 | ✅（URL 和提交哈希） |

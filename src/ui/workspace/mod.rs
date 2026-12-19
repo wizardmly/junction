@@ -534,6 +534,10 @@ impl Workspace {
                 this.model.update(cx, |m, cx| m.focus_selected_commit(cx));
                 match event {
                     LogEvent::OpenDiff(source) => this.open_diff(source.clone(), cx),
+                    LogEvent::ShowDiff(source) => {
+                        this.open_diff(source.clone(), cx);
+                        this.diff.update(cx, |diff, cx| diff.focus(window, cx));
+                    }
                     LogEvent::Annotate { path, revision } => this.annotate(path.clone(), revision.clone(), window, cx),
                     LogEvent::OpenFile { path, revision: None } => {
                         let model = this.model.read(cx);

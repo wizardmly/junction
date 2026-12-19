@@ -155,7 +155,7 @@ impl LogView {
     /// Show Diff (Ctrl+D, double-click): the selection's diff in the editor.
     pub(super) fn history_show_diff(&mut self, new_tab: bool, cx: &mut Context<Self>) {
         if let Some(source) = self.history_diff_source(cx) {
-            cx.emit(if new_tab { LogEvent::OpenDiffInNewTab(source) } else { LogEvent::OpenDiff(source) });
+            cx.emit(if new_tab { LogEvent::OpenDiffInNewTab(source) } else { LogEvent::ShowDiff(source) });
         }
     }
 
@@ -588,7 +588,7 @@ fn history_menu(
             let (entity, path, hash, own) = (entity.clone(), path.clone(), hash.clone(), own.clone());
             move |_, _, cx| {
                 let source = DiffSource::Between { old: hash.clone(), new: None, path: own.clone(), old_path: (path != own).then(|| path.clone()) };
-                entity.update(cx, |_, cx| cx.emit(LogEvent::OpenDiff(source)))
+                entity.update(cx, |_, cx| cx.emit(LogEvent::ShowDiff(source)))
             }
         }))
         .item(PopupMenuItem::new("Show Diff").action(Box::new(ShowDiff)).on_click({
