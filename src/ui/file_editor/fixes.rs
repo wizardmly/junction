@@ -113,6 +113,9 @@ pub(super) enum Choice {
     Unwrap(crate::domain::intentions::Intention),
     /// A surround live template, numbered after the surrounders.
     LiveTemplate(crate::domain::live_templates::Template, char),
+    /// Go to Custom Folding: a region's indented name; the range is where
+    /// its opening comment starts.
+    Region(String),
 }
 
 /// The byte offset of a line and character column.
@@ -365,6 +368,16 @@ impl FileEditor {
         cx.notify();
     }
 
+    /// Go to Custom Folding's popup: the regions, by (offset, label).
+    pub(super) fn choose_custom_region(&mut self, rows: Vec<(usize, String)>, window: &mut Window, cx: &mut Context<Self>) {
+        let items = rows.into_iter().map(|(offset, label)| (offset..offset, Choice::Region(label))).collect();
+        let cursor = self.state.read(cx).cursor();
+        let at = self.state.read(cx).range_to_bounds(&(cursor..cursor)).map_or(point(px(80.), px(80.)), |b| b.bottom_left() + point(px(0.), px(4.)));
+        self.context_actions = Some(ContextActions { items, title: Some("Go to Custom Folding"), selected: 0, at, caret: None });
+        window.focus(&self.context_focus, cx);
+        cx.notify();
+    }
+
     /// Code › Unwrap/Remove (Ctrl+Shift+Delete): the popup of the
     /// statements around the caret to take apart, innermost first.
     pub(super) fn unwrap_remove(&mut self, _: &super::editing::UnwrapRemove, window: &mut Window, cx: &mut Context<Self>) {
@@ -438,6 +451,7 @@ impl FileEditor {
             }),
             Choice::Surround(surrounder, _, expression) => self.surround(surrounder, range, expression, window, cx),
             Choice::LiveTemplate(template, _) => self.surround_with_template(template, range, window, cx),
+            Choice::Region(_) => self.go_to_custom_region(range.start, window, cx),
             Choice::Generate(member) => self.generate_member(member, window, cx),
             Choice::Expression(_, kind) => {
                 if let Some(caret) = popup.caret {
@@ -893,6 +907,7 @@ impl FileEditor {
                 Choice::LayoutFix(fix) => (Some(icons::INTENTION_BULB), fix.edit.title.clone()),
                 Choice::ExtractString(..) => (Some(icons::INTENTION_BULB), "Extract string resource".to_owned()),
                 Choice::Unwrap(i) => (None, i.title.clone()),
+                Choice::Region(label) => (None, label.clone()),
                 Choice::Server(action) => (Some(icons::INTENTION_BULB), action.title.clone()),
                 Choice::Refactor(action, _) => (None, action.title.clone()),
                 Choice::Override(false) => (None, "Override Methods…".to_owned()),

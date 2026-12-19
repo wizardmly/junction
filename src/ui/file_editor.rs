@@ -33,6 +33,7 @@ mod usages_in_file;
 pub use usages_in_file::FindUsagesInFile;
 pub(crate) mod goto_error;
 pub(crate) mod method_nav;
+pub(crate) mod custom_folding;
 pub(crate) mod brace_match;
 pub(crate) mod scrolling;
 mod double_modifier;
@@ -161,6 +162,7 @@ pub fn init(cx: &mut gpui_kit::App) {
     editing::init(cx);
     cx.bind_keys(goto_error::bindings(CONTEXT));
     cx.bind_keys(method_nav::bindings(CONTEXT));
+    cx.bind_keys(custom_folding::bindings(CONTEXT));
     cx.bind_keys(brace_match::bindings(CONTEXT));
     cx.bind_keys(scrolling::bindings(CONTEXT));
     cx.bind_keys(context_info::bindings(CONTEXT));
@@ -245,6 +247,9 @@ pub enum FileEditorEvent {
     /// Go to Declaration found these (one jumps, several ask in a popup at
     /// `at`: the mouse for Ctrl+click, the caret for Ctrl+B).
     Navigate { targets: Vec<crate::index::nav::Target>, at: Option<Point<Pixels>> },
+    /// The caret jumped within the file from here (0-based line, UTF-16
+    /// column): the place goes into the navigation history.
+    JumpedFrom { line: u32, col: u32 },
     /// Go to Declaration found nothing for the identifier at this offset
     /// (on a declaration itself, IntelliJ shows its usages instead).
     NoDeclaration { text: String, offset: usize, at: Option<Point<Pixels>>, declaration: bool },
@@ -4014,6 +4019,7 @@ impl Render for FileEditor {
             .on_action(cx.listener(|this, _: &goto_error::ShowErrorDescription, _, cx| this.show_error_description(cx)))
             .on_action(cx.listener(|this, _: &method_nav::MethodDown, window, cx| this.method_up_down(true, window, cx)))
             .on_action(cx.listener(|this, _: &method_nav::MethodUp, window, cx| this.method_up_down(false, window, cx)))
+            .on_action(cx.listener(|this, _: &custom_folding::GotoCustomRegion, window, cx| this.goto_custom_region(window, cx)))
             .on_action(cx.listener(|this, _: &brace_match::MatchBrace, window, cx| this.match_brace(window, cx)))
             .on_action(cx.listener(|this, _: &brace_match::CodeBlockStart, _, cx| this.code_block(false, false, cx)))
             .on_action(cx.listener(|this, _: &brace_match::CodeBlockEnd, _, cx| this.code_block(true, false, cx)))
