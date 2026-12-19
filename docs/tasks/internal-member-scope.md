@@ -5,7 +5,7 @@ features: "Find Usages（Alt+F7）；Rename（Shift+F6）"
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/internal-member-scope
-pr:
+pr: 673
 claimed: 2026-12-19
 files:
   - src/index/service.rs
