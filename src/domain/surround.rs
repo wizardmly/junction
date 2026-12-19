@@ -40,6 +40,10 @@ pub enum Surrounder {
     /// Kotlin `if () expr else` / `if () { expr } else {}`.
     IfAround,
     IfAroundBraces,
+    /// Custom folding comments around the lines (IntelliJ's
+    /// `CustomFoldingRegionSurrounder`, one per folding provider).
+    EditorFold,
+    Region,
 }
 
 impl Surrounder {
@@ -75,6 +79,8 @@ impl Surrounder {
             Surrounder::TryFinallyExpression => "try { expr } finally {}",
             Surrounder::IfAround => "if () expr else",
             Surrounder::IfAroundBraces => "if () { expr } else {}",
+            Surrounder::EditorFold => "<editor-fold...> Comments",
+            Surrounder::Region => "region...endregion Comments",
         }
     }
 }
@@ -87,6 +93,11 @@ pub fn statement_surrounders(style: ImportStyle) -> &'static [Surrounder] {
         ImportStyle::Java => &[If, IfElse, While, DoWhile, For, TryCatch, TryFinally, TryCatchFinally, Synchronized, Runnable, Block],
     }
 }
+
+/// The custom folding surrounders, offered for any whole lines after the
+/// language's (`CustomFoldingSurroundDescriptor`, NetBeans' then Visual
+/// Studio's provider).
+pub const FOLDING_SURROUNDERS: [Surrounder; 2] = [Surrounder::EditorFold, Surrounder::Region];
 
 /// What the expression surrounders need to know of the expression.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -198,10 +209,27 @@ pub fn indent_unit(text: &str) -> String {
     " ".repeat(smallest.unwrap_or(4))
 }
 
+/// The lines between custom folding comments at the first line's indent,
+/// "Description" selected (`CustomFoldingRegionSurrounder.doSurround`).
+fn surround_with_folding(surrounder: Surrounder, text: &str, range: Range<usize>, base: &str) -> Surrounded {
+    let block = &text[range.clone()];
+    let (start, end) = if surrounder == Surrounder::Region { ("//region Description", "//endregion") } else { ("//<editor-fold desc=\"Description\">", "//</editor-fold>") };
+    let body = block.strip_suffix('\n').unwrap_or(block);
+    let mut out = format!("{base}{start}\n{body}\n{base}{end}");
+    if block.ends_with('\n') {
+        out.push('\n');
+    }
+    let at = range.start + base.len() + start.find("Description").unwrap_or(0);
+    Surrounded { range, text: out, select: at..at + "Description".len(), stops: Vec::new(), end: at }
+}
+
 /// Wraps the lines `range` (whole lines) with a statement surrounder.
 pub fn surround_lines(style: ImportStyle, surrounder: Surrounder, text: &str, range: Range<usize>, unit: &str) -> Surrounded {
     let block = &text[range.clone()];
     let base: String = block.lines().find(|l| !l.trim().is_empty()).unwrap_or("").chars().take_while(|c| c.is_whitespace()).collect();
+    if matches!(surrounder, Surrounder::EditorFold | Surrounder::Region) {
+        return surround_with_folding(surrounder, text, range, &base);
+    }
     let deeper = |extra: &str| -> String {
         block
             .lines()
@@ -441,6 +469,21 @@ mod tests {
         out.replace_range(s.range.clone(), &s.text);
         let selected = out[s.select.clone()].to_owned();
         (out, selected)
+    }
+
+    #[test]
+    fn surrounds_lines_with_folding_comments() {
+        let text = "class A {\n    val a = 1\n\n    val b = 2\n}\n";
+        let lines = lines_of(text, text.find("val a").unwrap()..text.find("val b").unwrap() + 5);
+        let unit = indent_unit(text);
+        let (out, selected) = apply(text, &surround_lines(ImportStyle::Kotlin, Surrounder::EditorFold, text, lines.clone(), &unit));
+        assert_eq!(out, "class A {\n    //<editor-fold desc=\"Description\">\n    val a = 1\n\n    val b = 2\n    //</editor-fold>\n}\n");
+        assert_eq!(selected, "Description");
+        let (out, selected) = apply(text, &surround_lines(ImportStyle::Java, Surrounder::Region, text, lines, &unit));
+        assert_eq!(out, "class A {\n    //region Description\n    val a = 1\n\n    val b = 2\n    //endregion\n}\n");
+        assert_eq!(selected, "Description");
+        assert_eq!(moves_declarations(ImportStyle::Kotlin, Surrounder::Region), None);
+        assert_eq!(moves_declarations(ImportStyle::Java, Surrounder::EditorFold), None);
     }
 
     #[test]

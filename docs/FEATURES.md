@@ -691,6 +691,7 @@ Linux 实测（Xvfb）：Kotlin 文件里光标在 `"Hello, world"` 上按 Ctrl+
 |---|---|
 | Kotlin / Java 文件里 Ctrl+Alt+T，或 Code 菜单、Find Action：AS 的 “Surround With” 弹窗，按 IntelliJ 的顺序和名字编号列出（1–9、0、A…），按编号直接套用，上下键 + 回车也可以 | ✅ |
 | Kotlin 语句：if、if / else、run { }、try / finally、try / catch / finally、try / catch、while、do / while、for；Java 语句：if、if / else、while、do / while、for、try / catch、try / finally、try / catch / finally、synchronized、Runnable、{ } | ✅ |
+| 语句包裹只在代码块里列（2026-12-19，照 IntelliJ 的 `KotlinStatementSurroundDescriptor` 用 `findStatements`、Java 的 `findStatementsInRange`）：选中的是类成员、文件顶层的声明时不再列出 if / try / while 等（以前也列，包上就是错的代码），函数体、lambda、初始化块里照旧；Kotlin 脚本（.kts）的顶层算代码块。所有整行都能用的 “<editor-fold...> Comments” 和 “region...endregion Comments”（`CustomFoldingSurroundDescriptor` / `CustomFoldingRegionSurrounder`）排在语句包裹后面：首行缩进处上下各加一行 `//<editor-fold desc="Description">` … `//</editor-fold>` 或 `//region Description` … `//endregion`，选中 Description。没做：这两种注释区域的代码折叠。Linux 单测 + Xvfb 实测（nowinandroid ForYouViewModel.kt 选中 `val isSyncing` 整个声明 Ctrl+Alt+T 只列这两项，选 2 后包上 `//region Description`；函数体里的 `flowOf(...)` 行照旧列出 if 等） | ✅ |
 | 包住选中的整行（没有选区时是光标所在行），里面缩进一级（按文件的缩进单位）；catch 照 IntelliJ 的默认：Kotlin `catch (e: Exception) { throw e }`，Java `catch (Exception e) { throw new RuntimeException(e); }` | ✅ |
 | 选中一行中的一部分时，前面多出表达式项：Kotlin `!(expr)`、`"${expr}"`、`(expr)`，Java `(expr)`、`!(expr)`（其余见下面） | ✅ |
 | 套用后光标停在模板要填的地方（`if (|)`、`for (|; ; )`）或选中占位内容（`true`、`Exception`、`item in items`）；一次 Ctrl+Z 撤销 | ✅ |
