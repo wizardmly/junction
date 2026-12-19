@@ -778,10 +778,12 @@ mod tests {
             vec![(px(24.), px(164.)), (px(12.), px(92.)), (px(0.), px(0.))]
         );
 
+        // Junction: a bottom-anchored stack keeps the oldest toast at the
+        // anchor and stacks each newer one above it.
         let (_, _, bottom) = stack_geometry(&heights, px(12.), px(12.), true);
         assert_eq!(
             bottom,
-            vec![(px(40.), px(0.)), (px(32.), px(52.)), (px(24.), px(124.))]
+            vec![(px(40.), px(164.)), (px(32.), px(92.)), (px(24.), px(0.))]
         );
 
         let tall_behind = [px(180.), px(60.)];
@@ -862,6 +864,11 @@ mod tests {
             focus: cx.focus_handle().tab_stop(true),
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
+        // Junction: the stack is always expanded, so its hover area is its
+        // sprung height, which needs the toast measured and the spring settled.
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
 
         cx.simulate_mouse_move(point(px(10.), px(10.)), None, gpui::Modifiers::default());
         cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -928,21 +935,21 @@ mod tests {
         let first_reflow_y = cx.debug_bounds("first-toast").unwrap().origin.y;
         assert_eq!(first_reflow_y, initial_y);
 
+        // Junction: the stack never collapses, so the older toast moves down
+        // by the newer one's height and the gap, at full width.
+        let settled = initial_y + px(80.) + px(14.);
         cx.executor().advance_clock(Duration::from_millis(200));
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let middle_y = cx.debug_bounds("first-toast").unwrap().origin.y;
         assert!(middle_y > initial_y);
-        assert!(middle_y < initial_y + px(14.));
+        assert!(middle_y < settled);
 
-        cx.executor().advance_clock(Duration::from_millis(200));
+        cx.executor().advance_clock(Duration::from_secs(1));
         cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(cx.debug_bounds("first-toast").unwrap().origin.y, settled);
         assert_eq!(
-            cx.debug_bounds("first-toast").unwrap().origin.y,
-            initial_y + px(14.)
-        );
-        assert!(
-            cx.debug_bounds("first-toast").unwrap().size.width
-                < cx.debug_bounds("second-toast").unwrap().size.width
+            cx.debug_bounds("first-toast").unwrap().size.width,
+            cx.debug_bounds("second-toast").unwrap().size.width
         );
     }
 
@@ -969,7 +976,12 @@ mod tests {
                                 .h(px(40.)),
                         )
                         .when(self.show_second, |stack| {
-                            stack.item("bottom-second", div().h(px(80.)))
+                            stack.item(
+                                "bottom-second",
+                                div()
+                                    .debug_selector(|| "bottom-second-toast".into())
+                                    .h(px(80.)),
+                            )
                         }),
                 )
             }
@@ -1002,12 +1014,13 @@ mod tests {
             initial_y
         );
 
+        // Junction: the oldest toast stays at the anchor while the newer one
+        // grows in above it, so it never jumps either way.
         cx.executor().advance_clock(Duration::from_millis(200));
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let middle_y = cx.debug_bounds("bottom-first-toast").unwrap().origin.y;
-        assert!(middle_y < initial_y);
         assert!(
-            middle_y >= initial_y - px(14.),
+            (middle_y - initial_y).abs() < px(1.),
             "middle={middle_y:?}, initial={initial_y:?}"
         );
 
@@ -1015,7 +1028,9 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert_eq!(
             cx.debug_bounds("bottom-first-toast").unwrap().origin.y,
-            initial_y - px(14.)
+            initial_y
         );
+        let second = cx.debug_bounds("bottom-second-toast").unwrap();
+        assert_eq!(second.origin.y + second.size.height + px(14.), initial_y);
     }
 }
