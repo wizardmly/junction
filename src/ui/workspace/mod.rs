@@ -1137,7 +1137,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &SearchEverywhere, window, cx| this.open_search_everywhere(SeTab::All, window, cx)))
             .on_action(cx.listener(|this, _: &FindAction, window, cx| this.open_search_everywhere(SeTab::Actions, window, cx)))
             .on_action(cx.listener(|this, _: &RecentFiles, window, cx| this.recent_files_popup(window, cx)))
-            .on_action(cx.listener(|this, _: &RecentLocations, window, cx| this.recent_locations_popup(window, cx)))
+            .on_action(cx.listener(|this, _: &RecentLocations, window, cx| this.recent_locations_popup(false, window, cx)))
             .on_action(cx.listener(|this, _: &CloseProject, _, cx| this.close_project(cx)))
             .on_action(cx.listener(|this, _: &LastEditLocation, window, cx| this.last_edit_location(window, cx)))
             .on_action(cx.listener(|this, _: &NextEditLocation, window, cx| this.next_edit_location(window, cx)))

@@ -286,7 +286,9 @@ impl Workspace {
 
     /// Recent Locations (Ctrl+Shift+E): the places visited and changed,
     /// the current one first.
-    pub(super) fn recent_locations_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// `changed_only` opens it on the edited places, as the Switcher's
+    /// "Recently Edited Locations" row does.
+    pub(super) fn recent_locations_popup(&mut self, changed_only: bool, window: &mut Window, cx: &mut Context<Self>) {
         let here = self.current_position(cx);
         self.recent_places.extend_visit(here);
         let places = self.recent_places.to_vec();
@@ -335,7 +337,7 @@ impl Workspace {
                 if locations.is_empty() {
                     window.push_notification(Notification::info("No recent locations").title("Recent Locations"), cx);
                 } else {
-                    crate::ui::recent_locations::RecentLocations::open(locations, on_pick, on_remove, window, cx);
+                    crate::ui::recent_locations::RecentLocations::open(locations, changed_only, on_pick, on_remove, window, cx);
                 }
             })
             .ok();
@@ -419,11 +421,11 @@ impl Workspace {
                     .filter(|key| key.len() == 1)
                     .and_then(|key| key.chars().next())
                     .filter(char::is_ascii_digit);
-                crate::ui::switcher::SwitcherTool { tool, title, icon, digit }
+                crate::ui::switcher::SwitcherTool { tool, title, icon, digit, shortcut }
             })
             .collect();
         let workspace = cx.entity().downgrade();
-        let (open, close, activate, hide) = (workspace.clone(), workspace.clone(), workspace.clone(), workspace);
+        let (open, close, activate, hide, locations) = (workspace.clone(), workspace.clone(), workspace.clone(), workspace.clone(), workspace);
         let actions = crate::ui::switcher::Actions {
             // Re-opening a recent file keeps its last caret: open without a position.
             open_file: Rc::new(move |path, window, cx| {
@@ -459,8 +461,13 @@ impl Workspace {
                     })
                     .ok();
             }),
+            recent_locations: Rc::new(move |changed_only, window, cx| {
+                locations.update(cx, |this, cx| this.recent_locations_popup(changed_only, window, cx)).ok();
+            }),
         };
-        crate::ui::switcher::Switcher::open(recent, edited, tools, current, actions, window, cx);
+        let shortcut = |action: &str| crate::ui::keymap::first_shortcut(action, cx).flatten().unwrap_or_default();
+        let shortcuts = crate::ui::switcher::Shortcuts { recent_locations: shortcut("workspace::RecentLocations"), recent_files: shortcut("workspace::RecentFiles") };
+        crate::ui::switcher::Switcher::open(recent, edited, tools, current, shortcuts, actions, window, cx);
     }
 
     /// The Switcher's file rows: name, status color, folder.
