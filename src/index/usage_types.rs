@@ -18,6 +18,9 @@ pub const UNCLASSIFIED: &str = "Unclassified";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {
     Class,
+    /// A Kotlin `object`, which the K2 provider asks the questions of a
+    /// variable (`getVariableUsageType`): `Obj.f()` is a Receiver.
+    Object,
     Function,
     Variable,
     /// Not known: guessed from the syntax of each use.
@@ -37,11 +40,13 @@ impl Target {
 }
 
 /// The usage type of the name at byte `at` of `text`, parsed as `tree`.
-pub fn usage_type(lang: Lang, tree: &Tree, text: &str, at: usize, target: Target) -> &'static str {
+/// `declarations` are the byte offsets of the searched symbol's
+/// declarations in this file (a call inside one is a Java Recursion).
+pub fn usage_type(lang: Lang, tree: &Tree, text: &str, at: usize, target: Target, declarations: &[usize]) -> &'static str {
     let Some(node) = tree.root_node().descendant_for_byte_range(at, at + 1) else { return UNCLASSIFIED };
     match lang {
         Lang::Kotlin => kotlin(node, text, target),
-        Lang::Java => java(node, text, target),
+        Lang::Java => java(node, text, target, declarations),
         _ => None,
     }
     .unwrap_or(UNCLASSIFIED)
@@ -81,6 +86,7 @@ fn kotlin(node: Node, text: &str, target: Target) -> Option<&'static str> {
     };
     match target {
         Target::Class => kotlin_class(node, in_type, callee.is_some()),
+        Target::Object => kotlin_variable(node, text),
         Target::Function => {
             if has_ancestor(node, "delegation_specifier") {
                 return Some("Supertype");
@@ -114,12 +120,22 @@ fn kotlin_class(node: Node, in_type: bool, called: bool) -> Option<&'static str>
         if called {
             return Some(if has_ancestor(node, "delegation_specifier") { "Supertype" } else { "New instance creation" });
         }
-        // `Foo.bar`, `Foo.Nested`: the class as a qualifier.
+        // `Foo.bar`, `Foo.Nested`, `a.b.Foo.bar`: the class as a qualifier.
         let parent = node.parent()?;
         if parent.kind() == "navigation_expression" && first_of_parent(node) {
             return Some("Nested class/object");
         }
+        if parent.kind() == "navigation_suffix"
+            && let Some(qualified) = parent.parent().filter(|n| n.kind() == "navigation_expression")
+            && qualified.parent().is_some_and(|outer| outer.kind() == "navigation_expression" && outer.named_child(0) == Some(qualified))
+        {
+            return Some("Nested class/object");
+        }
         return None;
+    }
+    // `super<Foo>.f()`.
+    if ancestors(node).take(3).any(|n| n.kind() == "super_expression") {
+        return Some("Super type qualifier");
     }
     // The outermost type the name is part of (`List<Foo>?` is Foo's type
     // projection, not the property's type).
@@ -163,6 +179,14 @@ fn kotlin_class(node: Node, in_type: bool, called: bool) -> Option<&'static str>
 
 fn kotlin_variable(node: Node, text: &str) -> Option<&'static str> {
     let parent = node.parent()?;
+    // `class A(b: B) : I by b`.
+    if parent.kind() == "explicit_delegation" && parent.named_child(parent.named_child_count() as u32 - 1) == Some(node) {
+        return Some("Delegate");
+    }
+    // `f(name = …)`.
+    if parent.kind() == "value_argument" && first_of_parent(node) && node.next_sibling().is_some_and(|n| n.kind() == "=") {
+        return Some("Named argument");
+    }
     // `o.x`: the receiver of a member access (`o.x.y` too).
     if parent.kind() == "navigation_expression" && first_of_parent(node) {
         return Some("Receiver");
@@ -190,7 +214,7 @@ fn kotlin_variable(node: Node, text: &str) -> Option<&'static str> {
     Some("Value read")
 }
 
-fn java(node: Node, _text: &str, target: Target) -> Option<&'static str> {
+fn java(node: Node, text: &str, target: Target, declarations: &[usize]) -> Option<&'static str> {
     if has_ancestor(node, "import_declaration") {
         return Some("Usage in import");
     }
@@ -208,14 +232,8 @@ fn java(node: Node, _text: &str, target: Target) -> Option<&'static str> {
         t => t,
     };
     match target {
-        Target::Class => java_class(node),
-        Target::Function => {
-            if !invoked {
-                return None;
-            }
-            let object = parent.child_by_field_name("object");
-            object.filter(|o| o.kind() == "super").map(|_| "Delegate to super method")
-        }
+        Target::Class | Target::Object => java_class(node),
+        Target::Function => java_method(node, parent, text, invoked, declarations),
         Target::Variable | Target::Unknown => {
             let accessed = if parent.kind() == "field_access" && field("field") { parent } else { node };
             let holder = accessed.parent()?;
@@ -230,8 +248,60 @@ fn java(node: Node, _text: &str, target: Target) -> Option<&'static str> {
     }
 }
 
+/// `JavaUsageTypeProvider.getMethodUsageType`: a call of the method in
+/// itself is a Recursion; `super.m(…)` / `other.m(…)` in a method of the
+/// same name (an override of what it calls) delegates, "parameters
+/// changed" unless its parameters are passed on as they are.
+fn java_method(node: Node, call: Node, text: &str, invoked: bool, declarations: &[usize]) -> Option<&'static str> {
+    if !invoked {
+        return None;
+    }
+    let container = ancestors(node).find(|n| n.kind() == "method_declaration")?;
+    let container_name = container.child_by_field_name("name")?;
+    let object = call.child_by_field_name("object");
+    if object.is_none_or(|o| o.kind() == "this") && declarations.contains(&container_name.start_byte()) {
+        return Some("Recursion");
+    }
+    let object = object?;
+    let source = |n: Node| text.get(n.byte_range()).unwrap_or("");
+    if object.kind() == "this" || source(container_name) != source(node) {
+        return None;
+    }
+    let to_super = object.kind() == "super";
+    // Another instance's: only an override (IntelliJ asks for a common
+    // super method, which the syntax shows as `@Override`).
+    let overrides = || {
+        let modifiers = (0..container.named_child_count() as u32).filter_map(|i| container.named_child(i)).find(|c| c.kind() == "modifiers");
+        modifiers.is_some_and(|m| source(m).split_whitespace().any(|w| w == "@Override"))
+    };
+    if !to_super && !overrides() {
+        return None;
+    }
+    let names = |list: Option<Node>, kind: &[&str]| -> Vec<Option<String>> {
+        let Some(list) = list else { return Vec::new() };
+        (0..list.named_child_count() as u32)
+            .filter_map(|i| list.named_child(i))
+            .filter(|c| !matches!(c.kind(), "line_comment" | "block_comment"))
+            .map(|c| if kind.contains(&c.kind()) { c.child_by_field_name("name").map_or_else(|| Some(source(c).to_owned()), |n| Some(source(n).to_owned())) } else { None })
+            .collect()
+    };
+    let parameters = names(container.child_by_field_name("parameters"), &["formal_parameter", "spread_parameter"]);
+    let arguments = names(call.child_by_field_name("arguments"), &["identifier"]);
+    let delegated = parameters.len() == arguments.len() && parameters.iter().zip(&arguments).all(|(p, a)| p.is_some() && p == a);
+    Some(match (to_super, delegated) {
+        (true, true) => "Delegate to super method",
+        (true, false) => "Delegate to super method, parameters changed",
+        (false, true) => "Delegate to another instance method",
+        (false, false) => "Delegate to another instance method, parameters changed",
+    })
+}
+
 fn java_class(node: Node) -> Option<&'static str> {
     let parent = node.parent()?;
+    // `Foo.Inner`: the class qualifying a nested one.
+    if parent.kind() == "scoped_type_identifier" && first_of_parent(node) {
+        return Some("Nested class access");
+    }
     if matches!(parent.kind(), "annotation" | "marker_annotation") {
         return Some("Annotation");
     }
@@ -255,8 +325,12 @@ fn java_class(node: Node) -> Option<&'static str> {
         "permits" => "Usage in permits clause",
         "throws" => "Method throws list",
         "cast_expression" => "Usage in cast target type",
+        // `o instanceof Foo f`, `case Foo f ->`: a pattern's type.
+        "instanceof_expression" if holder.child_by_field_name("name").is_some() => "Pattern",
+        "type_pattern" | "record_pattern" => "Pattern",
         "instanceof_expression" => "Usage in instanceof",
         "class_literal" => "Usage in .class",
+        "object_creation_expression" if (0..holder.named_child_count() as u32).filter_map(|i| holder.named_child(i)).any(|c| c.kind() == "class_body") => "New anonymous inheritor creation",
         "object_creation_expression" => "New instance creation",
         "array_creation_expression" => "New array creation",
         "formal_parameter" | "spread_parameter" if typed("type") || holder.kind() == "spread_parameter" => "Method parameter declaration",
@@ -280,7 +354,7 @@ mod tests {
                 let after = text[i + word.len()..].chars().next();
                 !before.is_some_and(|c| c.is_alphanumeric() || c == '_') && !after.is_some_and(|c| c.is_alphanumeric() || c == '_')
             })
-            .map(|(i, _)| usage_type(lang, &tree, text, i, target))
+            .map(|(i, _)| usage_type(lang, &tree, text, i, target, &[]))
             .collect()
     }
 
@@ -346,6 +420,42 @@ mod tests {
         );
         let text = "class X {\n    int f;\n    void m(X o) {\n        f = 1;\n        o.f = 2;\n        f++;\n        use(f);\n        run();\n        super.run();\n    }\n}\n";
         assert_eq!(types(Lang::Java, text, "f", Target::Variable)[1..], ["Value write", "Value write", "Value write", "Value read"]);
-        assert_eq!(types(Lang::Java, text, "run", Target::Function), [UNCLASSIFIED, "Delegate to super method"]);
+        // `super.run()` in `m`: not an override of `run`, so nothing.
+        assert_eq!(types(Lang::Java, text, "run", Target::Function), [UNCLASSIFIED, UNCLASSIFIED]);
+    }
+
+    #[test]
+    fn java_recursion_delegation_nesting_and_patterns() {
+        let text = "class W extends B {\n    @Override\n    void run(int a, int b) {\n        run(a, b);\n        super.run(a, b);\n        super.run(b, a);\n        inner.run(a, b);\n        inner.run(1, b);\n        this.run(a, b);\n    }\n}\n";
+        let tree = super::super::symbols::parse(Lang::Java, text).unwrap();
+        let declaration = text.find("run(int").unwrap();
+        let uses: Vec<_> = text.match_indices("run(").skip(1).map(|(i, _)| usage_type(Lang::Java, &tree, text, i, Target::Function, &[declaration])).collect();
+        assert_eq!(
+            uses,
+            [
+                "Recursion",
+                "Delegate to super method",
+                "Delegate to super method, parameters changed",
+                "Delegate to another instance method",
+                "Delegate to another instance method, parameters changed",
+                "Recursion",
+            ]
+        );
+        // Not an override: another instance's call is nothing.
+        let text = "class W {\n    void run() {\n        inner.run();\n    }\n}\n";
+        assert_eq!(types(Lang::Java, text, "run", Target::Function)[1..], [UNCLASSIFIED]);
+        let text = "class X {\n    void m(Object o) {\n        if (o instanceof Foo f) {}\n        switch (o) { case Foo g -> {} default -> {} }\n        new Foo() { };\n        Foo.Inner i = null;\n    }\n}\n";
+        assert_eq!(types(Lang::Java, text, "Foo", Target::Class), ["Pattern", "Pattern", "New anonymous inheritor creation", "Nested class access"]);
+    }
+
+    #[test]
+    fn kotlin_objects_named_arguments_delegates_and_qualifiers() {
+        let text = "object Obj { fun f() {} }\nfun g() {\n    Obj.f()\n    val o = Obj\n    a.b.Obj.f()\n}\n";
+        assert_eq!(types(Lang::Kotlin, text, "Obj", Target::Object)[1..], ["Receiver", "Value read", "Value read"]);
+        let text = "class C {\n    fun g() {\n        a.b.Foo.make()\n        super<Foo>.run()\n    }\n}\n";
+        assert_eq!(types(Lang::Kotlin, text, "Foo", Target::Class), ["Nested class/object", "Super type qualifier"]);
+        let text = "class A(val b: B) : I by b {\n    fun h(size: Int) {}\n    fun k() { h(size = b.n) }\n}\n";
+        assert_eq!(types(Lang::Kotlin, text, "b", Target::Variable)[1..], ["Delegate", "Receiver"]);
+        assert_eq!(types(Lang::Kotlin, text, "size", Target::Variable)[1..], ["Named argument"]);
     }
 }

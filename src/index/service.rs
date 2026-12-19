@@ -827,7 +827,11 @@ impl CodeIndex {
                 // What the symbol is, for the usage types below.
                 target = declaration
                     .as_ref()
-                    .and_then(|(p, l)| index.file(p)?.symbols.iter().find(|s| s.line == *l && s.name == word).map(|s| super::usage_types::Target::of(s.kind)))
+                    .and_then(|(p, l)| {
+                        let symbol = index.file(p)?.symbols.iter().find(|s| s.line == *l && s.name == word)?;
+                        let object = symbol.kind == super::symbols::SymbolKind::Class && symbol.detail.as_deref() == Some("object");
+                        Some(if object { super::usage_types::Target::Object } else { super::usage_types::Target::of(symbol.kind) })
+                    })
                     .unwrap_or(super::usage_types::Target::Unknown);
                 if let Some(mut same) = declaration.and_then(|(p, l)| nav::SameSymbol::new(&index, &p, l, &word)) {
                     let mut texts: std::collections::HashMap<String, Option<String>> = std::collections::HashMap::new();
@@ -1955,9 +1959,10 @@ fn classify_usages(index: &ProjectIndex, found: &mut Vec<Usage>, target: super::
         let lang = index.file(&path).map(|e| e.lang).or_else(|| Lang::from_path(&path)).unwrap_or(Lang::Kotlin);
         let Some(text) = read(&path) else { continue };
         let Some(tree) = super::symbols::parse(lang, &text) else { continue };
+        let declarations: Vec<usize> = found.iter().filter(|u| u.group == "Declarations" && u.path == path).filter_map(|u| crate::domain::rename::offset_of(&text, u.line, u.col)).collect();
         for i in uses {
             if let Some(at) = crate::domain::rename::offset_of(&text, found[i].line, found[i].col) {
-                found[i].group = super::usage_types::usage_type(lang, &tree, &text, at, target).to_owned();
+                found[i].group = super::usage_types::usage_type(lang, &tree, &text, at, target, &declarations).to_owned();
             }
         }
     }
