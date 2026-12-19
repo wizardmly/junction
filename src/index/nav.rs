@@ -1177,7 +1177,29 @@ pub fn usages_with(index: &ProjectIndex, root: &Path, word: &str, lang: Option<L
 /// Whether `line` declares `word` with a `private` modifier before it
 /// (Kotlin / Java: `private var count = 0`, `private static int count;`).
 pub fn declared_private(line: &str, word: &str) -> bool {
-    word_columns(line, word, 0).next().is_some_and(|at| line[..at].split(|c: char| !is_word_char(c)).any(|w| w == "private"))
+    declared_with(line, word, "private")
+}
+
+/// Whether `line` declares `word` with the `modifier` keyword before it.
+pub fn declared_with(line: &str, word: &str, modifier: &str) -> bool {
+    word_columns(line, word, 0).next().is_some_and(|at| line[..at].split(|c: char| !is_word_char(c)).any(|w| w == modifier))
+}
+
+/// The Gradle module a project file is in: its nearest folder (below
+/// `root`) with a `build.gradle(.kts)`, "" for the root project. Folders
+/// are looked up once per `cache`.
+pub fn gradle_module(root: &std::path::Path, path: &str, cache: &mut std::collections::HashMap<String, bool>) -> String {
+    let mut dir = path.rsplit_once('/').map_or("", |(d, _)| d);
+    while !dir.is_empty() {
+        let module = *cache
+            .entry(dir.to_owned())
+            .or_insert_with(|| ["build.gradle", "build.gradle.kts"].iter().any(|f| root.join(dir).join(f).is_file()));
+        if module {
+            return dir.to_owned();
+        }
+        dir = dir.rsplit_once('/').map_or("", |(d, _)| d);
+    }
+    String::new()
 }
 
 /// Byte columns of `word`'s whole-word occurrences in `line`, from `from`.
@@ -2483,6 +2505,24 @@ mod tests {
     }
 
     #[test]
+    fn a_file_is_in_its_nearest_gradle_module() {
+        let dir = std::env::temp_dir().join(format!("junction-gradle-module-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for module in ["app", "feature/news"] {
+            std::fs::create_dir_all(dir.join(module)).unwrap();
+            std::fs::write(dir.join(module).join("build.gradle.kts"), "").unwrap();
+        }
+        std::fs::write(dir.join("build.gradle"), "").unwrap();
+        let mut cache = std::collections::HashMap::new();
+        assert_eq!(gradle_module(&dir, "app/src/main/java/a/A.kt", &mut cache), "app");
+        assert_eq!(gradle_module(&dir, "app/src/test/java/a/ATest.kt", &mut cache), "app");
+        assert_eq!(gradle_module(&dir, "feature/news/src/main/N.kt", &mut cache), "feature/news");
+        assert_eq!(gradle_module(&dir, "feature/Other.kt", &mut cache), "");
+        assert_eq!(gradle_module(&dir, "Top.kt", &mut cache), "");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn private_members_are_used_in_their_class() {
         let kotlin = "package ex\n\nclass A {\n    private var count = 0\n    inner class In { fun f() = count }\n    companion object Named {\n        private const val MAX = 1\n    }\n}\n\nclass B {\n    private val count = 1\n}\nprivate fun top() = 1\n";
         let symbols = crate::index::symbols::extract(Lang::Kotlin, kotlin);
@@ -2509,6 +2549,9 @@ mod tests {
         assert!(!declared_private("    var count = 0 // private", "count"));
         assert!(!declared_private("    internal val privateCount = 0", "privateCount"));
         assert!(!declared_private("fun inc() { count += 1 }", "count"));
+        assert!(declared_with("    internal val privateCount = 0", "privateCount", "internal"));
+        assert!(declared_with("internal fun helper() {}", "helper", "internal"));
+        assert!(!declared_with("fun internalHelper() = internal()", "internalHelper", "internal"));
     }
 
     #[test]
