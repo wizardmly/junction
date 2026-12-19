@@ -341,6 +341,23 @@ pub enum SmartBackspace {
     AutoIndent,
 }
 
+/// Junction: how a scroll to the caret decided at the next layout moves
+/// the view (IntelliJ's `ScrollType`), see `scroll_caret_on_layout`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CaretScroll {
+    /// Only when the caret is out of view, or within the scroll offset of
+    /// an edge (`MAKE_VISIBLE`).
+    MakeVisible,
+    /// Also when the caret is above the third of the view, as after a move
+    /// up (`CENTER_UP`, Previous Highlighted Error).
+    CenterUp,
+    /// Also when the caret is below the third of the view, as after a move
+    /// down (`CENTER_DOWN`, Next Highlighted Error).
+    CenterDown,
+    /// Always (`CENTER`, navigation).
+    Center,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TypedEdit {
     pub before: usize,
@@ -567,10 +584,9 @@ pub struct InputBaseState<M: InputModeKind> {
     pub(crate) scroll_handle: ScrollHandle,
     /// The deferred scroll offset to apply on next layout.
     pub(crate) deferred_scroll_offset: Option<Point<Pixels>>,
-    /// Junction: a navigation scroll to the caret waiting for the next
-    /// layout (`true`: even when the caret is in view), see
-    /// `scroll_caret_to_center_on_layout`.
-    pub(crate) pending_center: Option<bool>,
+    /// Junction: a scroll to the caret waiting for the next layout, see
+    /// `scroll_caret_on_layout`.
+    pub(crate) pending_center: Option<CaretScroll>,
     /// Junction: how much of the viewport's top the application covers
     /// (Sticky Lines), kept clear of the caret when scrolling to it.
     pub(crate) top_inset: Pixels,
@@ -9579,6 +9595,48 @@ mod tests {
         });
         cx.run_until_parked();
         input.read_with(&cx, |state, _| assert_eq!(state.scroll_handle.offset().y, px(0.)));
+    }
+
+    #[gpui::test]
+    fn test_center_up_and_down_scroll_past_the_third(cx: &mut TestAppContext) {
+        let input_view = InputView::new(cx);
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+        let input = input_view.input;
+        let text = (0..200).map(|row| format!("line {row}")).collect::<Vec<_>>().join("\n");
+        let at = |row: usize| text.find(&format!("line {row}\n")).unwrap();
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_value(text.clone(), window, cx);
+                state.move_to(at(100), None, cx);
+                state.scroll_caret_to_center_on_layout(true, cx);
+            });
+        });
+        cx.run_until_parked();
+        let (third, rows) = input.read_with(&cx, |state, _| {
+            let line_height = state.last_layout.as_ref().unwrap().line_height;
+            let height = state.input_bounds.size.height;
+            (move |row: f32| -(line_height * row - height / 3.), (height / line_height) as usize)
+        });
+        assert!(rows >= 8, "{rows} rows");
+        let scroll = |cx: &mut VisualTestContext, row: usize, kind: CaretScroll| {
+            cx.update(|_, cx| {
+                input.update(cx, |state, cx| {
+                    state.move_to(at(row), None, cx);
+                    state.scroll_caret_on_layout(kind, cx);
+                })
+            });
+            cx.run_until_parked();
+            input.read_with(cx, |state, _| state.scroll_handle.offset().y)
+        };
+        // Row 100 is at the third: a row above it in view stays put going
+        // down, and a row below it is brought up to the third.
+        assert_eq!(scroll(&mut cx, 99, CaretScroll::CenterDown), third(100.));
+        assert_eq!(scroll(&mut cx, 101, CaretScroll::CenterDown), third(101.));
+        // Going up, the mirror image.
+        assert_eq!(scroll(&mut cx, 103, CaretScroll::CenterUp), third(101.));
+        assert_eq!(scroll(&mut cx, 100, CaretScroll::CenterUp), third(100.));
+        // `MakeVisible` leaves either in view.
+        assert_eq!(scroll(&mut cx, 102, CaretScroll::MakeVisible), third(100.));
     }
 
     #[gpui::test]

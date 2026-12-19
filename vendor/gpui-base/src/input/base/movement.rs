@@ -3,7 +3,7 @@ use gpui::{Context, Pixels, Point, Window, px};
 use sum_tree::Bias;
 
 use crate::input::{
-    InputBaseState, MoveDown, MoveEnd, MoveHome, MoveLeft, MovePageDown, MovePageUp, MoveRight, SelectPageDown, SelectPageUp,
+    CaretScroll, InputBaseState, MoveDown, MoveEnd, MoveHome, MoveLeft, MovePageDown, MovePageUp, MoveRight, SelectPageDown, SelectPageUp,
     MoveToEnd, MoveToNextWord, MoveToPreviousWord, MoveToStart, MoveUp, RopeExt as _,
     cursor::CursorSelection,
 };
@@ -562,30 +562,48 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// otherwise only a caret out of view (or within the scroll offset of
     /// an edge) scrolls, as `MAKE_VISIBLE`.
     pub fn scroll_caret_to_center_on_layout(&mut self, always: bool, cx: &mut Context<Self>) {
+        let kind = if always { CaretScroll::Center } else { CaretScroll::MakeVisible };
+        self.scroll_caret_on_layout(kind, cx);
+    }
+
+    /// Junction: a scroll to the caret of the given kind, decided at the
+    /// next layout (see `scroll_caret_to_center_on_layout`). A `Center`
+    /// already waiting stays.
+    pub fn scroll_caret_on_layout(&mut self, kind: CaretScroll, cx: &mut Context<Self>) {
         if self.is_single_line() {
             return;
         }
-        self.pending_center = Some(always || self.pending_center == Some(true));
+        if self.pending_center != Some(CaretScroll::Center) {
+            self.pending_center = Some(kind);
+        }
         cx.notify();
     }
 
-    /// Junction: applies `scroll_caret_to_center_on_layout` with the line
-    /// height and viewport height being laid out, as a deferred offset.
+    /// Junction: applies `scroll_caret_on_layout` with the line height and
+    /// viewport height being laid out, as a deferred offset; when to
+    /// scroll as `ScrollPositionCalculatorImpl.getVerticalOffset`.
     pub(super) fn apply_pending_center(&mut self, line_height: Pixels, height: Pixels) {
-        let Some(always) = self.pending_center.take() else {
+        let Some(kind) = self.pending_center.take() else {
             return;
         };
         let mut offset = self.deferred_scroll_offset.unwrap_or_else(|| self.scroll_handle.offset());
-        if !always {
+        let center = self.caret_center_top(line_height, height);
+        if kind != CaretScroll::Center {
             let cursor = self.cursor();
             let caret_y = line_height * self.caret_display_row(cursor, self.line_end_affinity_at(cursor)) as f32;
             let margin = line_height * self.cursor_surrounding_lines.unwrap_or(1) as f32;
-            let top = -offset.y + self.top_inset;
-            if caret_y - margin >= top && caret_y + line_height + margin <= -offset.y + height {
+            let view_top = -offset.y;
+            let in_view = caret_y - margin >= view_top + self.top_inset && caret_y + line_height + margin <= view_top + height;
+            let past_center = match kind {
+                CaretScroll::CenterUp => view_top > center,
+                CaretScroll::CenterDown => view_top < center,
+                _ => false,
+            };
+            if in_view && !past_center {
                 return;
             }
         }
-        offset.y = -self.caret_center_top(line_height, height).max(px(0.));
+        offset.y = -center.max(px(0.));
         self.deferred_scroll_offset = Some(offset);
     }
 
