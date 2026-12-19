@@ -2014,6 +2014,19 @@ impl<M: InputModeKind> InputBaseState<M> {
             return next_indent;
         }
 
+        // Junction: Enter on a blank line indents the new one where it
+        // belongs (IntelliJ's EnterHandler asks the formatter), not at the
+        // blank line's empty indent: a member's place between two members.
+        if self.mode.is_smart_indent()
+            && self.text.slice(current_line_start_pos..next_line_start_pos).chars().all(char::is_whitespace)
+            && M::editing_syntax_context(self, offset) == crate::input::SyntaxContext::Code
+        {
+            let row = self.text.offset_to_point(current_line_start_pos).row;
+            if let Some(indent) = self.proper_indent(row, "") {
+                return indent;
+            }
+        }
+
         // Smart indent: one extra level after lines ending with a trigger.
         // Skipped inside strings and comments: the trigger is literal text.
         if let Some(rules) = self.mode.language_config() {
@@ -12932,6 +12945,40 @@ mod tests {
         press(cx, "kotlin", "fun f() { |}", "fun f() {\n    |\n}");
         // Not a Kotlin lambda, or something else before the `}`.
         press(cx, "kotlin", "val a = { x -> 1 |}", "val a = { x -> 1 \n|}");
+    }
+
+    #[gpui::test]
+    fn test_enter_on_a_blank_line_indents_where_the_line_belongs(cx: &mut TestAppContext) {
+        let press = |cx: &mut TestAppContext, text: &str, expected: &str| {
+            let view = InputView::<EditorMode>::build_with(cx, move |window, cx| {
+                crate::input::EditorState::new(window, cx).language("kotlin")
+            });
+            let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+            setup_cursors(&mut cx, &view.input, text);
+            cx.update(|window, cx| {
+                set_test_syntax_provider(Rc::new(CStyleComments), cx);
+                view.input.update(cx, |state, cx| {
+                    state.set_tab_size(crate::input::TabSize { tab_size: 4, hard_tabs: false }, cx);
+                    state.enter(&Enter { secondary: false, shift: false }, window, cx);
+                });
+            });
+            // `parse_cursor_spec` drops empty lines, which this is about.
+            let at = expected.find('|').unwrap();
+            let expected_text = format!("{}{}\n", &expected[..at], &expected[at + 1..]);
+            view.input.read_with(&cx, |state, _| {
+                assert_eq!(state.text.to_string(), expected_text);
+                assert_eq!(state.cursor(), at);
+            });
+        };
+        // Between two members: the members' indent, not the blank line's.
+        press(cx, "class A {\n    val a = 1\n|\n    val b = 2\n}", "class A {\n    val a = 1\n\n    |\n    val b = 2\n}");
+        // After a block's `{`, and after a nested block's `}`.
+        press(cx, "class A {\n|\n    val b = 2\n}", "class A {\n\n    |\n    val b = 2\n}");
+        press(cx, "class A {\n    fun f() {\n    }\n|\n}", "class A {\n    fun f() {\n    }\n\n    |\n}");
+        // A blank line holding spaces, the caret among them.
+        press(cx, "class A {\n    val a = 1\n  |\n}", "class A {\n    val a = 1\n  \n    |\n}");
+        // At the top level: none.
+        press(cx, "fun f() {\n}\n|", "fun f() {\n}\n\n|");
     }
 
     #[gpui::test]
