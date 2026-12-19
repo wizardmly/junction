@@ -5,7 +5,7 @@ features: 代码编辑 / 导航到下一个问题
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/goto-error-center-scroll
-pr:
+pr: 684
 claimed: 2026-12-19
 files:
   - vendor/gpui-base/src/input/base/state.rs
