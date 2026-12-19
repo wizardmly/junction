@@ -7,13 +7,13 @@ use crate::ui::as_icons as icons;
 use gpui_kit::component::{
     Disableable as _, Icon, Sizable as _, h_flex,
     list::ListItem,
-    menu::{ContextMenuExt as _, PopupMenuItem},
+    menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem},
     scroll::ScrollableElement as _,
     tree::{TreeState, tree},
     v_flex, v_resizable, resizable_panel,
 };
 use gpui_kit::{
-    AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement, ParentElement as _, Render,
     SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div,
     prelude::FluentBuilder as _, px,
 };
@@ -22,7 +22,7 @@ use crate::git::ops::{self, Stash};
 use crate::git::FileChangeKind;
 use crate::model::{RepoEvent, RepoModel};
 use crate::theme::ActivePalette as _;
-use crate::ui::common::{self, FILE_PREFIX, row_height, tool_button};
+use crate::ui::common::{self, DIR_PREFIX, FILE_PREFIX, row_height, tool_button};
 use crate::ui::dialogs;
 use crate::ui::diff_view::DiffSource;
 
@@ -30,6 +30,7 @@ pub enum StashEvent {
     OpenDiff(DiffSource),
     /// Show Diff: the diff with the keyboard in it.
     ShowDiff(DiffSource),
+    OpenDiffInNewTab(DiffSource),
 }
 
 impl EventEmitter<StashEvent> for StashView {}
@@ -107,12 +108,48 @@ impl StashView {
         }
     }
 
+    /// The first stashed file under the tree row `id`: the file, or a folder's first file.
+    fn first_file_of(&self, id: &str) -> Option<String> {
+        if let Some(path) = id.strip_prefix(FILE_PREFIX) {
+            return Some(path.to_owned());
+        }
+        let prefix = id.strip_prefix(DIR_PREFIX).map(|d| format!("{d}/"));
+        self.kinds.keys().filter(|p| prefix.as_ref().is_none_or(|d| p.starts_with(d.as_str()))).min().cloned()
+    }
+
+    /// The file tree's context menu, as IntelliJ's `SavedPatchesChangesBrowser`:
+    /// Show Diff, Show Diff in a New Tab and Compare with Local.
+    fn file_menu(menu: PopupMenu, entity: &Entity<Self>, id: &str, cx: &App) -> PopupMenu {
+        let this = entity.read(cx);
+        let first = this.first_file_of(id);
+        let local = first.as_ref().zip(this.owner(cx)).is_some_and(|(f, r)| r.root().join(f).is_file());
+        let id = first.map(|f| format!("{FILE_PREFIX}{f}"));
+        let with = |f: fn(&mut StashView, DiffSource, &mut Context<StashView>)| {
+            let (entity, id) = (entity.clone(), id.clone());
+            move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut App| {
+                entity.update(cx, |this, cx| {
+                    if let Some(source) = this.file_diff(id.as_deref(), cx) {
+                        f(this, source, cx)
+                    }
+                })
+            }
+        };
+        let none = id.is_none();
+        menu.item(crate::ui::file_menus::action_entry("Show Diff", "changes_view::ShowDiff", cx).icon(Icon::new(icons::VCS_DIFF)).disabled(none).on_click(with(|_, source, cx| cx.emit(StashEvent::ShowDiff(source)))))
+            .item(crate::ui::file_menus::entry("Show Diff in a New Tab", "").icon(Icon::new(icons::VCS_DIFF)).disabled(none).on_click(with(|_, source, cx| cx.emit(StashEvent::OpenDiffInNewTab(source)))))
+            .item(crate::ui::file_menus::entry("Compare with Local", "").disabled(none || !local).on_click(with(|_, source, cx| {
+                if let DiffSource::Commit { hash, path, .. } = source {
+                    cx.emit(StashEvent::ShowDiff(DiffSource::Between { old: hash, new: None, path, old_path: None }));
+                }
+            })))
+    }
+
     /// Escape in the diff preview closes it and comes back here.
     pub fn focus_tree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.files.update(cx, |tree, cx| tree.focus(window, cx));
     }
 
-    fn owner(&self, cx: &Context<Self>) -> Option<crate::git::Repository> {
+    fn owner(&self, cx: &App) -> Option<crate::git::Repository> {
         self.selected.and_then(|ix| self.owners.get(ix)).map(|(r, _)| r.clone()).or_else(|| self.model.read(cx).repository().cloned())
     }
 
@@ -331,12 +368,14 @@ impl Render for StashView {
             let path = item.id.strip_prefix(FILE_PREFIX).map(str::to_owned);
             let color = path.as_ref().and_then(|p| kinds.get(p)).map_or(palette.text, |k| common::change_color(*k, palette));
             let open = open_entity.clone();
+            let (menu_entity, menu_id) = (open_entity.clone(), item.id.to_string());
             ListItem::new(ix).py_0().px_1().h(px(row_height())).on_click(move |event, _, cx| {
                 if event.click_count() == 2 {
                     open.update(cx, |this, cx| this.show_diff(cx));
                 }
             }).child(
                 h_flex()
+                    .w_full()
                     .gap_1()
                     .pl(px(entry.depth() as f32 * 14.))
                     .text_sm()
@@ -349,7 +388,8 @@ impl Render for StashView {
                         .small()
                         .text_color(palette.text_secondary),
                     )
-                    .child(div().text_color(color).child(item.label.clone())),
+                    .child(div().text_color(color).child(item.label.clone()))
+                    .context_menu(move |menu, _, cx| Self::file_menu(menu, &menu_entity, &menu_id, cx)),
             )
         }
         });

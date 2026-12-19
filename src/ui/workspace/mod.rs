@@ -797,7 +797,10 @@ impl Workspace {
                 }
             }),
             cx.subscribe_in(&stash, window, |this, _, event: &StashEvent, window, cx| {
-                let (StashEvent::OpenDiff(source) | StashEvent::ShowDiff(source)) = event;
+                let source = match event {
+                    StashEvent::OpenDiff(source) | StashEvent::ShowDiff(source) => source,
+                    StashEvent::OpenDiffInNewTab(source) => return this.open_diff_in_new_tab(source.clone(), window, cx),
+                };
                 this.open_diff(source.clone(), cx);
                 this.diff_preview_of = Some(PreviewOwner::Stash);
                 if matches!(event, StashEvent::ShowDiff(_)) {
@@ -805,7 +808,10 @@ impl Workspace {
                 }
             }),
             cx.subscribe_in(&shelf, window, |this, _, event: &ShelfEvent, window, cx| {
-                let (ShelfEvent::OpenDiff(source) | ShelfEvent::ShowDiff(source)) = event;
+                let source = match event {
+                    ShelfEvent::OpenDiff(source) | ShelfEvent::ShowDiff(source) => source,
+                    ShelfEvent::OpenDiffInNewTab(source) => return this.open_diff_in_new_tab(source.clone(), window, cx),
+                };
                 this.open_diff(source.clone(), cx);
                 this.diff_preview_of = Some(PreviewOwner::Shelf);
                 if matches!(event, ShelfEvent::ShowDiff(_)) {

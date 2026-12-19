@@ -129,8 +129,8 @@
 | 功能 | 阶段 | 状态 |
 |---|---|---|
 | Stash Changes 对话框（消息、Keep index） | M2 | ✅（含 Include untracked） |
-| Stashes 列表：查看内容、Apply、Pop、Drop、Clear、Unstash as branch、Reinstate index | M2 | ✅（查看、Apply、Pop、Unstash As…（Pop、Reinstate index、As new branch）、Drop（确认）、Clear（确认）；2026-12-19：文件树里选中文件在编辑区预览 diff，Show Diff（Ctrl+D、Enter、双击）打开 diff 并把键盘焦点放进去，Esc 关掉预览回到文件树（同 IntelliJ 的 `TreeHandlerEditorDiffPreview`），Linux Xvfb 实测） |
-| Shelf（IntelliJ 特有补丁货架）：Shelve、Unshelve、Shelve silently、Recently deleted | M4 | ✅（Shelf 标签页；Unshelve…（对话框：目标 changelist 或新建、“Remove successfully applied files from the shelf”）、Unshelve and Keep、Rename、Delete、Restore、Import Patches；Shelve Silently（Ctrl+Shift+H、右键菜单）；已添加的文件和重命名恢复为已添加状态；补丁文件 + refs/junction 保存；2026-12-19：文件树里选中文件在编辑区预览 diff，Show Diff（Ctrl+D、Enter、双击）打开 diff 并把键盘焦点放进去，Esc 关掉预览回到文件树（同 IntelliJ 的 `TreeHandlerEditorDiffPreview`），Linux Xvfb 实测） |
+| Stashes 列表：查看内容、Apply、Pop、Drop、Clear、Unstash as branch、Reinstate index | M2 | ✅（查看、Apply、Pop、Unstash As…（Pop、Reinstate index、As new branch）、Drop（确认）、Clear（确认）；2026-12-19：文件树里选中文件在编辑区预览 diff，Show Diff（Ctrl+D、Enter、双击）打开 diff 并把键盘焦点放进去，Esc 关掉预览回到文件树（同 IntelliJ 的 `TreeHandlerEditorDiffPreview`），Linux Xvfb 实测；2026-12-19：文件树右键菜单照 IntelliJ 的 `SavedPatchesChangesBrowser`：Show Diff、Show Diff in a New Tab、Compare with Local（stash 里的版本和工作区文件比），Linux Xvfb 实测） |
+| Shelf（IntelliJ 特有补丁货架）：Shelve、Unshelve、Shelve silently、Recently deleted | M4 | ✅（Shelf 标签页；Unshelve…（对话框：目标 changelist 或新建、“Remove successfully applied files from the shelf”）、Unshelve and Keep、Rename、Delete、Restore、Import Patches；Shelve Silently（Ctrl+Shift+H、右键菜单）；已添加的文件和重命名恢复为已添加状态；补丁文件 + refs/junction 保存；2026-12-19：文件树里选中文件在编辑区预览 diff，Show Diff（Ctrl+D、Enter、双击）打开 diff 并把键盘焦点放进去，Esc 关掉预览回到文件树（同 IntelliJ 的 `TreeHandlerEditorDiffPreview`），Linux Xvfb 实测；2026-12-19：文件树右键菜单照 IntelliJ 的 `SavedPatchesChangesBrowser`：Show Diff、Show Diff in a New Tab、Compare with Local，以及只对这一行（文件或文件夹下的文件）的 Unshelve（留在 shelf 里）和 Unshelve and Remove（取出后从 shelf 里去掉这些文件，取空了移到 Recently Deleted）；导入的补丁（Import Patches）没有快照提交，这几项置灰；Linux Xvfb 实测（两个文件的 shelf 对 Big.kt 做 Unshelve and Remove 后工作区改好、shelf 只剩另一个文件）） |
 
 ## 4. 分支弹窗（标题栏 VCS 组件 / `Ctrl+Shift+\``）
 
