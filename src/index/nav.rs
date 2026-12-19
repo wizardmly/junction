@@ -396,6 +396,19 @@ pub fn private_lines(lang: Lang, symbols: &[super::symbols::Symbol], lines: &[&s
     Some(ty.map_or((0, u32::MAX), |s| (s.line, s.end_line)))
 }
 
+/// Whether the declaration of `word` on `line` is `internal` in effect: it
+/// says so, or a class or object it is in does (IntelliJ's use scope
+/// goes by the effective visibility).
+pub fn effectively_internal(symbols: &[super::symbols::Symbol], lines: &[&str], line: u32, word: &str) -> bool {
+    if lines.get(line as usize).is_some_and(|l| declared_with(l, word, "internal")) {
+        return true;
+    }
+    symbols
+        .iter()
+        .filter(|s| s.kind.is_type() && s.line <= line && line <= s.end_line && !(s.line == line && s.name == word))
+        .any(|s| lines.get(s.line as usize).is_some_and(|l| declared_with(l, &s.name, "internal")))
+}
+
 /// For completion at `start` (where the typed name begins): `None` when no
 /// member is being accessed, otherwise the receiver's type and its
 /// supertypes, nearest first (empty when unknown).
@@ -2502,6 +2515,19 @@ mod tests {
         let at = text.find("items.").unwrap() + "items.".len();
         assert_eq!(member_receivers(&index, Lang::Kotlin, text, at).unwrap().first().map(String::as_str), Some("Box"));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn members_of_an_internal_class_are_internal() {
+        let text = "package a\n\ninternal class Repo {\n    fun load() = 1\n    object Cache { val size = 0 }\n}\n\nclass Open {\n    fun load() = 2\n    internal fun hidden() = 3\n}\n";
+        let symbols = super::super::symbols::extract(Lang::Kotlin, text);
+        let lines: Vec<&str> = text.lines().collect();
+        assert!(effectively_internal(&symbols, &lines, 2, "Repo"));
+        assert!(effectively_internal(&symbols, &lines, 3, "load"));
+        assert!(effectively_internal(&symbols, &lines, 4, "size"));
+        assert!(!effectively_internal(&symbols, &lines, 7, "Open"));
+        assert!(!effectively_internal(&symbols, &lines, 8, "load"));
+        assert!(effectively_internal(&symbols, &lines, 9, "hidden"));
     }
 
     #[test]
