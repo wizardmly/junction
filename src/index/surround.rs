@@ -207,6 +207,31 @@ fn out_with(mut out: DeclarationsOut, block: String) -> DeclarationsOut {
     out
 }
 
+/// Whether the whole lines `lines` are statements of a code block, where
+/// the statement surrounders apply (Kotlin's `findStatements` wants a
+/// block's statements, Java's `findStatementsInRange` a code block's): a
+/// class body's members or a file's declarations are not (a Kotlin
+/// script's top level is).
+pub fn surrounds_statements(lang: Lang, text: &str, lines: Range<usize>, script: bool) -> bool {
+    let Some(offset) = text[lines.clone()].find(|c: char| !c.is_whitespace()) else { return false };
+    let at = lines.start + offset;
+    let Some(tree) = symbols::parse(lang, text) else { return true };
+    let Some(node) = tree.root_node().descendant_for_byte_range(at, at + 1) else { return true };
+    let mut current = Some(node);
+    while let Some(n) = current {
+        match (lang, n.kind()) {
+            (Lang::Kotlin, "statements") => return true,
+            (Lang::Kotlin, "class_body" | "enum_class_body") => return false,
+            (Lang::Kotlin, "source_file") => return script,
+            (Lang::Java, "block" | "switch_block_statement_group" | "constructor_body" | "switch_rule") => return true,
+            (Lang::Java, "class_body" | "interface_body" | "enum_body" | "enum_body_declarations" | "annotation_type_body" | "record_body" | "program") => return false,
+            _ => {}
+        }
+        current = n.parent();
+    }
+    true
+}
+
 /// The context of the expression at exactly `range`, or None when it
 /// isn't one.
 pub fn expression_context(lang: Lang, text: &str, range: Range<usize>) -> Option<ExpressionContext> {
@@ -629,6 +654,21 @@ mod tests {
             surround(Lang::Java, Surrounder::TryFinally, text, "var n", "g();"),
             "class A {\n    void f() {\n        int n;\n        try {\n            n = 5;\n            g();\n        } finally {\n            \n        }\n        use(n);\n    }\n}\n"
         );
+    }
+
+    #[test]
+    fn statements_only_in_code_blocks() {
+        let at = |text: &str, word: &str| crate::domain::surround::lines_of(text, text.find(word).unwrap()..text.find(word).unwrap());
+        let kt = "class A {\n    val a = 1\n    fun f() {\n        g()\n        list.forEach {\n            h(it)\n        }\n    }\n}\nval top = 1\n";
+        assert!(!surrounds_statements(Lang::Kotlin, kt, at(kt, "val a"), false));
+        assert!(surrounds_statements(Lang::Kotlin, kt, at(kt, "g()"), false));
+        assert!(surrounds_statements(Lang::Kotlin, kt, at(kt, "h(it)"), false));
+        assert!(!surrounds_statements(Lang::Kotlin, kt, at(kt, "val top"), false));
+        assert!(surrounds_statements(Lang::Kotlin, "plugins {\n}\nprintln(1)\n", 9..20, true));
+        let java = "class A {\n    int a = 1;\n    void f() {\n        g();\n    }\n    static {\n        h();\n    }\n}\n";
+        assert!(!surrounds_statements(Lang::Java, java, at(java, "int a"), false));
+        assert!(surrounds_statements(Lang::Java, java, at(java, "g();"), false));
+        assert!(surrounds_statements(Lang::Java, java, at(java, "h();"), false));
     }
 
     #[test]

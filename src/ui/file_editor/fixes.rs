@@ -327,12 +327,21 @@ impl FileEditor {
                 items.push((expr.clone(), Choice::Surround(s, mnemonic(items.len()), true)));
             }
         }
-        for s in statement_surrounders(style) {
-            items.push((lines.clone(), Choice::Surround(*s, mnemonic(items.len()), false)));
+        // Statements only in a code block, as IntelliJ's descriptors find
+        // them; the custom folding comments around any lines.
+        let text = self.text(cx);
+        let script = self.path.ends_with(".kts");
+        let lang = if style == crate::domain::imports::ImportStyle::Kotlin { crate::index::lang::Lang::Kotlin } else { crate::index::lang::Lang::Java };
+        if crate::index::surround::surrounds_statements(lang, &text, lines.clone(), script) {
+            for s in statement_surrounders(style) {
+                items.push((lines.clone(), Choice::Surround(*s, mnemonic(items.len()), false)));
+            }
+        }
+        for s in crate::domain::surround::FOLDING_SURROUNDERS {
+            items.push((lines.clone(), Choice::Surround(s, mnemonic(items.len()), false)));
         }
         // The surround live templates after them, as IntelliJ's popup.
         // A whole line that is one expression: the templates take the line.
-        let text = self.text(cx);
         let range = expression.clone().filter(|e| text[lines.clone()].trim() != &text[e.clone()]).unwrap_or_else(|| lines.clone());
         for t in crate::domain::live_templates::surrounding(style == crate::domain::imports::ImportStyle::Kotlin) {
             let key = mnemonic(items.len());
