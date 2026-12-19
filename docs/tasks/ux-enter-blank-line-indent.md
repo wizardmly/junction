@@ -5,7 +5,7 @@ features: 编辑器 / Enter 缩进
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-enter-blank-line-indent
-pr:
+pr: 687
 claimed: 2026-12-19
 files:
   - vendor/gpui-base/src/input/base/state.rs
