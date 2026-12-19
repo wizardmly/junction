@@ -5,7 +5,7 @@ features: [M9]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/nav-scroll-fresh-layout
-pr:
+pr: 679
 claimed: 2026-12-19
 files: [src/ui/file_editor.rs, vendor/gpui-base/src/input/base/state.rs, vendor/gpui-base/src/input/base/element.rs, src/ui/workspace/navigation.rs, src/ui/workspace/session.rs]
 ---
