@@ -2342,16 +2342,22 @@ fn reformat_pass(flavor: Flavor, text: &str, only: Option<Range<usize>>, indents
                 // Under a continuation of the same statement: a sibling
                 // (another `.call`, `&& b`) lines up with it; anything else
                 // goes one deeper.
+                // `?: b` after `.call` lines is beside them, as IntelliJ
+                // indents both from where the expression starts
+                // (`CallChainWrappingInElvis`); a `.call` after `?: b` calls
+                // on `b`, one deeper.
+                let elvis = code_start.starts_with("?:");
+                let beside = |before: Reason| before == reason && reason != Reason::Assign || elvis && before == Reason::Chain;
                 indent = match &previous {
                     Some(p) if !p.opened && p.depth == stack.len() && p.reason != Reason::None && reason != Reason::Header => {
-                        if p.reason == reason && reason != Reason::Assign { p.indent } else { p.indent + size }
+                        if beside(p.reason) { p.indent } else { p.indent + size }
                     }
-                    // `.call` after a line of closers: the expression they
-                    // close goes on, from where it started (`combine(…) { }`
-                    // under `=`: one deeper than `combine`; under another
-                    // `.call`: beside it).
-                    Some(p) if reason == Reason::Chain && !p.opened && p.depth == stack.len() && p.reason == Reason::None && p.closer_reason != Reason::None => {
-                        if p.closer_reason == Reason::Chain { p.indent } else { p.indent + size }
+                    // `.call` or `?:` after a line of closers: the expression
+                    // they close goes on, from where it started (`combine(…)
+                    // { }` under `=`: one deeper than `combine`; under another
+                    // `.call`: beside it; `ElvisIndent`).
+                    Some(p) if (reason == Reason::Chain || elvis) && !p.opened && p.depth == stack.len() && p.reason == Reason::None && p.closer_reason != Reason::None => {
+                        if beside(p.closer_reason) { p.indent } else { p.indent + size }
                     }
                     _ => indent + size,
                 };
@@ -10291,6 +10297,17 @@ mod chain_continuation_tests {
         assert_eq!(reformat(ImportStyle::Kotlin, text, None), text);
     }
 
+    /// `?:` after `.call` lines sits beside them, and after a line of
+    /// closers goes on from where the expression started, as IntelliJ's
+    /// `CallChainWrappingInElvis` and `ElvisIndent`.
+    #[test]
+    fn an_elvis_after_calls_and_closers_like_intellij() {
+        let text = "fun f(list: List<Int>) {\n    list.filter { it % 2 == 0 }\n        .max()\n        ?: -1\n    val x = this\n        ?.all\n        ?.map { it }\n        ?: provider { emptyList() }\n    val y = a\n        ?: b\n            .foo()\n}\n";
+        assert_eq!(reformat(ImportStyle::Kotlin, text, None), text);
+        let text = "fun foo() {\n    val topLevelDeclaration =\n        DescriptorUtils.getParentOfType(\n            referencedDescriptor,\n            false\n        ) as DeclarationDescriptor?\n            ?: DescriptorUtils.getParentOfType(\n                referencedDescriptor,\n                false\n            )?.typeAliasDescriptor\n            ?: DescriptorUtils.getParentOfType(referencedDescriptor, false)\n            ?: return emptyList()\n}\n";
+        assert_eq!(reformat(ImportStyle::Kotlin, text, None), text);
+    }
+
     /// A comment before a chained call is indented with the call (nowinandroid's
     /// SearchViewModel).
     #[test]
@@ -10303,4 +10320,6 @@ mod chain_continuation_tests {
         assert_eq!(reformat(ImportStyle::Java, java, None), java);
     }
 }
+
+
 
