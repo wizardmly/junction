@@ -517,7 +517,8 @@ mod tests {
             got,
             [
                 ("feed".to_owned(), None, Some("Flow<Feed>".to_owned())),
-                ("inferred".to_owned(), None, Some(String::new())),
+                // Left to inference: as its initializer shows it.
+                ("inferred".to_owned(), None, Some("Int".to_owned())),
                 ("update".to_owned(), Some("(topicId: String, isChecked: Boolean)".to_owned()), Some("Unit".to_owned())),
             ]
         );

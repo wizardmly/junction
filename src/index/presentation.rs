@@ -93,9 +93,10 @@ pub fn member_texts(lang: Lang, text: &str) -> HashMap<(u32, String), String> {
 /// Boolean)`, Kotlin's `vararg ` and ` = ...` for a default, as
 /// `CompletionShortNamesRenderer` renders them; Java's `(int index)`) and
 /// the type text at the right (the return type, Kotlin's `Unit` for a block
-/// body; a property's or field's type). Types are as written: one left to
-/// inference isn't shown. An extension's receiver type too. By the 0-based
-/// line of the name and the name.
+/// body; a property's or field's type). Types are as written, or for one
+/// left to inference as its initializer (expression body) shows it: `= 1`,
+/// `= Repo<Int>()` (`introduce::kotlin_type`). An extension's receiver type
+/// too. By the 0-based line of the name and the name.
 pub fn completion_texts(lang: Lang, text: &str) -> HashMap<(u32, String), CompletionText> {
     let mut out = HashMap::new();
     if !matches!(lang, Lang::Kotlin | Lang::Java) {
@@ -124,7 +125,10 @@ pub fn completion_texts(lang: Lang, text: &str) -> HashMap<(u32, String), Comple
                 let Some(params_at) = named.iter().position(|c| c.kind() == "function_value_parameters") else { continue };
                 let returns = match named[params_at + 1..].first() {
                     Some(ty) if !matches!(ty.kind(), "function_body" | "type_constraints") => Some(src(*ty)),
-                    Some(body) if body.kind() == "function_body" && !text[body.byte_range()].trim_start().starts_with('{') => None,
+                    // An expression body: the type its expression shows.
+                    Some(body) if body.kind() == "function_body" && !text[body.byte_range()].trim_start().starts_with('{') => {
+                        body.named_child(0).and_then(|e| super::introduce::kotlin_type(e, text))
+                    }
                     _ => Some("Unit".to_owned()),
                 };
                 let receiver = named[..at].iter().rev().find(|c| !matches!(c.kind(), "modifiers" | "type_parameters")).map(|r| src(*r));
@@ -136,7 +140,16 @@ pub fn completion_texts(lang: Lang, text: &str) -> HashMap<(u32, String), Comple
                 let Some(name) = named.iter().copied().find(|c| c.kind() == "simple_identifier") else { continue };
                 // `val String.size: Int`: the receiver comes before the name.
                 let receiver = children(node).into_iter().take_while(|c| c.kind() != "variable_declaration").filter(|c| !matches!(c.kind(), "modifiers" | "binding_pattern_kind" | "type_parameters")).last().map(src);
-                put(name, None, named.iter().find(|c| !matches!(c.kind(), "simple_identifier" | "type_modifiers")).map(|t| src(*t)), receiver);
+                let written = named.iter().find(|c| !matches!(c.kind(), "simple_identifier" | "type_modifiers")).map(|t| src(*t));
+                // Left to inference: the type the initializer shows (a
+                // literal's, a constructor call's), as the completion list
+                // renders the inferred type; not through a delegate.
+                let inferred = || {
+                    let mut cursor = node.walk();
+                    let eq = node.children(&mut cursor).find(|c| c.kind() == "=")?;
+                    super::introduce::kotlin_type(eq.next_named_sibling()?, text)
+                };
+                put(name, None, written.or_else(inferred), receiver);
             }
             (Lang::Kotlin, "class_parameter") => {
                 let named = children(node);
@@ -316,12 +329,22 @@ mod tests {
         };
         let some = |s: &str| Some(s.to_owned());
         assert_eq!(get(1, "feed"), (None, some("StateFlow<Feed>"), None));
-        assert_eq!(get(2, "inferred"), (None, None, None));
+        assert_eq!(get(2, "inferred"), (None, some("Int"), None));
         assert_eq!(get(3, "update"), (some("(topicId: String, isChecked: Boolean)"), some("Unit"), None));
         assert_eq!(get(4, "load"), (some("(vararg ids: Int, force: Boolean = ...)"), some("List<Int>"), None));
-        assert_eq!(get(5, "short"), (some("()"), None, None));
+        assert_eq!(get(5, "short"), (some("()"), some("Int"), None));
         assert_eq!(get(7, "twice"), (some("()"), some("String"), some("String")));
         assert_eq!(get(8, "size"), (None, some("Int"), some("String")));
+        // Inferred from what the initializer shows; nothing where it doesn't.
+        let kt = "class Vm {\n    val repo = Repo<Int>(1)\n    var name = \"a\" + 1\n    val lazyOne by lazy { 1 }\n    val other = load()\n    private val big = 1L * 2\n    fun make() = Repo()\n}\n";
+        let texts = completion_texts(Lang::Kotlin, kt);
+        let ty = |line: u32, name: &str| texts[&(line, name.to_owned())].ty.clone();
+        assert_eq!(ty(1, "repo"), some("Repo<Int>"));
+        assert_eq!(ty(2, "name"), some("String"));
+        assert_eq!(ty(3, "lazyOne"), None);
+        assert_eq!(ty(4, "other"), None);
+        assert_eq!(ty(5, "big"), some("Long"));
+        assert_eq!(ty(6, "make"), some("Repo"));
         let java = "class A {\n    int count;\n    String get(int index, String... rest) { return null; }\n}\n";
         let texts = completion_texts(Lang::Java, java);
         assert_eq!(texts[&(1, "count".to_owned())], CompletionText { ty: some("int"), ..Default::default() });
