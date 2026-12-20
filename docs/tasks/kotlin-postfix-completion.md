@@ -5,7 +5,7 @@ features: [Live Templates]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/kotlin-postfix-completion
-pr:
+pr: 702
 claimed: 2026-12-20
 files: [src/domain/postfix_templates.rs, src/ui/file_editor/postfix.rs, src/ui/completion.rs, src/ui/file_editor/templates.rs]
 ---
