@@ -124,14 +124,18 @@ pub fn find(index: &ProjectIndex, path: &str, name: &str) -> Found {
 }
 
 /// The test classes a rename of the class `name` (declared at `path`)
-/// offers to rename along, as IntelliJ's `TestsRenamer`: tests whose names
-/// contain the class's (Kotlin and Java ones); none for a test itself.
+/// offers to rename along, as IntelliJ's `TestsRenamer`: tests (with
+/// `@Test` methods) whose names contain the class's, Kotlin and Java ones;
+/// none for a test itself.
 pub fn tests_named_after(index: &ProjectIndex, path: &str, name: &str) -> Vec<Target> {
     let found = find(index, path, name);
     if found.is_test {
         return Vec::new();
     }
-    found.targets.into_iter().filter(|t| t.name.contains(name) && (t.path.ends_with(".kt") || t.path.ends_with(".java"))).collect()
+    // A test framework's class (`TestFrameworks.detectFramework`): one
+    // with `@Test` methods, not a fake or a helper next to the tests.
+    let has_tests = |path: &str| index.read_text(path).is_some_and(|text| text.contains("@Test"));
+    found.targets.into_iter().filter(|t| t.name.contains(name) && (t.path.ends_with(".kt") || t.path.ends_with(".java")) && has_tests(&t.path)).collect()
 }
 
 /// The chooser's title: "Choose Test for NiaAppState (2 found)".

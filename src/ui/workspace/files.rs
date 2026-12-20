@@ -704,7 +704,7 @@ impl Workspace {
                         let undo_kind = undo_kind.clone();
                         workspace
                             .update(cx, |this, cx| {
-                                let automatic = Automatic { kind: undo_kind.clone(), variables: request.rename_variables, tests: request.rename_tests, declaration: request.declaration.clone() };
+                                let automatic = Automatic { kind: undo_kind.clone(), variables: request.rename_variables, inheritors: request.rename_inheritors, tests: request.rename_tests, declaration: request.declaration.clone() };
                                 let (occurrences, old, new) = (request.occurrences.clone(), request.old.clone(), request.new.clone());
                                 this.with_automatic_renames(automatic, &files.clone(), occurrences, old, new, move |this, also, window, cx| this.finish_dialog_rename(files, request, &undo_kind, &also, window, cx), window, cx);
                             })
@@ -715,14 +715,14 @@ impl Workspace {
                     let on_preview = move |request: crate::ui::rename_dialog::RenameRequest, _: &mut Window, cx: &mut App| {
                         let header = format!("Rename {kind} '{}' to '{}' — {}", request.old, request.new, crate::domain::rename::summary(&request.occurrences.iter().collect::<Vec<_>>()));
                         let apply = apply.clone();
-                        let crate::ui::rename_dialog::RenameRequest { old, new, declaration, occurrences, rename_file, rename_variables, rename_tests } = request;
+                        let crate::ui::rename_dialog::RenameRequest { old, new, declaration, occurrences, rename_file, rename_variables, rename_inheritors, rename_tests } = request;
                         let word = old.clone();
                         let workspace = preview_workspace.clone();
                         let run = Rc::new(move |occurrences: Vec<crate::domain::rename::Occurrence>, window: &mut Window, cx: &mut App| {
                             // Edits made while previewing reach the disk first (stale
                             // positions are skipped).
                             workspace.update(cx, |this, cx| this.save_all_editors(cx)).ok();
-                            apply(crate::ui::rename_dialog::RenameRequest { old: old.clone(), new: new.clone(), declaration: declaration.clone(), occurrences, rename_file, rename_variables, rename_tests }, window, cx);
+                            apply(crate::ui::rename_dialog::RenameRequest { old: old.clone(), new: new.clone(), declaration: declaration.clone(), occurrences, rename_file, rename_variables, rename_inheritors, rename_tests }, window, cx);
                         });
                         preview_workspace
                             .update(cx, |this, cx| {
@@ -767,9 +767,10 @@ impl Workspace {
         }
     }
 
-    /// A Kotlin or Java class's rename offers, first, the variables named
-    /// after the class, then its tests (IntelliJ's `AutomaticVariableRenamer`
-    /// and `AutomaticTestRenamerFactory.TestsRenamer`, each with its own
+    /// A Kotlin or Java class's rename offers the variables named after the
+    /// class, then its inheritors, then its tests (IntelliJ's
+    /// `AutomaticVariableRenamer`, `AutomaticInheritorRenamer` and
+    /// `TestsRenamer`, in the Kotlin plugin's order, each with its own
     /// dialog); `run` then gets the chosen ones with their uses, none when
     /// there are none (or `kind` isn't a class's) or the dialogs are
     /// cancelled.
@@ -784,44 +785,73 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        use crate::domain::rename_variables::{suggest_name, Variable};
-        use crate::usecase::rename_symbol::RelatedVariable;
+        use crate::ui::rename_variables_dialog::{INHERITORS, TESTS, VARIABLES};
         if !is_class(&automatic.kind) || old == new {
             run(self, Vec::new(), window, cx);
             return;
         }
         let extension = automatic.declaration.rsplit('.').next().unwrap_or_default().to_owned();
         let related = if automatic.variables { crate::usecase::rename_symbol::related_variables(files, &occurrences, &old, &new) } else { Vec::new() };
-        let tests_files = files.clone();
-        let tests_extension = extension.clone();
-        let then = move |this: &mut Self, mut also: Vec<crate::usecase::rename_symbol::Also>, window: &mut Window, cx: &mut Context<Self>| {
-            if !automatic.tests {
-                run(this, also, window, cx);
-                return;
-            }
-            let task = this.code_index.read(cx).tests_named_after(automatic.declaration.clone(), old.clone(), cx);
-            cx.spawn_in(window, async move |this, cx| {
-                let tests = task.await;
-                this.update_in(cx, |this, window, cx| {
-                    let related = tests
-                        .into_iter()
-                        .filter_map(|t| {
-                            let variable = Variable { line: t.line, col: t.col, name: t.name, collection: false };
-                            let new_name = suggest_name(&variable, &old, &new);
-                            (new_name != variable.name).then_some(RelatedVariable { path: t.path, variable, new_name })
-                        })
-                        .collect();
-                    let finish = move |this: &mut Self, more: Vec<crate::usecase::rename_symbol::Also>, window: &mut Window, cx: &mut Context<Self>| {
-                        also.extend(more);
-                        run(this, also, window, cx);
-                    };
-                    this.choose_automatic(&crate::ui::rename_variables_dialog::TESTS, related, tests_files, &tests_extension, finish, window, cx);
-                })
-                .ok();
-            })
-            .detach();
+        let names = (old, new);
+        let (tests_names, tests_files, tests_extension) = (names.clone(), files.clone(), extension.clone());
+        let tests = move |this: &mut Self, also: Vec<crate::usecase::rename_symbol::Also>, window: &mut Window, cx: &mut Context<Self>| {
+            let task = automatic.tests.then(|| this.code_index.read(cx).tests_named_after(automatic.declaration.clone(), tests_names.0.clone(), cx));
+            this.classes_step(&TESTS, task, tests_names, tests_files, tests_extension, also, run, window, cx);
         };
-        self.choose_automatic(&crate::ui::rename_variables_dialog::VARIABLES, related, files.clone(), &extension, then, window, cx);
+        let (inheritors_names, inheritors_files, inheritors_extension) = (names.clone(), files.clone(), extension.clone());
+        let inheritors = move |this: &mut Self, also: Vec<crate::usecase::rename_symbol::Also>, window: &mut Window, cx: &mut Context<Self>| {
+            let task = automatic.inheritors.then(|| this.code_index.read(cx).inheritors_of(inheritors_names.0.clone(), cx));
+            this.classes_step(&INHERITORS, task, inheritors_names, inheritors_files, inheritors_extension, also, tests, window, cx);
+        };
+        self.choose_automatic(&VARIABLES, related, files.clone(), &extension, inheritors, window, cx);
+    }
+
+    /// A renamer of classes (inheritors, tests): the classes `task` finds
+    /// whose names change with the class's (`names`: old, new) offered in
+    /// its dialog, the chosen ones added to `also` before `next`.
+    #[allow(clippy::too_many_arguments)]
+    fn classes_step(
+        &mut self,
+        labels: &'static crate::ui::rename_variables_dialog::Labels,
+        task: Option<gpui_kit::Task<Vec<crate::index::nav::Target>>>,
+        names: (String, String),
+        files: crate::infra::project_files::DiskFiles,
+        extension: String,
+        mut also: Vec<crate::usecase::rename_symbol::Also>,
+        next: impl FnOnce(&mut Self, Vec<crate::usecase::rename_symbol::Also>, &mut Window, &mut Context<Self>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::domain::rename_variables::{suggest_name, Variable};
+        use crate::usecase::rename_symbol::RelatedVariable;
+        let Some(task) = task else {
+            next(self, also, window, cx);
+            return;
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            let classes = task.await;
+            this.update_in(cx, |this, window, cx| {
+                let (old, new) = names;
+                let related = classes
+                    .into_iter()
+                    // Not one an earlier dialog renames already (an inheritor
+                    // that's also a test).
+                    .filter(|t| !also.iter().any(|a| a.old == t.name && a.file.as_deref() == Some(t.path.as_str())))
+                    .filter_map(|t| {
+                        let variable = Variable { line: t.line, col: t.col, name: t.name, collection: false };
+                        let new_name = suggest_name(&variable, &old, &new);
+                        (new_name != variable.name).then_some(RelatedVariable { path: t.path, variable, new_name })
+                    })
+                    .collect();
+                let finish = move |this: &mut Self, more: Vec<crate::usecase::rename_symbol::Also>, window: &mut Window, cx: &mut Context<Self>| {
+                    also.extend(more);
+                    next(this, also, window, cx);
+                };
+                this.choose_automatic(labels, related, files, &extension, finish, window, cx);
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// One automatic renamer's dialog for `related` (none: straight on);
@@ -894,7 +924,7 @@ impl Workspace {
                 occurrences.extend(word_positions(&text, new).into_iter().map(|(line, col)| crate::domain::rename::Occurrence { path: path.to_owned(), line, col, text: String::new(), code: true, other: None }));
             }
         }
-        let automatic = Automatic { kind: pending.kind.clone(), variables: true, tests: true, declaration: pending.declaration.clone() };
+        let automatic = Automatic { kind: pending.kind.clone(), variables: true, inheritors: true, tests: true, declaration: pending.declaration.clone() };
         let (path, old, new, before) = (path.to_owned(), old.to_owned(), new.to_owned(), before.to_owned());
         self.with_automatic_renames(automatic, &files.clone(), occurrences, old.clone(), new.clone(), move |this, also, window, cx| this.finish_in_place_rename(&path, &old, &new, &before, pending, files, &also, window, cx), window, cx);
     }
@@ -1567,6 +1597,7 @@ pub(super) struct Automatic {
     /// The renamed symbol's kind: only a class's offer any.
     kind: String,
     variables: bool,
+    inheritors: bool,
     tests: bool,
     /// The class's file.
     declaration: String,

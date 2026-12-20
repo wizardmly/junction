@@ -1302,6 +1302,16 @@ impl CodeIndex {
         })
     }
 
+    /// The project's classes inheriting from the class `name`, directly or
+    /// not (`ClassInheritorsSearch`, deep): what Rename inheritors offers.
+    pub fn inheritors_of(&self, name: String, cx: &App) -> Task<Vec<Target>> {
+        let index = self.index.clone();
+        cx.background_spawn(async move {
+            let Ok(index) = index.read() else { return Vec::new() };
+            super::hierarchy::inheritors(&index, &name)
+        })
+    }
+
     /// The tests a rename of the class `name` declared at `path` offers to
     /// rename along (Rename tests).
     pub fn tests_named_after(&self, path: String, name: String, cx: &App) -> Task<Vec<Target>> {

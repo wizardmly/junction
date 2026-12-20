@@ -332,6 +332,19 @@ struct Parent {
 }
 
 /// The gutter markers of a file, from its current text and symbols.
+/// Every Kotlin and Java class of the project inheriting from the class
+/// `name`, directly or further down: what Rename inheritors offers
+/// (`ClassInheritorsSearch`, deep).
+pub fn inheritors(index: &ProjectIndex, name: &str) -> Vec<Target> {
+    let read = |p: &str| read_text(index, p);
+    let mut scopes = Scopes::new(index, &read);
+    subtypes(&mut scopes, name, None)
+        .into_iter()
+        .filter(|(path, _, _)| !ProjectIndex::is_external(path) && (path.ends_with(".kt") || path.ends_with(".java")))
+        .map(|(path, entry, s)| target(path, entry, s))
+        .collect()
+}
+
 pub fn gutter_marks(index: &ProjectIndex, path: &str, text: &str, symbols: &[Symbol]) -> Vec<GutterMark> {
     let read = |p: &str| if p == path { Some(text.to_owned()) } else { read_text(index, p) };
     marks_with(index, path, symbols, &read)
@@ -779,6 +792,18 @@ mod tests {
     fn supers(index: &ProjectIndex, path: &str, line: u32) -> Option<(SuperOf, Vec<String>)> {
         let symbols = index.files[path].symbols.clone();
         super_targets(index, path, "", &symbols, line).map(|(of, targets)| (of, targets.iter().map(|t| format!("{}:{}", t.path, t.line)).collect()))
+    }
+
+    #[test]
+    fn finds_every_inheritor_for_rename() {
+        let index = index_of(&[
+            ("TopicsRepository.kt", Lang::Kotlin, "interface TopicsRepository\n"),
+            ("Offline.kt", Lang::Kotlin, "open class OfflineFirstTopicsRepository : TopicsRepository\nclass CachedTopicsRepository : OfflineFirstTopicsRepository()\n"),
+            ("Fake.java", Lang::Java, "class FakeTopicsRepository implements TopicsRepository {}\n"),
+        ]);
+        let mut names: Vec<_> = inheritors(&index, "TopicsRepository").into_iter().map(|t| t.name).collect();
+        names.sort();
+        assert_eq!(names, ["CachedTopicsRepository", "FakeTopicsRepository", "OfflineFirstTopicsRepository"]);
     }
 
     #[test]
