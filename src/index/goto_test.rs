@@ -13,7 +13,7 @@ use super::symbols::{Symbol, SymbolKind};
 
 /// A test source: Find in Files' test scope, or an Android source set of
 /// tests (`src/testDemo`, `src/androidTestProd`, `src/jvmTest`).
-fn is_test_path(path: &str) -> bool {
+pub fn is_test_path(path: &str) -> bool {
     super::text_search::is_test_path(path) || path.split("src/").nth(1).and_then(|rest| rest.split('/').next()).is_some_and(|set| set.starts_with("test") || set.starts_with("androidTest") || set.ends_with("Test"))
 }
 
@@ -121,6 +121,17 @@ pub fn find(index: &ProjectIndex, path: &str, name: &str) -> Found {
     }
     found.sort_by(|a, b| (a.0, &a.1.name, &a.1.path).cmp(&(b.0, &b.1.name, &b.1.path)));
     Found { name: name.to_owned(), is_test, targets: found.into_iter().map(|(_, t)| t).collect() }
+}
+
+/// The test classes a rename of the class `name` (declared at `path`)
+/// offers to rename along, as IntelliJ's `TestsRenamer`: tests whose names
+/// contain the class's (Kotlin and Java ones); none for a test itself.
+pub fn tests_named_after(index: &ProjectIndex, path: &str, name: &str) -> Vec<Target> {
+    let found = find(index, path, name);
+    if found.is_test {
+        return Vec::new();
+    }
+    found.targets.into_iter().filter(|t| t.name.contains(name) && (t.path.ends_with(".kt") || t.path.ends_with(".java"))).collect()
 }
 
 /// The chooser's title: "Choose Test for NiaAppState (2 found)".

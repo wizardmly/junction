@@ -1302,6 +1302,13 @@ impl CodeIndex {
         })
     }
 
+    /// The tests a rename of the class `name` declared at `path` offers to
+    /// rename along (Rename tests).
+    pub fn tests_named_after(&self, path: String, name: String, cx: &App) -> Task<Vec<Target>> {
+        let index = self.index.clone();
+        cx.background_spawn(async move { index.read().map(|index| super::goto_test::tests_named_after(&index, &path, &name)).unwrap_or_default() })
+    }
+
     /// Go to Super Method (Ctrl+U) at `offset`: what the declaration around
     /// it overrides or implements, or a type's supertypes.
     pub fn super_targets(&self, path: String, text: String, offset: usize, cx: &App) -> Task<Option<(super::hierarchy::SuperOf, Vec<Target>)>> {
