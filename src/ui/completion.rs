@@ -420,7 +420,9 @@ fn server_items(lang: crate::index::lang::Lang, text: &str, offset: usize, expli
 /// popup lists it when the typed word is its key: the key, its example
 /// greyed at the right; picked, the editor expands it.
 fn postfix_item(text: &str, offset: usize, rope: &Rope) -> Option<CompletionItem> {
-    let (postfix, _, dot) = crate::domain::postfix_templates::at(text, offset)?;
+    // An `Int` as its declaration shows (`count.fori` loops over numbers).
+    let is_int = |range| crate::index::types::type_of(crate::index::lang::Lang::Kotlin, text, range, &|_| Vec::new()).is_some_and(|t| t.ty == "Int");
+    let (postfix, _, dot) = crate::domain::postfix_templates::at_typed(text, offset, &is_int)?;
     let typed = &text[dot + 1..offset];
     let range = lsp_types::Range { start: rope.offset_to_position(dot + 1), end: rope.offset_to_position(offset) };
     Some(CompletionItem {
