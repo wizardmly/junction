@@ -1610,8 +1610,8 @@ fn binding_doc(index: &RwLock<ProjectIndex>, root: &Path, lang: Lang, source: &s
             paths.into_iter().filter_map(|p| std::fs::read_to_string(if ProjectIndex::is_external(p) { PathBuf::from(p) } else { root.join(p) }).ok()).collect()
         };
         let receiver = |at: usize, name: &str| super::type_info::receiver_type(&index, lang, source, at, name);
-        let is_function = |name: &str| super::type_info::is_function(&index, name);
-        if let Some(definition) = super::type_info::kotlin_local_definition(source, at, &classes, &receiver, &is_function) {
+        let function = |name: &str| super::type_info::function(&index, name);
+        if let Some(definition) = super::type_info::kotlin_local_definition(source, at, &classes, &receiver, &function) {
             shown = definition;
         }
     }
