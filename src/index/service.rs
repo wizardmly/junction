@@ -693,12 +693,12 @@ impl CodeIndex {
                     let file = if ProjectIndex::is_external(&t.path) { PathBuf::from(&t.path) } else { root.join(&t.path) };
                     let source = if t.path == path { text.clone() } else { std::fs::read_to_string(file).ok()? };
                     let at = super::special::byte_offset(&source, t.line, t.col)?;
-                    return binding_doc(lang, &source, at, &t.path);
+                    return binding_doc(&index, &root, lang, &source, at, &t.path);
                 }
             }
             // A class member (a property) is the index's: "property", not "local variable".
             if let Some(local) = super::locals::resolve(lang, &text, offset).filter(|l| !l.member) {
-                return binding_doc(lang, &text, local.decl, &path);
+                return binding_doc(&index, &root, lang, &text, local.decl, &path);
             }
             let targets = {
                 let index = index.read().unwrap();
@@ -1590,8 +1590,24 @@ fn parameter_usages(index: &ProjectIndex, root: &Path, path: &str, source: &str,
 
 /// Quick Documentation for a parameter or local variable named at byte `at`
 /// of `source`: its declaration, and a parameter's `@param` text.
-fn binding_doc(lang: Lang, source: &str, at: usize, path: &str) -> Option<String> {
-    let (shown, list) = super::quick_doc::binding(source, at)?;
+fn binding_doc(index: &RwLock<ProjectIndex>, root: &Path, lang: Lang, source: &str, at: usize, path: &str) -> Option<String> {
+    let (mut shown, list) = super::quick_doc::binding(source, at)?;
+    // Kotlin's (K2's) rendering: `local val name: Type`, `name: Type`,
+    // with the type inferred when not written.
+    if lang == Lang::Kotlin {
+        let index = index.read().unwrap();
+        let jvm = |p: &str| p.ends_with(".java") || p.ends_with(".kt");
+        let classes = |name: &str| -> Vec<String> {
+            let mut paths: Vec<&str> = index.symbols_named(name).filter(|(p, _, s)| s.kind.is_type() && jvm(p)).map(|(p, _, _)| p).collect();
+            paths.dedup();
+            paths.into_iter().filter_map(|p| std::fs::read_to_string(if ProjectIndex::is_external(p) { PathBuf::from(p) } else { root.join(p) }).ok()).collect()
+        };
+        let receiver = |at: usize, name: &str| super::type_info::receiver_type(&index, lang, source, at, name);
+        let is_function = |name: &str| super::type_info::is_function(&index, name);
+        if let Some(definition) = super::type_info::kotlin_local_definition(source, at, &classes, &receiver, &is_function) {
+            shown = definition;
+        }
+    }
     let mut out = format!("```{}\n{shown}\n```\n", lang.language_id());
     let name = nav::word_at(source, at).map(|(w, _)| w).unwrap_or_default();
     if let Some(doc) = list.and_then(|line| super::quick_doc::parameter_doc(source, line, &name)) {

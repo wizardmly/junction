@@ -42,24 +42,8 @@ impl FileEditor {
         let typed: Vec<(Target, String)> = {
             let index = index.as_ref().and_then(|i| i.read().ok());
             let classes = |n: &str| self.class_texts(n, false, cx);
-            // A name typed as the receiver of a member after it would be.
-            let receiver = |at: usize, name: &str| {
-                let index = index.as_deref()?;
-                let probe = format!("{}{name}.x{}", &text[..at], &text[at..]);
-                crate::index::nav::member_receivers(index, lang, &probe, at + name.len() + 1)?.into_iter().next()
-            };
-            // A function's name, not a class's.
-            let is_function = |name: &str| {
-                index.as_deref().is_some_and(|index| {
-                    let mut kinds = index.symbols_named(name).map(|(_, _, s)| s.kind);
-                    let (mut function, mut class) = (false, false);
-                    for kind in kinds.by_ref() {
-                        function |= kind.is_callable();
-                        class |= kind.is_type();
-                    }
-                    function && !class
-                })
-            };
+            let receiver = |at: usize, name: &str| index.as_deref().and_then(|index| type_info::receiver_type(index, lang, &text, at, name));
+            let is_function = |name: &str| index.as_deref().is_some_and(|index| type_info::is_function(index, name));
             targets.into_iter().filter_map(|t| type_info::type_of(lang, &text, &t, &classes, &receiver, &is_function).map(|ty| (t, ty))).collect()
         };
         match typed.len() {
