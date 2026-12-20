@@ -49,7 +49,7 @@ pub fn candidates(index: &ProjectIndex, path: &str, text: &str, offset: usize) -
     // The types the call is a member of: the receiver's, or `this`'s (the
     // classes around the call), with their supertypes.
     let types: Vec<String> = if call.member {
-        super::nav::member_receivers(index, lang, text, call.start).unwrap_or_default()
+        super::nav::member_receivers(index, lang, text, call.start).unwrap_or_default().into_iter().map(|t| t.rsplit('.').next().unwrap_or_default().to_owned()).collect()
     } else {
         let line = text[..call.start].matches('\n').count() as u32;
         let around: Vec<&symbols::Symbol> = own.iter().filter(|s| s.kind.is_type() && s.line <= line && line <= s.end_line).collect();

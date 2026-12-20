@@ -178,8 +178,7 @@ pub fn definitions(index: &ProjectIndex, path: &str, lang: Lang, text: &str, off
                 score += 25;
             }
         }
-        let owner = s.container.as_deref().and_then(|c| c.rsplit(['.', ':']).next());
-        if let Some(depth) = receivers.iter().position(|r| Some(r.as_str()) == owner) {
+        if let Some(depth) = receivers.iter().position(|r| owned_by(s.container.as_deref(), r)) {
             score += RECEIVER * (10 - depth.min(9) as i32);
         }
         if as_type && s.kind.is_type() {
@@ -264,7 +263,7 @@ pub fn definitions(index: &ProjectIndex, path: &str, lang: Lang, text: &str, off
             let member_of = |t: &Target| -> Option<String> {
                 let owner = t.container.as_deref()?.rsplit(['.', ':']).next()?;
                 let declared = index.file(&t.path).is_some_and(|e| e.symbols.iter().any(|s| s.kind.is_type() && s.name == owner));
-                (declared && receivers.iter().any(|r| r == owner)).then(|| owner.to_owned())
+                (declared && receivers.iter().any(|r| owned_by(t.container.as_deref(), r))).then(|| owner.to_owned())
             };
             let mut owners: Vec<String> = candidates.iter().filter_map(|(_, t)| member_of(t)).collect();
             owners.sort();
@@ -442,9 +441,31 @@ pub fn member_receivers(index: &ProjectIndex, lang: Lang, text: &str, start: usi
     Some(if q.chars().all(is_word_char) && start - at <= q.len() + 3 { super::special::receivers(index, lang, text, &q, at) } else { Vec::new() })
 }
 
+/// Whether a member declared in `container` belongs to the receiver type
+/// `ty`: a simple name (`Repo`) matches the container's last name; a
+/// qualified one (`FeedState.Success`, from a smart cast) the container's
+/// ending, so another `Success` class isn't taken for it.
+pub(crate) fn owned_by(container: Option<&str>, ty: &str) -> bool {
+    let Some(container) = container else { return false };
+    if ty.contains('.') {
+        container == ty || container.strip_suffix(ty).is_some_and(|outer| outer.ends_with(['.', ':']))
+    } else {
+        container.rsplit(['.', ':']).next() == Some(ty)
+    }
+}
+
+/// Whether the type symbol `s` is `ty`, simple or qualified (see [`owned_by`]).
+pub(crate) fn names_type(s: &super::symbols::Symbol, ty: &str) -> bool {
+    match ty.rsplit_once('.') {
+        Some((outer, name)) => s.name == name && owned_by(s.container.as_deref(), outer),
+        None => s.name == ty,
+    }
+}
+
 /// A type and its supertypes, nearest first.
 fn with_supers(index: &ProjectIndex, ty: String) -> Vec<String> {
-    let supers: Vec<String> = index.symbols_named(&ty).filter(|(_, _, s)| s.kind.is_type()).flat_map(|(_, _, s)| s.supers.clone()).collect();
+    let simple = ty.rsplit('.').next().unwrap_or_default();
+    let supers: Vec<String> = index.symbols_named(simple).filter(|(_, _, s)| s.kind.is_type() && names_type(s, &ty)).flat_map(|(_, _, s)| s.supers.clone()).collect();
     std::iter::once(ty).chain(super::special::super_chain(index, &supers)).collect()
 }
 
@@ -469,6 +490,10 @@ fn receiver_type(index: &ProjectIndex, lang: Lang, text: &str, start: usize, dep
                 return Some(ty);
             }
         }
+        // `is Success -> state.feed`: the type it was smart-cast to.
+        if !call && let Some(ty) = smart_cast(text, at, &name) {
+            return Some(ty);
+        }
         // `it` and lambda parameters shadow the file's other declarations.
         if !call {
             if let Some(ty) = lambda_param_type(index, lang, text, at, &name, depth + 1) {
@@ -489,7 +514,7 @@ fn receiver_type(index: &ProjectIndex, lang: Lang, text: &str, start: usize, dep
     if depth < 2 {
         let owner = receiver_type(index, lang, text, at, depth + 1)?;
         for (p, _, s) in index.symbols_named(&name) {
-            if s.container.as_deref().and_then(|c| c.rsplit(['.', ':']).next()) != Some(owner.as_str()) {
+            if !owned_by(s.container.as_deref(), &owner) {
                 continue;
             }
             // The lines the entry was built from: an open file's unsaved text.
@@ -498,6 +523,74 @@ fn receiver_type(index: &ProjectIndex, lang: Lang, text: &str, start: usize, dep
                 return Some(ty);
             }
         }
+    }
+    None
+}
+
+/// The type Kotlin smart-casts `name` to at `at` (a best effort, by the
+/// text): inside a `when (name) { is T -> … }` branch, a subject-less
+/// `when { name is T -> … }` branch, or an `if (name is T) { … }` block
+/// (`&&`-joined conditions too). The type as written (`FeedState.Success`).
+fn smart_cast(text: &str, at: usize, name: &str) -> Option<String> {
+    if !text.contains(" is ") || !name.chars().all(is_word_char) {
+        return None;
+    }
+    const TY: &str = r"([A-Za-z_][\w.]*)";
+    let simple = |c: regex::Captures| c.get(1).map(|t| t.as_str().to_owned());
+    let name_re = regex::escape(name);
+    // `when (name)` (or `when (val name = …)`) opening the brace at `brace`.
+    let subject_is_name = |brace: usize| -> bool {
+        let Some(inner) = text[..brace].trim_end().strip_suffix(')') else { return false };
+        let Some(open) = unmatched_before(inner, inner.len(), '(', ')') else { return false };
+        let head = inner[..open].trim_end();
+        let subject = inner[open + 1..].trim();
+        let named = subject == name || subject.strip_prefix("val ").is_some_and(|rest| rest.trim_start().strip_prefix(name).is_some_and(|r| !r.starts_with(is_word_char)));
+        named && head.ends_with("when") && !head[..head.len() - 4].ends_with(is_word_char)
+    };
+    // A branch whose condition is at the end of `head` (before its `{`) or,
+    // with `line`, at the start of the line (`is T -> name.x`).
+    let branch = |head: &str, line: bool, entry_brace: Option<usize>| -> Option<String> {
+        let (subject_form, plain_form) = if line {
+            (format!(r"^\s*is\s+{TY}\s*->"), format!(r"^\s*{name_re}\s+is\s+{TY}\s*->"))
+        } else {
+            (format!(r"(?:^|[\s;{{}}])is\s+{TY}\s*->\s*$"), format!(r"(?:^|[\s;{{}}]){name_re}\s+is\s+{TY}\s*->\s*$"))
+        };
+        if let Some(c) = cached_regex(&plain_form)?.captures(head) {
+            return simple(c);
+        }
+        let c = cached_regex(&subject_form)?.captures(head)?;
+        entry_brace.filter(|b| subject_is_name(*b))?;
+        simple(c)
+    };
+    // The branch on the caret's own line.
+    let line_start = text[..at].rfind('\n').map_or(0, |i| i + 1);
+    if let Some(ty) = branch(&text[line_start..at], true, unmatched_before(text, line_start, '{', '}')) {
+        return Some(ty);
+    }
+    let if_re = cached_regex(&format!(r"(?:^|&&)\s*{name_re}\s+is\s+{TY}\s*(?:&&|$)"))?;
+    let mut end = at;
+    for _ in 0..16 {
+        let brace = unmatched_before(text, end, '{', '}')?;
+        let head = text[..brace].trim_end();
+        if let Some(ty) = branch(head, false, unmatched_before(text, brace, '{', '}')) {
+            return Some(ty);
+        }
+        // `if (name is T) {`.
+        if let Some(inner) = head.strip_suffix(')')
+            && let Some(open) = unmatched_before(inner, inner.len(), '(', ')')
+        {
+            let before = inner[..open].trim_end();
+            let condition = &inner[open + 1..];
+            if before.ends_with("if") && !before[..before.len() - 2].ends_with(is_word_char) && !condition.contains("||") {
+                if let Some(c) = if_re.captures(condition.trim()) {
+                    return simple(c);
+                }
+            }
+        }
+        if matches!(brace_kind(text, brace), Brace::Declaration) {
+            return None;
+        }
+        end = brace;
     }
     None
 }
@@ -772,7 +865,7 @@ fn element_type(index: &ProjectIndex, lang: Lang, text: &str, start: usize, dept
     // A member of another receiver: `holder.repos.first()`.
     let owner = receiver_type(index, lang, text, at, depth + 1)?;
     for (p, _, s) in index.symbols_named(&name) {
-        if s.container.as_deref().and_then(|c| c.rsplit(['.', ':']).next()) != Some(owner.as_str()) {
+        if !owned_by(s.container.as_deref(), &owner) {
             continue;
         }
         let line = index.read_text(p).and_then(|t| t.lines().nth(s.line as usize).map(str::to_owned))?;
@@ -2669,6 +2762,26 @@ mod tests {
         assert_eq!(first("fun f(topics: List<Topic>) {\n    for (topic in topics) {\n        topic.\n    }\n}\n").as_deref(), Some("Topic"));
         assert_eq!(first("fun f(h: Holder) {\n    for (topic in h.topics.filter { it.name != \"\" }) {\n        topic.\n    }\n}\n").as_deref(), Some("Topic"));
         assert_eq!(first("fun f(n: Int) {\n    for (i in 0 until n) {\n        i.\n    }\n}\n"), None);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_smart_cast_types_its_branch() {
+        let (dir, index) = project(&[("State.kt", "sealed interface FeedState {\n    data object Loading : FeedState\n    data class Success(val feed: List<String>) : FeedState\n}\n")]);
+        let first = |text: &str| {
+            let at = text.find(".\n").or_else(|| text.find(". ")).unwrap() + 1;
+            member_receivers(&index, Lang::Kotlin, text, at).and_then(|r| r.first().cloned())
+        };
+        let f = |body: &str| format!("fun f(state: FeedState, other: FeedState) {{\n{body}\n}}\n");
+        assert_eq!(first(&f("    when (state) {\n        is FeedState.Success -> {\n            state.\n        }\n    }")).as_deref(), Some("FeedState.Success"));
+        assert_eq!(first(&f("    when (state) {\n        FeedState.Loading -> Unit\n        is FeedState.Success -> state. \n    }")).as_deref(), Some("FeedState.Success"));
+        assert_eq!(first(&f("    when {\n        state is FeedState.Success -> list(state. )\n    }")).as_deref(), Some("FeedState.Success"), "the whole branch");
+        assert_eq!(first(&f("    when {\n        state is FeedState.Success -> {\n            state.\n        }\n    }")).as_deref(), Some("FeedState.Success"));
+        assert_eq!(first(&f("    if (state is FeedState.Success && other != state) {\n        listOf(1).map { state. }\n    }")).as_deref(), Some("FeedState.Success"));
+        // Not this variable, or not certain.
+        assert_eq!(first(&f("    when (other) {\n        is FeedState.Success -> {\n            state.\n        }\n    }")).as_deref(), Some("FeedState"));
+        assert_eq!(first(&f("    if (state is FeedState.Success || other == state) {\n        state.\n    }")).as_deref(), Some("FeedState"));
+        assert_eq!(first(&f("    if (other is FeedState.Success) {\n        state.\n    }")).as_deref(), Some("FeedState"));
         std::fs::remove_dir_all(&dir).ok();
     }
 

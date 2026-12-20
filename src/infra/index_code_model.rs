@@ -149,8 +149,10 @@ impl CodeModel for IndexCodeModel<'_> {
         let mut out = Vec::new();
         let mut seen_files = std::collections::HashSet::new();
         for (depth, ty) in types.iter().enumerate() {
-            for (path, entry, s) in self.index.symbols_named(ty) {
-                if !s.kind.is_type() || !family.contains(&entry.lang) || !seen_files.insert((path.to_owned(), ty.clone())) {
+            // A smart cast's `Outer.Inner`: that class only, not others of its name.
+            let simple = ty.rsplit('.').next().unwrap_or(ty);
+            for (path, entry, s) in self.index.symbols_named(simple) {
+                if !s.kind.is_type() || !nav::names_type(s, ty) || !family.contains(&entry.lang) || !seen_files.insert((path.to_owned(), ty.clone())) {
                     continue;
                 }
                 let scope = if ProjectIndex::is_external(path) { Scope::Library } else { Scope::Project };
@@ -163,16 +165,16 @@ impl CodeModel for IndexCodeModel<'_> {
                     if matches!(m.kind, SymbolKind::Constructor) {
                         continue;
                     }
-                    let owner = m.container.as_deref().and_then(|c| c.rsplit(['.', ':']).next());
+                    let own = nav::owned_by(m.container.as_deref(), ty);
                     // A named companion's members, `companion object Named`.
                     let in_named_companion = kotlin && m.container.as_deref().and_then(|c| c.rsplit_once('.')).is_some_and(|(outer, _)| outer == type_path);
-                    if owner != Some(ty.as_str()) && !in_named_companion {
+                    if !own && !in_named_companion {
                         continue;
                     }
                     let texts = texts.get_or_insert_with(|| self.completion_texts(path, entry));
                     let text = texts.get(&(m.line, m.name.clone()));
                     let class_level = text.is_some_and(|t| t.class_level);
-                    if in_named_companion && (!class_level || owner == Some(ty.as_str())) {
+                    if in_named_companion && (!class_level || own) {
                         continue;
                     }
                     // IntelliJ's completion: a value reaches the instance
@@ -199,7 +201,7 @@ impl CodeModel for IndexCodeModel<'_> {
                         continue;
                     }
                     let mut c = Candidate::new(m.name.clone(), kind_of(m.kind), scope);
-                    c.owner = Some(ty.clone());
+                    c.owner = Some(simple.to_owned());
                     c.flavor = flavor(m);
                     if let Some(text) = text {
                         describe(&mut c, text, None);
@@ -210,7 +212,7 @@ impl CodeModel for IndexCodeModel<'_> {
                 // through its name: after its own members (`kotlin.Enum`'s).
                 if self.lang == Lang::Kotlin && depth == 0 && s.kind == SymbolKind::Enum {
                     let inherited = if type_access { scope } else { Scope::Library };
-                    out.extend(completion::kotlin_enum_members(ty, type_access, inherited));
+                    out.extend(completion::kotlin_enum_members(simple, type_access, inherited));
                 }
             }
         }
@@ -604,6 +606,20 @@ mod tests {
         let names: Vec<&str> = got.iter().map(|(n, _)| n.as_str()).collect();
         assert_eq!(names, ["ANDROID", "DEFAULT", "entries", "valueOf", "values"]);
         assert!(got.contains(&("entries".to_owned(), "EnumEntries<ThemeBrand>".to_owned())));
+    }
+
+    #[test]
+    fn a_smart_cast_offers_that_class_members_only() {
+        let feed = "package com.app\n\nsealed interface FeedState {\n    data object Loading : FeedState\n    data class Success(val feed: List<String>) : FeedState\n}\n";
+        let search = "package com.app\n\nsealed interface SearchState {\n    data class Success(val results: List<String>) : SearchState\n}\n";
+        let (_dir, index) = project(&[("Feed.kt", feed), ("Search.kt", search)]);
+        let model = IndexCodeModel::new(&index, Lang::Kotlin, "Main.kt");
+        let text = "package com.app\n\nfun f(state: FeedState) {\n    when (state) {\n        is FeedState.Success -> state.\n    }\n}\n";
+        let at = text.find(".\n").unwrap() + 1;
+        let out = complete_code::complete(&model, text, at, false, Some(ImportStyle::Kotlin));
+        let names: Vec<String> = out.items.into_iter().map(|c| c.candidate.name).collect();
+        assert_eq!(names.first().map(String::as_str), Some("feed"), "{names:?}");
+        assert!(!names.contains(&"results".to_owned()), "another Success class: {names:?}");
     }
 
     #[test]
