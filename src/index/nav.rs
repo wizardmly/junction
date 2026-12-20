@@ -529,10 +529,11 @@ fn receiver_type(index: &ProjectIndex, lang: Lang, text: &str, start: usize, dep
 
 /// The type Kotlin smart-casts `name` to at `at` (a best effort, by the
 /// text): inside a `when (name) { is T -> … }` branch, a subject-less
-/// `when { name is T -> … }` branch, or an `if (name is T) { … }` block
-/// (`&&`-joined conditions too). The type as written (`FeedState.Success`).
+/// `when { name is T -> … }` branch, an `if (name is T) { … }` block
+/// (`&&`-joined conditions too), the right of `name is T &&`, or after an
+/// `if (name !is T) return` in the block. The type as written (`FeedState.Success`).
 fn smart_cast(text: &str, at: usize, name: &str) -> Option<String> {
-    if !text.contains(" is ") || !name.chars().all(is_word_char) {
+    if !text.contains(" is ") && !text.contains("!is ") || !name.chars().all(is_word_char) {
         return None;
     }
     const TY: &str = r"([A-Za-z_][\w.]*)";
@@ -567,10 +568,33 @@ fn smart_cast(text: &str, at: usize, name: &str) -> Option<String> {
     if let Some(ty) = branch(&text[line_start..at], true, unmatched_before(text, line_start, '{', '}')) {
         return Some(ty);
     }
+    // `name is T && name.x`: the right of `&&` in the same condition.
+    let and_re = cached_regex(&format!(r"\b{name_re}\s+is\s+{TY}\s*&&"))?;
+    if let Some(c) = and_re.captures_iter(&text[line_start..at]).last() {
+        let rest = &text[line_start + c.get(0)?.end()..at];
+        let mut open = 0i32;
+        let inside = rest.chars().all(|ch| {
+            match ch {
+                '(' => open += 1,
+                ')' => open -= 1,
+                _ => {}
+            }
+            open >= 0 && !matches!(ch, ';' | '{' | '}')
+        });
+        if inside && !rest.contains("||") {
+            return simple(c);
+        }
+    }
     let if_re = cached_regex(&format!(r"(?:^|&&)\s*{name_re}\s+is\s+{TY}\s*(?:&&|$)"))?;
+    // `if (name !is T) return` (or `throw`, `continue`, `break`) earlier in a block.
+    let exit_re = cached_regex(&format!(r"(?m)^\s*if\s*\(\s*{name_re}\s+!is\s+{TY}\s*\)\s*\{{?\s*(?:return|throw|continue|break)\b"))?;
     let mut end = at;
     for _ in 0..16 {
         let brace = unmatched_before(text, end, '{', '}')?;
+        let exit = exit_re.captures_iter(&text[brace + 1..end]).filter(|c| unmatched_before(text, brace + 1 + c.get(0).map_or(0, |m| m.start()), '{', '}') == Some(brace)).last();
+        if let Some(c) = exit {
+            return simple(c);
+        }
         let head = text[..brace].trim_end();
         if let Some(ty) = branch(head, false, unmatched_before(text, brace, '{', '}')) {
             return Some(ty);
@@ -2782,6 +2806,14 @@ mod tests {
         assert_eq!(first(&f("    when (other) {\n        is FeedState.Success -> {\n            state.\n        }\n    }")).as_deref(), Some("FeedState"));
         assert_eq!(first(&f("    if (state is FeedState.Success || other == state) {\n        state.\n    }")).as_deref(), Some("FeedState"));
         assert_eq!(first(&f("    if (other is FeedState.Success) {\n        state.\n    }")).as_deref(), Some("FeedState"));
+        // The right of `&&`; after an early exit.
+        assert_eq!(first(&f("    if (state is FeedState.Success && state. ) {}")).as_deref(), Some("FeedState.Success"));
+        assert_eq!(first(&f("    if (state is FeedState.Success || state. ) {}")).as_deref(), Some("FeedState"));
+        assert_eq!(first(&f("    val ok = (state is FeedState.Success) && state. ")).as_deref(), Some("FeedState"), "the test is in its own parentheses");
+        assert_eq!(first(&f("    if (state !is FeedState.Success) return\n    listOf(1).map { state. }")).as_deref(), Some("FeedState.Success"));
+        assert_eq!(first(&f("    if (state !is FeedState.Success) {\n        return\n    }\n    state.")).as_deref(), Some("FeedState.Success"), "a block that returns");
+        assert_eq!(first(&f("    if (state !is FeedState.Success) {\n        log()\n    }\n    state.")).as_deref(), Some("FeedState"), "a block that goes on");
+        assert_eq!(first(&f("    if (other == null) {\n        if (state !is FeedState.Success) return\n    }\n    state.")).as_deref(), Some("FeedState"), "an inner block's");
         std::fs::remove_dir_all(&dir).ok();
     }
 
