@@ -5,7 +5,7 @@ features: [在编辑器里改名]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/rename-name-suggestions
-pr:
+pr: 700
 claimed: 2026-12-20
 files: [src/domain/name_suggestions.rs, src/index/name_suggestions.rs, src/ui/file_editor/rename_in_place.rs, src/ui/file_editor/templates.rs, src/ui/completion.rs]
 ---
