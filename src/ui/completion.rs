@@ -121,12 +121,9 @@ pub struct IndexCompletion {
     /// The index alone, not the file's language server (which would take
     /// the text it's given as the file's).
     pub index_only: bool,
-}
-
-impl IndexCompletion {
-    pub fn new(index: Entity<CodeIndex>, path: String) -> Rc<Self> {
-        Rc::new(Self { index, path, index_only: false })
-    }
+    /// Set while typing shouldn't pop completion up (the editor's rename
+    /// in place); Ctrl+Space still opens it.
+    pub quiet: Rc<std::cell::Cell<bool>>,
 }
 
 /// Completion in a code fragment typed outside its file (Evaluate
@@ -268,6 +265,9 @@ impl CompletionProvider for IndexCompletion {
     }
 
     fn is_completion_trigger(&self, _offset: usize, new_text: &str, _: &mut App) -> bool {
+        if self.quiet.get() {
+            return false;
+        }
         // IntelliJ pops up while an identifier is typed and after a dot; in
         // XML also on an attribute's value: after `=` (which adds the
         // quotes), a quote, `@`, `/`, `:`, `+` and a flag's `|`.

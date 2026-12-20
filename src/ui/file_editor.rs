@@ -594,6 +594,9 @@ pub struct FileEditor {
     /// In-place Introduce Variable, while its name is being edited.
     in_place: Option<in_place::InPlace>,
     renaming: Option<rename_in_place::RenameInPlace>,
+    /// Code completion doesn't pop up while typing (a rename in place,
+    /// whose own names lookup narrows instead, as IntelliJ's).
+    completion_quiet: Rc<std::cell::Cell<bool>>,
     context_focus: gpui_kit::FocusHandle,
     popup_focus: gpui_kit::FocusHandle,
     /// The file couldn't be read: no editing, saving or reloading.
@@ -1174,6 +1177,7 @@ impl FileEditor {
             template: None,
             in_place: None,
             renaming: None,
+            completion_quiet: Default::default(),
             context_focus: cx.focus_handle(),
             popup_focus: cx.focus_handle(),
             error,
@@ -1356,7 +1360,7 @@ impl FileEditor {
             true
         });
         let editable = !self.read_only();
-        let completion = crate::ui::completion::IndexCompletion::new(index.clone(), self.path.clone());
+        let completion = Rc::new(crate::ui::completion::IndexCompletion { index: index.clone(), path: self.path.clone(), index_only: false, quiet: self.completion_quiet.clone() });
         self.state.update(cx, |state, cx| {
             let lsp = state.lsp_mut();
             lsp.definition_provider = Some(provider.clone());
@@ -3941,6 +3945,7 @@ impl FileEditor {
 impl Render for FileEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.expire_context_info(cx);
+        self.completion_quiet.set(self.renaming());
         let java_file = self.path.ends_with(".java");
         let palette = cx.palette().clone();
         let read_only = self.read_only();
