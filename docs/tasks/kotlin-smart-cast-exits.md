@@ -5,7 +5,7 @@ features: [代码索引与跳转, 代码补全]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/kotlin-smart-cast-exits
-pr:
+pr: 710
 claimed: 2026-12-20
 files: [src/index/nav.rs]
 ---
