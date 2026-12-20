@@ -9,7 +9,7 @@ use crate::domain::rename::{apply, check_name, renamed_file, Occurrence};
 pub use crate::domain::project_files::ProjectFiles;
 
 /// What a rename changed.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Renamed {
     /// Files whose text changed (under their old paths).
     pub changed: Vec<String>,
