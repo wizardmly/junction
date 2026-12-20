@@ -59,6 +59,7 @@ pub mod rebase_dialog;
 pub mod rollback_dialog;
 pub mod remote_dialogs;
 pub mod rename_dialog;
+pub mod rename_variables_dialog;
 pub mod introduce_dialog;
 pub mod reformat_dialog;
 pub mod generate_dialog;

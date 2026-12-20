@@ -4,7 +4,8 @@
 
 use std::collections::BTreeMap;
 
-use crate::domain::rename::{apply, check_name, renamed_file, Occurrence};
+use crate::domain::rename::{apply_all, check_name, renamed_file, Occurrence};
+use crate::domain::rename_variables::{declared_with, suggest_name, Variable};
 
 pub use crate::domain::project_files::ProjectFiles;
 
@@ -20,23 +21,43 @@ pub struct Renamed {
     pub edits: Vec<(String, String, String)>,
 }
 
-/// Renames `old` to `new` at the given occurrences. `declaration` is the
+/// Another name renamed along with the symbol: a variable named after
+/// a renamed class (IntelliJ's automatic renamers).
+#[derive(Clone, Debug)]
+pub struct Also {
+    pub old: String,
+    pub new: String,
+    pub occurrences: Vec<Occurrence>,
+}
+
+/// Renames `old` to `new` at the given occurrences, and `also` the other
+/// names at theirs, in the same edit of each file. `declaration` is the
 /// file declaring the symbol: when `rename_file` and it's named after
 /// the old name, it's renamed too.
-pub fn rename(files: &dyn ProjectFiles, occurrences: &[Occurrence], old: &str, new: &str, declaration: &str, rename_file: bool) -> Result<Renamed, String> {
+pub fn rename_with(files: &dyn ProjectFiles, occurrences: &[Occurrence], old: &str, new: &str, declaration: &str, rename_file: bool, also: &[Also]) -> Result<Renamed, String> {
     let extension = declaration.rsplit('.').next().unwrap_or_default();
     check_name(extension, new)?;
-    if old == new {
+    for other in also {
+        check_name(extension, &other.new)?;
+    }
+    if old == new && also.is_empty() {
         return Ok(Renamed::default());
     }
-    let mut by_file: BTreeMap<&str, Vec<(u32, u32)>> = BTreeMap::new();
-    for o in occurrences {
-        by_file.entry(o.path.as_str()).or_default().push((o.line, o.col));
+    let mut by_file: BTreeMap<&str, Vec<(u32, u32, &str, &str)>> = BTreeMap::new();
+    if old != new {
+        for o in occurrences {
+            by_file.entry(o.path.as_str()).or_default().push((o.line, o.col, old, new));
+        }
+    }
+    for other in also {
+        for o in &other.occurrences {
+            by_file.entry(o.path.as_str()).or_default().push((o.line, o.col, other.old.as_str(), other.new.as_str()));
+        }
     }
     let mut result = Renamed::default();
-    for (path, positions) in by_file {
+    for (path, renames) in by_file {
         let text = files.read(path)?;
-        let (new_text, count) = apply(&text, &positions, old, new);
+        let (new_text, count) = apply_all(&text, &renames);
         if count > 0 {
             files.write(path, &new_text)?;
             result.changed.push(path.to_owned());
@@ -44,13 +65,50 @@ pub fn rename(files: &dyn ProjectFiles, occurrences: &[Occurrence], old: &str, n
             result.edits.push((path.to_owned(), text, new_text));
         }
     }
-    if rename_file {
+    if rename_file && old != new {
         if let Some(to) = renamed_file(declaration, old, new) {
             files.rename(declaration, &to)?;
             result.file = Some((declaration.to_owned(), to));
         }
     }
     Ok(result)
+}
+
+/// A variable a class rename offers to rename along.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RelatedVariable {
+    pub path: String,
+    pub variable: Variable,
+    /// The name `NameSuggester` makes from the class's new name.
+    pub new_name: String,
+}
+
+/// The variables and parameters a rename of the class `old` to `new`
+/// offers to rename along (IntelliJ's `AutomaticVariableRenamer`, for
+/// Kotlin and Java): those declared with the class at one of its
+/// `occurrences` in code, named after it. By name, as IntelliJ's
+/// `AutomaticRenamingDialog` lists them.
+pub fn related_variables(files: &dyn ProjectFiles, occurrences: &[Occurrence], old: &str, new: &str) -> Vec<RelatedVariable> {
+    let mut texts: BTreeMap<&str, Option<String>> = BTreeMap::new();
+    let mut out: Vec<RelatedVariable> = Vec::new();
+    for o in occurrences.iter().filter(|o| o.code) {
+        let kotlin = o.path.ends_with(".kt") || o.path.ends_with(".kts");
+        if !kotlin && !o.path.ends_with(".java") {
+            continue;
+        }
+        let Some(text) = texts.entry(o.path.as_str()).or_insert_with(|| files.read(&o.path).ok()) else { continue };
+        let Some(line) = text.lines().nth(o.line as usize) else { continue };
+        let Some(variable) = declared_with(line, o.line, o.col, old, new, kotlin) else { continue };
+        if out.iter().any(|r| r.path == o.path && r.variable.line == variable.line && r.variable.col == variable.col) {
+            continue;
+        }
+        let new_name = suggest_name(&variable, old, new);
+        if new_name != variable.name {
+            out.push(RelatedVariable { path: o.path.clone(), variable, new_name });
+        }
+    }
+    out.sort_by(|a, b| a.variable.name.cmp(&b.variable.name).then_with(|| a.path.cmp(&b.path)).then_with(|| a.variable.line.cmp(&b.variable.line)));
+    out
 }
 
 /// Undoes a rename, as Ctrl+Z after Android Studio's refactoring: the
@@ -114,7 +172,9 @@ pub fn redo_in_place(files: &dyn ProjectFiles, renamed: &Renamed, here: &str, be
     if files.read(here)? != before {
         return Err(format!("Cannot redo: {here} has changed since the undo"));
     }
-    redo(files, renamed)?;
+    // `here`'s own edit (variables renamed along in it) is in `after`.
+    let others = Renamed { edits: renamed.edits.iter().filter(|(path, _, _)| path != here).cloned().collect(), ..renamed.clone() };
+    redo(files, &others)?;
     let there = match &renamed.file {
         Some((from, to)) if from == here => to.clone(),
         _ => here.to_owned(),
@@ -151,6 +211,10 @@ mod tests {
         fn list(&self) -> Vec<String> {
             self.0.borrow().keys().cloned().collect()
         }
+    }
+
+    fn rename(files: &dyn ProjectFiles, occurrences: &[Occurrence], old: &str, new: &str, declaration: &str, rename_file: bool) -> Result<Renamed, String> {
+        rename_with(files, occurrences, old, new, declaration, rename_file, &[])
     }
 
     fn at(path: &str, line: u32, col: u32) -> Occurrence {
@@ -234,6 +298,44 @@ mod tests {
         undo(&files, &result).unwrap();
         redo(&files, &result).unwrap();
         assert_eq!(files.read("A.kt").unwrap(), "val z = 1\nval y = z\n");
+    }
+
+    #[test]
+    fn renames_variables_along_with_their_class() {
+        let files = Files::default();
+        files.write("a/Topic.kt", "class Topic\n").unwrap();
+        files.write("a/Use.kt", "fun f(topic: Topic, topics: List<Topic>, t: Topic) = topic\n").unwrap();
+        let class = [at("a/Topic.kt", 0, 6), at("a/Use.kt", 0, 13), at("a/Use.kt", 0, 33), at("a/Use.kt", 0, 44)];
+        let related = related_variables(&files, &class, "Topic", "Subject");
+        let names: Vec<_> = related.iter().map(|r| (r.variable.name.as_str(), r.new_name.as_str(), r.variable.col)).collect();
+        assert_eq!(names, [("topic", "subject", 6), ("topics", "subjects", 20)]);
+        let also = [Also { old: "topic".into(), new: "subject".into(), occurrences: vec![at("a/Use.kt", 0, 6), at("a/Use.kt", 0, 53)] }];
+        let result = rename_with(&files, &class, "Topic", "Subject", "a/Topic.kt", true, &also).unwrap();
+        assert_eq!(files.read("a/Use.kt").unwrap(), "fun f(subject: Subject, topics: List<Subject>, t: Subject) = subject\n");
+        assert_eq!(result.file, Some(("a/Topic.kt".into(), "a/Subject.kt".into())));
+        // Undone in the editor of the class's file, then redone: the other
+        // file's variables come and go with it.
+        undo_in_place(&files, &result, "a/Subject.kt", "class Topic\n").unwrap();
+        assert_eq!(files.read("a/Use.kt").unwrap(), "fun f(topic: Topic, topics: List<Topic>, t: Topic) = topic\n");
+        redo_in_place(&files, &result, "a/Topic.kt", "class Topic\n", "class Subject\n").unwrap();
+        assert_eq!(files.read("a/Use.kt").unwrap(), "fun f(subject: Subject, topics: List<Subject>, t: Subject) = subject\n");
+    }
+
+    #[test]
+    fn redoes_a_rename_whose_variables_changed_its_own_file() {
+        // Renamed in the editor of Use.kt (the class there already typed
+        // and saved), its variable renamed along.
+        let files = Files::default();
+        files.write("Use.kt", "class Subject\nval topic: Subject = Subject()\n").unwrap();
+        let also = [Also { old: "topic".into(), new: "subject".into(), occurrences: vec![at("Use.kt", 1, 4)] }];
+        let result = rename_with(&files, &[], "Topic", "Subject", "Use.kt", false, &also).unwrap();
+        let after = files.read("Use.kt").unwrap();
+        assert_eq!(after, "class Subject\nval subject: Subject = Subject()\n");
+        let before = "class Topic\nval topic: Topic = Topic()\n";
+        undo_in_place(&files, &result, "Use.kt", before).unwrap();
+        assert_eq!(files.read("Use.kt").unwrap(), before);
+        redo_in_place(&files, &result, "Use.kt", before, &after).unwrap();
+        assert_eq!(files.read("Use.kt").unwrap(), after);
     }
 
     #[test]
