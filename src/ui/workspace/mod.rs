@@ -384,6 +384,8 @@ pub struct Workspace {
     pending_rename: Option<files::PendingRename>,
     /// The last rename in the editor that reached other files, for Undo.
     renamed_in_place: Option<files::RenamedInPlace>,
+    /// That rename once undone: what Redo in its file does again.
+    undone_rename: Option<files::RenamedInPlace>,
     /// Each open file's text after its last edit, to move recent places
     /// with the next one (a line diff).
     line_texts: std::collections::HashMap<String, String>,
@@ -951,6 +953,7 @@ impl Workspace {
             recent_places: history::RecentPlaces::default(),
             pending_rename: None,
             renamed_in_place: None,
+            undone_rename: None,
             line_texts: std::collections::HashMap::new(),
             edit_walk: None,
             session_root: None,

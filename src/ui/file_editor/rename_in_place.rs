@@ -157,6 +157,23 @@ impl FileEditor {
         true
     }
 
+    /// After that rename was undone everywhere, Redo while the text is as
+    /// it is now redoes it, as IntelliJ's redo of a global command.
+    pub(crate) fn expect_redo_rename(&mut self, cx: &Context<Self>) {
+        self.global_redo = Some(self.text(cx));
+    }
+
+    /// Redo: the undone rename the text is right after, redone everywhere
+    /// (asked first, by the workspace). False when this is an ordinary redo.
+    pub(super) fn redo_rename(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(after) = &self.global_redo else { return false };
+        if *after != self.text(cx) {
+            return false;
+        }
+        cx.emit(super::FileEditorEvent::RedoRename);
+        true
+    }
+
     /// The name as typed so far.
     pub(super) fn renamed_name(&self, cx: &Context<Self>) -> String {
         self.template_places().and_then(|p| p.first().cloned()).and_then(|r| self.state.read(cx).value().get(r).map(str::to_owned)).unwrap_or_default()
