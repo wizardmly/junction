@@ -43,8 +43,8 @@ impl FileEditor {
             let index = index.as_ref().and_then(|i| i.read().ok());
             let classes = |n: &str| self.class_texts(n, false, cx);
             let receiver = |at: usize, name: &str| index.as_deref().and_then(|index| type_info::receiver_type(index, lang, &text, at, name));
-            let is_function = |name: &str| index.as_deref().is_some_and(|index| type_info::is_function(index, name));
-            targets.into_iter().filter_map(|t| type_info::type_of(lang, &text, &t, &classes, &receiver, &is_function).map(|ty| (t, ty))).collect()
+            let function = |name: &str| index.as_deref().and_then(|index| type_info::function(index, name));
+            targets.into_iter().filter_map(|t| type_info::type_of(lang, &text, &t, &classes, &receiver, &function).map(|ty| (t, ty))).collect()
         };
         match typed.len() {
             0 => self.show_type_info(first.range, "Type is unknown".into(), false, cx),

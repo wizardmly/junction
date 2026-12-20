@@ -100,10 +100,11 @@ fn declaration(node: Node) -> Option<Target> {
 /// declared local's, a call's return type, a property's, through the
 /// receivers. `receiver(at, name)` types `name` written at `at` (empty:
 /// the expression ending there) as the receiver of a member after it
-/// would be (a loop variable, a lambda's `it`); `is_function` tells a
+/// would be (a loop variable, a lambda's `it`); `function` tells a
 /// function's name from a class's (`NiaTopicTag(…)` isn't a
-/// constructor).
-pub fn type_of(lang: Lang, text: &str, target: &Target, classes: Classes, receiver: &dyn Fn(usize, &str) -> Option<String>, is_function: &dyn Fn(&str) -> bool) -> Option<String> {
+/// constructor) and gives its return type, the call's when nothing else
+/// tells it.
+pub fn type_of(lang: Lang, text: &str, target: &Target, classes: Classes, receiver: &dyn Fn(usize, &str) -> Option<String>, function: Function) -> Option<String> {
     if target.parameter {
         return receiver(target.typed.start, &format!(" {}", &text[target.range.clone()]));
     }
@@ -113,7 +114,8 @@ pub fn type_of(lang: Lang, text: &str, target: &Target, classes: Classes, receiv
         Lang::Kotlin => n.named_child(0).filter(|c| c.kind() == "simple_identifier"),
         _ => n.child_by_field_name("name").filter(|_| n.child_by_field_name("object").is_none()),
     });
-    let function_call = callee.is_some_and(|c| is_function(&text[c.byte_range()]));
+    let returns = callee.and_then(|c| function(&text[c.byte_range()]));
+    let function_call = returns.is_some();
     node.filter(|_| !function_call)
         .and_then(|n| super::surround::expression_type(lang, n, text))
         .filter(|t| !t.is_empty())
@@ -123,7 +125,13 @@ pub fn type_of(lang: Lang, text: &str, target: &Target, classes: Classes, receiv
             super::types::type_of(lang, text, target.typed.clone(), classes).map(|t| t.ty).filter(|t| !function_call || Some(t.split('<').next().unwrap_or(t)) != callee)
         })
         .or_else(|| if function_call { None } else { receiver(target.typed.end, "") })
+        // A project function's call: its declared return type.
+        .or_else(|| returns.flatten())
 }
+
+/// Tells a function's name from a class's, with its return type when
+/// known ([`function`]).
+pub type Function<'a> = &'a dyn Fn(&str) -> Option<Option<String>>;
 
 /// `name` written at `at` (empty: the expression ending there), typed as
 /// the receiver of a member after it would be (`nav::member_receivers`).
@@ -132,21 +140,63 @@ pub fn receiver_type(index: &super::store::ProjectIndex, lang: Lang, text: &str,
     super::nav::member_receivers(index, lang, &probe, at + name.len() + 1)?.into_iter().next()
 }
 
-/// Whether `name` is a function's in the index, not a class's.
-pub fn is_function(index: &super::store::ProjectIndex, name: &str) -> bool {
+/// Some when `name` is a function's in the index, not a class's: the
+/// return type its declarations agree on (`Unit` for a block body
+/// without one, as Kotlin has it), or None when it can't be told.
+pub fn function(index: &super::store::ProjectIndex, name: &str) -> Option<Option<String>> {
     let (mut function, mut class) = (false, false);
-    for (_, _, s) in index.symbols_named(name) {
-        function |= s.kind.is_callable();
+    let mut returns: Vec<Option<String>> = Vec::new();
+    for (path, _, s) in index.symbols_named(name) {
         class |= s.kind.is_type();
+        if s.kind.is_callable() {
+            function = true;
+            if returns.len() < 8 {
+                returns.push(index.read_text(path).and_then(|t| super::quick_doc::declaration(&t, s.line)).and_then(|d| kotlin_return_type(&d, name)));
+            }
+        }
     }
-    function && !class
+    if !function || class {
+        return None;
+    }
+    let first = returns.first().cloned().flatten();
+    Some(first.filter(|f| returns.iter().all(|r| r.as_deref() == Some(f.as_str()))))
+}
+
+/// The return type a Kotlin function's declaration (up to its body)
+/// gives: the one written, `Unit` for a block body or none (an abstract
+/// one); None for an expression body (`= …`) or anything not a `fun`.
+fn kotlin_return_type(declaration: &str, name: &str) -> Option<String> {
+    let fun = declaration.find("fun ")?;
+    let open = declaration[fun..].find(&format!("{name}("))? + fun + name.len();
+    let mut depth = 0;
+    let mut close = None;
+    for (i, c) in declaration[open..].char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    close = Some(open + i);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let rest = declaration[close? + 1..].trim_start();
+    if let Some(ty) = rest.strip_prefix(':') {
+        let end = ty.find(['{', '=']).unwrap_or(ty.len());
+        let ty = ty[..end].split(" where ").next().unwrap_or_default();
+        return Some(ty.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|t| !t.is_empty());
+    }
+    (!rest.starts_with('=')).then(|| "Unit".to_owned())
 }
 
 /// How Kotlin's Quick Documentation (K2) shows the local declared at byte
 /// `decl`: `local val name: Type` for a local property (its type
 /// inferred when not written), `name: Type` for a loop or lambda
 /// parameter; the type left out when it can't be told.
-pub fn kotlin_local_definition(text: &str, decl: usize, classes: Classes, receiver: &dyn Fn(usize, &str) -> Option<String>, is_function: &dyn Fn(&str) -> bool) -> Option<String> {
+pub fn kotlin_local_definition(text: &str, decl: usize, classes: Classes, receiver: &dyn Fn(usize, &str) -> Option<String>, function: Function) -> Option<String> {
     let tree = symbols::parse(Lang::Kotlin, text)?;
     let name = tree.root_node().descendant_for_byte_range(decl, decl).filter(|n| n.kind() == "simple_identifier")?;
     let variable = name.parent().filter(|p| p.kind() == "variable_declaration")?;
@@ -154,7 +204,7 @@ pub fn kotlin_local_definition(text: &str, decl: usize, classes: Classes, receiv
     let named = &text[name.byte_range()];
     let mut c = variable.walk();
     let written = variable.named_children(&mut c).find(|n| n.kind().ends_with("type")).map(|t| text[t.byte_range()].split_whitespace().collect::<Vec<_>>().join(" "));
-    let ty = written.or_else(|| declaration(name).and_then(|target| type_of(Lang::Kotlin, text, &target, classes, receiver, is_function)));
+    let ty = written.or_else(|| declaration(name).and_then(|target| type_of(Lang::Kotlin, text, &target, classes, receiver, function)));
     let typed = |head: String| match &ty {
         Some(ty) => format!("{head}: {ty}"),
         None => head,
@@ -210,7 +260,7 @@ mod tests {
     fn renders_kotlin_locals_as_k2_quick_doc() {
         let none = |_: &str| Vec::new();
         let no_receiver = |_: usize, _: &str| None;
-        let no_function = |_: &str| false;
+        let no_function = |_: &str| None;
         let shown = |text: &str, receiver: &dyn Fn(usize, &str) -> Option<String>| {
             let decl = text.find('|').unwrap();
             let text = text.replacen('|', "", 1);
@@ -245,7 +295,11 @@ mod tests {
             let at = text.find('|').unwrap();
             let text = text.replacen('|', "", 1);
             let target = targets(Lang::Kotlin, &text, at..at).into_iter().next().unwrap();
-            type_of(Lang::Kotlin, &text, &target, &none, receiver, &|name| name == "Tag")
+            type_of(Lang::Kotlin, &text, &target, &none, receiver, &|name| match name {
+                "Tag" => Some(Some("Unit".to_owned())),
+                "load" => Some(None),
+                _ => None,
+            })
         };
         let no_receiver = |_: usize, _: &str| None;
         assert_eq!(typed("fun f(topics: List<Topic>) {\n    println(top|ics)\n}\n", &no_receiver).as_deref(), Some("List<Topic>"));
@@ -256,6 +310,16 @@ mod tests {
         assert_eq!(typed("fun f(xs: List<Topic>) {\n    for (top|ic in xs) {}\n}\n", &topic).as_deref(), Some("Topic"));
         // A function named like a class: not its constructor.
         let named = |_: usize, _: &str| Some("Tag".to_owned());
-        assert_eq!(typed("fun f() {\n    T|ag(1)\n}\n", &named), None);
+        assert_eq!(typed("fun f() {\n    T|ag(1)\n}\n", &named).as_deref(), Some("Unit"), "its return type");
+        assert_eq!(typed("fun f() {\n    lo|ad(1)\n}\n", &named), None, "unknown");
+    }
+
+    #[test]
+    fn reads_a_kotlin_function_return_type() {
+        assert_eq!(kotlin_return_type("@Composable\nfun NiaTopicTag(\n    followed: Boolean,\n    onClick: () -> Unit,\n) {", "NiaTopicTag").as_deref(), Some("Unit"));
+        assert_eq!(kotlin_return_type("suspend fun load(id: String): List<Topic> {", "load").as_deref(), Some("List<Topic>"));
+        assert_eq!(kotlin_return_type("fun <T> Flow<T>.asResult(): Flow<Result<T>> =", "asResult").as_deref(), Some("Flow<Result<T>>"));
+        assert_eq!(kotlin_return_type("fun twice(x: Int) = x * 2", "twice"), None);
+        assert_eq!(kotlin_return_type("abstract fun clear()", "clear").as_deref(), Some("Unit"));
     }
 }
