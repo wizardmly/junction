@@ -58,3 +58,4 @@ pub mod lsp;
 pub mod service;
 pub mod text_search;
 pub mod reference;
+pub mod type_info;
