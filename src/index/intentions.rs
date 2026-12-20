@@ -57,6 +57,106 @@ pub fn specify_inferred_type(text: &str, caret: usize, classes: super::catches::
     specify_type(tree.root_node(), text, caret, &declared)
 }
 
+/// Convert property initializer to getter (IntelliJ's
+/// `ConvertPropertyInitializerToGetterIntention`): `val a: Int = 1` becomes
+/// `val a: Int` with `get() = 1` on the next line, the type written out when
+/// it was inferred (with the classes to import), and `set(value) = TODO()`
+/// after it for a `var` without a setter. Not for local, extension, `const`
+/// or `@JvmField` properties, ones with a getter, from inside a lambda in
+/// the initializer, or when the initializer uses a constructor parameter
+/// that is not a property.
+pub fn property_initializer_to_getter(text: &str, caret: usize, classes: super::catches::Classes) -> Option<(Intention, Vec<String>)> {
+    let tree = symbols::parse(Lang::Kotlin, text)?;
+    let root = tree.root_node();
+    let property = [caret, caret.saturating_sub(1)].into_iter().find_map(|at| {
+        // `stopSearchAt`: a lambda or another declaration in between ends the search.
+        ancestors(innermost(root, at)?)
+            .find(|n| n.kind() == "property_declaration" || n.kind() == "lambda_literal" || n.kind() == "anonymous_function" || (n.kind().ends_with("_declaration") && n.kind() != "variable_declaration"))
+            .filter(|n| n.kind() == "property_declaration")
+    })?;
+    if !matches!(property.parent()?.kind(), "source_file" | "class_body" | "enum_class_body") {
+        return None;
+    }
+    let parts = children(property);
+    if parts.iter().any(|c| matches!(c.kind(), "receiver_type" | "getter" | "property_delegate")) {
+        return None;
+    }
+    if let Some(modifiers) = parts.iter().find(|c| c.kind() == "modifiers") {
+        let m = &text[modifiers.byte_range()];
+        if m.split_whitespace().any(|w| w == "const") || m.contains("@JvmField") || m.contains("@field:JvmField") {
+            return None;
+        }
+    }
+    let var = parts.iter().any(|c| c.kind() == "binding_pattern_kind" && &text[c.byte_range()] == "var");
+    let variable = parts.iter().find(|c| c.kind() == "variable_declaration")?;
+    let eq = {
+        let mut cursor = property.walk();
+        property.children(&mut cursor).find(|c| c.kind() == "=")?
+    };
+    let init = eq.next_named_sibling()?;
+    if uses_constructor_parameter(property, init, text) {
+        return None;
+    }
+    let declared = children(*variable).len() > 1;
+    let (ty, imports) = if declared {
+        (None, Vec::new())
+    } else {
+        match super::introduce::kotlin_type(init, text).filter(|t| !t.is_empty()) {
+            Some(t) => (Some(t), Vec::new()),
+            None => match super::types::type_of(Lang::Kotlin, text, init.byte_range(), classes) {
+                Some(t) => (Some(t.ty), t.imports),
+                None => (None, Vec::new()),
+            },
+        }
+    };
+    let ty = ty.filter(|t| t != "Unit");
+    let has_setter = parts.iter().any(|c| c.kind() == "setter") || property.next_named_sibling().is_some_and(|n| n.kind() == "setter");
+    let line = text[..property.start_byte()].rfind('\n').map_or(0, |i| i + 1);
+    let indent: String = text[line..].chars().take_while(|c| *c == ' ' || *c == '\t').collect();
+    let unit = crate::domain::surround::indent_unit(text);
+    let inner = format!("{indent}{unit}");
+    // The initializer's other lines move with it, one level deeper.
+    let body = text[init.byte_range()].replace('\n', &format!("\n{unit}"));
+    let typed = ty.map(|t| format!(": {t}")).unwrap_or_default();
+    let head = format!("{typed}\n{inner}");
+    let mut replacement = format!("{head}get() = {body}");
+    if var && !has_setter {
+        replacement.push_str(&format!("\n{inner}set(value) = TODO()"));
+    }
+    let start = variable.end_byte();
+    let mut end = init.end_byte();
+    if text[end..].starts_with(';') {
+        end += 1;
+    }
+    Some((Intention { title: "Convert property initializer to getter".into(), range: start..end, caret: start + head.len(), replacement }, imports))
+}
+
+/// Whether `init` names a primary constructor parameter that is not a
+/// property (`hasReferenceToPrimaryConstructorParameter`; by name).
+fn uses_constructor_parameter(property: Node, init: Node, text: &str) -> bool {
+    let Some(class) = ancestors(property).find(|n| n.kind() == "class_declaration") else { return false };
+    let Some(constructor) = children(class).into_iter().find(|c| c.kind() == "primary_constructor") else { return false };
+    let mut cursor = constructor.walk();
+    let names: Vec<&str> = constructor
+        .named_children(&mut cursor)
+        .filter(|p| p.kind() == "class_parameter" && !children(*p).iter().any(|c| c.kind() == "binding_pattern_kind"))
+        .filter_map(|p| children(p).into_iter().find(|c| c.kind() == "simple_identifier").map(|n| &text[n.byte_range()]))
+        .collect();
+    if names.is_empty() {
+        return false;
+    }
+    fn walk(n: Node, text: &str, names: &[&str]) -> bool {
+        if n.kind() == "simple_identifier" && names.contains(&&text[n.byte_range()]) {
+            // `x.name` is a member, not the parameter.
+            return !n.parent().is_some_and(|p| p.kind() == "navigation_suffix");
+        }
+        let mut cursor = n.walk();
+        let kids: Vec<Node> = n.children(&mut cursor).collect();
+        kids.into_iter().any(|c| walk(c, text, names))
+    }
+    walk(init, text, &names)
+}
+
 /// Iterate over 'List<User>' (IntelliJ's IterateExpressionIntention): an
 /// expression statement of a collection's type, the caret at its start or
 /// end, becomes `for (user in users) {` with the caret in the body. The
@@ -2042,6 +2142,45 @@ mod tests {
     fn find(text: &str, at: &str, title: &str) -> Option<String> {
         let caret = text.find(at).unwrap();
         intentions(text, caret).into_iter().find(|i| i.title == title).map(|i| apply(text, &i))
+    }
+
+    /// IntelliJ's convertPropertyInitializerToGetter test data.
+    #[test]
+    fn converts_a_property_initializer_to_a_getter() {
+        let none = |_: &str| -> Vec<String> { Vec::new() };
+        let run = |text: &str, at: &str| {
+            let caret = text.find(at).unwrap() + at.len();
+            property_initializer_to_getter(text, caret, &none).map(|(i, _)| apply(text, &i))
+        };
+        assert_eq!(run("val abc = true", "val ").unwrap(), "val abc: Boolean\n    get() = true");
+        assert_eq!(run("class A {\n    val a: Int = 1\n}", "= ").unwrap(), "class A {\n    val a: Int\n        get() = 1\n}");
+        assert_eq!(run("class A {\n    val a: Int = 1;\n}", "1").unwrap(), "class A {\n    val a: Int\n        get() = 1\n}");
+        assert_eq!(run("val x: Int = 1", "1").unwrap(), "val x: Int\n    get() = 1");
+        assert_eq!(
+            run("class A {\n    var a = 1\n        set(value) {\n            field = value\n        }\n}", "= ").unwrap(),
+            "class A {\n    var a: Int\n        get() = 1\n        set(value) {\n            field = value\n        }\n}"
+        );
+        assert_eq!(run("class A {\n    var a = 1\n}", "var").unwrap(), "class A {\n    var a: Int\n        get() = 1\n        set(value) = TODO()\n}");
+        // A type it can't tell stays unwritten.
+        assert_eq!(run("class Other {\n    val x = Some\n}", "Some").unwrap(), "class Other {\n    val x\n        get() = Some\n}");
+        // A constructor property is fine, a plain parameter is not.
+        assert!(run("class C(val i: Int, val j: Int) {\n    val x = i + j\n}", "+ j").is_some());
+        assert_eq!(run("class C(i: Int) {\n    val x = i + 1\n}", "1"), None);
+        // Inapplicable.
+        assert_eq!(run("const val x = 1", "x"), None);
+        assert_eq!(run("class A {\n    @JvmField val x = 1\n}", "x"), None);
+        assert_eq!(run("val String.x get() = 1", "x"), None);
+        assert_eq!(run("val String.y: Int = 1", "y"), None);
+        assert_eq!(run("fun f() {\n    val x = 1\n}", "x"), None);
+        assert_eq!(run("class A {\n    init {\n        val x = 1\n    }\n}", "x"), None);
+        assert_eq!(run("class A {\n    val x: Int\n}", "x"), None);
+        assert_eq!(run("val x by lazy { 1 }", "x"), None);
+        assert_eq!(run("val x: Int = run {\n    1\n}", "    "), None);
+        // A multi-line initializer moves one level deeper.
+        assert_eq!(
+            run("class A {\n    val x: List<Int> = listOf(\n        1,\n    )\n}", "x").unwrap(),
+            "class A {\n    val x: List<Int>\n        get() = listOf(\n            1,\n        )\n}"
+        );
     }
 
     #[test]

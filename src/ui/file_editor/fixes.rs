@@ -212,6 +212,9 @@ impl FileEditor {
                 if let Some((intention, imports)) = crate::index::intentions::specify_inferred_type(&text, cursor, &|n| self.class_texts(n, false, cx)).filter(|(i, _)| on(i)) {
                     items.push((intention.range.clone(), Choice::Typed(intention, imports)));
                 }
+                if let Some((intention, imports)) = crate::index::intentions::property_initializer_to_getter(&text, cursor, &|n| self.class_texts(n, false, cx)).filter(|(i, _)| on(i)) {
+                    items.push((intention.range.clone(), Choice::Typed(intention, imports)));
+                }
                 let classes = |n: &str| self.class_texts(n, false, cx);
                 let typed = [
                     crate::index::intentions::iterate_over(&text, cursor, &classes),
