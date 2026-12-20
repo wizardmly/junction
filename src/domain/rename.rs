@@ -71,25 +71,30 @@ fn is_word_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '$'
 }
 
-/// Replaces the old name at each position (line, UTF-16 column) of a
-/// file's text; a position where the old name, as a whole word, no
-/// longer is gets skipped. The new text, and how many it replaced.
-pub fn apply(text: &str, positions: &[(u32, u32)], old: &str, new: &str) -> (String, usize) {
-    let mut starts: Vec<usize> = positions
+/// Replaces each (line, UTF-16 column, old name, new name) of a file's
+/// text, against the text as it is, so one rename doesn't move another's
+/// positions (a class and the variables named after it); a position where
+/// its old name, as a whole word, no longer is gets skipped. The new text,
+/// and how many it replaced.
+pub fn apply_all(text: &str, renames: &[(u32, u32, &str, &str)]) -> (String, usize) {
+    let mut starts: Vec<(usize, &str, &str)> = renames
         .iter()
-        .filter_map(|(line, col)| offset_of(text, *line, *col))
-        .filter(|&at| {
+        .filter_map(|&(line, col, old, new)| Some((offset_of(text, line, col)?, old, new)))
+        .filter(|&(at, old, _)| {
             text[at..].starts_with(old)
                 // A `$` before it: a Kotlin string template's reference.
                 && !text[..at].chars().next_back().is_some_and(|c| c != '$' && is_word_char(c))
                 && !text[at + old.len()..].chars().next().is_some_and(is_word_char)
         })
         .collect();
-    starts.sort_unstable();
-    starts.dedup();
+    starts.sort_by_key(|&(at, _, _)| at);
+    starts.dedup_by_key(|&mut (at, _, _)| at);
     let mut out = String::with_capacity(text.len());
     let mut last = 0;
-    for &at in &starts {
+    for &(at, old, new) in &starts {
+        if at < last {
+            continue;
+        }
         out.push_str(&text[last..at]);
         out.push_str(new);
         last = at + old.len();
@@ -127,6 +132,11 @@ pub fn summary(occurrences: &[&Occurrence]) -> String {
 
 #[cfg(test)]
 mod tests {
+    fn apply(text: &str, positions: &[(u32, u32)], old: &str, new: &str) -> (String, usize) {
+        let renames: Vec<_> = positions.iter().map(|&(line, col)| (line, col, old, new)).collect();
+        apply_all(text, &renames)
+    }
+
     use super::*;
 
     #[test]

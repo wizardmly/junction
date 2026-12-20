@@ -62,7 +62,7 @@ fn camel_names(name: &str, keyword: &dyn Fn(&str) -> bool) -> Vec<String> {
 }
 
 /// `Strings.pluralize` for the usual English endings.
-fn pluralize(word: &str) -> String {
+pub(crate) fn pluralize(word: &str) -> String {
     let lower = word.to_lowercase();
     if lower.ends_with('y') && !lower.ends_with("ay") && !lower.ends_with("ey") && !lower.ends_with("oy") && !lower.ends_with("uy") {
         return format!("{}ies", &word[..word.len() - 1]);

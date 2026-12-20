@@ -29,6 +29,8 @@ pub struct RenameRequest {
     pub declaration: String,
     pub occurrences: Vec<Occurrence>,
     pub rename_file: bool,
+    /// Offer the variables named after a renamed class (Rename variables).
+    pub rename_variables: bool,
 }
 
 pub struct RenameView {
@@ -37,6 +39,7 @@ pub struct RenameView {
     checked: Vec<bool>,
     comments: bool,
     rename_file: bool,
+    rename_variables: bool,
     _subscription: Subscription,
 }
 
@@ -63,7 +66,14 @@ impl RenameView {
             declaration: self.target.declaration.clone(),
             occurrences: self.selected().into_iter().cloned().collect(),
             rename_file: self.rename_file && self.file_name().is_some(),
+            rename_variables: self.rename_variables && self.renames_variables(),
         })
+    }
+
+    /// A Kotlin or Java class: "Rename variables" (IntelliJ's
+    /// `AutomaticVariableRenamerFactory` option).
+    fn renames_variables(&self) -> bool {
+        matches!(self.target.kind.as_str(), "class" | "interface" | "enum") && matches!(self.extension(), "kt" | "java")
     }
 
     /// The declaring file, when renaming a type would rename it too.
@@ -118,6 +128,12 @@ impl Render for RenameView {
                     cx.notify();
                 })))
             })
+            .when(self.renames_variables(), |el| {
+                el.child(Checkbox::new("rename-variables").label("Rename variables").checked(self.rename_variables).on_change(cx.listener(|this, v: &bool, _, cx| {
+                    this.rename_variables = *v;
+                    cx.notify();
+                })))
+            })
             .child(list)
             .child(div().text_xs().text_color(palette.text_secondary).child(summary(&self.selected())))
     }
@@ -143,7 +159,7 @@ pub fn open(
         // Comments and strings count once searched in.
         // Other symbols of the same name start unchecked.
         let checked = target.occurrences.iter().map(|o| o.other.is_none()).collect();
-        RenameView { target, name, checked, comments: false, rename_file: true, _subscription }
+        RenameView { target, name, checked, comments: false, rename_file: true, rename_variables: true, _subscription }
     });
     let focus = view.read(cx).name.clone();
     let (on_ok, on_preview) = (Rc::new(on_ok), Rc::new(on_preview));

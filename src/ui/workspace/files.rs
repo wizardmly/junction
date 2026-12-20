@@ -701,33 +701,13 @@ impl Workspace {
                         let model = model.read(cx);
                         let Some(root) = model.project_root().map(|r| r.to_path_buf()) else { return };
                         let files = crate::infra::project_files::DiskFiles { root, repository: model.project_repository().cloned() };
-                        let result = crate::usecase::rename_symbol::rename(&files, &request.occurrences, &request.old, &request.new, &request.declaration, request.rename_file);
+                        let undo_kind = undo_kind.clone();
                         workspace
-                            .update(cx, |this, cx| match result {
-                                Err(message) => window.push_notification(Notification::error(message).title("Rename"), cx),
-                                Ok(renamed) => {
-                                    if let Some((from, to)) = &renamed.file {
-                                        this.retarget_tabs(from, to, window, cx);
-                                    }
-                                    let mut changed = renamed.changed.clone();
-                                    if let Some((from, to)) = renamed.file.clone() {
-                                        changed.retain(|p| *p != from);
-                                        changed.push(to);
-                                    }
-                                    this.files_changed(changed.clone(), window, cx);
-                                    if renamed.replaced > 0 || renamed.file.is_some() {
-                                        // Ctrl+Z in the (reloaded) editor undoes it all too.
-                                        if let Some(editor) = this.editor().cloned().filter(|e| changed.iter().any(|p| p == e.read(cx).path())) {
-                                            editor.update(cx, |e, cx| e.expect_undo_rename(cx));
-                                            let path = editor.read(cx).path().to_owned();
-                                            let label = format!("Renaming {undo_kind} {} to {}", request.old, request.new);
-                                            this.renamed_in_place = Some(RenamedInPlace { path, before: None, after: None, label, files: files.clone(), renamed: renamed.clone() });
-                                            this.undone_rename = None;
-                                        }
-                                        this.offer_rename_undo(files, renamed, &request.old, &request.new, window, cx);
-                                    }
-                                    this.focus_editor_after_dialog(window, cx);
-                                }
+                            .update(cx, |this, cx| {
+                                let kind = if request.rename_variables { undo_kind.clone() } else { String::new() };
+                                let extension = request.declaration.rsplit('.').next().unwrap_or_default().to_owned();
+                                let (occurrences, old, new) = (request.occurrences.clone(), request.old.clone(), request.new.clone());
+                                this.with_related_variables(&kind, &files.clone(), occurrences, old, new, &extension, move |this, also, window, cx| this.finish_dialog_rename(files, request, &undo_kind, &also, window, cx), window, cx);
                             })
                             .ok();
                     });
@@ -736,14 +716,14 @@ impl Workspace {
                     let on_preview = move |request: crate::ui::rename_dialog::RenameRequest, _: &mut Window, cx: &mut App| {
                         let header = format!("Rename {kind} '{}' to '{}' — {}", request.old, request.new, crate::domain::rename::summary(&request.occurrences.iter().collect::<Vec<_>>()));
                         let apply = apply.clone();
-                        let crate::ui::rename_dialog::RenameRequest { old, new, declaration, occurrences, rename_file } = request;
+                        let crate::ui::rename_dialog::RenameRequest { old, new, declaration, occurrences, rename_file, rename_variables } = request;
                         let word = old.clone();
                         let workspace = preview_workspace.clone();
                         let run = Rc::new(move |occurrences: Vec<crate::domain::rename::Occurrence>, window: &mut Window, cx: &mut App| {
                             // Edits made while previewing reach the disk first (stale
                             // positions are skipped).
                             workspace.update(cx, |this, cx| this.save_all_editors(cx)).ok();
-                            apply(crate::ui::rename_dialog::RenameRequest { old: old.clone(), new: new.clone(), declaration: declaration.clone(), occurrences, rename_file }, window, cx);
+                            apply(crate::ui::rename_dialog::RenameRequest { old: old.clone(), new: new.clone(), declaration: declaration.clone(), occurrences, rename_file, rename_variables }, window, cx);
                         });
                         preview_workspace
                             .update(cx, |this, cx| {
@@ -760,6 +740,93 @@ impl Workspace {
         .detach();
     }
 
+    /// The Rename dialog's rename, with the variables chosen to go along.
+    fn finish_dialog_rename(&mut self, files: crate::infra::project_files::DiskFiles, request: crate::ui::rename_dialog::RenameRequest, kind: &str, also: &[crate::usecase::rename_symbol::Also], window: &mut Window, cx: &mut Context<Self>) {
+        match crate::usecase::rename_symbol::rename_with(&files, &request.occurrences, &request.old, &request.new, &request.declaration, request.rename_file, also) {
+            Err(message) => window.push_notification(Notification::error(message).title("Rename"), cx),
+            Ok(renamed) => {
+                if let Some((from, to)) = &renamed.file {
+                    self.retarget_tabs(from, to, window, cx);
+                }
+                let mut changed = renamed.changed.clone();
+                if let Some((from, to)) = renamed.file.clone() {
+                    changed.retain(|p| *p != from);
+                    changed.push(to);
+                }
+                self.files_changed(changed.clone(), window, cx);
+                if renamed.replaced > 0 || renamed.file.is_some() {
+                    // Ctrl+Z in the (reloaded) editor undoes it all too.
+                    if let Some(editor) = self.editor().cloned().filter(|e| changed.iter().any(|p| p == e.read(cx).path())) {
+                        editor.update(cx, |e, cx| e.expect_undo_rename(cx));
+                        let path = editor.read(cx).path().to_owned();
+                        let label = format!("Renaming {kind} {} to {}", request.old, request.new);
+                        self.renamed_in_place = Some(RenamedInPlace { path, before: None, after: None, label, files: files.clone(), renamed: renamed.clone() });
+                        self.undone_rename = None;
+                    }
+                    self.offer_rename_undo(files, renamed, &request.old, &request.new, window, cx);
+                }
+                self.focus_editor_after_dialog(window, cx);
+            }
+        }
+    }
+
+    /// A Kotlin or Java class's rename offers the variables named after the
+    /// class first (IntelliJ's `AutomaticVariableRenamer` and its Rename
+    /// Variables dialog); `run` then gets the chosen ones with their uses,
+    /// none when there are none (or `kind` isn't a class's) or the dialog
+    /// is cancelled.
+    #[allow(clippy::too_many_arguments)]
+    fn with_related_variables(
+        &mut self,
+        kind: &str,
+        files: &crate::infra::project_files::DiskFiles,
+        occurrences: Vec<crate::domain::rename::Occurrence>,
+        old: String,
+        new: String,
+        extension: &str,
+        run: impl FnOnce(&mut Self, Vec<crate::usecase::rename_symbol::Also>, &mut Window, &mut Context<Self>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::usecase::rename_symbol::{Also, ProjectFiles as _};
+        let related = if is_class(kind) && old != new { crate::usecase::rename_symbol::related_variables(files, &occurrences, &old, &new) } else { Vec::new() };
+        if related.is_empty() {
+            run(self, Vec::new(), window, cx);
+            return;
+        }
+        let run = Rc::new(std::cell::RefCell::new(Some(run)));
+        let workspace = cx.entity().downgrade();
+        let index = self.code_index.clone();
+        let files = files.clone();
+        let on_done = move |chosen: Vec<(crate::usecase::rename_symbol::RelatedVariable, String)>, window: &mut Window, cx: &mut App| {
+            let Some(run) = run.borrow_mut().take() else { return };
+            // Each variable's uses, as its own Rename finds them.
+            let tasks: Vec<_> = chosen
+                .into_iter()
+                .filter_map(|(related, new)| {
+                    let text = files.read(&related.path).ok()?;
+                    let offset = crate::domain::rename::offset_of(&text, related.variable.line, related.variable.col)?;
+                    Some((related.variable.name, new, index.read(cx).rename_target(related.path, text, offset, cx)))
+                })
+                .collect();
+            let workspace = workspace.clone();
+            window
+                .spawn(cx, async move |cx| {
+                    let mut also = Vec::new();
+                    for (old, new, task) in tasks {
+                        if let Ok(target) = task.await
+                            && target.name == old
+                        {
+                            also.push(Also { old, new, occurrences: target.occurrences.into_iter().filter(|o| o.code && o.other.is_none()).collect() });
+                        }
+                    }
+                    cx.update(|window, cx| workspace.update(cx, |this, cx| run(this, also, window, cx))).ok();
+                })
+                .detach();
+        };
+        crate::ui::rename_variables_dialog::open(related, extension, on_done, window, cx);
+    }
+
     /// A member renamed in the editor: its uses in the other files too, as
     /// IntelliJ's in-place rename finishes with the whole refactoring.
     fn rename_elsewhere(&mut self, path: &str, old: &str, new: &str, before: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -769,7 +836,26 @@ impl Workspace {
         let files = crate::infra::project_files::DiskFiles { root, repository: model.project_repository().cloned() };
         // Unsaved edits reach the disk first (stale positions are skipped).
         self.save_all_editors(cx);
-        match crate::usecase::rename_symbol::rename(&files, &pending.occurrences, old, new, &pending.declaration, pending.rename_file) {
+        // The class's uses here are already renamed: the new name's.
+        let mut occurrences = pending.occurrences.clone();
+        if is_class(&pending.kind) {
+            use crate::usecase::rename_symbol::ProjectFiles as _;
+            if let Ok(text) = files.read(path) {
+                occurrences.extend(word_positions(&text, new).into_iter().map(|(line, col)| crate::domain::rename::Occurrence { path: path.to_owned(), line, col, text: String::new(), code: true, other: None }));
+            }
+        }
+        let extension = path.rsplit('.').next().unwrap_or_default().to_owned();
+        let (path, old, new, before) = (path.to_owned(), old.to_owned(), new.to_owned(), before.to_owned());
+        let kind = pending.kind.clone();
+        self.with_related_variables(&kind, &files.clone(), occurrences, old.clone(), new.clone(), &extension, move |this, also, window, cx| this.finish_in_place_rename(&path, &old, &new, &before, pending, files, &also, window, cx), window, cx);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn finish_in_place_rename(&mut self, path: &str, old: &str, new: &str, before: &str, pending: PendingRename, files: crate::infra::project_files::DiskFiles, also: &[crate::usecase::rename_symbol::Also], window: &mut Window, cx: &mut Context<Self>) {
+        // The variables renamed along may be in this file too: what's in
+        // its editor reaches the disk first.
+        self.save_all_editors(cx);
+        match crate::usecase::rename_symbol::rename_with(&files, &pending.occurrences, old, new, &pending.declaration, pending.rename_file, also) {
             Err(message) => window.push_notification(Notification::error(message).title("Rename"), cx),
             Ok(renamed) => {
                 let mut changed = renamed.changed.clone();
@@ -790,6 +876,9 @@ impl Workspace {
                 let label = format!("Renaming {} {old} to {new}", pending.kind);
                 self.renamed_in_place = Some(RenamedInPlace { path: here, before: Some(before.to_owned()), after: None, label, files, renamed });
                 self.undone_rename = None;
+                if !also.is_empty() {
+                    self.focus_editor_after_dialog(window, cx);
+                }
             }
         }
     }
@@ -1434,6 +1523,22 @@ fn undone_path(renamed: &RenamedInPlace) -> String {
         Some((from, to)) if *to == renamed.path => from.clone(),
         _ => renamed.path.clone(),
     }
+}
+
+/// Where `word` is in `text`, as a whole word: 0-based lines and UTF-16
+/// columns.
+fn word_positions(text: &str, word: &str) -> Vec<(u32, u32)> {
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut out = Vec::new();
+    for (line, content) in text.lines().enumerate() {
+        for (at, _) in content.match_indices(word) {
+            if content[..at].chars().next_back().is_some_and(is_word) || content[at + word.len()..].chars().next().is_some_and(is_word) {
+                continue;
+            }
+            out.push((line as u32, content[..at].encode_utf16().count() as u32));
+        }
+    }
+    out
 }
 
 /// A class, interface, enum or object: renamed in place with its file.
