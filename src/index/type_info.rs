@@ -170,6 +170,20 @@ pub fn kotlin_local_definition(text: &str, decl: usize, classes: Classes, receiv
     }
 }
 
+/// How Kotlin's Quick Documentation (K2) shows the implicit `it` at byte
+/// `offset`: `it: Type`, or `it` when its type can't be told; None when
+/// the word there isn't a lambda's implicit parameter.
+pub fn kotlin_implicit_it(text: &str, offset: usize, receiver: &dyn Fn(usize, &str) -> Option<String>) -> Option<String> {
+    let (word, range) = super::nav::word_at(text, offset)?;
+    if word != "it" || !matches!(super::special::classify(Lang::Kotlin, text, offset)?, super::special::Special::Lambda(_)) {
+        return None;
+    }
+    Some(match receiver(range.end, "") {
+        Some(ty) => format!("it: {ty}"),
+        None => "it".to_owned(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -210,6 +224,18 @@ mod tests {
         assert_eq!(shown("fun f(xs: List<Topic>) {\n    xs.forEach { |topic -> }\n}\n", &topic).as_deref(), Some("topic: Topic"));
         // A function's parameter isn't a local.
         assert_eq!(shown("fun f(|x: Int) {}\n", &no_receiver), None);
+    }
+
+    #[test]
+    fn renders_the_implicit_it_as_k2_quick_doc() {
+        let text = "fun f(xs: List<Int>) {\n    xs.forEach { println(it) }\n    xs.forEach { x -> println(x + it) }\n}\n";
+        let first = text.find("it)").unwrap();
+        let int = |at: usize, name: &str| (at == first + 2 && name.is_empty()).then(|| "Int".to_owned());
+        assert_eq!(kotlin_implicit_it(text, first + 1, &int).as_deref(), Some("it: Int"));
+        assert_eq!(kotlin_implicit_it(text, first, &|_, _| None).as_deref(), Some("it"));
+        // A lambda with a parameter has no `it`; nor is `x` one.
+        assert_eq!(kotlin_implicit_it(text, text.rfind("it").unwrap(), &int), None);
+        assert_eq!(kotlin_implicit_it(text, text.rfind("x +").unwrap(), &int), None);
     }
 
     #[test]

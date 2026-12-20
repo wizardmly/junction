@@ -696,6 +696,13 @@ impl CodeIndex {
                     return binding_doc(&index, &root, lang, &source, at, &t.path);
                 }
             }
+            // Kotlin's implicit `it`: `it: Type`, as K2 shows it.
+            if lang == Lang::Kotlin {
+                let receiver = |at: usize, name: &str| super::type_info::receiver_type(&index.read().unwrap(), lang, &text, at, name);
+                if let Some(shown) = super::type_info::kotlin_implicit_it(&text, offset, &receiver) {
+                    return Some(format!("```{}\n{shown}\n```\nparameter · {} · {path}", lang.language_id(), lang.name()));
+                }
+            }
             // A class member (a property) is the index's: "property", not "local variable".
             if let Some(local) = super::locals::resolve(lang, &text, offset).filter(|l| !l.member) {
                 return binding_doc(&index, &root, lang, &text, local.decl, &path);
