@@ -186,7 +186,7 @@ impl CodeModel for IndexCodeModel<'_> {
                     // Without the declaration's text (a library without
                     // sources) it can't be told: offered either way.
                     let offered = !(kotlin || java)
-                        || text.is_none() && !m.kind.is_type()
+                        || text.is_none() && !m.kind.is_type() && m.kind != SymbolKind::EnumMember
                         || if type_access {
                             (java || depth == 0) && (kotlin && object || class_level || m.kind.is_type() || m.kind == SymbolKind::EnumMember)
                         } else {
@@ -205,6 +205,12 @@ impl CodeModel for IndexCodeModel<'_> {
                         describe(&mut c, text, None);
                     }
                     out.push(c);
+                }
+                // An enum's `name` / `ordinal`, or `entries` / `valueOf`
+                // through its name: after its own members (`kotlin.Enum`'s).
+                if self.lang == Lang::Kotlin && depth == 0 && s.kind == SymbolKind::Enum {
+                    let inherited = if type_access { scope } else { Scope::Library };
+                    out.extend(completion::kotlin_enum_members(ty, type_access, inherited));
                 }
             }
         }
@@ -576,6 +582,28 @@ mod tests {
         let out = complete_code::complete(&model, text, at, false, Some(ImportStyle::Kotlin));
         assert_eq!(names(&out)[..2], ["count", "show"]);
         assert!(out.items.iter().all(|c| c.import.is_none()));
+    }
+
+    #[test]
+    fn an_enum_value_has_name_and_ordinal_not_the_entries() {
+        let (_dir, index) = project(&[("Brand.kt", "/*\n * License\n */\npackage com.app\n\nenum class ThemeBrand {\n    DEFAULT,\n    ANDROID,\n}\n")]);
+        let model = IndexCodeModel::new(&index, Lang::Kotlin, "Main.kt");
+        let complete = |text: &str| {
+            let at = text.find(".\n").unwrap() + 1;
+            let out = complete_code::complete(&model, text, at, false, Some(ImportStyle::Kotlin));
+            out.items.into_iter().map(|c| (c.candidate.name, c.candidate.type_text.unwrap_or_default())).collect::<Vec<_>>()
+        };
+        // Through a value: kotlin.Enum's members, then any value's.
+        let got = complete("package com.app\n\nfun f(brand: ThemeBrand) {\n    brand.\n}\n");
+        let names: Vec<&str> = got.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names[..4], ["compareTo", "name", "ordinal", "also"], "{names:?}");
+        assert!(!names.contains(&"ANDROID"), "{names:?}");
+        assert!(got.contains(&("ordinal".to_owned(), "Int".to_owned())));
+        // Through its name: the entries, then `entries` / `valueOf` / `values`.
+        let got = complete("package com.app\n\nfun f() {\n    ThemeBrand.\n}\n");
+        let names: Vec<&str> = got.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["ANDROID", "DEFAULT", "entries", "valueOf", "values"]);
+        assert!(got.contains(&("entries".to_owned(), "EnumEntries<ThemeBrand>".to_owned())));
     }
 
     #[test]
