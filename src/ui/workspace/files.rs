@@ -673,10 +673,13 @@ impl Workspace {
                     // In the editor (IntelliJ's default): renamed in place.
                     if !dialog && crate::settings::Settings::get(cx).diff.refactor_in_editor && let Some((places, others)) = in_place_occurrences(&target, &path, &text) {
                         if let Some(editor) = this.editor().cloned().filter(|e| e.read(cx).path() == path) {
-                            let elsewhere = !others.is_empty();
+                            // A class's file named after it is renamed with it
+                            // (`RenameKotlinClassifierProcessor`, Java's class rename).
+                            let rename_file = is_class(&target.kind) && crate::domain::rename::renamed_file(&target.declaration, &target.name, "_").is_some();
+                            let elsewhere = !others.is_empty() || rename_file;
                             if editor.update(cx, |e, cx| e.rename_in_place(&target.name, &places, elsewhere, cx)) {
                                 // The other files' uses wait for the new name.
-                                this.pending_rename = elsewhere.then(|| PendingRename { path: path.clone(), old: target.name.clone(), declaration: target.declaration.clone(), occurrences: others });
+                                this.pending_rename = elsewhere.then(|| PendingRename { path: path.clone(), old: target.name.clone(), declaration: target.declaration.clone(), occurrences: others, rename_file });
                                 return;
                             }
                         }
@@ -759,9 +762,17 @@ impl Workspace {
         let files = crate::infra::project_files::DiskFiles { root, repository: model.project_repository().cloned() };
         // Unsaved edits reach the disk first (stale positions are skipped).
         self.save_all_editors(cx);
-        match crate::usecase::rename_symbol::rename(&files, &pending.occurrences, old, new, &pending.declaration, false) {
+        match crate::usecase::rename_symbol::rename(&files, &pending.occurrences, old, new, &pending.declaration, pending.rename_file) {
             Err(message) => window.push_notification(Notification::error(message).title("Rename"), cx),
-            Ok(renamed) => self.files_changed(renamed.changed, window, cx),
+            Ok(renamed) => {
+                let mut changed = renamed.changed;
+                if let Some((from, to)) = renamed.file {
+                    self.retarget_tabs(&from, &to, window, cx);
+                    changed.retain(|p| *p != from);
+                    changed.push(to);
+                }
+                self.files_changed(changed, window, cx);
+            }
         }
     }
 
@@ -1245,6 +1256,13 @@ pub(super) struct PendingRename {
     old: String,
     declaration: String,
     occurrences: Vec<crate::domain::rename::Occurrence>,
+    /// A class's file, named after it, renamed too.
+    rename_file: bool,
+}
+
+/// A class, interface, enum or object: renamed in place with its file.
+fn is_class(kind: &str) -> bool {
+    matches!(kind, "class" | "interface" | "enum" | "struct" | "protocol" | "trait")
 }
 
 /// Where Shift+F6 renames in the editor, as IntelliJ's in-place renamers do,
@@ -1253,7 +1271,8 @@ pub(super) struct PendingRename {
 /// member (property, function, field…) used in code in this file
 /// (`MemberInplaceRenamer`; its mentions in comments and strings stay, as
 /// the in-place rename leaves them by default). The uses in this file, and
-/// those in other files, renamed when the rename here finishes. Not for an
+/// those in other files, renamed when the rename here finishes; a Kotlin /
+/// Java class's file named after it renamed then too. Not for an
 /// `override` (IntelliJ asks about the base declaration first) or a Java
 /// field with accessors (it offers to rename them too).
 fn in_place_occurrences(target: &crate::index::service::RenameTarget, path: &str, text: &str) -> Option<(Vec<(u32, u32)>, Vec<crate::domain::rename::Occurrence>)> {
@@ -1264,6 +1283,9 @@ fn in_place_occurrences(target: &crate::index::service::RenameTarget, path: &str
     match target.kind.as_str() {
         "variable" | "parameter" if target.occurrences.iter().all(|o| o.path == path && o.code && o.other.is_none()) => {}
         "variable" | "parameter" => return None,
+        // A class (`KotlinMemberInplaceRenameHandler` takes any named
+        // declaration; Java's `MemberInplaceRenameHandler` any member).
+        kind if is_class(kind) && (path.ends_with(".kt") || path.ends_with(".java")) => {}
         "property" | "function" | "method" | "constant" | "enum member" | "field" => {
             if code.iter().any(|o| o.text.split_whitespace().any(|w| w == "override")) {
                 return None;
@@ -1281,4 +1303,27 @@ fn in_place_occurrences(target: &crate::index::service::RenameTarget, path: &str
     let here = code.iter().filter(|o| o.path == path).map(|o| (o.line, o.col)).collect();
     let elsewhere = code.iter().filter(|o| o.path != path).map(|o| (*o).clone()).collect();
     Some((here, elsewhere))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::rename::Occurrence;
+    use crate::index::service::RenameTarget;
+
+    fn at(path: &str, line: u32) -> Occurrence {
+        Occurrence { path: path.into(), line, col: 0, text: String::new(), code: true, other: None }
+    }
+
+    #[test]
+    fn a_class_is_renamed_in_the_editor() {
+        let target = |kind: &str, declaration: &str| RenameTarget { name: "Topic".into(), kind: kind.into(), declaration: declaration.into(), occurrences: vec![at("a/Topic.kt", 2), at("b/Use.kt", 5)] };
+        let (here, elsewhere) = in_place_occurrences(&target("class", "a/Topic.kt"), "a/Topic.kt", "").expect("in place");
+        assert_eq!(here, [(2, 0)]);
+        assert_eq!(elsewhere.len(), 1);
+        assert!(in_place_occurrences(&target("interface", "a/Topic.kt"), "b/Use.kt", "").is_some(), "from a use");
+        // Another language's classes keep the dialog.
+        let swift = RenameTarget { occurrences: vec![at("a/Topic.swift", 2)], ..target("class", "a/Topic.swift") };
+        assert!(in_place_occurrences(&swift, "a/Topic.swift", "").is_none());
+    }
 }
