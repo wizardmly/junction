@@ -197,11 +197,14 @@ impl CompletionProvider for IndexCompletion {
         let index = self.index.read(cx).index.clone();
         let path = self.path.clone();
         let rope = rope.clone();
+        // `expr.nn`: the postfix template, first.
+        let postfix = if lang == crate::index::lang::Lang::Kotlin { postfix_item(&text, offset, &rope) } else { None };
         cx.background_spawn(async move {
             let named = match named {
                 Some((targets, root, site)) => named_argument_items(targets.await, root, &site, &text, offset, &rope),
                 None => Vec::new(),
             };
+            let named: Vec<CompletionItem> = postfix.into_iter().chain(named).collect();
             if let Some(items) = server.await {
                 return Ok(CompletionResponse::Array(named.into_iter().chain(server_items(lang, &text, offset, explicit, &rope, items)).collect()));
             }
@@ -413,6 +416,24 @@ fn server_items(lang: crate::index::lang::Lang, text: &str, offset: usize, expli
 /// they apply, as IntelliJ lists them: the abbreviation with the
 /// description at the right; picking one expands it (the editor runs the
 /// item's command). Whether each matches the word exactly comes with it.
+/// The postfix template typed before `offset` (`user.nn`), as IntelliJ's
+/// popup lists it when the typed word is its key: the key, its example
+/// greyed at the right; picked, the editor expands it.
+fn postfix_item(text: &str, offset: usize, rope: &Rope) -> Option<CompletionItem> {
+    let (postfix, _, dot) = crate::domain::postfix_templates::at(text, offset)?;
+    let typed = &text[dot + 1..offset];
+    let range = lsp_types::Range { start: rope.offset_to_position(dot + 1), end: rope.offset_to_position(offset) };
+    Some(CompletionItem {
+        label: postfix.key.to_owned(),
+        label_details: Some(CompletionItemLabelDetails { detail: None, description: Some(postfix.example.to_owned()) }),
+        filter_text: Some(typed.to_owned()),
+        kind: Some(CompletionItemKind::SNIPPET),
+        text_edit: Some(CompletionTextEdit::Edit(TextEdit { range, new_text: typed.to_owned() })),
+        command: Some(lsp_types::Command { title: postfix.example.to_owned(), command: crate::ui::file_editor::postfix::POSTFIX_COMMAND.to_owned(), arguments: None }),
+        ..Default::default()
+    })
+}
+
 fn template_items(lang: crate::index::lang::Lang, text: &str, start: usize, typed: &str, range: lsp_types::Range) -> Vec<(bool, CompletionItem)> {
     use crate::domain::live_templates as lt;
     let Some(style) = IndexCodeModel::import_style(lang) else { return Vec::new() };

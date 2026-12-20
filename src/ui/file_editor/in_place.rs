@@ -115,6 +115,13 @@ impl FileEditor {
         self.declare_in_place(state, &name, window, cx);
     }
 
+    /// The variable being named declared with `var` (postfix `.var`).
+    pub(super) fn declare_var_in_place(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.naming() {
+            self.toggle_in_place(|s| s.modifier = true, window, cx);
+        }
+    }
+
     /// Alt+V (Kotlin `var`), Alt+F (Java `final`), Alt+T (Kotlin's type).
     pub(super) fn in_place_key(&mut self, key: &gpui_kit::Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if !self.naming() || !key.modifiers.alt || key.modifiers.control || key.modifiers.platform {

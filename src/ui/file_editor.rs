@@ -25,6 +25,7 @@ mod implementations;
 mod quick_definition;
 pub(crate) use show_usages::LABEL as SHOW_USAGES_LABEL;
 mod in_place;
+pub(crate) mod postfix;
 pub(crate) mod overrides;
 mod problems;
 mod test_marks;
@@ -1089,6 +1090,10 @@ impl FileEditor {
                 // A live template picked in the completion popup expands.
                 InputEvent::CompletionCommand { command, .. } if command == crate::domain::live_templates::EXPAND_COMMAND => {
                     this.expand_template(window, cx);
+                }
+                // A postfix template picked there: `expr.nn` expands.
+                InputEvent::CompletionCommand { command, .. } if command == postfix::POSTFIX_COMMAND => {
+                    this.expand_postfix(window, cx);
                 }
                 // An XML attribute name put in `=""`: its values pop up.
                 InputEvent::CompletionCommand { command, .. } if command == crate::ui::completion::VALUE_POPUP_COMMAND => {
