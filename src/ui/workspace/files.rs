@@ -643,6 +643,7 @@ impl Workspace {
                     .update(cx, |this, cx| match result {
                         Err(message) => window.push_notification(Notification::error(message).title("Undo Rename"), cx),
                         Ok(()) => {
+                            this.renamed_in_place = None;
                             let mut changed = renamed.changed.clone();
                             if let Some((from, to)) = &renamed.file {
                                 this.retarget_tabs(to, from, window, cx);
@@ -691,6 +692,7 @@ impl Workspace {
                     let workspace = cx.entity().downgrade();
                     let model = this.model.clone();
                     let kind = target.kind.clone();
+                    let undo_kind = target.kind.clone();
                     let apply = Rc::new(move |request: crate::ui::rename_dialog::RenameRequest, window: &mut Window, cx: &mut App| {
                         let model = model.read(cx);
                         let Some(root) = model.project_root().map(|r| r.to_path_buf()) else { return };
@@ -708,8 +710,15 @@ impl Workspace {
                                         changed.retain(|p| *p != from);
                                         changed.push(to);
                                     }
-                                    this.files_changed(changed, window, cx);
+                                    this.files_changed(changed.clone(), window, cx);
                                     if renamed.replaced > 0 || renamed.file.is_some() {
+                                        // Ctrl+Z in the (reloaded) editor undoes it all too.
+                                        if let Some(editor) = this.editor().cloned().filter(|e| changed.iter().any(|p| p == e.read(cx).path())) {
+                                            editor.update(cx, |e, cx| e.expect_undo_rename(cx));
+                                            let path = editor.read(cx).path().to_owned();
+                                            let label = format!("Renaming {undo_kind} {} to {}", request.old, request.new);
+                                            this.renamed_in_place = Some(RenamedInPlace { path, before: None, label, files: files.clone(), renamed: renamed.clone() });
+                                        }
                                         this.offer_rename_undo(files, renamed, &request.old, &request.new, window, cx);
                                     }
                                     // The reloaded tab keeps the keyboard, as Android Studio's editor
@@ -786,7 +795,7 @@ impl Workspace {
                     editor.update(cx, |e, cx| e.expect_undo_rename(cx));
                 }
                 let label = format!("Renaming {} {old} to {new}", pending.kind);
-                self.renamed_in_place = Some(RenamedInPlace { path: here, before: before.to_owned(), label, files, renamed });
+                self.renamed_in_place = Some(RenamedInPlace { path: here, before: Some(before.to_owned()), label, files, renamed });
             }
         }
     }
@@ -820,7 +829,11 @@ impl Workspace {
     fn undo_rename_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(undo) = self.renamed_in_place.take() else { return };
         self.save_all_editors(cx);
-        if let Err(message) = crate::usecase::rename_symbol::undo_in_place(&undo.files, &undo.renamed, &undo.path, &undo.before) {
+        let undone = match &undo.before {
+            Some(before) => crate::usecase::rename_symbol::undo_in_place(&undo.files, &undo.renamed, &undo.path, before),
+            None => crate::usecase::rename_symbol::undo(&undo.files, &undo.renamed),
+        };
+        if let Err(message) = undone {
             window.push_notification(Notification::error(message).title("Cannot Undo"), cx);
             return;
         }
@@ -828,12 +841,13 @@ impl Workspace {
         let here = match &undo.renamed.file {
             Some((from, to)) => {
                 self.retarget_tabs(to, from, window, cx);
-                changed.retain(|p| p != from);
-                from.clone()
+                if *to == undo.path { from.clone() } else { undo.path.clone() }
             }
             None => undo.path.clone(),
         };
-        changed.push(here);
+        if !changed.contains(&here) {
+            changed.push(here);
+        }
         self.files_changed(changed, window, cx);
     }
 
@@ -1323,13 +1337,14 @@ pub(super) struct PendingRename {
     kind: String,
 }
 
-/// A finished rename in the editor that reached other files: what Undo
-/// in its file puts back.
+/// A finished rename in the editor that reached other files, or one made
+/// with the Rename dialog: what Undo in its file puts back.
 pub(super) struct RenamedInPlace {
     /// The file renamed in (its new name when it was renamed).
     path: String,
-    /// Its text before the rename.
-    before: String,
+    /// Its text before a rename made in it (in place); None after the
+    /// Rename dialog, whose edits include this file's.
+    before: Option<String>,
     /// IntelliJ's command name: "Renaming class Topic to Subject".
     label: String,
     files: crate::infra::project_files::DiskFiles,
