@@ -49,6 +49,7 @@ pub const FAMILIES: &[(&str, &str, &str)] = &[
     ("Kotlin", "Convert template to concatenated string", "Converts a string template to a concatenation"),
     ("Kotlin", "Specify type explicitly", "Writes the inferred type of a property or variable"),
     ("Kotlin", "Specify return type explicitly", "Writes the inferred return type of a function"),
+    ("Kotlin", "Convert property initializer to getter", "Writes val a: Int = 1 as val a: Int with get() = 1, so the value is computed on each read"),
     ("Kotlin", "Add names to call arguments", "Names a call's positional arguments after the parameters"),
     ("Kotlin", "Add indices to 'for' loop", "Iterates with withIndex(), adding an index variable to a for loop"),
     ("Kotlin", "Remove indices in 'for' loop", "Drops an unused index variable and withIndex() from a for loop"),
