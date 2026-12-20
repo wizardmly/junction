@@ -5,7 +5,7 @@ features: [重构]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/rename-related-tests
-pr:
+pr: 717
 claimed: 2026-12-20
 files: [src/usecase/rename_symbol.rs, src/index/goto_test.rs, src/index/service.rs, src/ui/rename_variables_dialog.rs, src/ui/rename_dialog.rs, src/ui/workspace/files.rs]
 ---
