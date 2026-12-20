@@ -5,7 +5,7 @@ features: [代码补全]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/kotlin-scope-function-completion
-pr:
+pr: 701
 claimed: 2026-12-20
 files: [src/domain/completion.rs, src/usecase/complete_code.rs, src/ui/completion.rs, src/index/locals.rs]
 ---
