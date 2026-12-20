@@ -29,6 +29,18 @@ impl FileEditor {
     /// Whether it did something (else Tab indents as usual).
     pub(super) fn template_tab(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let cursor = self.state.read(cx).cursor();
+        // Tab ends a rename in the editor, as Enter does; anywhere else it
+        // goes on as Tab.
+        if self.renaming() {
+            let inside = self.template_places().is_some_and(|g| g.iter().any(|r| r.start <= cursor && cursor <= r.end));
+            let typed = self.renamed_name(cx);
+            self.template = None;
+            self.rename_ended(typed, window, cx);
+            cx.notify();
+            if inside {
+                return true;
+            }
+        }
         if let Some(t) = &mut self.template {
             // The caret left the template's current variable: it's over.
             let inside = t.session.stops.get(t.session.current).is_some_and(|g| g.iter().any(|r| r.start <= cursor && cursor <= r.end));
@@ -356,7 +368,15 @@ impl FileEditor {
         }
         let cursor = self.state.read(cx).cursor();
         match t.session.edited(&t.text, &text, cursor) {
-            None => self.template = None,
+            None => {
+                // An edit elsewhere ends a rename in the editor with the
+                // name it had just before.
+                let typed = t.session.stops.first().and_then(|g| g.first()).and_then(|r| t.text.get(r.clone())).unwrap_or_default().to_owned();
+                self.template = None;
+                if self.renaming.is_some() {
+                    self.rename_ended(typed, window, cx);
+                }
+            }
             Some(None) => t.text = text,
             Some(Some(mirror)) => {
                 let mut after = text.clone();

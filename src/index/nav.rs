@@ -1348,6 +1348,10 @@ pub struct SameSymbol<'a> {
     container: Option<String>,
     chains: std::collections::HashMap<String, Vec<String>>,
     packages: std::collections::HashMap<String, String>,
+    /// Whether ours is a Kotlin constructor parameter (`class A(val x: Int)`),
+    /// which named arguments (`A(x = 1)`, `copy(x = 2)`) name; worked out
+    /// on first need.
+    constructor_parameter: Option<bool>,
 }
 
 fn owner_of(container: &Option<String>) -> Option<String> {
@@ -1358,7 +1362,7 @@ impl<'a> SameSymbol<'a> {
     /// None when nothing named `word` is declared there.
     pub fn new(index: &'a ProjectIndex, declaration: &str, line: u32, word: &str) -> Option<Self> {
         let ours = index.file(declaration)?.symbols.iter().find(|s| s.name == word && s.line == line)?;
-        Some(SameSymbol { index, declaration: declaration.to_owned(), line, word: word.to_owned(), is_type: ours.kind.is_type(), is_constructor: ours.kind == SymbolKind::Constructor, owner: owner_of(&ours.container), container: ours.container.clone(), chains: Default::default(), packages: Default::default() })
+        Some(SameSymbol { index, declaration: declaration.to_owned(), line, word: word.to_owned(), is_type: ours.kind.is_type(), is_constructor: ours.kind == SymbolKind::Constructor, owner: owner_of(&ours.container), container: ours.container.clone(), chains: Default::default(), packages: Default::default(), constructor_parameter: None })
     }
 
     fn chain(&mut self, ty: &str) -> Vec<String> {
@@ -1458,6 +1462,36 @@ impl<'a> SameSymbol<'a> {
         }
     }
 
+    /// Whether ours is declared as a Kotlin primary constructor's parameter.
+    fn is_constructor_parameter(&mut self) -> bool {
+        if let Some(known) = self.constructor_parameter {
+            return known;
+        }
+        let index = self.index;
+        let known = (|| {
+            let entry = index.file(&self.declaration)?;
+            if entry.lang != Lang::Kotlin {
+                return Some(false);
+            }
+            let ours = entry.symbols.iter().find(|s| s.name == self.word && s.line == self.line)?;
+            let text = index.read_text(&self.declaration)?;
+            let at = crate::domain::rename::offset_of(&text, ours.line, ours.col)?;
+            let tree = super::symbols::parse(Lang::Kotlin, &text)?;
+            let mut node = tree.root_node().descendant_for_byte_range(at, at);
+            for _ in 0..4 {
+                let n = node?;
+                if n.kind() == "class_parameter" {
+                    return Some(true);
+                }
+                node = n.parent();
+            }
+            Some(false)
+        })()
+        .unwrap_or(false);
+        self.constructor_parameter = Some(known);
+        known
+    }
+
     pub fn other_at(&mut self, path: &str, text: &str, offset: usize) -> Option<String> {
         let index = self.index;
         let entry = index.file(path)?;
@@ -1468,6 +1502,10 @@ impl<'a> SameSymbol<'a> {
         let (line, col) = position(text, offset);
         if path == self.declaration && line == self.line {
             return None;
+        }
+        // `f(x = 1)` names f's parameter, not a property `x`.
+        if lang == Lang::Kotlin && is_named_argument(text, offset, self.word.len()) && !self.is_constructor_parameter() {
+            return Some("a parameter (named argument)".into());
         }
         if super::locals::resolve(lang, text, offset).is_some_and(|l| !l.member) {
             return Some("a parameter or local variable".into());
@@ -1485,6 +1523,14 @@ impl<'a> SameSymbol<'a> {
         // Constructors aren't inherited: another class's of the same name is another symbol.
         (self.is_type || self.is_constructor || !related).then(|| self.describe(&targets[0].container))
     }
+}
+
+/// Whether the name at `offset` (`len` bytes) in Kotlin `text` is a named
+/// argument's label: `(` or `,` before it and a lone `=` after it.
+fn is_named_argument(text: &str, offset: usize, len: usize) -> bool {
+    let after = text.get(offset + len..).unwrap_or("").trim_start_matches([' ', '\t']);
+    let before = text[..offset].trim_end();
+    after.starts_with('=') && !after.starts_with("==") && (before.ends_with('(') || before.ends_with(','))
 }
 
 /// Marks the code occurrences that name another symbol of the same name
@@ -2296,6 +2342,28 @@ mod tests {
         let mut found = rename_hits(&index, &dir, "Calc");
         mark_other_symbols(&index, &dir, "ex/Calc.kt", 2, "Calc", &mut found);
         assert!(found.iter().all(|o| o.other.is_none()), "{found:?}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn named_arguments_name_parameters_not_properties() {
+        let model = "package ex\n\nclass Model {\n    val state = 1\n}\n";
+        let data = "package ex\n\ndata class Point(val x: Int, val y: Int)\n";
+        let uses = "package ex\n\nfun screen(state: Int) = state\n\nfun use(m: Model, p: Point) {\n    screen(state = m.state)\n    screen(\n        state = 2,\n    )\n    p.copy(x = 3)\n    Point(x = 4, y = 5)\n    println(p.x == 1)\n}\n";
+        let (dir, index) = project(&[("ex/Model.kt", model), ("ex/Point.kt", data), ("ex/Use.kt", uses)]);
+        let mut found = rename_hits(&index, &dir, "state");
+        mark_other_symbols(&index, &dir, "ex/Model.kt", 3, "state", &mut found);
+        let marks: Vec<(u32, u32, bool)> = found.iter().filter(|o| o.path == "ex/Use.kt").map(|o| (o.line, o.col, o.other.is_some())).collect();
+        // `m.state` is ours; the `state =` labels name screen's parameter.
+        for expected in [(5, 11, true), (5, 21, false), (7, 8, true)] {
+            assert!(marks.contains(&expected), "{expected:?} in {marks:?}");
+        }
+        // A constructor parameter's property is what `copy(x =)` and `Point(x =)` name.
+        let mut found = rename_hits(&index, &dir, "x");
+        mark_other_symbols(&index, &dir, "ex/Point.kt", 2, "x", &mut found);
+        let uses: Vec<&crate::domain::rename::Occurrence> = found.iter().filter(|o| o.path == "ex/Use.kt").collect();
+        assert_eq!(uses.len(), 3, "{uses:?}");
+        assert!(uses.iter().all(|o| o.other.is_none()), "{uses:?}");
         std::fs::remove_dir_all(&dir).ok();
     }
 

@@ -380,6 +380,8 @@ pub struct Workspace {
     recently_changed: history::RecentPaths,
     /// Recent Locations' places.
     recent_places: history::RecentPlaces,
+    /// A member being renamed in the editor: its uses in other files.
+    pending_rename: Option<files::PendingRename>,
     /// Each open file's text after its last edit, to move recent places
     /// with the next one (a line diff).
     line_texts: std::collections::HashMap<String, String>,
@@ -945,6 +947,7 @@ impl Workspace {
             recent_files: history::RecentPaths::with_limit(50),
             recently_changed: history::RecentPaths::default(),
             recent_places: history::RecentPlaces::default(),
+            pending_rename: None,
             line_texts: std::collections::HashMap::new(),
             edit_walk: None,
             session_root: None,
