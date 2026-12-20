@@ -5,7 +5,7 @@ features: [在编辑器里改名]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/member-rename-in-place
-pr:
+pr: 698
 claimed: 2026-12-20
 files: [src/ui/workspace/files.rs, src/ui/file_editor/rename_in_place.rs]
 ---
