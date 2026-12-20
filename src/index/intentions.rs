@@ -39,6 +39,7 @@ pub fn intentions(text: &str, caret: usize) -> Vec<Intention> {
     out.extend(if_to_elvis(text, caret));
     out.extend(lift_out(text, caret));
     out.extend(template_braces(text, caret));
+    out.extend(getter_to_initializer(root, text, caret));
     out
 }
 
@@ -78,7 +79,7 @@ pub fn property_initializer_to_getter(text: &str, caret: usize, classes: super::
         return None;
     }
     let parts = children(property);
-    if parts.iter().any(|c| matches!(c.kind(), "receiver_type" | "getter" | "property_delegate")) {
+    if parts.iter().any(|c| matches!(c.kind(), "receiver_type" | "getter" | "property_delegate")) || following_accessors(property).any(|n| n.kind() == "getter") {
         return None;
     }
     if let Some(modifiers) = parts.iter().find(|c| c.kind() == "modifiers") {
@@ -110,7 +111,7 @@ pub fn property_initializer_to_getter(text: &str, caret: usize, classes: super::
         }
     };
     let ty = ty.filter(|t| t != "Unit");
-    let has_setter = parts.iter().any(|c| c.kind() == "setter") || property.next_named_sibling().is_some_and(|n| n.kind() == "setter");
+    let has_setter = parts.iter().any(|c| c.kind() == "setter") || following_accessors(property).any(|n| n.kind() == "setter");
     let line = text[..property.start_byte()].rfind('\n').map_or(0, |i| i + 1);
     let indent: String = text[line..].chars().take_while(|c| *c == ' ' || *c == '\t').collect();
     let unit = crate::domain::surround::indent_unit(text);
@@ -129,6 +130,80 @@ pub fn property_initializer_to_getter(text: &str, caret: usize, classes: super::
         end += 1;
     }
     Some((Intention { title: "Convert property initializer to getter".into(), range: start..end, caret: start + head.len(), replacement }, imports))
+}
+
+/// The accessors on the lines after a property: tree-sitter-kotlin makes
+/// them the property's siblings.
+fn following_accessors(property: Node) -> impl Iterator<Item = Node> {
+    std::iter::successors(property.next_named_sibling(), |n| n.next_named_sibling()).take_while(|n| matches!(n.kind(), "getter" | "setter"))
+}
+
+/// Convert property getter to initializer (IntelliJ's
+/// `ConvertPropertyGetterToInitializerIntention`, the caret anywhere in the
+/// getter): `val p: Int` with `get() = 1`, or a block that only returns 1,
+/// becomes `val p: Int = 1`, the caret at its end; a setter before the getter
+/// stays. Not for a property with an initializer, an annotated getter, an
+/// extension property, one in an interface or `expect`, or when a comment
+/// sits between the property and its getter.
+fn getter_to_initializer(root: Node, text: &str, caret: usize) -> Option<Intention> {
+    let getter = [caret, caret.saturating_sub(1)].into_iter().find_map(|at| ancestors(innermost(root, at)?).find(|n| n.kind() == "getter"))?;
+    let property = match getter.parent() {
+        Some(p) if p.kind() == "property_declaration" => p,
+        _ => std::iter::successors(getter.prev_named_sibling(), |n| n.prev_named_sibling()).find(|n| !matches!(n.kind(), "getter" | "setter")).filter(|n| n.kind() == "property_declaration")?,
+    };
+    let parts = children(property);
+    let mut cursor = property.walk();
+    if property.children(&mut cursor).any(|c| matches!(c.kind(), "=" | "property_delegate" | "receiver_type")) {
+        return None;
+    }
+    if children(getter).iter().any(|c| c.kind() == "modifiers") {
+        return None;
+    }
+    let expect = |n: Node| children(n).iter().any(|c| c.kind() == "modifiers" && text[c.byte_range()].split_whitespace().any(|w| w == "expect"));
+    if expect(property) {
+        return None;
+    }
+    if let Some(class) = property.parent().filter(|p| p.kind() == "class_body").and_then(|b| b.parent()).filter(|c| c.kind() == "class_declaration") {
+        let mut cursor = class.walk();
+        if expect(class) || class.children(&mut cursor).any(|c| c.kind() == "interface") {
+            return None;
+        }
+    }
+    // `singleExpressionBody`: `= expression`, or a block of one `return expression`.
+    let body = children(getter).into_iter().find(|c| c.kind() == "function_body")?;
+    let expression = match body.named_child(0)? {
+        s if s.kind() == "statements" => {
+            let only = (s.named_child_count() == 1).then(|| s.named_child(0)).flatten()?;
+            let returned = (only.kind() == "jump_expression" && text[only.byte_range()].starts_with("return")).then(|| only.named_child(0)).flatten()?;
+            if text[only.start_byte() + "return".len()..returned.start_byte()].trim().starts_with('@') {
+                return None;
+            }
+            returned
+        }
+        e => e,
+    };
+    let variable = parts.iter().find(|c| c.kind() == "variable_declaration")?;
+    let start = variable.end_byte();
+    // A setter written before the getter stays where it is.
+    let setter_before = std::iter::successors(getter.prev_named_sibling(), |n| n.prev_named_sibling())
+        .take_while(|n| n.kind() == "setter")
+        .last()
+        .map(|first| (first.start_byte(), getter.prev_named_sibling().map_or(first.end_byte(), |n| n.end_byte())))
+        .or_else(|| parts.iter().find(|c| c.kind() == "setter" && c.end_byte() <= getter.start_byte()).map(|s| (s.start_byte(), s.end_byte())));
+    let gap_start = setter_before.map_or(start, |(_, end)| end);
+    if text[gap_start..getter.start_byte()].contains("//") || text[gap_start..getter.start_byte()].contains("/*") || text[start..setter_before.map_or(start, |(s, _)| s)].contains("//") {
+        return None;
+    }
+    let unit = crate::domain::surround::indent_unit(text);
+    // The expression's other lines move back with it, one level up.
+    let value = text[expression.byte_range()].replace(&format!("\n{unit}"), "\n");
+    let initializer = format!(" = {value}");
+    let replacement = match setter_before {
+        Some((_, setter_end)) => format!("{initializer}{}", &text[start..setter_end]),
+        None => initializer,
+    };
+    // The caret goes to the property's end (its setter's, when it has one first).
+    Some(Intention { title: "Convert property getter to initializer".into(), range: start..getter.end_byte(), caret: start + replacement.len(), replacement })
 }
 
 /// Whether `init` names a primary constructor parameter that is not a
@@ -2142,6 +2217,40 @@ mod tests {
     fn find(text: &str, at: &str, title: &str) -> Option<String> {
         let caret = text.find(at).unwrap();
         intentions(text, caret).into_iter().find(|i| i.title == title).map(|i| apply(text, &i))
+    }
+
+    /// IntelliJ's convertPropertyGetterToInitializer test data.
+    #[test]
+    fn converts_a_property_getter_to_an_initializer() {
+        let title = "Convert property getter to initializer";
+        let run = |text: &str, at: &str| {
+            let caret = text.find(at).unwrap() + at.len();
+            intentions(text, caret).into_iter().find(|i| i.title == title).map(|i| (apply(text, &i), i.caret))
+        };
+        assert_eq!(run("val p: Int\n    get() = 1", "    ").unwrap(), ("val p: Int = 1".to_owned(), 14));
+        assert_eq!(run("val p: Int\n    get() {\n        return 1\n    }", "return").unwrap().0, "val p: Int = 1");
+        assert_eq!(run("val p: Int\n    get() = run { 1 }", "get").unwrap().0, "val p: Int = run { 1 }");
+        let (text, caret) = run("var p: Int\n    set(value) {\n        println(value)\n    }\n    get() = 1", "    get").unwrap();
+        assert_eq!(text, "var p: Int = 1\n    set(value) {\n        println(value)\n    }");
+        assert_eq!(caret, text.len());
+        assert_eq!(run("val p3: Int\n    get() = 1 // comment", "get").unwrap().0, "val p3: Int = 1 // comment");
+        assert_eq!(run("interface I {\n    companion object {\n        val p: Int\n            get() = 1\n    }\n}", "get").unwrap().0, "interface I {\n    companion object {\n        val p: Int = 1\n    }\n}");
+        assert_eq!(run("class A {\n    val p\n        get() = listOf(\n            1,\n        )\n}", "get").unwrap().0, "class A {\n    val p = listOf(\n        1,\n    )\n}");
+        // Same line as the property.
+        assert_eq!(run("class A { val p get() = 1 }", "get").unwrap().0, "class A { val p = 1 }");
+        // Inapplicable.
+        assert_eq!(run("val multiStatementBlock: Int\n    get() {\n        val a = 1\n        return 6\n    }", "get"), None);
+        assert_eq!(run("annotation class Anno\n\nval p: Int\n    @Anno get() = 1", "get"), None);
+        assert_eq!(run("var hasInitializer: Int = 0\n    get() = 1", "get"), None);
+        assert_eq!(run("interface I {\n    val p: Int\n        get() = 1\n}", "get"), None);
+        assert_eq!(run("class C\n\nval C.p: Int\n    get() = 1", "get"), None);
+        assert_eq!(run("expect class A {\n    val p: Int\n        get() = 1\n}", "get"), None);
+        assert_eq!(run("val p: Int // comment\n    get() = 1", "get"), None);
+        // Not from the property's name.
+        assert_eq!(run("val p: Int\n    get() = 1", "val "), None);
+        // And no getter added where one exists.
+        let none = |_: &str| -> Vec<String> { Vec::new() };
+        assert_eq!(property_initializer_to_getter("var a: Int = 0\n    get() = 1", 5, &none), None);
     }
 
     /// IntelliJ's convertPropertyInitializerToGetter test data.
