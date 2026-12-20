@@ -5,7 +5,7 @@ features: [代码索引与跳转]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/function-call-type
-pr:
+pr: 714
 claimed: 2026-12-20
 files: [src/index/type_info.rs, src/index/service.rs, src/ui/file_editor/type_info.rs]
 ---
