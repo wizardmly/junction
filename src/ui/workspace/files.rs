@@ -207,6 +207,10 @@ impl Workspace {
                 let path = view.read(cx).path().to_owned();
                 self.undo_rename_in_place(&path, window, cx);
             }
+            FileEditorEvent::RedoRename => {
+                let path = view.read(cx).path().to_owned();
+                self.redo_rename_in_place(&path, window, cx);
+            }
             FileEditorEvent::FilesWritten(paths) => {
                 let paths = paths.clone();
                 self.files_changed(paths, window, cx);
@@ -717,22 +721,12 @@ impl Workspace {
                                             editor.update(cx, |e, cx| e.expect_undo_rename(cx));
                                             let path = editor.read(cx).path().to_owned();
                                             let label = format!("Renaming {undo_kind} {} to {}", request.old, request.new);
-                                            this.renamed_in_place = Some(RenamedInPlace { path, before: None, label, files: files.clone(), renamed: renamed.clone() });
+                                            this.renamed_in_place = Some(RenamedInPlace { path, before: None, after: None, label, files: files.clone(), renamed: renamed.clone() });
+                                            this.undone_rename = None;
                                         }
                                         this.offer_rename_undo(files, renamed, &request.old, &request.new, window, cx);
                                     }
-                                    // The reloaded tab keeps the keyboard, as Android Studio's editor
-                                    // does: once the dialog has closed and given its focus back (to the
-                                    // replaced editor).
-                                    if let Some(editor) = this.editor().cloned() {
-                                        window
-                                            .spawn(cx, async move |cx| {
-                                                let closed = *gpui_kit::component::dialog::ANIMATION_DURATION + std::time::Duration::from_millis(50);
-                                                cx.background_executor().timer(closed).await;
-                                                cx.update(|window, cx| editor.update(cx, |e, cx| e.focus(window, cx))).ok();
-                                            })
-                                            .detach();
-                                    }
+                                    this.focus_editor_after_dialog(window, cx);
                                 }
                             })
                             .ok();
@@ -790,12 +784,12 @@ impl Workspace {
                 }
                 self.files_changed(changed, window, cx);
                 // Ctrl+Z in this file now undoes the whole rename.
-                let editors: Vec<_> = self.editors.iter().chain(self.split.iter().flat_map(|s| s.editors.iter())).map(|t| t.view.clone()).filter(|e| e.read(cx).path() == here).collect();
-                for editor in editors {
+                for editor in self.editors_of(&here, cx) {
                     editor.update(cx, |e, cx| e.expect_undo_rename(cx));
                 }
                 let label = format!("Renaming {} {old} to {new}", pending.kind);
-                self.renamed_in_place = Some(RenamedInPlace { path: here, before: Some(before.to_owned()), label, files, renamed });
+                self.renamed_in_place = Some(RenamedInPlace { path: here, before: Some(before.to_owned()), after: None, label, files, renamed });
+                self.undone_rename = None;
             }
         }
     }
@@ -827,8 +821,12 @@ impl Workspace {
     }
 
     fn undo_rename_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(undo) = self.renamed_in_place.take() else { return };
+        use crate::usecase::rename_symbol::ProjectFiles as _;
+        let Some(mut undo) = self.renamed_in_place.take() else { return };
         self.save_all_editors(cx);
+        if undo.before.is_some() {
+            undo.after = undo.files.read(&undo.path).ok();
+        }
         let undone = match &undo.before {
             Some(before) => crate::usecase::rename_symbol::undo_in_place(&undo.files, &undo.renamed, &undo.path, before),
             None => crate::usecase::rename_symbol::undo(&undo.files, &undo.renamed),
@@ -846,9 +844,84 @@ impl Workspace {
             None => undo.path.clone(),
         };
         if !changed.contains(&here) {
-            changed.push(here);
+            changed.push(here.clone());
         }
         self.files_changed(changed, window, cx);
+        // Redo (Ctrl+Shift+Z) in this file now redoes the whole rename.
+        for editor in self.editors_of(&here, cx) {
+            editor.update(cx, |e, cx| e.expect_redo_rename(cx));
+        }
+        self.undone_rename = Some(undo);
+        self.focus_editor_after_dialog(window, cx);
+    }
+
+    /// Redo right after that undo: IntelliJ asks "Redo Renaming … ?" (title
+    /// Redo, `Redo.getActionName`) and renames everywhere again. Refused,
+    /// touching nothing, when a file changed since ("Cannot Redo").
+    fn redo_rename_in_place(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(label) = self.undone_rename.as_ref().filter(|r| undone_path(r) == path).map(|r| r.label.clone()) else { return };
+        let workspace = cx.entity().downgrade();
+        let message: SharedString = format!("Redo {label}?").into();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let workspace = workspace.clone();
+            dialog
+                .title("Redo")
+                .w(px(420.))
+                .child(div().text_sm().child(message.clone()))
+                .footer(crate::ui::dialogs::footer("OK"))
+                .on_ok(move |_, window, cx| {
+                    workspace.update(cx, |this, cx| this.redo_rename_now(window, cx)).ok();
+                    true
+                })
+        });
+    }
+
+    fn redo_rename_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(redo) = self.undone_rename.take() else { return };
+        self.save_all_editors(cx);
+        let redone = match (&redo.before, &redo.after) {
+            (Some(before), Some(after)) => crate::usecase::rename_symbol::redo_in_place(&redo.files, &redo.renamed, &undone_path(&redo), before, after),
+            _ => crate::usecase::rename_symbol::redo(&redo.files, &redo.renamed),
+        };
+        if let Err(message) = redone {
+            window.push_notification(Notification::error(message).title("Cannot Redo"), cx);
+            return;
+        }
+        let mut changed = redo.renamed.changed.clone();
+        if let Some((from, to)) = &redo.renamed.file {
+            self.retarget_tabs(from, to, window, cx);
+            changed.retain(|p| p != from);
+            changed.push(to.clone());
+        }
+        if !changed.contains(&redo.path) {
+            changed.push(redo.path.clone());
+        }
+        self.files_changed(changed, window, cx);
+        // And Undo undoes it once more.
+        for editor in self.editors_of(&redo.path, cx) {
+            editor.update(cx, |e, cx| e.expect_undo_rename(cx));
+        }
+        self.renamed_in_place = Some(redo);
+        self.focus_editor_after_dialog(window, cx);
+    }
+
+    /// The reloaded tab keeps the keyboard, as Android Studio's editor
+    /// does: once the dialog has closed and given its focus back (to the
+    /// replaced editor).
+    fn focus_editor_after_dialog(&self, window: &mut Window, cx: &mut App) {
+        let Some(editor) = self.editor().cloned() else { return };
+        window
+            .spawn(cx, async move |cx| {
+                let closed = *gpui_kit::component::dialog::ANIMATION_DURATION + std::time::Duration::from_millis(50);
+                cx.background_executor().timer(closed).await;
+                cx.update(|window, cx| editor.update(cx, |e, cx| e.focus(window, cx))).ok();
+            })
+            .detach();
+    }
+
+    /// The editors open on `path`, in either half of a split.
+    fn editors_of(&self, path: &str, cx: &App) -> Vec<Entity<FileEditor>> {
+        self.editors.iter().chain(self.split.iter().flat_map(|s| s.editors.iter())).map(|t| t.view.clone()).filter(|e| e.read(cx).path() == path).collect()
     }
 
     pub(super) fn files_changed(&mut self, paths: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
@@ -1345,10 +1418,22 @@ pub(super) struct RenamedInPlace {
     /// Its text before a rename made in it (in place); None after the
     /// Rename dialog, whose edits include this file's.
     before: Option<String>,
+    /// Its text right after that in-place rename, kept when it's undone,
+    /// for Redo.
+    after: Option<String>,
     /// IntelliJ's command name: "Renaming class Topic to Subject".
     label: String,
     files: crate::infra::project_files::DiskFiles,
     renamed: crate::usecase::rename_symbol::Renamed,
+}
+
+/// Where a rename's file is once it's undone: its old name when the rename
+/// renamed it.
+fn undone_path(renamed: &RenamedInPlace) -> String {
+    match &renamed.renamed.file {
+        Some((from, to)) if *to == renamed.path => from.clone(),
+        _ => renamed.path.clone(),
+    }
 }
 
 /// A class, interface, enum or object: renamed in place with its file.

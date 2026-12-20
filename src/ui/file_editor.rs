@@ -275,6 +275,8 @@ pub enum FileEditorEvent {
     /// Undo (Ctrl+Z) right after a rename in the editor that reached other
     /// files: the whole rename is undone (IntelliJ's global undo).
     UndoRename,
+    /// Redo (Ctrl+Shift+Z) right after that undo: the whole rename again.
+    RedoRename,
     /// A refactoring's preview in the Find tool window (Safe Delete's
     /// usages in comments and strings): Do Refactor runs `run`.
     PreviewRefactoring { word: String, header: String, occurrences: Vec<crate::domain::rename::Occurrence>, run: std::rc::Rc<dyn Fn(Vec<crate::domain::rename::Occurrence>, &mut Window, &mut gpui_kit::App)> },
@@ -570,6 +572,8 @@ pub struct FileEditor {
     /// The text right after a rename in the editor reached other files:
     /// Undo here undoes all of it (`rename_in_place::undo_rename`).
     global_undo: Option<String>,
+    /// The text right after that rename was undone: Redo here redoes it.
+    global_redo: Option<String>,
     sticky_scopes: Rc<Vec<crate::index::sticky_lines::Scope>>,
     sticky_task: Option<gpui_kit::Task<()>>,
     import_hint_key: (usize, usize),
@@ -1171,6 +1175,7 @@ impl FileEditor {
             context_info: None,
             type_info: None,
             global_undo: None,
+            global_redo: None,
             sticky_scopes: Rc::default(),
             sticky_task: None,
             import_hint_key: (0, 0),
@@ -4009,6 +4014,11 @@ impl Render for FileEditor {
             .on_modifiers_changed(cx.listener(|this, e: &gpui_kit::ModifiersChangedEvent, window, _| this.double_modifier_changed(e.modifiers, window)))
             .capture_action(cx.listener(|this, _: &gpui_kit::component::input::Undo, _, cx| {
                 if this.undo_rename(cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &gpui_kit::component::input::Redo, _, cx| {
+                if this.redo_rename(cx) {
                     cx.stop_propagation();
                 }
             }))
