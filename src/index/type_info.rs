@@ -1,0 +1,170 @@
+//! View › Type Info (Ctrl+Shift+P), as IntelliJ's
+//! `ShowExpressionTypeHandler` with `KotlinExpressionTypeProvider` /
+//! `JavaTypeProvider`: the expressions at the caret whose type it can
+//! show, innermost first (the selected one when there's a selection),
+//! and the type of one of them.
+
+use std::ops::Range;
+
+use tree_sitter::Node;
+
+use super::catches::Classes;
+use super::lang::Lang;
+use super::symbols;
+
+/// An expression Type Info can show: what it selects, and the range
+/// whose type is shown (a declaration's initializer, a loop or lambda
+/// parameter's name).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Target {
+    pub range: Range<usize>,
+    pub typed: Range<usize>,
+    /// A loop or lambda parameter: typed as a receiver would be.
+    pub parameter: bool,
+}
+
+/// The targets at `selection`, innermost first.
+pub fn targets(lang: Lang, text: &str, selection: Range<usize>) -> Vec<Target> {
+    if !matches!(lang, Lang::Kotlin | Lang::Java) {
+        return Vec::new();
+    }
+    let Some(tree) = symbols::parse(lang, text) else { return Vec::new() };
+    let root = tree.root_node();
+    let expressions = super::introduce::expressions_at(lang, text, selection.clone()).unwrap_or_default();
+    let mut out: Vec<Target> = expressions
+        .into_iter()
+        .filter(|r| super::introduce::expression_node(lang, root, text, r.clone()).is_some_and(|n| shows_type(lang, n)))
+        .map(|r| Target { range: r.clone(), typed: r, parameter: false })
+        .collect();
+    // A Kotlin declaration that leaves its type to inference, the caret on
+    // its name (`shouldShowType`): a property's initializer, a loop or
+    // lambda parameter.
+    if lang == Lang::Kotlin && selection.is_empty() && out.is_empty() {
+        for at in [selection.start, selection.start.saturating_sub(1)] {
+            if let Some(found) = root.descendant_for_byte_range(at, at).and_then(declaration) {
+                out.push(found);
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// Whether IntelliJ lists the expression: not a constant (`1`, `true`,
+/// `null`), `this` or a lambda's function literal.
+fn shows_type(lang: Lang, node: Node) -> bool {
+    match lang {
+        Lang::Kotlin => !matches!(
+            node.kind(),
+            "integer_literal" | "long_literal" | "hex_literal" | "bin_literal" | "unsigned_literal" | "real_literal" | "boolean_literal" | "character_literal" | "null" | "this_expression" | "lambda_literal"
+        ),
+        _ => !matches!(node.kind(), "this" | "null_literal" | "lambda_expression"),
+    }
+}
+
+/// The untyped declaration whose name `node` is.
+fn declaration(node: Node) -> Option<Target> {
+    if node.kind() != "simple_identifier" {
+        return None;
+    }
+    let variable = node.parent().filter(|p| p.kind() == "variable_declaration")?;
+    let mut c = variable.walk();
+    if variable.named_children(&mut c).any(|n| n.kind().ends_with("type")) {
+        return None;
+    }
+    let owner = variable.parent()?;
+    match owner.kind() {
+        "property_declaration" => {
+            let mut c = owner.walk();
+            let children: Vec<Node> = owner.children(&mut c).collect();
+            let eq = children.iter().position(|c| c.kind() == "=")?;
+            let value = children[eq + 1..].iter().find(|c| c.is_named())?;
+            Some(Target { range: owner.byte_range(), typed: value.byte_range(), parameter: false })
+        }
+        // Typed where the loop's body or the lambda's statements start.
+        "for_statement" => {
+            let mut c = owner.walk();
+            let body = owner.named_children(&mut c).find(|n| n.kind() == "control_structure_body")?;
+            Some(Target { range: node.byte_range(), typed: body.start_byte()..body.start_byte(), parameter: true })
+        }
+        "lambda_parameters" => {
+            let after = owner.end_byte();
+            let arrow = owner.next_sibling().filter(|n| n.kind() == "->").map_or(after, |n| n.end_byte());
+            Some(Target { range: node.byte_range(), typed: arrow..arrow, parameter: true })
+        }
+        _ => None,
+    }
+}
+
+/// The type of `target` as its declarations show it: a literal's or a
+/// declared local's, a call's return type, a property's, through the
+/// receivers. `receiver(at, name)` types `name` written at `at` (empty:
+/// the expression ending there) as the receiver of a member after it
+/// would be (a loop variable, a lambda's `it`); `is_function` tells a
+/// function's name from a class's (`NiaTopicTag(…)` isn't a
+/// constructor).
+pub fn type_of(lang: Lang, text: &str, target: &Target, classes: Classes, receiver: &dyn Fn(usize, &str) -> Option<String>, is_function: &dyn Fn(&str) -> bool) -> Option<String> {
+    if target.parameter {
+        return receiver(target.typed.start, &format!(" {}", &text[target.range.clone()]));
+    }
+    let tree = symbols::parse(lang, text)?;
+    let node = super::introduce::expression_node(lang, tree.root_node(), text, target.typed.clone());
+    let callee = node.filter(|n| matches!(n.kind(), "call_expression" | "method_invocation")).and_then(|n| match lang {
+        Lang::Kotlin => n.named_child(0).filter(|c| c.kind() == "simple_identifier"),
+        _ => n.child_by_field_name("name").filter(|_| n.child_by_field_name("object").is_none()),
+    });
+    let function_call = callee.is_some_and(|c| is_function(&text[c.byte_range()]));
+    node.filter(|_| !function_call)
+        .and_then(|n| super::surround::expression_type(lang, n, text))
+        .filter(|t| !t.is_empty())
+        .or_else(|| {
+            // Not the function's name read as a constructor's class.
+            let callee = callee.map(|c| &text[c.byte_range()]);
+            super::types::type_of(lang, text, target.typed.clone(), classes).map(|t| t.ty).filter(|t| !function_call || Some(t.split('<').next().unwrap_or(t)) != callee)
+        })
+        .or_else(|| if function_call { None } else { receiver(target.typed.end, "") })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shown(lang: Lang, text: &str) -> Vec<String> {
+        let at = text.find('|').unwrap();
+        let text = text.replacen('|', "", 1);
+        targets(lang, &text, at..at).into_iter().map(|t| text[t.range].to_owned()).collect()
+    }
+
+    #[test]
+    fn lists_the_expressions_around_the_caret() {
+        let text = "fun f(user: User) {\n    println(us|er.name.length + 1)\n}\n";
+        assert_eq!(shown(Lang::Kotlin, text), ["user", "user.name", "user.name.length", "user.name.length + 1", "println(user.name.length + 1)"]);
+        // A constant isn't listed; the expression around it is.
+        assert_eq!(shown(Lang::Kotlin, "fun f(a: Int) {\n    val b = a + |1\n}\n"), ["a + 1"]);
+        // A declaration leaving its type to inference, the caret on its name.
+        assert_eq!(shown(Lang::Kotlin, "fun f() {\n    val sett|ings = load()\n}\n"), ["val settings = load()"]);
+        assert!(shown(Lang::Kotlin, "fun f() {\n    val sett|ings: Settings = load()\n}\n").is_empty());
+        assert_eq!(shown(Lang::Kotlin, "fun f(xs: List<Topic>) {\n    for (top|ic in xs) {}\n}\n"), ["topic"]);
+    }
+
+    #[test]
+    fn types_what_the_declarations_show() {
+        let none = |_: &str| Vec::new();
+        let typed = |text: &str, receiver: &dyn Fn(usize, &str) -> Option<String>| {
+            let at = text.find('|').unwrap();
+            let text = text.replacen('|', "", 1);
+            let target = targets(Lang::Kotlin, &text, at..at).into_iter().next().unwrap();
+            type_of(Lang::Kotlin, &text, &target, &none, receiver, &|name| name == "Tag")
+        };
+        let no_receiver = |_: usize, _: &str| None;
+        assert_eq!(typed("fun f(topics: List<Topic>) {\n    println(top|ics)\n}\n", &no_receiver).as_deref(), Some("List<Topic>"));
+        assert_eq!(typed("fun f() {\n    val na|me = \"x\"\n}\n", &no_receiver).as_deref(), Some("String"));
+        assert_eq!(typed("fun f(a: Int) {\n    val b = a |> 1\n}\n", &no_receiver).as_deref(), Some("Boolean"));
+        // A loop variable: as a receiver.
+        let topic = |at: usize, name: &str| (at > 0 && name == " topic").then(|| "Topic".to_owned());
+        assert_eq!(typed("fun f(xs: List<Topic>) {\n    for (top|ic in xs) {}\n}\n", &topic).as_deref(), Some("Topic"));
+        // A function named like a class: not its constructor.
+        let named = |_: usize, _: &str| Some("Tag".to_owned());
+        assert_eq!(typed("fun f() {\n    T|ag(1)\n}\n", &named), None);
+    }
+}
