@@ -5,7 +5,7 @@ features: [代码补全]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/kotlin-enum-member-completion
-pr:
+pr: 704
 claimed: 2026-12-20
 files: [src/infra/index_code_model.rs, src/domain/completion.rs]
 ---
