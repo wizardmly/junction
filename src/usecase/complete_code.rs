@@ -34,8 +34,9 @@ pub fn complete(model: &dyn CodeModel, text: &str, offset: usize, explicit: bool
     if ctx.in_comment_or_string || (prefix.is_empty() && !explicit && !ctx.member_access) {
         return empty;
     }
+    let kotlin = style == Some(ImportStyle::Kotlin);
     let candidates: Vec<Candidate> = if ctx.member_access {
-        if ctx.receivers.is_empty() {
+        let mut found: Vec<Candidate> = if ctx.receivers.is_empty() {
             // An unknown receiver: any member of that name, once typed.
             if prefix.is_empty() {
                 return empty;
@@ -43,7 +44,12 @@ pub fn complete(model: &dyn CodeModel, text: &str, offset: usize, explicit: bool
             model.declarations(prefix, LIMIT * 4).into_iter().filter(|c| c.owner.is_some()).collect()
         } else {
             model.members(&ctx.receivers, ctx.type_access)
+        };
+        // Any Kotlin value's: `let`, `apply`, `toString()`…, after the type's own.
+        if kotlin && !ctx.type_access {
+            found.extend(completion::kotlin_any_members());
         }
+        found
     } else {
         let mut all = model.locals(text, offset);
         all.extend(model.file_symbols(text, offset));
@@ -122,6 +128,23 @@ mod tests {
         let out = complete(&model, text, 5, false, None);
         let names: Vec<&str> = out.items.iter().map(|c| c.candidate.name.as_str()).collect();
         assert_eq!(names, ["getText", "setText"]);
+    }
+
+    #[test]
+    fn kotlin_values_have_the_scope_functions() {
+        let text = "view.le";
+        let model = Model { ctx: CodeContext { prefix: 5..7, member_access: true, receivers: vec!["TextView".into()], ..Default::default() } };
+        let out = complete(&model, text, 7, false, Some(ImportStyle::Kotlin));
+        let names: Vec<&str> = out.items.iter().map(|c| c.candidate.name.as_str()).collect();
+        assert_eq!(names, ["let"]);
+        assert!(out.items[0].candidate.lambda);
+        // After the type's own members; none through a type's name.
+        let model = Model { ctx: CodeContext { prefix: 5..5, member_access: true, receivers: vec!["TextView".into()], ..Default::default() } };
+        let out = complete(&model, "view.", 5, false, Some(ImportStyle::Kotlin));
+        let names: Vec<&str> = out.items.iter().map(|c| c.candidate.name.as_str()).collect();
+        assert_eq!(&names[..3], ["getText", "setText", "also"]);
+        let model = Model { ctx: CodeContext { prefix: 5..5, member_access: true, type_access: true, receivers: vec!["TextView".into()], ..Default::default() } };
+        assert_eq!(complete(&model, "View.", 5, false, Some(ImportStyle::Kotlin)).items.len(), 2);
     }
 
     #[test]

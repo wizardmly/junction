@@ -237,9 +237,54 @@ pub fn visible(lang: Lang, text: &str, offset: usize) -> Vec<Visible> {
         };
         found.push((scope.end_byte() - scope.start_byte(), Visible { name: name.to_owned(), param: is_parameter(binding.kind()), read_only, ty }));
     }
+    if lang == Lang::Kotlin {
+        if let Some(lambda) = implicit_it_lambda(tree.root_node(), text, offset) {
+            found.push((lambda.end_byte() - lambda.start_byte(), Visible { name: "it".to_owned(), param: true, read_only: Some(true), ty: None }));
+        }
+    }
     found.sort_by_key(|f| f.0);
     let mut seen = std::collections::HashSet::new();
     found.into_iter().filter(|f| seen.insert(f.1.name.clone())).map(|(_, v)| v).collect()
+}
+
+/// The standard library's functions whose lambda takes one parameter, the
+/// implicit `it` (Kotlin's collections, Flow's, the scope functions').
+const ONE_PARAMETER_LAMBDAS: &[&str] = &[
+    "let", "also", "takeIf", "takeUnless", "forEach", "onEach", "map", "mapNotNull", "flatMap", "flatMapLatest", "filter", "filterNot", "filterIsInstance", "any", "all", "none", "first", "firstOrNull", "last", "lastOrNull", "find", "findLast", "single", "singleOrNull", "count", "sortedBy", "sortedByDescending", "sortBy", "sortByDescending", "groupBy", "associateBy", "associateWith", "associate", "sumOf", "maxBy", "maxByOrNull", "minBy", "minByOrNull", "maxOf", "minOf", "distinctBy", "partition", "takeWhile", "dropWhile", "indexOfFirst", "indexOfLast", "removeAll", "retainAll", "removeIf", "collect", "collectLatest", "mapLatest", "transform", "onSuccess", "onFailure", "getOrElse", "use", "repeat", "ifEmpty", "chunked", "windowed", "zipWithNext", "mapIndexedNotNull",
+];
+
+/// The innermost lambda around `offset` whose parameter is the implicit
+/// `it`: no parameters of its own, passed to one of
+/// [`ONE_PARAMETER_LAMBDAS`] (IntelliJ knows the function's type; this
+/// knows the usual ones).
+fn implicit_it_lambda<'t>(root: Node<'t>, text: &str, offset: usize) -> Option<Node<'t>> {
+    let mut node = root.descendant_for_byte_range(offset, offset)?;
+    loop {
+        if node.kind() == "lambda_literal" && node.start_byte() < offset && offset < node.end_byte() {
+            let mut cursor = node.walk();
+            let explicit = node.children(&mut cursor).any(|c| matches!(c.kind(), "lambda_parameters" | "->"));
+            if !explicit {
+                return one_parameter_call(node, text).then_some(node);
+            }
+        }
+        node = node.parent()?;
+    }
+}
+
+/// Whether `lambda` is passed to a function taking a one-parameter lambda.
+fn one_parameter_call(lambda: Node, text: &str) -> bool {
+    let call = std::iter::successors(lambda.parent(), |n| n.parent()).take(4).find(|n| n.kind() == "call_expression");
+    let Some(callee) = call.and_then(|c| c.named_child(0)) else { return false };
+    let name_node = match callee.kind() {
+        "simple_identifier" => Some(callee),
+        "navigation_expression" => callee.named_child((callee.named_child_count() as u32).saturating_sub(1)).and_then(|suffix| {
+            let mut cursor = suffix.walk();
+            let found = suffix.named_children(&mut cursor).find(|c| c.kind() == "simple_identifier");
+            found
+        }),
+        _ => None,
+    };
+    name_node.is_some_and(|n| ONE_PARAMETER_LAMBDAS.contains(&&text[n.byte_range()]))
 }
 
 /// The type a Kotlin / Java local or parameter declares: `x: Foo`,
@@ -481,6 +526,19 @@ mod tests {
     }
 
     #[test]
+    fn a_one_parameter_lambda_has_it() {
+        let text = "fun f(user: User?, items: List<Int>) {\n    user?.let { A }\n    items.forEach { n -> B }\n    Button(onClick = { C })\n    items.filter { it > 0 }.map { D }\n}\n";
+        let names = |mark: &str| {
+            let at = text.find(mark).unwrap();
+            visible(Lang::Kotlin, text, at).into_iter().map(|v| v.name).collect::<Vec<_>>()
+        };
+        assert_eq!(names("A")[0], "it");
+        assert!(!names("B").contains(&"it".to_owned()), "explicit parameter");
+        assert!(!names("C").contains(&"it".to_owned()), "a lambda of no parameters");
+        assert_eq!(names("D")[0], "it");
+    }
+
+    #[test]
     fn kotlin_locals_keep_val_or_var() {
         let text = "fun f(size: Int) {\n    val label = 1\n    var count = 0\n    val (a, b) = pair\n    for (item in items) {\n        \n    }\n}\n";
         let at = text.find("        \n").unwrap() + 8;
@@ -554,5 +612,3 @@ mod tests {
         assert_eq!(at(Lang::Python, py, "x", 1), Some((2, false, vec![3])));
     }
 }
-
-
