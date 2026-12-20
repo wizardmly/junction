@@ -8,7 +8,9 @@
 //! caret leaving the name) finishes; an invalid name is put back with
 //! IntelliJ's "Inserted identifier is not valid"; Escape puts the old name
 //! back (`InplaceRefactoring.revertState`); Shift+F6 again opens the Rename
-//! dialog for more options.
+//! dialog for more options. Under the name, the names IntelliJ suggests
+//! (`MyLookupExpression`, `KotlinNameSuggestionProvider`) to pick with Up /
+//! Down or a click.
 
 use gpui_kit::{Context, Window};
 
@@ -21,6 +23,13 @@ pub(super) struct RenameInPlace {
     name: String,
     /// Uses in other files wait for the new name (`RenamedInPlace`).
     others: bool,
+}
+
+impl RenameInPlace {
+    /// The name it had.
+    pub(super) fn name(&self) -> &str {
+        &self.name
+    }
 }
 
 impl FileEditor {
@@ -49,8 +58,13 @@ impl FileEditor {
         let primary = ranges.iter().position(|r| r.start <= cursor && cursor <= r.end).unwrap_or(0);
         let first = ranges.remove(primary);
         ranges.insert(0, first.clone());
+        // The names to pick from (Up / Down), as IntelliJ's lookup of suggested names.
+        let names = match self.jvm_style() {
+            Some((lang, _)) => crate::index::name_suggestions::suggestions(lang, &text, &ranges, &|n| self.class_texts(n, false, cx)),
+            None => Vec::new(),
+        };
         self.state.update(cx, |state, cx| state.set_selected_range(first.clone(), cx));
-        self.start_template(Session { stops: vec![ranges], current: 0, end: first.end }, cx);
+        self.start_template_with_lookup(Session { stops: vec![ranges], current: 0, end: first.end }, vec![names], cx);
         self.renaming = Some(RenameInPlace { original: text, name: name.to_owned(), others });
         true
     }
@@ -99,6 +113,9 @@ impl FileEditor {
     pub(super) fn rename_enter(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if !self.renaming() {
             return false;
+        }
+        if let Some(name) = self.rename_lookup_choice(cx) {
+            self.pick_lookup(name, window, cx);
         }
         let typed = self.renamed_name(cx);
         let extension = self.path.rsplit('.').next().unwrap_or_default().to_owned();

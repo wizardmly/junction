@@ -213,5 +213,5 @@ fn fragment_completion(service: &Entity<DebugService>, cx: &mut App) -> Option<c
     let path = file.strip_prefix(&root).ok()?.to_string_lossy().replace('\\', "/");
     let context = std::fs::read_to_string(&file).ok()?;
     let at = crate::domain::expression::line_start(&context, line as usize);
-    Some(crate::ui::completion::FragmentCompletion { inner: crate::ui::completion::IndexCompletion { index, path, index_only: true }, context, at })
+    Some(crate::ui::completion::FragmentCompletion { inner: crate::ui::completion::IndexCompletion { index, path, index_only: true, quiet: Default::default() }, context, at })
 }

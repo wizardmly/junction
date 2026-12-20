@@ -285,14 +285,36 @@ impl FileEditor {
         }
     }
 
-    /// The current variable's lookup, if it has one to pick from.
-    fn lookup(&self) -> Option<&[String]> {
+    /// The current variable's lookup, if it has one to pick from. While
+    /// renaming, a name typed that isn't one of them narrows it to those
+    /// it starts (IntelliJ's lookup prefix), hidden when none does.
+    fn lookup(&self, cx: &Context<Self>) -> Option<Vec<String>> {
         let t = self.template.as_ref()?;
-        t.lookups.get(t.session.current).map(Vec::as_slice).filter(|l| l.len() > 1)
+        let values = t.lookups.get(t.session.current)?;
+        let Some(rename) = self.renaming.as_ref() else {
+            return (values.len() > 1).then(|| values.clone());
+        };
+        let typed = self.renamed_name(cx);
+        let shown: Vec<String> = if typed == rename.name() || values.contains(&typed) {
+            values.clone()
+        } else {
+            let prefix = typed.to_lowercase();
+            values.iter().filter(|v| v.to_lowercase().starts_with(&prefix)).cloned().collect()
+        };
+        (!shown.is_empty() && shown != [typed]).then_some(shown)
+    }
+
+    /// While renaming, the lookup item Enter takes: the first of those the
+    /// typed name narrowed it to (IntelliJ's focused lookup).
+    pub(super) fn rename_lookup_choice(&self, cx: &Context<Self>) -> Option<String> {
+        let typed = self.renamed_name(cx);
+        let rename = self.renaming.as_ref()?;
+        let values = self.lookup(cx)?;
+        (typed != rename.name() && !values.contains(&typed)).then(|| values[0].clone())
     }
 
     /// Puts a lookup value in the current variable, selected.
-    fn pick_lookup(&mut self, value: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn pick_lookup(&mut self, value: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(range) = self.template_places().and_then(|p| p.first().cloned()) else { return };
         self.state.update(cx, |state, cx| {
             state.set_selected_range(range.clone(), cx);
@@ -311,7 +333,7 @@ impl FileEditor {
         if self.state.read(cx).is_completion_menu_open(cx) {
             return false;
         }
-        let Some(values) = self.lookup() else { return false };
+        let Some(values) = self.lookup(cx) else { return false };
         let Some(range) = self.template_places().and_then(|p| p.first().cloned()) else { return false };
         let current = self.state.read(cx).value().get(range).unwrap_or_default().to_owned();
         let count = values.len() as isize;
@@ -401,16 +423,17 @@ impl FileEditor {
 
     /// The current variable's lookup, under it, its value highlighted.
     pub(super) fn render_template_lookup(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        let values = self.lookup()?.to_vec();
+        let values = self.lookup(cx)?;
         let range = self.template_places()?.first()?.clone();
         let state = self.state.read(cx);
         let current = state.value().get(range.clone()).unwrap_or_default().to_owned();
         let bounds = state.range_to_bounds(&(range.start..range.start))?;
         let palette = cx.palette().clone();
         let entity = cx.entity();
+        let first = self.rename_lookup_choice(cx);
         let rows = values.into_iter().enumerate().map(|(ix, value)| {
             let entity = entity.clone();
-            let chosen = value == current;
+            let chosen = value == current || first.as_ref() == Some(&value);
             gpui_kit::component::h_flex()
                 .id(("template-lookup", ix))
                 .px_1()

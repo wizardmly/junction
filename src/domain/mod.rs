@@ -62,6 +62,7 @@ pub mod project_files;
 pub mod editor_session;
 pub mod intentions;
 pub mod introduce_variable;
+pub mod name_suggestions;
 pub mod live_templates;
 pub mod template_xml;
 pub mod catalog_migration;
