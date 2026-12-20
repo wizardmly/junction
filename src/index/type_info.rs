@@ -125,6 +125,51 @@ pub fn type_of(lang: Lang, text: &str, target: &Target, classes: Classes, receiv
         .or_else(|| if function_call { None } else { receiver(target.typed.end, "") })
 }
 
+/// `name` written at `at` (empty: the expression ending there), typed as
+/// the receiver of a member after it would be (`nav::member_receivers`).
+pub fn receiver_type(index: &super::store::ProjectIndex, lang: Lang, text: &str, at: usize, name: &str) -> Option<String> {
+    let probe = format!("{}{name}.x{}", &text[..at], &text[at..]);
+    super::nav::member_receivers(index, lang, &probe, at + name.len() + 1)?.into_iter().next()
+}
+
+/// Whether `name` is a function's in the index, not a class's.
+pub fn is_function(index: &super::store::ProjectIndex, name: &str) -> bool {
+    let (mut function, mut class) = (false, false);
+    for (_, _, s) in index.symbols_named(name) {
+        function |= s.kind.is_callable();
+        class |= s.kind.is_type();
+    }
+    function && !class
+}
+
+/// How Kotlin's Quick Documentation (K2) shows the local declared at byte
+/// `decl`: `local val name: Type` for a local property (its type
+/// inferred when not written), `name: Type` for a loop or lambda
+/// parameter; the type left out when it can't be told.
+pub fn kotlin_local_definition(text: &str, decl: usize, classes: Classes, receiver: &dyn Fn(usize, &str) -> Option<String>, is_function: &dyn Fn(&str) -> bool) -> Option<String> {
+    let tree = symbols::parse(Lang::Kotlin, text)?;
+    let name = tree.root_node().descendant_for_byte_range(decl, decl).filter(|n| n.kind() == "simple_identifier")?;
+    let variable = name.parent().filter(|p| p.kind() == "variable_declaration")?;
+    let owner = variable.parent()?;
+    let named = &text[name.byte_range()];
+    let mut c = variable.walk();
+    let written = variable.named_children(&mut c).find(|n| n.kind().ends_with("type")).map(|t| text[t.byte_range()].split_whitespace().collect::<Vec<_>>().join(" "));
+    let ty = written.or_else(|| declaration(name).and_then(|target| type_of(Lang::Kotlin, text, &target, classes, receiver, is_function)));
+    let typed = |head: String| match &ty {
+        Some(ty) => format!("{head}: {ty}"),
+        None => head,
+    };
+    match owner.kind() {
+        "property_declaration" => {
+            let mut c = owner.walk();
+            let keyword = owner.children(&mut c).find(|n| n.kind() == "binding_pattern_kind").map(|k| text[k.byte_range()].trim().to_owned())?;
+            Some(typed(format!("local {keyword} {named}")))
+        }
+        "for_statement" | "lambda_parameters" => Some(typed(named.to_owned())),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -145,6 +190,26 @@ mod tests {
         assert_eq!(shown(Lang::Kotlin, "fun f() {\n    val sett|ings = load()\n}\n"), ["val settings = load()"]);
         assert!(shown(Lang::Kotlin, "fun f() {\n    val sett|ings: Settings = load()\n}\n").is_empty());
         assert_eq!(shown(Lang::Kotlin, "fun f(xs: List<Topic>) {\n    for (top|ic in xs) {}\n}\n"), ["topic"]);
+    }
+
+    #[test]
+    fn renders_kotlin_locals_as_k2_quick_doc() {
+        let none = |_: &str| Vec::new();
+        let no_receiver = |_: usize, _: &str| None;
+        let no_function = |_: &str| false;
+        let shown = |text: &str, receiver: &dyn Fn(usize, &str) -> Option<String>| {
+            let decl = text.find('|').unwrap();
+            let text = text.replacen('|', "", 1);
+            kotlin_local_definition(&text, decl, &none, receiver, &no_function)
+        };
+        assert_eq!(shown("fun f() {\n    val |v1: String = \"\"\n}\n", &no_receiver).as_deref(), Some("local val v1: String"));
+        assert_eq!(shown("fun f() {\n    var |v6 = 1\n}\n", &no_receiver).as_deref(), Some("local var v6: Int"));
+        assert_eq!(shown("fun f() {\n    val |v = load()\n}\n", &no_receiver).as_deref(), Some("local val v"));
+        let topic = |_: usize, name: &str| (name == " topic").then(|| "Topic".to_owned());
+        assert_eq!(shown("fun f(xs: List<Topic>) {\n    for (|topic in xs) {}\n}\n", &topic).as_deref(), Some("topic: Topic"));
+        assert_eq!(shown("fun f(xs: List<Topic>) {\n    xs.forEach { |topic -> }\n}\n", &topic).as_deref(), Some("topic: Topic"));
+        // A function's parameter isn't a local.
+        assert_eq!(shown("fun f(|x: Int) {}\n", &no_receiver), None);
     }
 
     #[test]
