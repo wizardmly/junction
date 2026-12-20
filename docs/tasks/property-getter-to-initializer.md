@@ -5,7 +5,7 @@ features: [意图（Alt+Enter）]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/property-getter-to-initializer
-pr:
+pr: 697
 claimed: 2026-12-20
 files: [src/index/intentions.rs, src/domain/intentions.rs]
 ---
