@@ -45,6 +45,9 @@ pub enum Scope {
     File,
     Project,
     Library,
+    /// What every value has (Kotlin's `Any` members and the standard
+    /// library's extensions on any type): after the type's own members.
+    AnyValue,
     Keyword,
 }
 
@@ -71,6 +74,9 @@ pub struct Candidate {
     /// Where the code model found its declaration (file, line), for
     /// [CodeModel::describe].
     pub source: Option<(String, u32)>,
+    /// Its one parameter is a function: picked, it's called with a lambda
+    /// (`let { | }`), as IntelliJ's `KotlinFunctionInsertHandler`.
+    pub lambda: bool,
 }
 
 /// What a Kotlin declaration's icon tells apart beyond its kind, as
@@ -86,8 +92,43 @@ pub struct Flavor {
 
 impl Candidate {
     pub fn new(name: impl Into<String>, kind: CandidateKind, scope: Scope) -> Self {
-        Self { name: name.into(), kind, scope, owner: None, location: None, import: None, flavor: Flavor::default(), tail: None, type_text: None, source: None }
+        Self { name: name.into(), kind, scope, owner: None, location: None, import: None, flavor: Flavor::default(), tail: None, type_text: None, source: None, lambda: false }
     }
+}
+
+/// The members every Kotlin value has, whatever its type: `Any`'s and the
+/// standard library's extensions on any `T` (`let`, `apply`, `also`…), as
+/// IntelliJ lists them after the type's own members. The tail and type as
+/// IntelliJ's lookup shows them (`let {...} (block: (T) -> R) for T in
+/// kotlin`, `R`).
+pub fn kotlin_any_members() -> Vec<Candidate> {
+    // (name, kind, tail, type, a lambda call, an extension)
+    const MEMBERS: &[(&str, CandidateKind, &str, &str, bool, bool)] = &[
+        ("equals", CandidateKind::Method, "(other: Any?)", "Boolean", false, false),
+        ("hashCode", CandidateKind::Method, "()", "Int", false, false),
+        ("toString", CandidateKind::Method, "()", "String", false, false),
+        ("also", CandidateKind::Function, " {...} (block: (T) -> Unit) for T in kotlin", "T", true, true),
+        ("apply", CandidateKind::Function, " {...} (block: T.() -> Unit) for T in kotlin", "T", true, true),
+        ("let", CandidateKind::Function, " {...} (block: (T) -> R) for T in kotlin", "R", true, true),
+        ("run", CandidateKind::Function, " {...} (block: T.() -> R) for T in kotlin", "R", true, true),
+        ("runCatching", CandidateKind::Function, " {...} (block: T.() -> R) for T in kotlin", "Result<R>", true, true),
+        ("takeIf", CandidateKind::Function, " {...} (predicate: (T) -> Boolean) for T in kotlin", "T?", true, true),
+        ("takeUnless", CandidateKind::Function, " {...} (predicate: (T) -> Boolean) for T in kotlin", "T?", true, true),
+        ("to", CandidateKind::Function, "(that: B) for A in kotlin", "Pair<A, B>", false, true),
+        ("javaClass", CandidateKind::Property, " for T in kotlin.jvm", "Class<T>", false, true),
+    ];
+    MEMBERS
+        .iter()
+        .map(|&(name, kind, tail, ty, lambda, extension)| {
+            let mut c = Candidate::new(name, kind, Scope::AnyValue);
+            c.tail = Some(tail.to_owned());
+            c.type_text = Some(ty.to_owned());
+            c.lambda = lambda;
+            c.flavor.extension = extension;
+            c.flavor.read_only = (kind == CandidateKind::Property).then_some(true);
+            c
+        })
+        .collect()
 }
 
 /// What the text around the caret asks for. Built by the code model.

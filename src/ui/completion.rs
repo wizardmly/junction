@@ -239,6 +239,10 @@ impl CompletionProvider for IndexCompletion {
                         (None, Some(owner)) if c.candidate.kind != CandidateKind::Keyword => Some(owner.clone()),
                         _ => None,
                     };
+                    // `x.let { … }` already: the name alone.
+                    let brace_follows = text[offset..].trim_start().starts_with('{');
+                    let callable = callable && !(c.candidate.lambda && brace_follows);
+                    let lambda = c.candidate.lambda && callable;
                     let parens = callable && c.candidate.tail.is_none();
                     CompletionItem {
                         label: if parens { format!("{name}()") } else { name.clone() },
@@ -247,7 +251,14 @@ impl CompletionProvider for IndexCompletion {
                         kind: Some(kind_of(c.candidate.kind)),
                         detail,
                         insert_text_format: callable.then_some(InsertTextFormat::SNIPPET),
-                        text_edit: Some(CompletionTextEdit::Edit(TextEdit { range, new_text: if callable { format!("{name}($0)") } else { name } })),
+                        text_edit: Some(CompletionTextEdit::Edit(TextEdit {
+                            range,
+                            new_text: match () {
+                                _ if lambda => format!("{name} {{ $0 }}"),
+                                _ if callable => format!("{name}($0)"),
+                                _ => name,
+                            },
+                        })),
                         additional_text_edits: c.import.map(|(at, text)| {
                             let at = rope.offset_to_position(at);
                             vec![TextEdit { range: lsp_types::Range { start: at, end: at }, new_text: text }]

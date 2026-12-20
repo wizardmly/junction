@@ -470,7 +470,8 @@ mod tests {
         let model = IndexCodeModel::new(&index, Lang::Kotlin, "a/Main.kt");
         let names = |text: &str| {
             let out = complete_code::complete(&model, text, text.len(), false, Some(ImportStyle::Kotlin));
-            let mut names: Vec<String> = out.items.into_iter().map(|c| c.candidate.name).collect();
+            // What every value has aside.
+            let mut names: Vec<String> = out.items.into_iter().filter(|c| c.candidate.scope != Scope::AnyValue).map(|c| c.candidate.name).collect();
             names.sort();
             names
         };
@@ -483,7 +484,7 @@ mod tests {
         // In Repo's own file they are offered.
         let own = IndexCodeModel::new(&index, Lang::Kotlin, "a/Repo.kt");
         let text = format!("{repo}fun g(r: Repo) = r.");
-        let mut names: Vec<String> = complete_code::complete(&own, &text, text.len(), false, Some(ImportStyle::Kotlin)).items.into_iter().map(|c| c.candidate.name).collect();
+        let mut names: Vec<String> = complete_code::complete(&own, &text, text.len(), false, Some(ImportStyle::Kotlin)).items.into_iter().filter(|c| c.candidate.scope != Scope::AnyValue).map(|c| c.candidate.name).collect();
         names.sort();
         assert_eq!(names, ["cache", "dao", "id", "load", "reload"]);
     }
@@ -573,7 +574,7 @@ mod tests {
         let at = text.find("badge.\n").unwrap() + 6;
         let model = IndexCodeModel::new(&index, Lang::Kotlin, "Main.kt");
         let out = complete_code::complete(&model, text, at, false, Some(ImportStyle::Kotlin));
-        assert_eq!(names(&out), ["count", "show"]);
+        assert_eq!(names(&out)[..2], ["count", "show"]);
         assert!(out.items.iter().all(|c| c.import.is_none()));
     }
 
@@ -652,7 +653,10 @@ mod tests {
             let text = format!("{}{fragment}\n{}", &context[..at], &context[at..]);
             names(&complete_code::complete(&model, &text, at + fragment.len(), true, Some(ImportStyle::Kotlin))).into_iter().map(str::to_owned).collect::<Vec<_>>()
         };
-        assert_eq!(complete("badge."), ["count", "show"]);
+        // Its own members, then what every Kotlin value has.
+        let members = complete("badge.");
+        assert_eq!(members[..3], ["count", "show", "also"], "{members:?}");
+        assert!(members.contains(&"let".to_owned()));
         let locals = complete("t");
         assert_eq!(locals[0], "total", "{locals:?}");
         assert!(!complete("lat").contains(&"later".to_owned()));
