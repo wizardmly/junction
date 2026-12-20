@@ -31,6 +31,8 @@ pub struct RenameRequest {
     pub rename_file: bool,
     /// Offer the variables named after a renamed class (Rename variables).
     pub rename_variables: bool,
+    /// And the tests named after it (Rename tests).
+    pub rename_tests: bool,
 }
 
 pub struct RenameView {
@@ -40,6 +42,7 @@ pub struct RenameView {
     comments: bool,
     rename_file: bool,
     rename_variables: bool,
+    rename_tests: bool,
     _subscription: Subscription,
 }
 
@@ -67,6 +70,7 @@ impl RenameView {
             occurrences: self.selected().into_iter().cloned().collect(),
             rename_file: self.rename_file && self.file_name().is_some(),
             rename_variables: self.rename_variables && self.renames_variables(),
+            rename_tests: self.rename_tests && self.renames_tests(),
         })
     }
 
@@ -74,6 +78,12 @@ impl RenameView {
     /// `AutomaticVariableRenamerFactory` option).
     fn renames_variables(&self) -> bool {
         matches!(self.target.kind.as_str(), "class" | "interface" | "enum") && matches!(self.extension(), "kt" | "java")
+    }
+
+    /// A Kotlin or Java class that isn't a test: "Rename tests"
+    /// (`AutomaticTestRenamerFactory.isApplicable`).
+    fn renames_tests(&self) -> bool {
+        self.renames_variables() && !crate::index::goto_test::is_test_path(&self.target.declaration)
     }
 
     /// The declaring file, when renaming a type would rename it too.
@@ -134,6 +144,12 @@ impl Render for RenameView {
                     cx.notify();
                 })))
             })
+            .when(self.renames_tests(), |el| {
+                el.child(Checkbox::new("rename-tests").label("Rename tests").checked(self.rename_tests).on_change(cx.listener(|this, v: &bool, _, cx| {
+                    this.rename_tests = *v;
+                    cx.notify();
+                })))
+            })
             .child(list)
             .child(div().text_xs().text_color(palette.text_secondary).child(summary(&self.selected())))
     }
@@ -159,7 +175,7 @@ pub fn open(
         // Comments and strings count once searched in.
         // Other symbols of the same name start unchecked.
         let checked = target.occurrences.iter().map(|o| o.other.is_none()).collect();
-        RenameView { target, name, checked, comments: false, rename_file: true, rename_variables: true, _subscription }
+        RenameView { target, name, checked, comments: false, rename_file: true, rename_variables: true, rename_tests: true, _subscription }
     });
     let focus = view.read(cx).name.clone();
     let (on_ok, on_preview) = (Rc::new(on_ok), Rc::new(on_preview));

@@ -17,17 +17,33 @@ pub struct Renamed {
     pub replaced: usize,
     /// A class's file renamed along with it: (from, to).
     pub file: Option<(String, String)>,
+    /// The files of the other classes renamed along (tests): (from, to).
+    pub moved: Vec<(String, String)>,
     /// Each changed file's (path, text before, text after), for Undo.
     pub edits: Vec<(String, String, String)>,
 }
 
+impl Renamed {
+    /// Every file renamed: the class's, then the others'.
+    pub fn file_moves(&self) -> impl Iterator<Item = &(String, String)> {
+        self.file.iter().chain(&self.moved)
+    }
+
+    /// Where a file the rename changed (by its old path) is now.
+    fn now(&self, path: &str) -> String {
+        self.file_moves().find(|(from, _)| from == path).map_or_else(|| path.to_owned(), |(_, to)| to.clone())
+    }
+}
+
 /// Another name renamed along with the symbol: a variable named after
-/// a renamed class (IntelliJ's automatic renamers).
+/// a renamed class, or a test class (IntelliJ's automatic renamers).
 #[derive(Clone, Debug)]
 pub struct Also {
     pub old: String,
     pub new: String,
     pub occurrences: Vec<Occurrence>,
+    /// A class's declaring file, renamed with it when named after it.
+    pub file: Option<String>,
 }
 
 /// Renames `old` to `new` at the given occurrences, and `also` the other
@@ -69,6 +85,15 @@ pub fn rename_with(files: &dyn ProjectFiles, occurrences: &[Occurrence], old: &s
         if let Some(to) = renamed_file(declaration, old, new) {
             files.rename(declaration, &to)?;
             result.file = Some((declaration.to_owned(), to));
+        }
+    }
+    for other in also {
+        if let Some(to) = other.file.as_deref().and_then(|file| renamed_file(file, &other.old, &other.new).map(|to| (file, to))) {
+            if result.file_moves().any(|(from, _)| from == to.0) {
+                continue;
+            }
+            files.rename(to.0, &to.1)?;
+            result.moved.push((to.0.to_owned(), to.1));
         }
     }
     Ok(result)
@@ -115,17 +140,13 @@ pub fn related_variables(files: &dyn ProjectFiles, occurrences: &[Occurrence], o
 /// file goes back to its old name and every changed file to its old
 /// text. Refuses, touching nothing, when a file changed since.
 pub fn undo(files: &dyn ProjectFiles, renamed: &Renamed) -> Result<(), String> {
-    let moved = |path: &str| match &renamed.file {
-        Some((from, to)) if from == path => to.clone(),
-        _ => path.to_owned(),
-    };
     for (path, _, after) in &renamed.edits {
-        let current = moved(path);
+        let current = renamed.now(path);
         if files.read(&current)? != *after {
             return Err(format!("Cannot undo: {current} has changed since the rename"));
         }
     }
-    if let Some((from, to)) = &renamed.file {
+    for (from, to) in renamed.file_moves() {
         files.rename(to, from)?;
     }
     for (path, before, _) in &renamed.edits {
@@ -159,7 +180,7 @@ pub fn redo(files: &dyn ProjectFiles, renamed: &Renamed) -> Result<(), String> {
     for (path, _, after) in &renamed.edits {
         files.write(path, after)?;
     }
-    if let Some((from, to)) = &renamed.file {
+    for (from, to) in renamed.file_moves() {
         files.rename(from, to)?;
     }
     Ok(())
@@ -309,7 +330,7 @@ mod tests {
         let related = related_variables(&files, &class, "Topic", "Subject");
         let names: Vec<_> = related.iter().map(|r| (r.variable.name.as_str(), r.new_name.as_str(), r.variable.col)).collect();
         assert_eq!(names, [("topic", "subject", 6), ("topics", "subjects", 20)]);
-        let also = [Also { old: "topic".into(), new: "subject".into(), occurrences: vec![at("a/Use.kt", 0, 6), at("a/Use.kt", 0, 53)] }];
+        let also = [Also { old: "topic".into(), new: "subject".into(), occurrences: vec![at("a/Use.kt", 0, 6), at("a/Use.kt", 0, 53)], file: None }];
         let result = rename_with(&files, &class, "Topic", "Subject", "a/Topic.kt", true, &also).unwrap();
         assert_eq!(files.read("a/Use.kt").unwrap(), "fun f(subject: Subject, topics: List<Subject>, t: Subject) = subject\n");
         assert_eq!(result.file, Some(("a/Topic.kt".into(), "a/Subject.kt".into())));
@@ -327,7 +348,7 @@ mod tests {
         // and saved), its variable renamed along.
         let files = Files::default();
         files.write("Use.kt", "class Subject\nval topic: Subject = Subject()\n").unwrap();
-        let also = [Also { old: "topic".into(), new: "subject".into(), occurrences: vec![at("Use.kt", 1, 4)] }];
+        let also = [Also { old: "topic".into(), new: "subject".into(), occurrences: vec![at("Use.kt", 1, 4)], file: None }];
         let result = rename_with(&files, &[], "Topic", "Subject", "Use.kt", false, &also).unwrap();
         let after = files.read("Use.kt").unwrap();
         assert_eq!(after, "class Subject\nval subject: Subject = Subject()\n");
@@ -336,6 +357,28 @@ mod tests {
         assert_eq!(files.read("Use.kt").unwrap(), before);
         redo_in_place(&files, &result, "Use.kt", before, &after).unwrap();
         assert_eq!(files.read("Use.kt").unwrap(), after);
+    }
+
+    #[test]
+    fn renames_a_test_class_and_its_file_along() {
+        let files = Files::default();
+        files.write("main/Topic.kt", "class Topic\n").unwrap();
+        files.write("test/TopicTest.kt", "class TopicTest { val t = Topic() }\n").unwrap();
+        files.write("test/Use.kt", "val x = TopicTest()\n").unwrap();
+        let class = [at("main/Topic.kt", 0, 6), at("test/TopicTest.kt", 0, 26)];
+        let test = Also { old: "TopicTest".into(), new: "SubjectTest".into(), occurrences: vec![at("test/TopicTest.kt", 0, 6), at("test/Use.kt", 0, 8)], file: Some("test/TopicTest.kt".into()) };
+        let result = rename_with(&files, &class, "Topic", "Subject", "main/Topic.kt", true, &[test]).unwrap();
+        assert_eq!(result.moved, [("test/TopicTest.kt".to_string(), "test/SubjectTest.kt".to_string())]);
+        assert_eq!(files.read("test/SubjectTest.kt").unwrap(), "class SubjectTest { val t = Subject() }\n");
+        assert_eq!(files.read("test/Use.kt").unwrap(), "val x = SubjectTest()\n");
+        undo(&files, &result).unwrap();
+        let mut list = files.list();
+        list.sort();
+        assert_eq!(list, ["main/Topic.kt", "test/TopicTest.kt", "test/Use.kt"]);
+        assert_eq!(files.read("test/TopicTest.kt").unwrap(), "class TopicTest { val t = Topic() }\n");
+        redo(&files, &result).unwrap();
+        assert_eq!(files.read("test/SubjectTest.kt").unwrap(), "class SubjectTest { val t = Subject() }\n");
+        assert_eq!(files.read("main/Subject.kt").unwrap(), "class Subject\n");
     }
 
     #[test]

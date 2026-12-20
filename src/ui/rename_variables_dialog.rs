@@ -1,6 +1,7 @@
 //! IntelliJ's `AutomaticRenamingDialog` for a class rename's variables
-//! (`AutomaticVariableRenamer`): "Rename Variables with the Following
-//! Names to:", a row for each variable named after the class (unchecked,
+//! (`AutomaticVariableRenamer`: "Rename Variables with the Following
+//! Names to:") or tests (`TestsRenamer`), a row for each one named after
+//! the class (unchecked,
 //! as `isSelectedByDefault`), its name and the suggested new one, which
 //! can be edited; Select all / Unselect all.
 
@@ -24,6 +25,22 @@ use crate::theme::ActivePalette as _;
 use crate::ui::dialogs;
 use crate::usecase::rename_symbol::RelatedVariable;
 
+/// An automatic renamer's dialog: `getDialogTitle`, `getDialogDescription`
+/// and `entityName`.
+pub struct Labels {
+    pub title: &'static str,
+    pub description: &'static str,
+    pub entity: &'static str,
+    /// Its rows are classes, whose files are renamed with them.
+    pub classes: bool,
+}
+
+/// `AutomaticVariableRenamer`'s.
+pub const VARIABLES: Labels = Labels { title: "Rename Variables", description: "Rename Variables with the Following Names to:", entity: "Variable", classes: false };
+
+/// `AutomaticTestRenamerFactory.TestsRenamer`'s.
+pub const TESTS: Labels = Labels { title: "Rename Tests", description: "Rename tests with the following names to:", entity: "Test", classes: true };
+
 struct Row {
     variable: RelatedVariable,
     checked: bool,
@@ -34,6 +51,7 @@ pub struct RenameVariablesView {
     rows: Vec<Row>,
     /// The class's file's extension, for the names' validity.
     extension: String,
+    labels: &'static Labels,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -70,7 +88,7 @@ impl Render for RenameVariablesView {
             .text_xs()
             .text_color(palette.text_secondary)
             .child(div().w(px(20.)))
-            .child(div().flex_1().child("Variable name"))
+            .child(div().flex_1().child(format!("{} name", self.labels.entity)))
             .child(div().flex_1().child("Rename to"));
         let mut rows = v_flex().id("rename-variables").max_h(px(280.)).min_h(px(60.)).overflow_y_scroll().p_1().gap_1().border_1().border_color(palette.border).rounded_md();
         for (ix, row) in self.rows.iter().enumerate() {
@@ -95,7 +113,7 @@ impl Render for RenameVariablesView {
         }
         v_flex()
             .gap_2()
-            .child(div().text_sm().child("Rename Variables with the Following Names to:"))
+            .child(div().text_sm().child(self.labels.description))
             .child(header)
             .child(rows)
             .child(
@@ -113,7 +131,7 @@ impl Render for RenameVariablesView {
 /// their new names when it's confirmed, none when it's cancelled (the class
 /// is renamed either way, as IntelliJ's `RenameProcessor` goes on without
 /// the renamer).
-pub fn open(variables: Vec<RelatedVariable>, extension: &str, on_done: impl Fn(Vec<(RelatedVariable, String)>, &mut Window, &mut App) + 'static, window: &mut Window, cx: &mut App) {
+pub fn open(labels: &'static Labels, variables: Vec<RelatedVariable>, extension: &str, on_done: impl Fn(Vec<(RelatedVariable, String)>, &mut Window, &mut App) + 'static, window: &mut Window, cx: &mut App) {
     let extension = extension.to_owned();
     let view = cx.new(|cx| {
         let mut subscriptions = Vec::new();
@@ -129,7 +147,7 @@ pub fn open(variables: Vec<RelatedVariable>, extension: &str, on_done: impl Fn(V
                 Row { variable, checked: false, name }
             })
             .collect();
-        RenameVariablesView { rows, extension, _subscriptions: subscriptions }
+        RenameVariablesView { rows, extension, labels, _subscriptions: subscriptions }
     });
     let on_done = Rc::new(on_done);
     let done = Rc::new(Cell::new(false));
@@ -137,7 +155,7 @@ pub fn open(variables: Vec<RelatedVariable>, extension: &str, on_done: impl Fn(V
         let (view_ok, on_ok, done_ok) = (view.clone(), on_done.clone(), done.clone());
         let (on_close, done_close) = (on_done.clone(), done.clone());
         dialog
-            .title("Rename Variables")
+            .title(labels.title)
             .w(px(640.))
             .child(view.clone())
             .footer(dialogs::footer("OK"))
