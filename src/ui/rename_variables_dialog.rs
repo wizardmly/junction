@@ -38,6 +38,9 @@ pub struct Labels {
 /// `AutomaticVariableRenamer`'s.
 pub const VARIABLES: Labels = Labels { title: "Rename Variables", description: "Rename Variables with the Following Names to:", entity: "Variable", classes: false };
 
+/// `AutomaticInheritorRenamer`'s.
+pub const INHERITORS: Labels = Labels { title: "Rename Inheritors", description: "Rename Inheritors with the Following Names to:", entity: "Inheritor", classes: true };
+
 /// `AutomaticTestRenamerFactory.TestsRenamer`'s.
 pub const TESTS: Labels = Labels { title: "Rename Tests", description: "Rename tests with the following names to:", entity: "Test", classes: true };
 
@@ -105,8 +108,9 @@ impl Render for RenameVariablesView {
                             .flex_1()
                             .min_w_0()
                             .gap_2()
-                            .child(div().text_sm().truncate().child(row.variable.variable.name.clone()))
-                            .child(div().flex_none().text_xs().text_color(palette.text_secondary).child(place)),
+                            // The name whole; where it is gives way.
+                            .child(div().flex_none().text_sm().child(row.variable.variable.name.clone()))
+                            .child(div().min_w_0().truncate().text_xs().text_color(palette.text_secondary).child(place)),
                     )
                     .child(div().flex_1().child(Input::new(&row.name).small())),
             );
