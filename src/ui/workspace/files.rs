@@ -660,17 +660,14 @@ impl Workspace {
 
     fn rename_symbol(&mut self, path: String, text: String, offset: usize, dialog: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.save_all_editors(cx);
-        let task = self.code_index.read(cx).rename_target(path.clone(), text, offset, cx);
+        let task = self.code_index.read(cx).rename_target(path.clone(), text.clone(), offset, cx);
         cx.spawn_in(window, async move |this, cx| {
             let target = task.await;
             this.update_in(cx, |this, window, cx| match target {
                 Err(message) => window.push_notification(Notification::info(message).title("Rename"), cx),
                 Ok(target) => {
-                    // In the editor (IntelliJ's default for a local variable or
-                    // a parameter all of whose uses are in its file): renamed in place.
-                    let in_file = target.occurrences.iter().all(|o| o.path == path && o.code && o.other.is_none());
-                    if !dialog && in_file && matches!(target.kind.as_str(), "variable" | "parameter") && crate::settings::Settings::get(cx).diff.refactor_in_editor {
-                        let places: Vec<(u32, u32)> = target.occurrences.iter().map(|o| (o.line, o.col)).collect();
+                    // In the editor (IntelliJ's default): renamed in place.
+                    if !dialog && crate::settings::Settings::get(cx).diff.refactor_in_editor && let Some(places) = in_place_occurrences(&target, &path, &text) {
                         if let Some(editor) = this.editor().cloned().filter(|e| e.read(cx).path() == path) {
                             if editor.update(cx, |e, cx| e.rename_in_place(&target.name, &places, cx)) {
                                 return;
@@ -1217,4 +1214,36 @@ fn lint_plan(root: &std::path::Path, items: &[(String, bool)], cx: &mut gpui_kit
 fn server_organizes(path: &str) -> bool {
     use crate::index::lang::Lang;
     Lang::from_path(path).is_some_and(|lang| !matches!(lang, Lang::Java | Lang::Kotlin) && crate::index::lsp::command_for(lang).is_some())
+}
+
+/// Where Shift+F6 renames in the editor, as IntelliJ's in-place renamers do,
+/// or None for the Rename dialog: a local variable or a parameter all of
+/// whose occurrences are code in this file (`VariableInplaceRenamer`), or a
+/// member (property, function, field…) whose uses in code are all in this
+/// file (`MemberInplaceRenamer`; its mentions in comments and strings stay,
+/// as the in-place rename leaves them by default). Not for an `override`
+/// (IntelliJ asks about the base declaration first) or a Java field with
+/// accessors (it offers to rename them too).
+fn in_place_occurrences(target: &crate::index::service::RenameTarget, path: &str, text: &str) -> Option<Vec<(u32, u32)>> {
+    let code: Vec<&crate::domain::rename::Occurrence> = target.occurrences.iter().filter(|o| o.code && o.other.is_none()).collect();
+    if code.is_empty() || code.iter().any(|o| o.path != path) {
+        return None;
+    }
+    match target.kind.as_str() {
+        "variable" | "parameter" if target.occurrences.iter().all(|o| o.path == path && o.code && o.other.is_none()) => {}
+        "property" | "function" | "method" | "constant" | "enum member" | "field" => {
+            if code.iter().any(|o| o.text.split_whitespace().any(|w| w == "override")) {
+                return None;
+            }
+            if target.kind == "field" && path.ends_with(".java") {
+                let mut cap = target.name.chars();
+                let cap: String = cap.next().map(|c| c.to_uppercase().chain(cap).collect()).unwrap_or_default();
+                if ["get", "set", "is"].iter().any(|p| text.contains(&format!("{p}{cap}("))) {
+                    return None;
+                }
+            }
+        }
+        _ => return None,
+    }
+    Some(code.iter().map(|o| (o.line, o.col)).collect())
 }

@@ -1,7 +1,8 @@
 //! Rename in the editor, IntelliJ's in-place rename (`VariableInplaceRenamer`,
 //! Settings › Editor › Code Editing › Refactorings › In the editor): Shift+F6
-//! on a local variable or a parameter whose uses are all in this file
-//! selects its name, and every use follows as it's typed. Enter (or the
+//! on a local variable or a parameter whose uses are all in this file, or
+//! on a member whose uses in code are (`MemberInplaceRenamer`), selects its
+//! name, and every use follows as it's typed. Enter (or the
 //! caret leaving the name) finishes; an invalid name is put back with
 //! IntelliJ's "Inserted identifier is not valid"; Escape puts the old name
 //! back (`InplaceRefactoring.revertState`); Shift+F6 again opens the Rename
