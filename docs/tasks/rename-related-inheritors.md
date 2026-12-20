@@ -25,4 +25,4 @@ files: [src/index/service.rs, src/ui/rename_variables_dialog.rs, src/ui/rename_d
   - Rename 对话框：“Rename inheritors” 复选框（`RenameRequest::rename_inheritors`，类和接口）。
   - 顺手修（#717 的 Rename Tests）：`goto_test::tests_named_after` 只要有 `@Test` 的文件（以前 core/testing、data-test 里的 Fake / Test 辅助类也列出来）；对话框里名字不再被截断，让文件:行截断。
   - Linux Xvfb 实测见 FEATURES.md。
-- 没做：按声明位置区分同名的类（子类按名字找）；IntelliJ 不深搜 Java 类（`ClassInheritorsSearch.search(aClass)` 默认也是深搜，一致）。
+- 没做：按声明位置区分同名的类（子类按名字找）。
