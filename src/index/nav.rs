@@ -479,6 +479,12 @@ fn receiver_type(index: &ProjectIndex, lang: Lang, text: &str, start: usize, dep
     if let Some(ty) = declared_type(text, &name) {
         return Some(ty);
     }
+    // `for (topic in topics)`: an element of what it iterates.
+    if lang == Lang::Kotlin
+        && let Some(ty) = loop_element_type(index, lang, text, at, &name, depth + 1)
+    {
+        return Some(ty);
+    }
     // A member of another receiver: `System.out` → the field `out` of `System`.
     if depth < 2 {
         let owner = receiver_type(index, lang, text, at, depth + 1)?;
@@ -494,6 +500,37 @@ fn receiver_type(index: &ProjectIndex, lang: Lang, text: &str, start: usize, dep
         }
     }
     None
+}
+
+/// The element type of what the nearest Kotlin `for (name in xs)` before
+/// `at` iterates (`xs: List<Repo>` → `Repo`).
+fn loop_element_type(index: &ProjectIndex, lang: Lang, text: &str, at: usize, name: &str, depth: usize) -> Option<String> {
+    let re = cached_regex(&format!(r"\bfor\s*\(\s*{}\s+in\s+", regex::escape(name)))?;
+    let found = re.find_iter(&text[..at]).last()?;
+    // The iterated expression: up to the `)` closing the loop's `(`.
+    let open = text[found.start()..found.end()].find('(')? + found.start();
+    let mut depth_parens = 0;
+    let mut close = None;
+    for (i, c) in text[open..at].char_indices() {
+        match c {
+            '(' => depth_parens += 1,
+            ')' => {
+                depth_parens -= 1;
+                if depth_parens == 0 {
+                    close = Some(open + i);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let end = text[..close?].trim_end().len();
+    if end <= found.end() {
+        return None;
+    }
+    // As the receiver of a member after it: `xs.x`.
+    let probe = format!("{}.x{}", &text[..end], &text[end..]);
+    element_type(index, lang, &probe, end + 1, depth)
 }
 
 /// Kotlin scope functions passing their receiver to the lambda as `it`.
@@ -2620,6 +2657,19 @@ mod tests {
         assert!(std::sync::Arc::ptr_eq(&a, &b));
         assert_eq!(a.len(), 2);
         assert!(!std::sync::Arc::ptr_eq(&a, &crate::index::symbols::extract_shared(Lang::Kotlin, "class A { fun g() {} }")));
+    }
+
+    #[test]
+    fn a_loop_variable_is_an_element_of_what_it_iterates() {
+        let (dir, index) = project(&[("Topic.kt", "class Topic {\n    val name = \"\"\n}\nclass Holder {\n    val topics: List<Topic> = emptyList()\n}\n")]);
+        let first = |text: &str| {
+            let at = text.rfind(".\n").unwrap() + 1;
+            member_receivers(&index, Lang::Kotlin, text, at).and_then(|r| r.first().cloned())
+        };
+        assert_eq!(first("fun f(topics: List<Topic>) {\n    for (topic in topics) {\n        topic.\n    }\n}\n").as_deref(), Some("Topic"));
+        assert_eq!(first("fun f(h: Holder) {\n    for (topic in h.topics.filter { it.name != \"\" }) {\n        topic.\n    }\n}\n").as_deref(), Some("Topic"));
+        assert_eq!(first("fun f(n: Int) {\n    for (i in 0 until n) {\n        i.\n    }\n}\n"), None);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
