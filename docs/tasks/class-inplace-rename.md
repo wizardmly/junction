@@ -5,7 +5,7 @@ features: [重构]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/class-inplace-rename
-pr:
+pr: 711
 claimed: 2026-12-20
 files: [src/ui/workspace/files.rs]
 ---
