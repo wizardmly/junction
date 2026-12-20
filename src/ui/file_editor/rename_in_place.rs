@@ -135,8 +135,26 @@ impl FileEditor {
     fn finish_rename(&mut self, typed: String, cx: &mut Context<Self>) {
         let Some(rename) = self.renaming.take() else { return };
         if rename.others && rename.name != typed {
-            cx.emit(super::FileEditorEvent::RenamedInPlace { old: rename.name, new: typed });
+            cx.emit(super::FileEditorEvent::RenamedInPlace { old: rename.name, new: typed, before: rename.original });
         }
+    }
+
+    /// After a rename here reached other files (the workspace calls this
+    /// once they are renamed), Undo while the text is as it is now undoes
+    /// the whole rename, as IntelliJ's global undo of the refactoring.
+    pub(crate) fn expect_undo_rename(&mut self, cx: &Context<Self>) {
+        self.global_undo = Some(self.text(cx));
+    }
+
+    /// Undo: the rename the text is right after, undone everywhere (asked
+    /// first, by the workspace). False when this is an ordinary undo.
+    pub(super) fn undo_rename(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(after) = &self.global_undo else { return false };
+        if *after != self.text(cx) {
+            return false;
+        }
+        cx.emit(super::FileEditorEvent::UndoRename);
+        true
     }
 
     /// The name as typed so far.

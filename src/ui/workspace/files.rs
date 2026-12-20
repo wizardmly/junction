@@ -199,9 +199,13 @@ impl Workspace {
                 let Some(path) = self.editor().map(|e| e.read(cx).path().to_owned()) else { return };
                 self.rename_symbol(path, text.clone(), *offset, *dialog, window, cx);
             }
-            FileEditorEvent::RenamedInPlace { old, new } => {
+            FileEditorEvent::RenamedInPlace { old, new, before } => {
                 let path = view.read(cx).path().to_owned();
-                self.rename_elsewhere(&path, old, new, window, cx);
+                self.rename_elsewhere(&path, old, new, before, window, cx);
+            }
+            FileEditorEvent::UndoRename => {
+                let path = view.read(cx).path().to_owned();
+                self.undo_rename_in_place(&path, window, cx);
             }
             FileEditorEvent::FilesWritten(paths) => {
                 let paths = paths.clone();
@@ -679,7 +683,7 @@ impl Workspace {
                             let elsewhere = !others.is_empty() || rename_file;
                             if editor.update(cx, |e, cx| e.rename_in_place(&target.name, &places, elsewhere, cx)) {
                                 // The other files' uses wait for the new name.
-                                this.pending_rename = elsewhere.then(|| PendingRename { path: path.clone(), old: target.name.clone(), declaration: target.declaration.clone(), occurrences: others, rename_file });
+                                this.pending_rename = elsewhere.then(|| PendingRename { path: path.clone(), old: target.name.clone(), kind: target.kind.clone(), declaration: target.declaration.clone(), occurrences: others, rename_file });
                                 return;
                             }
                         }
@@ -755,7 +759,7 @@ impl Workspace {
 
     /// A member renamed in the editor: its uses in the other files too, as
     /// IntelliJ's in-place rename finishes with the whole refactoring.
-    fn rename_elsewhere(&mut self, path: &str, old: &str, new: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn rename_elsewhere(&mut self, path: &str, old: &str, new: &str, before: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(pending) = self.pending_rename.take().filter(|p| p.path == path && p.old == old) else { return };
         let model = self.model.read(cx);
         let Some(root) = model.project_root().map(|r| r.to_path_buf()) else { return };
@@ -765,15 +769,72 @@ impl Workspace {
         match crate::usecase::rename_symbol::rename(&files, &pending.occurrences, old, new, &pending.declaration, pending.rename_file) {
             Err(message) => window.push_notification(Notification::error(message).title("Rename"), cx),
             Ok(renamed) => {
-                let mut changed = renamed.changed;
-                if let Some((from, to)) = renamed.file {
+                let mut changed = renamed.changed.clone();
+                let mut here = path.to_owned();
+                if let Some((from, to)) = renamed.file.clone() {
                     self.retarget_tabs(&from, &to, window, cx);
                     changed.retain(|p| *p != from);
+                    if from == here {
+                        here = to.clone();
+                    }
                     changed.push(to);
                 }
                 self.files_changed(changed, window, cx);
+                // Ctrl+Z in this file now undoes the whole rename.
+                let editors: Vec<_> = self.editors.iter().chain(self.split.iter().flat_map(|s| s.editors.iter())).map(|t| t.view.clone()).filter(|e| e.read(cx).path() == here).collect();
+                for editor in editors {
+                    editor.update(cx, |e, cx| e.expect_undo_rename(cx));
+                }
+                let label = format!("Renaming {} {old} to {new}", pending.kind);
+                self.renamed_in_place = Some(RenamedInPlace { path: here, before: before.to_owned(), label, files, renamed });
             }
         }
+    }
+
+    /// Undo right after a rename in the editor reached other files: IntelliJ
+    /// asks "Undo Renaming … ?" (a global command, `UndoRedo.askUser`) and
+    /// undoes it everywhere: the other files, the file's name, and this
+    /// file's text from before the rename. Refused, touching nothing, when
+    /// another file changed since ("Cannot Undo").
+    fn undo_rename_in_place(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.renamed_in_place.as_ref().is_none_or(|r| r.path != path) {
+            return;
+        }
+        let label = self.renamed_in_place.as_ref().map(|r| r.label.clone()).unwrap_or_default();
+        let workspace = cx.entity().downgrade();
+        let message: SharedString = format!("Undo {label}?").into();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let workspace = workspace.clone();
+            dialog
+                .title("Undo")
+                .w(px(420.))
+                .child(div().text_sm().child(message.clone()))
+                .footer(crate::ui::dialogs::footer("OK"))
+                .on_ok(move |_, window, cx| {
+                    workspace.update(cx, |this, cx| this.undo_rename_now(window, cx)).ok();
+                    true
+                })
+        });
+    }
+
+    fn undo_rename_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(undo) = self.renamed_in_place.take() else { return };
+        self.save_all_editors(cx);
+        if let Err(message) = crate::usecase::rename_symbol::undo_in_place(&undo.files, &undo.renamed, &undo.path, &undo.before) {
+            window.push_notification(Notification::error(message).title("Cannot Undo"), cx);
+            return;
+        }
+        let mut changed = undo.renamed.changed.clone();
+        let here = match &undo.renamed.file {
+            Some((from, to)) => {
+                self.retarget_tabs(to, from, window, cx);
+                changed.retain(|p| p != from);
+                from.clone()
+            }
+            None => undo.path.clone(),
+        };
+        changed.push(here);
+        self.files_changed(changed, window, cx);
     }
 
     pub(super) fn files_changed(&mut self, paths: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
@@ -1258,6 +1319,21 @@ pub(super) struct PendingRename {
     occurrences: Vec<crate::domain::rename::Occurrence>,
     /// A class's file, named after it, renamed too.
     rename_file: bool,
+    /// "class", "property"…, for Undo's question.
+    kind: String,
+}
+
+/// A finished rename in the editor that reached other files: what Undo
+/// in its file puts back.
+pub(super) struct RenamedInPlace {
+    /// The file renamed in (its new name when it was renamed).
+    path: String,
+    /// Its text before the rename.
+    before: String,
+    /// IntelliJ's command name: "Renaming class Topic to Subject".
+    label: String,
+    files: crate::infra::project_files::DiskFiles,
+    renamed: crate::usecase::rename_symbol::Renamed,
 }
 
 /// A class, interface, enum or object: renamed in place with its file.

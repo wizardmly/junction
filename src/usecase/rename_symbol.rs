@@ -76,6 +76,18 @@ pub fn undo(files: &dyn ProjectFiles, renamed: &Renamed) -> Result<(), String> {
     Ok(())
 }
 
+/// Undoes a rename made in the editor of `here` (where that file is now,
+/// its new name when the rename renamed it): the other files as [`undo`],
+/// then `here` back to `before`, its text before the rename there.
+pub fn undo_in_place(files: &dyn ProjectFiles, renamed: &Renamed, here: &str, before: &str) -> Result<(), String> {
+    undo(files, renamed)?;
+    let back = match &renamed.file {
+        Some((from, to)) if to == here => from.clone(),
+        _ => here.to_owned(),
+    };
+    files.write(&back, before)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -137,6 +149,35 @@ mod tests {
         assert_eq!(list, ["a/Foo.kt", "a/Use.kt"]);
         assert_eq!(files.read("a/Foo.kt").unwrap(), "class Foo\n");
         assert_eq!(files.read("a/Use.kt").unwrap(), "val f = Foo()\n");
+    }
+
+    #[test]
+    fn undoes_a_rename_made_in_the_editor() {
+        let files = Files::default();
+        // Renamed in the editor and saved; the rest follows.
+        files.write("a/Foo.kt", "class Bar
+").unwrap();
+        files.write("a/Use.kt", "val f = Foo()
+").unwrap();
+        let result = rename(&files, &[at("a/Use.kt", 0, 8)], "Foo", "Bar", "a/Foo.kt", true).unwrap();
+        assert_eq!(result.file, Some(("a/Foo.kt".into(), "a/Bar.kt".into())));
+        undo_in_place(&files, &result, "a/Bar.kt", "class Foo
+").unwrap();
+        let mut list = files.list();
+        list.sort();
+        assert_eq!(list, ["a/Foo.kt", "a/Use.kt"]);
+        assert_eq!(files.read("a/Foo.kt").unwrap(), "class Foo
+");
+        assert_eq!(files.read("a/Use.kt").unwrap(), "val f = Foo()
+");
+        // Another file changed since: nothing is touched.
+        let result = rename(&files, &[at("a/Use.kt", 0, 8)], "Foo", "Baz", "a/Foo.kt", false).unwrap();
+        files.write("a/Use.kt", "val g = Baz()
+").unwrap();
+        assert!(undo_in_place(&files, &result, "a/Foo.kt", "class Foo
+").is_err());
+        assert_eq!(files.read("a/Use.kt").unwrap(), "val g = Baz()
+");
     }
 
     #[test]
