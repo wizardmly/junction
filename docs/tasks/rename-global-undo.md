@@ -5,7 +5,7 @@ features: [重构]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/rename-global-undo
-pr:
+pr: 712
 claimed: 2026-12-20
 files: [src/ui/workspace/files.rs, src/ui/file_editor/rename_in_place.rs, src/usecase/rename_symbol.rs]
 ---
