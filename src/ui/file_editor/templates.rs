@@ -74,6 +74,10 @@ impl FileEditor {
 
     /// Expands the abbreviation before the caret, if a template has it here.
     pub(super) fn expand_template(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        // `expr.key`: a postfix template.
+        if self.expand_postfix(window, cx) {
+            return true;
+        }
         let Some((lang, style)) = self.jvm_style() else { return false };
         let text = self.text(cx);
         let cursor = self.state.read(cx).cursor();
@@ -203,7 +207,7 @@ impl FileEditor {
     /// `range`, imports its classes, in one edit, and starts filling in
     /// its variables.
     #[allow(clippy::too_many_arguments)]
-    fn insert_template(&mut self, range: std::ops::Range<usize>, insert: String, lead: usize, expansion: &Expansion, imports: Vec<String>, lookups: Vec<Vec<String>>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn insert_template(&mut self, range: std::ops::Range<usize>, insert: String, lead: usize, expansion: &Expansion, imports: Vec<String>, lookups: Vec<Vec<String>>, window: &mut Window, cx: &mut Context<Self>) {
         let Some((_, style)) = self.jvm_style() else { return };
         let text = self.text(cx);
         let mut new_text = text.clone();
