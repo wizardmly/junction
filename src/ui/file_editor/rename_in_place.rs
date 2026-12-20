@@ -2,7 +2,9 @@
 //! Settings › Editor › Code Editing › Refactorings › In the editor): Shift+F6
 //! on a local variable or a parameter whose uses are all in this file, or
 //! on a member whose uses in code are (`MemberInplaceRenamer`), selects its
-//! name, and every use follows as it's typed. Enter (or the
+//! name, and every use follows as it's typed. A member used in other files
+//! too is renamed there once the rename here finishes (Enter, Tab, or an
+//! edit elsewhere), as `MemberInplaceRenamer.performRefactoringRename`. Enter (or the
 //! caret leaving the name) finishes; an invalid name is put back with
 //! IntelliJ's "Inserted identifier is not valid"; Escape puts the old name
 //! back (`InplaceRefactoring.revertState`); Shift+F6 again opens the Rename
@@ -17,13 +19,16 @@ use crate::domain::live_templates::Session;
 pub(super) struct RenameInPlace {
     original: String,
     name: String,
+    /// Uses in other files wait for the new name (`RenamedInPlace`).
+    others: bool,
 }
 
 impl FileEditor {
     /// Starts renaming `name` in place at `occurrences` (0-based line,
     /// UTF-16 column). False when they no longer find the name in the text
     /// (it changed meanwhile): the dialog renames then.
-    pub(crate) fn rename_in_place(&mut self, name: &str, occurrences: &[(u32, u32)], cx: &mut Context<Self>) -> bool {
+    /// `others`: the name has uses in other files, renamed when this ends.
+    pub(crate) fn rename_in_place(&mut self, name: &str, occurrences: &[(u32, u32)], others: bool, cx: &mut Context<Self>) -> bool {
         if self.read_only() || occurrences.is_empty() {
             return false;
         }
@@ -46,7 +51,7 @@ impl FileEditor {
         ranges.insert(0, first.clone());
         self.state.update(cx, |state, cx| state.set_selected_range(first.clone(), cx));
         self.start_template(Session { stops: vec![ranges], current: 0, end: first.end }, cx);
-        self.renaming = Some(RenameInPlace { original: text, name: name.to_owned() });
+        self.renaming = Some(RenameInPlace { original: text, name: name.to_owned(), others });
         true
     }
 
@@ -95,7 +100,7 @@ impl FileEditor {
         if !self.renaming() {
             return false;
         }
-        let typed = self.template_places().and_then(|p| p.first().cloned()).and_then(|r| self.state.read(cx).value().get(r).map(str::to_owned)).unwrap_or_default();
+        let typed = self.renamed_name(cx);
         let extension = self.path.rsplit('.').next().unwrap_or_default().to_owned();
         let unchanged = self.renaming.as_ref().is_some_and(|r| r.name == typed);
         if !unchanged && crate::domain::rename::check_name(&extension, &typed).is_err() {
@@ -104,8 +109,36 @@ impl FileEditor {
             return true;
         }
         self.template = None;
-        self.renaming = None;
+        self.finish_rename(typed, cx);
         cx.notify();
         true
+    }
+
+    /// The rename here is done with `typed`: the other files' uses follow.
+    fn finish_rename(&mut self, typed: String, cx: &mut Context<Self>) {
+        let Some(rename) = self.renaming.take() else { return };
+        if rename.others && rename.name != typed {
+            cx.emit(super::FileEditorEvent::RenamedInPlace { old: rename.name, new: typed });
+        }
+    }
+
+    /// The name as typed so far.
+    pub(super) fn renamed_name(&self, cx: &Context<Self>) -> String {
+        self.template_places().and_then(|p| p.first().cloned()).and_then(|r| self.state.read(cx).value().get(r).map(str::to_owned)).unwrap_or_default()
+    }
+
+    /// The template ended another way while renaming (Tab, or an edit
+    /// elsewhere): IntelliJ finishes the rename as Enter does. `typed` is
+    /// the name the template last had; one that isn't valid renames nothing
+    /// more.
+    pub(super) fn rename_ended(&mut self, typed: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(rename) = self.renaming.as_ref() else { return };
+        let extension = self.path.rsplit('.').next().unwrap_or_default().to_owned();
+        if rename.name != typed && crate::domain::rename::check_name(&extension, &typed).is_err() {
+            self.renaming = None;
+            Self::hint("Rename", "Inserted identifier is not valid", window, cx);
+            return;
+        }
+        self.finish_rename(typed, cx);
     }
 }

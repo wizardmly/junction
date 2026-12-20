@@ -266,6 +266,9 @@ pub enum FileEditorEvent {
     /// Refactor › Rename (Shift+F6) of the identifier at this offset; in
     /// the editor when it can be, unless `dialog`.
     Rename { text: String, offset: usize, dialog: bool },
+    /// A rename in the editor finished: the name's uses in other files
+    /// follow (`MemberInplaceRenamer`).
+    RenamedInPlace { old: String, new: String },
     /// A refactoring's preview in the Find tool window (Safe Delete's
     /// usages in comments and strings): Do Refactor runs `run`.
     PreviewRefactoring { word: String, header: String, occurrences: Vec<crate::domain::rename::Occurrence>, run: std::rc::Rc<dyn Fn(Vec<crate::domain::rename::Occurrence>, &mut Window, &mut gpui_kit::App)> },

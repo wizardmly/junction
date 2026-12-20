@@ -199,6 +199,10 @@ impl Workspace {
                 let Some(path) = self.editor().map(|e| e.read(cx).path().to_owned()) else { return };
                 self.rename_symbol(path, text.clone(), *offset, *dialog, window, cx);
             }
+            FileEditorEvent::RenamedInPlace { old, new } => {
+                let path = view.read(cx).path().to_owned();
+                self.rename_elsewhere(&path, old, new, window, cx);
+            }
             FileEditorEvent::FilesWritten(paths) => {
                 let paths = paths.clone();
                 self.files_changed(paths, window, cx);
@@ -667,9 +671,12 @@ impl Workspace {
                 Err(message) => window.push_notification(Notification::info(message).title("Rename"), cx),
                 Ok(target) => {
                     // In the editor (IntelliJ's default): renamed in place.
-                    if !dialog && crate::settings::Settings::get(cx).diff.refactor_in_editor && let Some(places) = in_place_occurrences(&target, &path, &text) {
+                    if !dialog && crate::settings::Settings::get(cx).diff.refactor_in_editor && let Some((places, others)) = in_place_occurrences(&target, &path, &text) {
                         if let Some(editor) = this.editor().cloned().filter(|e| e.read(cx).path() == path) {
-                            if editor.update(cx, |e, cx| e.rename_in_place(&target.name, &places, cx)) {
+                            let elsewhere = !others.is_empty();
+                            if editor.update(cx, |e, cx| e.rename_in_place(&target.name, &places, elsewhere, cx)) {
+                                // The other files' uses wait for the new name.
+                                this.pending_rename = elsewhere.then(|| PendingRename { path: path.clone(), old: target.name.clone(), declaration: target.declaration.clone(), occurrences: others });
                                 return;
                             }
                         }
@@ -741,6 +748,21 @@ impl Workspace {
             .ok();
         })
         .detach();
+    }
+
+    /// A member renamed in the editor: its uses in the other files too, as
+    /// IntelliJ's in-place rename finishes with the whole refactoring.
+    fn rename_elsewhere(&mut self, path: &str, old: &str, new: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pending) = self.pending_rename.take().filter(|p| p.path == path && p.old == old) else { return };
+        let model = self.model.read(cx);
+        let Some(root) = model.project_root().map(|r| r.to_path_buf()) else { return };
+        let files = crate::infra::project_files::DiskFiles { root, repository: model.project_repository().cloned() };
+        // Unsaved edits reach the disk first (stale positions are skipped).
+        self.save_all_editors(cx);
+        match crate::usecase::rename_symbol::rename(&files, &pending.occurrences, old, new, &pending.declaration, false) {
+            Err(message) => window.push_notification(Notification::error(message).title("Rename"), cx),
+            Ok(renamed) => self.files_changed(renamed.changed, window, cx),
+        }
     }
 
     pub(super) fn files_changed(&mut self, paths: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
@@ -1216,21 +1238,32 @@ fn server_organizes(path: &str) -> bool {
     Lang::from_path(path).is_some_and(|lang| !matches!(lang, Lang::Java | Lang::Kotlin) && crate::index::lsp::command_for(lang).is_some())
 }
 
+/// A member renamed in the editor whose uses in other files are renamed
+/// once the rename there finishes (`MemberInplaceRenamer.performRefactoringRename`).
+pub(super) struct PendingRename {
+    path: String,
+    old: String,
+    declaration: String,
+    occurrences: Vec<crate::domain::rename::Occurrence>,
+}
+
 /// Where Shift+F6 renames in the editor, as IntelliJ's in-place renamers do,
 /// or None for the Rename dialog: a local variable or a parameter all of
 /// whose occurrences are code in this file (`VariableInplaceRenamer`), or a
-/// member (property, function, field…) whose uses in code are all in this
-/// file (`MemberInplaceRenamer`; its mentions in comments and strings stay,
-/// as the in-place rename leaves them by default). Not for an `override`
-/// (IntelliJ asks about the base declaration first) or a Java field with
-/// accessors (it offers to rename them too).
-fn in_place_occurrences(target: &crate::index::service::RenameTarget, path: &str, text: &str) -> Option<Vec<(u32, u32)>> {
+/// member (property, function, field…) used in code in this file
+/// (`MemberInplaceRenamer`; its mentions in comments and strings stay, as
+/// the in-place rename leaves them by default). The uses in this file, and
+/// those in other files, renamed when the rename here finishes. Not for an
+/// `override` (IntelliJ asks about the base declaration first) or a Java
+/// field with accessors (it offers to rename them too).
+fn in_place_occurrences(target: &crate::index::service::RenameTarget, path: &str, text: &str) -> Option<(Vec<(u32, u32)>, Vec<crate::domain::rename::Occurrence>)> {
     let code: Vec<&crate::domain::rename::Occurrence> = target.occurrences.iter().filter(|o| o.code && o.other.is_none()).collect();
-    if code.is_empty() || code.iter().any(|o| o.path != path) {
+    if !code.iter().any(|o| o.path == path) {
         return None;
     }
     match target.kind.as_str() {
         "variable" | "parameter" if target.occurrences.iter().all(|o| o.path == path && o.code && o.other.is_none()) => {}
+        "variable" | "parameter" => return None,
         "property" | "function" | "method" | "constant" | "enum member" | "field" => {
             if code.iter().any(|o| o.text.split_whitespace().any(|w| w == "override")) {
                 return None;
@@ -1245,5 +1278,7 @@ fn in_place_occurrences(target: &crate::index::service::RenameTarget, path: &str
         }
         _ => return None,
     }
-    Some(code.iter().map(|o| (o.line, o.col)).collect())
+    let here = code.iter().filter(|o| o.path == path).map(|o| (o.line, o.col)).collect();
+    let elsewhere = code.iter().filter(|o| o.path != path).map(|o| (*o).clone()).collect();
+    Some((here, elsewhere))
 }
