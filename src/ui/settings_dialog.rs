@@ -175,7 +175,7 @@ impl Page {
             Page::Console => &["Console", "Override console cycle buffer size", "Cycle buffer"],
             Page::CodeEditing => &["Code Editing", "Refactorings", "Specify refactoring options", "In modal dialogs", "In the editor"],
             Page::AutoImport => &["Auto Import", "Java", "Kotlin", "Optimize imports on the fly", "Imports"],
-            Page::CodeFolding => &["Code Folding", "Fold", "Collapse", "Fold by default", "File header", "Imports", "Android", "String References", "Strings"],
+            Page::CodeFolding => &["Code Folding", "Fold", "Collapse", "Fold by default", "File header", "Imports", "Custom folding regions", "Android", "String References", "Strings"],
             Page::EditorFont => &["Font", "Size", "Line height"],
             Page::GutterIcons => &["Gutter", "Icons", "Bookmarks", "Implemented", "Overridden"],
             Page::SmartKeys => &["Smart Keys", "Home moves caret to first non-whitespace character", "End on blank line moves caret to indent position", "Insert paired brackets (), [], {}, <>", "Insert pair quote", "Surround selection on typing quote or brace", "Jump outside closing bracket/quote with Tab when typing", "Enter", "Smart indent", "Insert pair '}'", "Unindent on Backspace", "Disabled", "To nearest indent position", "To proper indent position", "Reformat on paste", "None", "Indent block", "Indent each line", "Reformat block", "Kotlin", "Auto-add val keyword to data/inline class constructor parameters"],
@@ -1795,6 +1795,7 @@ impl SettingsView {
             .child(self.section("Fold by default", cx))
             .child(self.check("settings-fold-file-header", "File header", d.fold_file_header, query, |s, v| s.diff.fold_file_header = v, cx))
             .child(self.check("settings-fold-imports", "Imports", d.fold_imports, query, |s, v| s.diff.fold_imports = v, cx))
+            .child(self.check("settings-fold-custom-regions", "Custom folding regions", d.fold_custom_regions, query, |s, v| s.diff.fold_custom_regions = v, cx))
             .child(self.section("Android", cx))
             .child(self.check("settings-fold-android-strings", "String References", d.fold_android_strings, query, |s, v| s.diff.fold_android_strings = v, cx))
             .child(self.note("R.string.x, getString(R.string.x, …) and @string/x are shown as their values; the caret's line shows the code", cx))

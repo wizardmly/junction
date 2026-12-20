@@ -124,6 +124,31 @@ pub fn custom_regions_with_names(text: &Rope) -> Vec<(FoldRange, String)> {
         .collect()
 }
 
+/// Junction: the start lines of the custom regions of `text` that a newly
+/// opened file shows folded, as IntelliJ's `isCollapsedByDefault`: every
+/// region when `all` (Code Folding › Fold by default › Custom folding
+/// regions, `COLLAPSE_CUSTOM_FOLDING_REGIONS`), else the `<editor-fold>`
+/// ones whose start says `defaultstate="collapsed"`
+/// (`NetBeansCustomFoldingProvider`).
+pub fn custom_regions_folded_by_default(text: &str, all: bool) -> Vec<usize> {
+    if !text.contains("region") && !text.contains("editor-fold") {
+        return Vec::new();
+    }
+    let rope = Rope::from(text);
+    custom_regions(&rope)
+        .into_iter()
+        .filter(|r| all || line_comment(&rope.slice_line(r.start_line).to_string()).is_some_and(collapsed_state))
+        .map(|r| r.start_line)
+        .collect()
+}
+
+/// `.*defaultstate\s*=\s*"collapsed".*`
+fn collapsed_state(comment: &str) -> bool {
+    comment.match_indices("defaultstate").any(|(at, _)| {
+        comment[at + "defaultstate".len()..].trim_start().strip_prefix('=').is_some_and(|rest| rest.trim_start().starts_with("\"collapsed\""))
+    })
+}
+
 /// Whether `line` opens a custom region of either style, for telling a custom
 /// region's candidate from the syntax tree's.
 pub(crate) fn is_region_start(line: &str) -> bool {
@@ -178,6 +203,18 @@ mod tests {
     fn unmatched_markers_and_code_fold_nothing() {
         assert_eq!(regions("//endregion\n//region A\nval region = 1\n"), vec![]);
         assert_eq!(regions("val a = 1 //region\nval b = 2 //endregion\n"), vec![]);
+    }
+
+    #[test]
+    fn editor_folds_marked_collapsed_start_folded() {
+        let text = "class A {\n    //<editor-fold defaultstate=\"collapsed\" desc=\"Fields\">\n    val a = 1\n    //</editor-fold>\n    //<editor-fold desc=\"Getters\">\n    fun a() = a\n    //</editor-fold>\n}\n";
+        assert_eq!(custom_regions_folded_by_default(text, false), vec![1]);
+        assert_eq!(custom_regions_folded_by_default(text, true), vec![1, 4]);
+        // Spaces around `=` are fine; another state or a region comment is not.
+        assert_eq!(custom_regions_folded_by_default("//<editor-fold defaultstate = \"collapsed\">\nx\n//</editor-fold>\n", false), vec![0]);
+        assert_eq!(custom_regions_folded_by_default("//<editor-fold defaultstate=\"expanded\">\nx\n//</editor-fold>\n", false), Vec::<usize>::new());
+        assert_eq!(custom_regions_folded_by_default("//region A\nx\n//endregion\n", false), Vec::<usize>::new());
+        assert_eq!(custom_regions_folded_by_default("//region A\nx\n//endregion\n", true), vec![0]);
     }
 
     #[test]
