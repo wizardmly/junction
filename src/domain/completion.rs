@@ -131,6 +131,37 @@ pub fn kotlin_any_members() -> Vec<Candidate> {
         .collect()
 }
 
+/// What a Kotlin enum `E` has beyond its declaration (`kotlin.Enum`'s
+/// members and the compiler's): through a value `name`, `ordinal`,
+/// `compareTo`, in `scope` (after the enum's own members); through its
+/// name `entries`, `valueOf`, `values`, in `scope` too.
+pub fn kotlin_enum_members(name: &str, type_access: bool, scope: Scope) -> Vec<Candidate> {
+    let members: Vec<(&str, CandidateKind, String, String)> = if type_access {
+        vec![
+            ("entries", CandidateKind::Property, String::new(), format!("EnumEntries<{name}>")),
+            ("valueOf", CandidateKind::Method, "(value: String)".to_owned(), name.to_owned()),
+            ("values", CandidateKind::Method, "()".to_owned(), format!("Array<{name}>")),
+        ]
+    } else {
+        vec![
+            ("name", CandidateKind::Property, String::new(), "String".to_owned()),
+            ("ordinal", CandidateKind::Property, String::new(), "Int".to_owned()),
+            ("compareTo", CandidateKind::Method, format!("(other: {name})"), "Int".to_owned()),
+        ]
+    };
+    members
+        .into_iter()
+        .map(|(member, kind, tail, ty)| {
+            let mut c = Candidate::new(member, kind, scope);
+            c.owner = Some(name.to_owned());
+            c.tail = (!tail.is_empty()).then_some(tail);
+            c.type_text = Some(ty);
+            c.flavor.read_only = (kind == CandidateKind::Property).then_some(true);
+            c
+        })
+        .collect()
+}
+
 /// What the text around the caret asks for. Built by the code model.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CodeContext {

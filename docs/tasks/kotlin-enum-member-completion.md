@@ -2,7 +2,7 @@
 id: kotlin-enum-member-completion
 title: Kotlin 枚举值 / 枚举类名后的成员补全
 features: [代码补全]
-status: claimed
+status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/kotlin-enum-member-completion
 pr:
