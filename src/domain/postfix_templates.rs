@@ -7,6 +7,7 @@
 use std::borrow::Cow;
 
 use super::live_templates::{Template, Var};
+use super::surround::Surrounder;
 
 /// What a postfix template does to `expr`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -15,6 +16,21 @@ pub enum Action {
     Template(&'static str),
     /// Introduce Variable on the expression, `val` or (`true`) `var`.
     Introduce(bool),
+    /// Surround With on the expression (`when`: its enum's branches,
+    /// `try`: a catch for each exception it throws).
+    Surround(Surrounder),
+}
+
+/// The type a template wants of the expression (`ExpressionTypeFilter`),
+/// as far as it shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ty {
+    Any,
+    Boolean,
+    /// An `Int`: the number loops.
+    Int,
+    /// Anything but an `Int` (what is iterated).
+    NotInt,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,49 +41,71 @@ pub struct Postfix {
     pub action: Action,
     /// Only where the expression is a whole statement (`StatementFilter`).
     pub statement: bool,
-    /// Only for a Boolean expression (`ExpressionTypeFilter`), when its
-    /// type shows.
-    pub boolean: bool,
+    /// The expression's type it applies to.
+    pub ty: Ty,
 }
 
-const fn t(key: &'static str, example: &'static str, value: &'static str, statement: bool, boolean: bool) -> Postfix {
-    Postfix { key, example, action: Action::Template(value), statement, boolean }
+const fn t(key: &'static str, example: &'static str, value: &'static str, statement: bool, ty: Ty) -> Postfix {
+    Postfix { key, example, action: Action::Template(value), statement, ty }
+}
+
+const fn s(key: &'static str, example: &'static str, surrounder: Surrounder, statement: bool) -> Postfix {
+    Postfix { key, example, action: Action::Surround(surrounder), statement, ty: Ty::Any }
 }
 
 /// IntelliJ's Kotlin postfix templates (`KotlinPostfixTemplateProvider`),
-/// in its order. Not here: `when` (an enum's branches), `try` (the thrown
-/// exceptions), `itor`, `for destructuring`, the number loops.
+/// in its order; `fori` / `forr` twice, for what is iterated and for an
+/// `Int`. Not here: `for destructuring` (a map's `(key, value)`).
 pub const KOTLIN: &[Postfix] = &[
-    t("if", "if (expr) {}", "if ($SELECTION$) {\n$END$\n}", true, true),
-    t("else", "if (!expr) {}", "if (!$SELECTION$) {\n$END$\n}", true, true),
-    t("par", "(expr)", "($SELECTION$)$END$", false, false),
-    t("assert", "assert(expr)", "assert($SELECTION$)$END$", true, true),
-    t("sout", "println(expr)", "println($SELECTION$)$END$", true, false),
-    t("with", "with(expr) {}", "with($SELECTION$) {\n$END$\n}", true, false),
-    t("while", "while(expr) {}", "while($SELECTION$) {\n$END$\n}", true, true),
-    t("return", "return expr", "return $SELECTION$$END$", true, false),
-    t("spread", "*expr", "*$SELECTION$$END$", false, false),
-    t("for", "for (item in expr) {}", "for ($NAME$ in $SELECTION$) {\n$END$\n}", true, false),
-    t("iter", "for (item in expr) {}", "for ($NAME$ in $SELECTION$) {\n$END$\n}", true, false),
-    t("forr", "for (item in expr.reversed())", "for ($NAME$ in $SELECTION$.reversed()) {\n$END$\n}", true, false),
-    t("fori", "for ((index, name) in expr.withIndex())", "for (($INDEX$, $NAME$) in $SELECTION$.withIndex()) {\n$END$\n}", true, false),
-    t("listOf", "listOf(expr)", "listOf($SELECTION$)$END$", false, false),
-    t("setOf", "setOf(expr)", "setOf($SELECTION$)$END$", false, false),
-    t("arrayOf", "arrayOf(expr)", "arrayOf($SELECTION$)$END$", false, false),
-    t("sequenceOf", "sequenceOf(expr)", "sequenceOf($SELECTION$)$END$", false, false),
-    t("unless", "if (!expr) {}", "if (!$SELECTION$) {\n$END$\n}", true, true),
-    t("notnull", "if (expr != null) {}", "if ($SELECTION$ != null) {\n$END$\n}", true, false),
-    t("nn", "if (expr != null) {}", "if ($SELECTION$ != null) {\n$END$\n}", true, false),
-    t("null", "if (expr == null) {}", "if ($SELECTION$ == null) {\n$END$\n}", true, false),
-    t("not", "!expr", "!$SELECTION$$END$", false, true),
-    Postfix { key: "val", example: "val name = expression", action: Action::Introduce(false), statement: false, boolean: false },
-    Postfix { key: "var", example: "var name = expression", action: Action::Introduce(true), statement: false, boolean: false },
-    t("arg", "functionCall(expr)", "$CALL$($SELECTION$$END$)", false, false),
+    t("if", "if (expr) {}", "if ($SELECTION$) {\n$END$\n}", true, Ty::Boolean),
+    t("else", "if (!expr) {}", "if (!$SELECTION$) {\n$END$\n}", true, Ty::Boolean),
+    t("par", "(expr)", "($SELECTION$)$END$", false, Ty::Any),
+    t("assert", "assert(expr)", "assert($SELECTION$)$END$", true, Ty::Boolean),
+    t("sout", "println(expr)", "println($SELECTION$)$END$", true, Ty::Any),
+    t("with", "with(expr) {}", "with($SELECTION$) {\n$END$\n}", true, Ty::Any),
+    t("while", "while(expr) {}", "while($SELECTION$) {\n$END$\n}", true, Ty::Boolean),
+    t("return", "return expr", "return $SELECTION$$END$", true, Ty::Any),
+    t("spread", "*expr", "*$SELECTION$$END$", false, Ty::Any),
+    t("for", "for (item in expr) {}", "for ($NAME$ in $SELECTION$) {\n$END$\n}", true, Ty::NotInt),
+    t("iter", "for (item in expr) {}", "for ($NAME$ in $SELECTION$) {\n$END$\n}", true, Ty::NotInt),
+    t(
+        "itor",
+        "val iterator = expr.iterator(); while (iterator.hasNext()) { val next = iterator.next() }",
+        "val $ITERATOR$ = $SELECTION$.iterator()\nwhile ($ITERATOR$.hasNext()) {\nval $NEXT$ = $ITERATOR$.next()\n$END$\n}",
+        true,
+        Ty::NotInt,
+    ),
+    t("forr", "for (item in expr.reversed())", "for ($NAME$ in $SELECTION$.reversed()) {\n$END$\n}", true, Ty::NotInt),
+    t("fori", "for ((index, name) in expr.withIndex())", "for (($INDEX$, $NAME$) in $SELECTION$.withIndex()) {\n$END$\n}", true, Ty::NotInt),
+    t("fori", "for (i in 0 until number)", "for ($I$ in 0 until $SELECTION$) {\n$END$\n}", true, Ty::Int),
+    t("forr", "for (i in number downTo 0)", "for ($I$ in $SELECTION$ downTo 0) {\n$END$\n}", true, Ty::Int),
+    t("listOf", "listOf(expr)", "listOf($SELECTION$)$END$", false, Ty::Any),
+    t("setOf", "setOf(expr)", "setOf($SELECTION$)$END$", false, Ty::Any),
+    t("arrayOf", "arrayOf(expr)", "arrayOf($SELECTION$)$END$", false, Ty::Any),
+    t("sequenceOf", "sequenceOf(expr)", "sequenceOf($SELECTION$)$END$", false, Ty::Any),
+    t("unless", "if (!expr) {}", "if (!$SELECTION$) {\n$END$\n}", true, Ty::Boolean),
+    t("notnull", "if (expr != null) {}", "if ($SELECTION$ != null) {\n$END$\n}", true, Ty::Any),
+    t("nn", "if (expr != null) {}", "if ($SELECTION$ != null) {\n$END$\n}", true, Ty::Any),
+    t("null", "if (expr == null) {}", "if ($SELECTION$ == null) {\n$END$\n}", true, Ty::Any),
+    s("try", "try { code } catch (e: Exception) { }", Surrounder::TryCatchExpression, true),
+    s("when", "when (expr)", Surrounder::When, false),
+    t("not", "!expr", "!$SELECTION$$END$", false, Ty::Boolean),
+    Postfix { key: "val", example: "val name = expression", action: Action::Introduce(false), statement: false, ty: Ty::Any },
+    Postfix { key: "var", example: "var name = expression", action: Action::Introduce(true), statement: false, ty: Ty::Any },
+    t("arg", "functionCall(expr)", "$CALL$($SELECTION$$END$)", false, Ty::Any),
 ];
 
 /// The postfix template typed before `cursor` (`expr.key`) that applies
 /// there: with the expression's range and the dot.
+#[cfg(test)]
 pub fn at(text: &str, cursor: usize) -> Option<(&'static Postfix, std::ops::Range<usize>, usize)> {
+    at_typed(text, cursor, &|_| false)
+}
+
+/// The postfix template typed before `cursor` (`expr.key`) that applies
+/// there, with the expression's range and the dot; `is_int` telling whether the expression at a range is an
+/// `Int` (beyond an integer literal).
+pub fn at_typed(text: &str, cursor: usize, is_int: &dyn Fn(std::ops::Range<usize>) -> bool) -> Option<(&'static Postfix, std::ops::Range<usize>, usize)> {
     let b = text.as_bytes();
     let mut key = cursor;
     while key > 0 && is_ident(b[key - 1]) {
@@ -76,7 +114,8 @@ pub fn at(text: &str, cursor: usize) -> Option<(&'static Postfix, std::ops::Rang
     if key == cursor || key == 0 || b[key - 1] != b'.' {
         return None;
     }
-    let p = find(&text[key..cursor])?;
+    let typed = &text[key..cursor];
+    let first = find(typed)?;
     let dot = key - 1;
     let start = expression_start(text, dot)?;
     let line_start = text[..start].rfind('\n').map_or(0, |i| i + 1);
@@ -84,19 +123,34 @@ pub fn at(text: &str, cursor: usize) -> Option<(&'static Postfix, std::ops::Rang
     if line.trim_start().starts_with("//") || line.trim_start().starts_with('*') || line.matches('"').count() % 2 == 1 {
         return None;
     }
-    if p.statement && !line.trim().is_empty() {
+    if first.statement && !line.trim().is_empty() {
         return None;
     }
     let end = text[..dot].trim_end().len();
-    if p.boolean && !maybe_boolean(&text[start..end]) {
-        return None;
-    }
+    let expr = &text[start..end];
+    let int = std::cell::OnceCell::new();
+    let int = || *int.get_or_init(|| is_int_literal(expr) || is_int(start..end));
+    let p = KOTLIN.iter().filter(|p| p.key.eq_ignore_ascii_case(typed)).find(|p| match p.ty {
+        Ty::Any => true,
+        Ty::Boolean => maybe_boolean(expr),
+        Ty::Int => int(),
+        Ty::NotInt => !int(),
+    })?;
     Some((p, start..end, dot))
 }
 
 /// False when `expr` surely isn't a Boolean: a number or string literal.
 fn maybe_boolean(expr: &str) -> bool {
     !(expr.starts_with('"') || expr.starts_with(|c: char| c.is_ascii_digit()))
+}
+
+/// `42`, `1_000`, `0xFF`: an `Int` literal (not `1L`, `1.5`, `1u`).
+fn is_int_literal(expr: &str) -> bool {
+    let hex = expr.strip_prefix("0x").or_else(|| expr.strip_prefix("0X"));
+    match hex {
+        Some(digits) => !digits.is_empty() && digits.chars().all(|c| c.is_ascii_hexdigit() || c == '_'),
+        None => expr.starts_with(|c: char| c.is_ascii_digit()) && expr.chars().all(|c| c.is_ascii_digit() || c == '_'),
+    }
 }
 
 /// The template whose key `typed` is (ignoring case, as the popup's
@@ -247,6 +301,13 @@ pub fn template(p: &Postfix, expr: &str) -> Option<Template> {
     let value = if p.key == "not" && needs_parentheses(expr) { "!($SELECTION$)$END$" } else { value };
     let var = |name: &'static str, default: String| Var { name: Cow::Borrowed(name), default: Cow::Owned(default), stop: true, copy_of: None, computed: None, skip: false };
     let mut vars = Vec::new();
+    if value.contains("$ITERATOR$") {
+        vars.push(var("ITERATOR", "iterator".to_owned()));
+        vars.push(var("NEXT", "next".to_owned()));
+    }
+    if value.contains("$I$") {
+        vars.push(var("I", "i".to_owned()));
+    }
     if value.contains("$INDEX$") {
         vars.push(var("INDEX", "index".to_owned()));
     }
@@ -308,6 +369,33 @@ mod tests {
         assert_eq!(at_end("    // user.nn"), None);
         assert_eq!(at_end("    user.n"), None);
         assert_eq!(at_end("    items\n        .filter { it.ok }\n        .for"), Some(("for", "items\n        .filter { it.ok }")));
+    }
+
+    #[test]
+    fn number_loops_for_an_int() {
+        fn key_and_example(text: &str, int: bool) -> Option<(&'static str, &'static str)> {
+            at_typed(text, text.len(), &|_| int).map(|(p, _, _)| (p.key, p.example))
+        }
+        assert_eq!(key_and_example("    42.fori", false), Some(("fori", "for (i in 0 until number)")));
+        assert_eq!(key_and_example("    count.forr", true), Some(("forr", "for (i in number downTo 0)")));
+        assert_eq!(key_and_example("    topics.fori", false), Some(("fori", "for ((index, name) in expr.withIndex())")));
+        assert_eq!(key_and_example("    42.for", false), None, "an Int isn't iterated");
+        assert_eq!(key_and_example("    1L.fori", false).unwrap().1, "for ((index, name) in expr.withIndex())");
+        let int = KOTLIN.iter().find(|p| p.ty == Ty::Int).unwrap();
+        let template = template(int, "42").unwrap();
+        assert_eq!(template.vars[0].default, "i");
+    }
+
+    #[test]
+    fn when_and_try_surround_the_expression() {
+        fn action(text: &str) -> Option<Action> {
+            at(text, text.len()).map(|(p, _, _)| p.action)
+        }
+        assert_eq!(action("    val r = direction.when"), Some(Action::Surround(Surrounder::When)));
+        assert_eq!(action("    load(1).try"), Some(Action::Surround(Surrounder::TryCatchExpression)));
+        assert_eq!(action("    val r = load(1).try"), None, "try only as a statement");
+        let itor = template(find("itor").unwrap(), "list").unwrap();
+        assert_eq!(itor.vars.iter().map(|v| v.default.as_ref()).collect::<Vec<_>>(), ["iterator", "next"]);
     }
 
     #[test]

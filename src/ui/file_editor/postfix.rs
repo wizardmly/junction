@@ -1,7 +1,8 @@
 //! Kotlin postfix completion in the editor (IntelliJ's `PostfixLiveTemplate`):
 //! `expr.key` then Tab, or the template picked in the completion popup,
 //! puts the expression in the template (`user.nn` → `if (user != null) {
-//! | }`); `.val` / `.var` run Introduce Variable on it, in place.
+//! | }`); `.val` / `.var` run Introduce Variable on it, in place, `.when`
+//! / `.try` Surround With.
 
 use gpui_kit::{Context, Window};
 
@@ -20,7 +21,9 @@ impl FileEditor {
         }
         let text = self.text(cx);
         let cursor = self.state.read(cx).cursor();
-        let Some((postfix, range, _)) = postfix_templates::at(&text, cursor) else { return false };
+        let classes = |n: &str| self.class_texts(n, false, cx);
+        let is_int = |range: std::ops::Range<usize>| crate::index::types::type_of(crate::index::lang::Lang::Kotlin, &text, range, &classes).is_some_and(|t| t.ty == "Int");
+        let Some((postfix, range, _)) = postfix_templates::at_typed(&text, cursor, &is_int) else { return false };
         let start = range.start;
         let expr = text[range.clone()].to_owned();
         match postfix.action {
@@ -34,6 +37,13 @@ impl FileEditor {
                 if var {
                     self.declare_var_in_place(window, cx);
                 }
+            }
+            Action::Surround(surrounder) => {
+                self.state.update(cx, |state, cx| {
+                    state.set_selected_range(range.end..cursor, cx);
+                    state.replace("", window, cx);
+                });
+                self.surround(surrounder, range, true, window, cx);
             }
             Action::Template(_) => {
                 let Some(template) = postfix_templates::template(postfix, &expr) else { return false };

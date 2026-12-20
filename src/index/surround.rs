@@ -498,7 +498,7 @@ pub fn when_branches(text: &str, range: Range<usize>, classes: super::catches::C
     files.extend(classes(&name));
     let mut out = Vec::new();
     for file in &files {
-        let lang = if file.contains("fun ") || !file.contains(';') { Lang::Kotlin } else { Lang::Java };
+        let lang = super::catches::lang_of(file);
         let Some(tree) = symbols::parse(lang, file) else { continue };
         let Some(class) = declared_class(tree.root_node(), file, &name) else { continue };
         let head = &file[class.start_byte()..class.child_by_field_name("body").or_else(|| class_body(class)).map_or(class.end_byte(), |b| b.start_byte())];
@@ -708,7 +708,8 @@ mod tests {
         let at = text.rfind("s\n").unwrap();
         assert_eq!(when_branches(text, at..at + 1, &none, &none), ["is Shape.Circle", "Shape.Empty", "is Square", "null"]);
         // A class elsewhere: found through the lookups.
-        let color = "package a\nenum class Color { RED, GREEN }\n".to_owned();
+        // (a license header's `;` doesn't make it Java).
+        let color = "/*\n * Licensed under the Apache License (the \"License\");\n */\npackage a\n\nenum class Color {\n    RED,\n    GREEN,\n}\n".to_owned();
         let classes = move |n: &str| if n == "Color" { vec![color.clone()] } else { Vec::new() };
         let text = "fun f(c: Color) {\n    c\n}\n";
         let at = text.rfind("c\n").unwrap();
