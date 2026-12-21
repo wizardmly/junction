@@ -5,7 +5,7 @@ features: [重构]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/rename-options-memory
-pr:
+pr: 719
 claimed: 2026-12-20
 files: [src/settings.rs, src/ui/rename_dialog.rs, src/ui/workspace/files.rs]
 ---
