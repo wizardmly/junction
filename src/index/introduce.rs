@@ -73,6 +73,9 @@ fn is_expression(lang: Lang, node: Node, text: &str) -> bool {
                     "variable_declarator" => field("value"),
                     "assignment_expression" => field("right"),
                     "cast_expression" => field("value"),
+                    // `items;` and `for (… : items)`: the postfix templates' `items.var` / `.for`.
+                    "expression_statement" => true,
+                    "enhanced_for_statement" => field("value"),
                     _ => false,
                 }
             }
