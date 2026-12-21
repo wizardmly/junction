@@ -198,7 +198,10 @@ impl CompletionProvider for IndexCompletion {
         let path = self.path.clone();
         let rope = rope.clone();
         // `expr.nn`: the postfix template, first.
-        let postfix = if lang == crate::index::lang::Lang::Kotlin { postfix_item(&text, offset, &rope) } else { None };
+        let postfix = match lang {
+            crate::index::lang::Lang::Kotlin | crate::index::lang::Lang::Java => postfix_item(lang, &text, offset, &rope),
+            _ => None,
+        };
         cx.background_spawn(async move {
             let named = match named {
                 Some((targets, root, site)) => named_argument_items(targets.await, root, &site, &text, offset, &rope),
@@ -419,10 +422,21 @@ fn server_items(lang: crate::index::lang::Lang, text: &str, offset: usize, expli
 /// The postfix template typed before `offset` (`user.nn`), as IntelliJ's
 /// popup lists it when the typed word is its key: the key, its example
 /// greyed at the right; picked, the editor expands it.
-fn postfix_item(text: &str, offset: usize, rope: &Rope) -> Option<CompletionItem> {
-    // An `Int` as its declaration shows (`count.fori` loops over numbers).
-    let is_int = |range| crate::index::types::type_of(crate::index::lang::Lang::Kotlin, text, range, &|_| Vec::new()).is_some_and(|t| t.ty == "Int");
-    let (postfix, _, dot) = crate::domain::postfix_templates::at_typed(text, offset, &is_int)?;
+fn postfix_item(lang: crate::index::lang::Lang, text: &str, offset: usize, rope: &Rope) -> Option<CompletionItem> {
+    use crate::domain::postfix_templates as postfix;
+    use crate::index::lang::Lang;
+    let (postfix, dot) = if lang == Lang::Java {
+        // Its type as the file shows (`count.fori` loops up to a number).
+        let type_of = |range: std::ops::Range<usize>| {
+            let dot = text[range.end..offset].find('.').map_or(range.end, |i| range.end + i);
+            crate::index::types::type_of(Lang::Java, &postfix::java_text(text, dot, offset), range, &|_| Vec::new()).map(|t| t.ty)
+        };
+        postfix::at_java(text, offset, &type_of).map(|(p, _, dot, _)| (p, dot))?
+    } else {
+        // An `Int` as its declaration shows (`count.fori` loops over numbers).
+        let is_int = |range| crate::index::types::type_of(Lang::Kotlin, text, range, &|_| Vec::new()).is_some_and(|t| t.ty == "Int");
+        postfix::at_typed(text, offset, &is_int).map(|(p, _, dot)| (p, dot))?
+    };
     let typed = &text[dot + 1..offset];
     let range = lsp_types::Range { start: rope.offset_to_position(dot + 1), end: rope.offset_to_position(offset) };
     Some(CompletionItem {

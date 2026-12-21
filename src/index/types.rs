@@ -171,6 +171,10 @@ fn resolve(finder: &Finder, lang: Lang, node: Node, text: &str, depth: usize) ->
         (Lang::Java, "field_access") => {
             let name = &text[node.child_by_field_name("field")?.byte_range()];
             let receiver = receiver(finder, lang, node.child_by_field_name("object")?, node, text, depth)?;
+            // An array's `length`.
+            if name == "length" && receiver.ends_with("[]") {
+                return Some(("int".to_owned(), text.to_owned()));
+            }
             member_type(finder, &receiver, text, Member::Field(name), lang)
         }
         (Lang::Kotlin, "call_expression") => {
