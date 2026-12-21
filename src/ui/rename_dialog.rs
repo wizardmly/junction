@@ -49,7 +49,35 @@ pub struct RenameView {
     _subscription: Subscription,
 }
 
+/// Which "Search in comments and strings" setting a symbol kind uses, as
+/// IntelliJ keeps one per class, method and field (`RefactoringSettings`).
+fn comments_setting<'a>(kind: &str, diff: &'a mut crate::settings::DiffSettings) -> &'a mut bool {
+    match kind {
+        "class" | "interface" | "object" | "enum" | "annotation" | "typealias" => &mut diff.rename_comments_class,
+        "function" | "method" | "constructor" => &mut diff.rename_comments_method,
+        _ => &mut diff.rename_comments_field,
+    }
+}
+
+/// Keeps the dialog's options for the next rename, as IntelliJ's does.
+fn remember((kind, [variables, inheritors, tests, comments]): (String, [bool; 4]), cx: &mut App) {
+    let mut diff = crate::settings::Settings::get(cx).diff.clone();
+    if (diff.rename_variables, diff.rename_inheritors, diff.rename_tests, *comments_setting(&kind, &mut diff)) == (variables, inheritors, tests, comments) {
+        return;
+    }
+    crate::settings::Settings::update(cx, |s| {
+        (s.diff.rename_variables, s.diff.rename_inheritors, s.diff.rename_tests) = (variables, inheritors, tests);
+        *comments_setting(&kind, &mut s.diff) = comments;
+    });
+}
+
 impl RenameView {
+    /// The options to keep for the next rename: kind, variables, inheritors,
+    /// tests, comments.
+    fn options(&self) -> (String, [bool; 4]) {
+        (self.target.kind.clone(), [self.rename_variables, self.rename_inheritors, self.rename_tests, self.comments])
+    }
+
     fn extension(&self) -> &str {
         self.target.declaration.rsplit('.').next().unwrap_or_default()
     }
@@ -191,7 +219,11 @@ pub fn open(
         // Comments and strings count once searched in.
         // Other symbols of the same name start unchecked.
         let checked = target.occurrences.iter().map(|o| o.other.is_none()).collect();
-        RenameView { target, name, checked, comments: false, rename_file: true, rename_variables: true, rename_inheritors: true, rename_tests: true, _subscription }
+        // The options as last left (`RefactoringSettings`).
+        let mut diff = crate::settings::Settings::get(cx).diff.clone();
+        let comments = *comments_setting(&target.kind, &mut diff);
+        let (rename_variables, rename_inheritors, rename_tests) = (diff.rename_variables, diff.rename_inheritors, diff.rename_tests);
+        RenameView { target, name, checked, comments, rename_file: true, rename_variables, rename_inheritors, rename_tests, _subscription }
     });
     let focus = view.read(cx).name.clone();
     let (on_ok, on_preview) = (Rc::new(on_ok), Rc::new(on_preview));
@@ -200,6 +232,7 @@ pub fn open(
         let (view_preview, on_preview) = (view.clone(), on_preview.clone());
         let preview = Button::new("rename-preview").label("Preview").outline().on_click(move |_, window, cx| {
             let Ok(request) = view_preview.read(cx).request(cx) else { return };
+            remember(view_preview.read(cx).options(), cx);
             window.close_dialog(cx);
             on_preview(request, window, cx);
         });
@@ -210,6 +243,7 @@ pub fn open(
         let footer = dialogs::ok_cancel(footer, DialogAction::new().child(Button::new("ok").label("Refactor").primary()), DialogClose::new().child(Button::new("cancel").label("Cancel").outline()));
         dialog.title(title.clone()).w(px(560.)).child(view.clone()).footer(footer).on_ok(move |_, window, cx| {
             let Ok(request) = view_ok.read(cx).request(cx) else { return false };
+            remember(view_ok.read(cx).options(), cx);
             on_ok(request, window, cx);
             true
         })

@@ -924,7 +924,9 @@ impl Workspace {
                 occurrences.extend(word_positions(&text, new).into_iter().map(|(line, col)| crate::domain::rename::Occurrence { path: path.to_owned(), line, col, text: String::new(), code: true, other: None }));
             }
         }
-        let automatic = Automatic { kind: pending.kind.clone(), variables: true, inheritors: true, tests: true, declaration: pending.declaration.clone() };
+        // As the Rename dialog last left them.
+        let options = &crate::settings::Settings::get(cx).diff;
+        let automatic = Automatic { kind: pending.kind.clone(), variables: options.rename_variables, inheritors: options.rename_inheritors, tests: options.rename_tests, declaration: pending.declaration.clone() };
         let (path, old, new, before) = (path.to_owned(), old.to_owned(), new.to_owned(), before.to_owned());
         self.with_automatic_renames(automatic, &files.clone(), occurrences, old.clone(), new.clone(), move |this, also, window, cx| this.finish_in_place_rename(&path, &old, &new, &before, pending, files, &also, window, cx), window, cx);
     }
