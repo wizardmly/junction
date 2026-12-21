@@ -5,7 +5,7 @@ features: [Live Templates]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/java-postfix-templates
-pr:
+pr: 720
 claimed: 2026-12-21
 files: [src/domain/postfix_templates.rs, src/ui/file_editor/postfix.rs, src/ui/completion.rs]
 ---
