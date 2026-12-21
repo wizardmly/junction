@@ -284,6 +284,17 @@ pub struct DiffSettings {
     /// Editor › Code Editing › Refactorings: "Specify refactoring options"
     /// in the editor (true, IntelliJ's default) or in modal dialogs.
     pub refactor_in_editor: bool,
+    /// The Rename dialog's options, kept as IntelliJ keeps them: Rename
+    /// variables / inheritors / tests (`renameVariables`, `renameInheritors`,
+    /// `RENAME_TESTS`, on by default), which a rename in the editor follows
+    /// too; and "Search in comments and strings" for classes, methods and
+    /// fields (`RENAME_SEARCH_IN_COMMENTS_FOR_*`, off by default).
+    pub rename_variables: bool,
+    pub rename_inheritors: bool,
+    pub rename_tests: bool,
+    pub rename_comments_class: bool,
+    pub rename_comments_method: bool,
+    pub rename_comments_field: bool,
     /// Editor › General › Code Folding › Android: String References
     /// (shown as their values, on by default like AS).
     pub fold_android_strings: bool,
@@ -389,6 +400,12 @@ impl Default for DiffSettings {
             optimize_imports_java: false,
             optimize_imports_kotlin: false,
             refactor_in_editor: true,
+            rename_variables: true,
+            rename_inheritors: true,
+            rename_tests: true,
+            rename_comments_class: false,
+            rename_comments_method: false,
+            rename_comments_field: false,
             fold_android_strings: true,
             fold_file_header: true,
             fold_imports: true,
@@ -521,7 +538,7 @@ impl Breadcrumbs {
 }
 
 impl DiffSettings {
-    fn fields(&mut self) -> [(&'static str, &mut bool); 45] {
+    fn fields(&mut self) -> [(&'static str, &mut bool); 51] {
         [
             ("diff_smart_end", &mut self.smart_end),
             ("diff_insert_pair_brace", &mut self.insert_pair_brace),
@@ -557,6 +574,12 @@ impl DiffSettings {
             ("diff_fold_imports", &mut self.fold_imports),
             ("diff_fold_custom_regions", &mut self.fold_custom_regions),
             ("diff_refactor_in_editor", &mut self.refactor_in_editor),
+            ("diff_rename_variables", &mut self.rename_variables),
+            ("diff_rename_inheritors", &mut self.rename_inheritors),
+            ("diff_rename_tests", &mut self.rename_tests),
+            ("diff_rename_comments_class", &mut self.rename_comments_class),
+            ("diff_rename_comments_method", &mut self.rename_comments_method),
+            ("diff_rename_comments_field", &mut self.rename_comments_field),
             ("diff_optimize_imports_java", &mut self.optimize_imports_java),
             ("diff_optimize_imports_kotlin", &mut self.optimize_imports_kotlin),
             ("diff_tab_close_button", &mut self.tab_close_button),
