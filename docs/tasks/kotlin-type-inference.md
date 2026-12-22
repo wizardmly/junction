@@ -5,7 +5,7 @@ features: [编辑器]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/kotlin-type-inference
-pr:
+pr: 723
 claimed: 2026-12-22
 files: [src/index/kotlin_types.rs, src/index/kotlin_signature.rs, src/index/destructuring.rs, src/index/nav.rs, src/index/type_info.rs]
 ---
