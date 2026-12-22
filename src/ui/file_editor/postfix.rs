@@ -7,32 +7,28 @@
 use gpui_kit::{Context, Window};
 
 use super::FileEditor;
-use crate::domain::postfix_templates::{self, Action};
+use crate::domain::postfix_templates::{self, Action, Found, Match, Postfix};
 
 /// The completion popup's command for a postfix template picked there.
 pub const POSTFIX_COMMAND: &str = "junction.expandPostfixTemplate";
 
 impl FileEditor {
-    /// Expands the postfix template typed before the caret, the
-    /// `choice`th of those that apply (Tab: the first); false when there
-    /// is none.
-    pub(super) fn expand_postfix(&mut self, choice: usize, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.read_only() {
-            return false;
-        }
-        if self.path.ends_with(".java") {
-            return self.expand_java_postfix(window, cx);
-        }
-        if !self.path.ends_with(".kt") && !self.path.ends_with(".kts") {
-            return false;
-        }
+    /// Expands the postfix template typed before the caret: the one with
+    /// the example `choice`, or (Tab) the first that applies; false when
+    /// there is none.
+    pub(super) fn expand_postfix(&mut self, choice: Option<&str>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        use crate::index::lang::Lang;
+        let Some((lang, _)) = self.jvm_style().filter(|_| !self.read_only()) else { return false };
         let text = self.text(cx);
         let cursor = self.state.read(cx).cursor();
-        let classes = |n: &str| self.class_texts(n, false, cx);
-        let type_of = |range: std::ops::Range<usize>| crate::index::types::type_of(crate::index::lang::Lang::Kotlin, &text, range, &classes).map(|t| t.ty);
-        let data_class = |name: &str| self.code_index.as_ref().and_then(|i| i.read(cx).data_class_components(name));
-        let Some(found) = postfix_templates::at_kotlin(&text, cursor, &type_of, &data_class) else { return false };
-        let (postfix, range) = (found.templates.get(choice).copied().unwrap_or(found.templates[0]), found.range.clone());
+        let index = self.code_index.as_ref().map(|i| i.read(cx).index.clone()).unwrap_or_default();
+        let found = index.read().ok().and_then(|index| crate::index::postfix::templates(&index, lang, &text, cursor, Match::Key));
+        let Some(found) = found else { return false };
+        let postfix = found.templates.iter().find(|p| Some(p.example) == choice).copied().unwrap_or(found.templates[0]);
+        if lang == Lang::Java {
+            return self.expand_java_postfix(postfix, found, window, cx);
+        }
+        let range = found.range.clone();
         let start = range.start;
         let expr = text[range.clone()].to_owned();
         match postfix.action {
@@ -55,7 +51,7 @@ impl FileEditor {
                 self.surround(surrounder, range, true, window, cx);
             }
             Action::Template(_) => {
-                let Some(template) = postfix_templates::template(postfix, &expr, found.components.as_deref()) else { return false };
+                let Some(template) = postfix_templates::template(postfix, &expr, found.components.as_deref(), found.ty.as_deref()) else { return false };
                 let line_start = text[..start].rfind('\n').map_or(0, |i| i + 1);
                 let indent: String = text[line_start..start].chars().take_while(|c| c.is_whitespace()).collect();
                 let expansion = crate::domain::live_templates::expand_around(&template, &expr, &indent, &crate::domain::surround::indent_unit(&text));
@@ -66,16 +62,10 @@ impl FileEditor {
     }
 
     /// [`Self::expand_postfix`] in a Java file (`JavaPostfixTemplateProvider`).
-    fn expand_java_postfix(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        use crate::index::lang::Lang;
+    fn expand_java_postfix(&mut self, postfix: &Postfix, found: Found, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let text = self.text(cx);
         let cursor = self.state.read(cx).cursor();
-        let classes = |n: &str| self.class_texts(n, false, cx);
-        let type_of = |range: std::ops::Range<usize>| {
-            let dot = text[range.end..cursor].find('.').map_or(range.end, |i| range.end + i);
-            crate::index::types::type_of(Lang::Java, &postfix_templates::java_text(&text, dot, cursor), range, &classes).map(|t| t.ty)
-        };
-        let Some((postfix, range, _, known)) = postfix_templates::at_java(&text, cursor, &type_of) else { return false };
+        let (range, known) = (found.range, found.ty);
         let start = range.start;
         let expr = text[range.clone()].to_owned();
         match postfix.action {

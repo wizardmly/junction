@@ -232,6 +232,8 @@ where
         cx: &mut Context<Self>,
     ) {
         self.item_to_measure_index = ix;
+        // Junction: the width the list had was for other items.
+        self.scroll_handle.forget_width();
         cx.notify();
     }
 

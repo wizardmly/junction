@@ -290,6 +290,7 @@ pub const SWAP_PANELS: AsIcon = AsIcon { light: &[("as/swap-panels.l0.svg", 0x6c
 pub const SYMLINK: AsIcon = AsIcon { light: &[("as/symlink.l0.svg", 0x6c707eff)], dark: &[("as/symlink.d0.svg", 0xced0d6ff)] };
 pub const SYNCHRONIZE_SCROLLING: AsIcon = AsIcon { light: &[("as/synchronize-scrolling.l0.svg", 0x3574f0ff), ("as/synchronize-scrolling.l1.svg", 0x6c707eff)], dark: &[("as/synchronize-scrolling.d0.svg", 0x548af7ff), ("as/synchronize-scrolling.d1.svg", 0xced0d6ff)] };
 pub const TAG: AsIcon = AsIcon { light: &[("as/tag.l0.svg", 0x6c707eff)], dark: &[("as/tag.d0.svg", 0xced0d6ff)] };
+pub const TEMPLATE: AsIcon = AsIcon { light: &[("as/template.l0.svg", 0x6c707eff)], dark: &[("as/template.d0.svg", 0xced0d6ff)] };
 pub const TEST_ERROR: AsIcon = AsIcon { light: &[("as/test-error.l0.svg", 0xe55765ff)], dark: &[("as/test-error.d0.svg", 0xdb5c5cff)] };
 pub const TEST_FAILED: AsIcon = AsIcon { light: &[("as/test-failed.l0.svg", 0xffaf0fff)], dark: &[("as/test-failed.d0.svg", 0xf2c55cff)] };
 pub const TEST_IGNORED: AsIcon = AsIcon { light: &[("as/test-ignored.l0.svg", 0x818594ff)], dark: &[("as/test-ignored.d0.svg", 0xced0d6ff)] };
@@ -1293,6 +1294,8 @@ pub static FILES: &[(&str, &[u8])] = &[
     ("as/synchronize-scrolling.d1.svg", include_bytes!("../../assets/as-icons/gen/synchronize-scrolling.d1.svg")),
     ("as/tag.l0.svg", include_bytes!("../../assets/as-icons/gen/tag.l0.svg")),
     ("as/tag.d0.svg", include_bytes!("../../assets/as-icons/gen/tag.d0.svg")),
+    ("as/template.l0.svg", include_bytes!("../../assets/as-icons/gen/template.l0.svg")),
+    ("as/template.d0.svg", include_bytes!("../../assets/as-icons/gen/template.d0.svg")),
     ("as/test-error.l0.svg", include_bytes!("../../assets/as-icons/gen/test-error.l0.svg")),
     ("as/test-error.d0.svg", include_bytes!("../../assets/as-icons/gen/test-error.d0.svg")),
     ("as/test-failed.l0.svg", include_bytes!("../../assets/as-icons/gen/test-failed.l0.svg")),

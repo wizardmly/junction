@@ -2,12 +2,12 @@
 id: postfix-popup-by-type
 title: 补全弹窗列出按类型适用的后缀模板（输入 `user.n` 就有 nn / null）
 features: [Live Templates]
-status: claimed
+status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/postfix-popup-by-type
 pr:
 claimed: 2026-12-22
-files: [src/domain/postfix_templates.rs, src/ui/completion.rs, src/ui/file_editor/postfix.rs, src/index/kotlin_types.rs]
+files: [src/domain/postfix_templates.rs, src/ui/completion.rs, src/ui/file_editor/postfix.rs, src/index/kotlin_types.rs, src/index/postfix.rs, vendor/gpui-component/src/input/popovers/completion_menu.rs]
 ---
 
 ## 要做什么
@@ -21,3 +21,10 @@ files: [src/domain/postfix_templates.rs, src/ui/completion.rs, src/ui/file_edito
 ### 2026-12-22
 
 - 认领。
+- `domain::postfix_templates`：`at_kotlin` / `at_java` 多收 `Match`（`Key` 是 Tab 展开，`Prefix` 是弹窗列表），都返回 `Found`；`Ty` 按 IntelliJ 的 filter 拆细，`kotlin_fits` / `java_fits` 返回 `Option<bool>`，None 是类型推不出：键名打全时放行，只打了前缀时不列。`is_statement` 认单行 lambda，也排除 `(`、`,`、`=` 后面换行的表达式。
+- 新文件 `index::postfix`：弹窗和 Tab 都从这里问，两边结果一致。弹窗选中的模板用示例文字指明是哪一个。
+- `kotlin_types`：`?.`、`map[key]`、`Map.get`、`takeIf` 的结果带 `?`，`!!` 去掉 `?`，`vararg` 参数是数组；新增 `expression_type`、`iterates`。之前 `?.` 的结果当作非空，提取函数和 Specify type explicitly 会少写 `?`。
+- 补全弹窗：换了一批项后仍按上一批的宽度量，宽度不跟着变，长的参数和名字被挤掉；现在每批重新量，超过最大宽度的类型 / 参数按字数截断加省略号。点后面不再列普通的 live template（`topics.i` 里的 `ifn`）。模板有了图标。
+- 性能：nowinandroid 里 21209 个 `.` 处各问一次，平均 0.5 ms，最慢 45 ms，在后台线程算。
+- 测试：单测；Xvfb 实测 Kotlin（`topics.fo`、`topics.firstOrNull().n`、`topics.`）和 Java（`items.fo`）。
+- 没做：`a == b.if` 取整条语句、`a + b.par` 选表达式；`if (x != null)` 里的智能转换；Postfix Completion 设置页。退格后弹窗会关掉，IntelliJ 会留着。

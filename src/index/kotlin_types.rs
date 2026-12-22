@@ -79,13 +79,40 @@ pub(super) fn known(ty: Option<&&str>) -> Option<String> {
 
 /// What iterating a `ty` gives: a map's entries, a collection's elements.
 pub(super) fn element(ty: &str) -> Option<String> {
-    match parts(ty) {
+    let (name, args) = parts(ty);
+    match (name, args.as_slice()) {
         (name, args) if is_map(name) && args.len() == 2 => Some(format!("Map.Entry<{}, {}>", args[0], args[1])),
         (name, args) if is_container(name) => known(args.first()),
         ("IntRange" | "IntProgression", _) => Some("Int".to_owned()),
-        ("String", _) => Some("Char".to_owned()),
+        ("String" | "CharSequence", _) => Some("Char".to_owned()),
+        (name, []) => name.strip_suffix("Array").filter(|t| matches!(*t, "Boolean" | "Byte" | "Char" | "Short" | "Int" | "Long" | "Float" | "Double")).map(str::to_owned),
         _ => None,
     }
+}
+
+/// `ty`, or null.
+fn nullable(ty: String) -> String {
+    if ty.ends_with('?') {
+        ty
+    } else if ty.contains("->") && !ty.ends_with('>') && !(ty.starts_with('(') && closing(&ty, 0) == Some(ty.len() - 1)) {
+        format!("({ty})?")
+    } else {
+        format!("{ty}?")
+    }
+}
+
+/// The type of a `vararg` parameter of `ty`s, in its function.
+fn vararg(ty: &str) -> String {
+    match ty {
+        "Boolean" | "Byte" | "Char" | "Short" | "Int" | "Long" | "Float" | "Double" => format!("{ty}Array"),
+        _ => format!("Array<out {ty}>"),
+    }
+}
+
+/// Whether the member after the receiver ending at `receiver` is reached
+/// by `?.`: null when the receiver is.
+fn is_safe(text: &str, receiver: usize) -> bool {
+    text[receiver..].trim_start().starts_with("?.")
 }
 
 /// The class a type names, for its members: `List<Topic>?` → `List`.
@@ -124,6 +151,43 @@ pub fn type_of(index: &ProjectIndex, text: &str, range: Range<usize>) -> Option<
     let ty = Infer::new(index).expression(text, range, 0).filter(|t| is_writable(index, t))?;
     let imports = imports(index, text, &ty);
     Some(Typed { ty, imports })
+}
+
+/// The type of the whole expression at `range`, `?` standing for a type
+/// argument that can't be told.
+pub fn expression_type(index: &ProjectIndex, text: &str, range: Range<usize>) -> Option<String> {
+    Infer::new(index).expression(text, range, 0)
+}
+
+/// Whether a `for` goes over a value of the type `ty`; None when its
+/// class, or one above it, isn't known.
+pub fn iterates(index: &ProjectIndex, ty: &str) -> Option<bool> {
+    let known = |name: &str| -> Option<bool> {
+        if is_flow(name) || is_holder(name) || name == "ReceiveChannel" {
+            return Some(false);
+        }
+        if is_container(name) || is_map(name) || name.ends_with("Array") || matches!(name, "String" | "CharSequence" | "Stream" | "IntRange" | "LongRange" | "CharRange" | "IntProgression") {
+            return Some(true);
+        }
+        let plain = ["Any", "Unit", "Boolean", "Byte", "Char", "Short", "Int", "Long", "Float", "Double", "Pair", "Triple", "Result", "Entry", "IndexedValue"];
+        plain.contains(&name).then_some(false)
+    };
+    if signature::function_type(ty).is_some() {
+        return Some(false);
+    }
+    if let Some(told) = known(parts(ty).0) {
+        return Some(told);
+    }
+    let mut unknown = false;
+    for name in nav::with_supers(index, class_name(ty)) {
+        let simple = name.rsplit('.').next().unwrap_or(&name);
+        match known(simple) {
+            Some(true) => return Some(true),
+            Some(false) => {}
+            None => unknown |= !index.symbols_named(simple).any(|(_, _, s)| s.kind.is_type()),
+        }
+    }
+    (!unknown).then_some(false)
 }
 
 /// The brace of the lambda whose implicit parameter the `it` at `at` is.
@@ -216,22 +280,23 @@ impl<'a> Infer<'a> {
             return None;
         }
         USED.set(Some(used + 1));
-        match tail(text, end)?.0 {
+        let ty = match tail(text, end)?.0 {
             Tail::Text => Some("String".to_owned()),
             Tail::Literal(ty) => Some(ty.to_owned()),
             Tail::Paren(range) => self.expression(text, range, depth + 1),
             Tail::Index(base) => {
                 let ty = self.full(text, base, depth + 1)?;
                 match parts(&ty) {
-                    (name, args) if is_map(name) => known(args.get(1)),
+                    (name, args) if is_map(name) => known(args.get(1)).map(nullable),
                     _ => element(&ty),
                 }
             }
             Tail::Name(segment) => match segment.receiver {
-                Some(receiver) => self.member(text, &segment, receiver, depth),
+                Some(receiver) => self.member(text, &segment, receiver, depth).map(|t| if is_safe(text, receiver) { nullable(t) } else { t }),
                 None => self.name(text, &segment, depth),
             },
-        }
+        };
+        if text[..end].trim_end().ends_with("!!") { ty.map(|t| t.trim_end_matches('?').to_owned()) } else { ty }
     }
 
     /// The type of the whole expression in `range`.
@@ -348,6 +413,7 @@ impl<'a> Infer<'a> {
             return self.returned(self.callee(text, segment, Some(&ty), depth)?, text, segment, depth);
         }
         let owner = self.full(text, receiver, depth + 1).or_else(|| self.by_nav(text, receiver, depth));
+        let owner = if is_safe(text, receiver) { owner.map(|t| t.trim_end_matches('?').to_owned()) } else { owner };
         // Flow's functions are imported by name: the import tells what an
         // unknown receiver is.
         let owner = owner.or_else(|| (segment.is_call() && is_imported(text, &format!("kotlinx.coroutines.flow.{name}"))).then(|| "Flow<?>".to_owned()));
@@ -413,7 +479,7 @@ impl<'a> Infer<'a> {
         match name {
             "let" | "run" => return self.passed_result(text, segment, Some(owner), depth),
             "also" | "apply" => return own(),
-            "takeIf" | "takeUnless" => return own().map(|t| format!("{t}?")),
+            "takeIf" | "takeUnless" => return own().map(nullable),
             "get" if matches!(outer, "Lazy" | "Provider") => return known(args.first()),
             "orEmpty" if map || container || outer == "String" => return own(),
             _ => {}
@@ -425,12 +491,14 @@ impl<'a> Infer<'a> {
                 "toMutableMap" => Some(format!("MutableMap<{key}, {value}>")),
                 "toSortedMap" => Some(format!("SortedMap<{key}, {value}>")),
                 "toList" => Some(format!("List<Pair<{key}, {value}>>")),
-                "get" | "getValue" | "getOrDefault" | "getOrElse" | "getOrPut" | "remove" => known(Some(value)),
+                "get" | "remove" => known(Some(value)).map(nullable),
+                "getValue" | "getOrDefault" | "getOrElse" | "getOrPut" => known(Some(value)),
                 "mapValues" => Some(format!("Map<{key}, {}>", result().unwrap_or_else(|| "?".to_owned()))),
                 "mapKeys" => Some(format!("Map<{}, {value}>", result().unwrap_or_else(|| "?".to_owned()))),
                 "map" | "mapNotNull" => of("List", result().map(|t| t.trim_end_matches('?').to_owned())),
                 "flatMap" => of("List", result().and_then(|t| element(&t))),
-                "maxByOrNull" | "minByOrNull" | "maxBy" | "minBy" | "firstOrNull" | "first" => item,
+                "maxByOrNull" | "minByOrNull" | "firstOrNull" => item.map(nullable),
+                "maxBy" | "minBy" | "first" => item,
                 _ => None,
             };
         }
@@ -954,7 +1022,9 @@ fn declaration(text: &str, at: usize, name: &str) -> Option<(usize, Declared)> {
     let (scope, i) = best?;
     let end = i + name.len();
     let after = end + (text[end..].len() - text[end..].trim_start().len());
+    let many = text[..i].trim_end().strip_suffix("vararg").is_some_and(|b| !b.ends_with(is_word_char));
     let declared = match text[after..].strip_prefix(':').and_then(|t| type_text(t.trim_start())) {
+        Some((ty, _)) if many => Declared::Written(vararg(&ty)),
         Some((ty, _)) => Declared::Written(ty),
         None => Declared::Value(signature::value(text, end)),
     };
@@ -1178,6 +1248,9 @@ fun <T> choose(from: List<T>, onPick: (T) -> Unit, title: () -> String) {}
         assert_eq!(local("val x = unknown()\nx|"), None);
         assert_eq!(local("val e = sampleTopics.map(Topic::asEntity)\ne|").as_deref(), Some("List<Entity>"));
         assert_eq!(local("val e = Mode.entries.first()\ne|").as_deref(), Some("Mode"));
+        assert_eq!(local("val name = topics.find { it.id == \"\" }?.name\nname|").as_deref(), Some("String?"));
+        assert_eq!(local("val first = topics.firstOrNull()!!\nfirst|").as_deref(), Some("Topic"));
+        assert_eq!(local("val byId = topics.associateBy { it.id }\nbyId[\"\"]|").as_deref(), Some("Topic?"));
     }
 
     #[test]
