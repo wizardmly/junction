@@ -43,17 +43,21 @@ pub fn intentions(text: &str, caret: usize) -> Vec<Intention> {
     out
 }
 
+/// Types a Kotlin expression the declared types don't
+/// (`kotlin_types::type_of`).
+pub type Infer<'a> = &'a dyn Fn(std::ops::Range<usize>) -> Option<super::types::Typed>;
+
 /// Specify type explicitly / Specify return type explicitly where only
 /// the declarations of the calls show the type (`val a = user.getAddress()`
 /// → `val a: Address = …`), with the classes to import; None where the
 /// expression shows it itself (those are among `intentions`).
-pub fn specify_inferred_type(text: &str, caret: usize, classes: super::catches::Classes) -> Option<(Intention, Vec<String>)> {
+pub fn specify_inferred_type(text: &str, caret: usize, classes: super::catches::Classes, infer: Infer) -> Option<(Intention, Vec<String>)> {
     let tree = symbols::parse(Lang::Kotlin, text)?;
     let declared = |n: Node| {
         if super::introduce::kotlin_type(n, text).is_some_and(|t| !t.is_empty()) {
             return None;
         }
-        super::types::type_of(Lang::Kotlin, text, n.byte_range(), classes).map(|t| (t.ty, t.imports))
+        super::types::type_of(Lang::Kotlin, text, n.byte_range(), classes).or_else(|| infer(n.byte_range())).map(|t| (t.ty, t.imports))
     };
     specify_type(tree.root_node(), text, caret, &declared)
 }
@@ -66,7 +70,7 @@ pub fn specify_inferred_type(text: &str, caret: usize, classes: super::catches::
 /// or `@JvmField` properties, ones with a getter, from inside a lambda in
 /// the initializer, or when the initializer uses a constructor parameter
 /// that is not a property.
-pub fn property_initializer_to_getter(text: &str, caret: usize, classes: super::catches::Classes) -> Option<(Intention, Vec<String>)> {
+pub fn property_initializer_to_getter(text: &str, caret: usize, classes: super::catches::Classes, infer: Infer) -> Option<(Intention, Vec<String>)> {
     let tree = symbols::parse(Lang::Kotlin, text)?;
     let root = tree.root_node();
     let property = [caret, caret.saturating_sub(1)].into_iter().find_map(|at| {
@@ -104,7 +108,7 @@ pub fn property_initializer_to_getter(text: &str, caret: usize, classes: super::
     } else {
         match super::introduce::kotlin_type(init, text).filter(|t| !t.is_empty()) {
             Some(t) => (Some(t), Vec::new()),
-            None => match super::types::type_of(Lang::Kotlin, text, init.byte_range(), classes) {
+            None => match super::types::type_of(Lang::Kotlin, text, init.byte_range(), classes).or_else(|| infer(init.byte_range())) {
                 Some(t) => (Some(t.ty), t.imports),
                 None => (None, Vec::new()),
             },
@@ -2250,7 +2254,7 @@ mod tests {
         assert_eq!(run("val p: Int\n    get() = 1", "val "), None);
         // And no getter added where one exists.
         let none = |_: &str| -> Vec<String> { Vec::new() };
-        assert_eq!(property_initializer_to_getter("var a: Int = 0\n    get() = 1", 5, &none), None);
+        assert_eq!(property_initializer_to_getter("var a: Int = 0\n    get() = 1", 5, &none, &|_| None), None);
     }
 
     /// IntelliJ's convertPropertyInitializerToGetter test data.
@@ -2259,7 +2263,7 @@ mod tests {
         let none = |_: &str| -> Vec<String> { Vec::new() };
         let run = |text: &str, at: &str| {
             let caret = text.find(at).unwrap() + at.len();
-            property_initializer_to_getter(text, caret, &none).map(|(i, _)| apply(text, &i))
+            property_initializer_to_getter(text, caret, &none, &|_| None).map(|(i, _)| apply(text, &i))
         };
         assert_eq!(run("val abc = true", "val ").unwrap(), "val abc: Boolean\n    get() = true");
         assert_eq!(run("class A {\n    val a: Int = 1\n}", "= ").unwrap(), "class A {\n    val a: Int\n        get() = 1\n}");
@@ -2335,12 +2339,12 @@ mod tests {
         let classes = |name: &str| -> Vec<String> { if name == "User" || name == "Address" { vec![user.to_owned()] } else { Vec::new() } };
         let text = "package app\n\nimport com.model.User\n\nfun f(user: User) {\n    val a = user.address()\n    val n = 1\n}\n\nfun g(user: User) = user.address()\n";
         let at = |s: &str| text.find(s).unwrap();
-        let (i, imports) = specify_inferred_type(text, at("a ="), &classes).unwrap();
+        let (i, imports) = specify_inferred_type(text, at("a ="), &classes, &|_| None).unwrap();
         assert_eq!((i.title.as_str(), i.replacement.as_str(), imports), ("Specify type explicitly", ": Address", vec!["com.model.Address".to_owned()]));
-        let (i, _) = specify_inferred_type(text, at("g(user"), &classes).unwrap();
+        let (i, _) = specify_inferred_type(text, at("g(user"), &classes, &|_| None).unwrap();
         assert_eq!((i.title.as_str(), i.range.start), ("Specify return type explicitly", at(") = user") + 1));
         // What the expression shows is offered already.
-        assert_eq!(specify_inferred_type(text, at("n = 1"), &classes), None);
+        assert_eq!(specify_inferred_type(text, at("n = 1"), &classes, &|_| None), None);
     }
 
     #[test]
