@@ -44,6 +44,7 @@ pub mod surround;
 pub mod catches;
 pub mod types;
 pub mod change_signature;
+pub mod postfix;
 pub mod presentation;
 pub mod quick_doc;
 pub mod extract_method;

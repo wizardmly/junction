@@ -214,19 +214,6 @@ impl CodeIndex {
         self.root.as_deref()
     }
 
-    /// The properties the data class named `name` (the project's or the
-    /// libraries') destructures into, where one is found.
-    pub fn data_class_components(&self, name: &str) -> Option<Vec<String>> {
-        let root = self.root().map(Path::to_path_buf).unwrap_or_default();
-        let store = self.index.read().ok()?;
-        let paths: Vec<String> = store.symbols_named(name).filter(|(p, _, s)| s.kind.is_type() && p.ends_with(".kt")).map(|(p, _, _)| p.to_owned()).collect();
-        drop(store);
-        paths.iter().find_map(|p| {
-            let file = if crate::index::store::ProjectIndex::is_external(p) { PathBuf::from(p) } else { root.join(p) };
-            crate::index::types::data_class_components(&std::fs::read_to_string(file).ok()?, name)
-        })
-    }
-
     /// Indexes another project (or none).
     pub fn set_root(&mut self, root: Option<PathBuf>, cx: &mut Context<Self>) {
         if self.root == root {

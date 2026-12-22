@@ -37,6 +37,8 @@ struct ContextMenuDelegate {
     /// Junction: the editor's font size; IntelliJ draws the lookup in the
     /// editor font (`LookupCellRenderer`), so it follows the font size.
     font_size: Option<Pixels>,
+    /// Junction: the most characters a row has room for.
+    max_chars: usize,
 }
 
 impl ContextMenuDelegate {
@@ -58,6 +60,8 @@ struct CompletionMenuItem {
     selected: bool,
     highlight_prefix: SharedString,
     font_size: Option<Pixels>,
+    /// Junction: the most characters a row has room for.
+    max_chars: usize,
 }
 
 impl CompletionMenuItem {
@@ -69,6 +73,7 @@ impl CompletionMenuItem {
             selected: false,
             highlight_prefix: "".into(),
             font_size: None,
+            max_chars: usize::MAX,
         }
     }
 
@@ -96,6 +101,14 @@ impl ParentElement for CompletionMenuItem {
 impl RenderOnce for CompletionMenuItem {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let item = self.item;
+        // Junction: the type (or detail) has the room the name leaves, and
+        // the tail what is left then. They are cut by the count, as a row
+        // that shrinks its texts to fit would measure too narrow.
+        let room = self.max_chars.saturating_sub(item.label.chars().count() + 2);
+        let ty = item.label_details.as_ref().and_then(|d| d.description.as_deref()).map(|ty| cut(ty, room));
+        let detail = item.detail.as_deref().map(|detail| cut(detail, room));
+        let taken = [&ty, &detail].into_iter().flatten().map(|t| t.chars().count() + 2).sum::<usize>();
+        let tail = item.label_details.as_ref().and_then(|d| d.detail.as_deref()).map(|tail| cut(tail, (room + 2).saturating_sub(taken)));
 
         let deprecated = item.deprecated.unwrap_or(false);
         let muted = cx.theme().muted_foreground;
@@ -152,22 +165,21 @@ impl RenderOnce for CompletionMenuItem {
             })
             // Junction: IntelliJ's tail text right after the name (a
             // member's parameters) and its type text at the right.
-            // A long tail is cut with an ellipsis; the name and the type stay.
+            // Neither shrinks, or the longest row would measure too narrow.
             .child(
                 h_flex()
-                    .min_w_0()
-                    .overflow_hidden()
+                    .flex_none()
                     .child(div().flex_none().child(StyledText::new(item.label.clone()).with_highlights(highlights)))
-                    .when_some(item.label_details.as_ref().and_then(|d| d.detail.clone()), |this, tail| {
-                        this.child(div().min_w_0().truncate().text_color(muted).child(tail))
+                    .when_some(tail, |this, tail| {
+                        this.child(div().flex_none().whitespace_nowrap().text_color(muted).child(tail))
                     }),
             )
-            .when_some(item.label_details.as_ref().and_then(|d| d.description.clone()), |this, ty| {
+            .when_some(ty, |this, ty| {
                 this.child(div().flex_1().min_w(px(8.))).child(div().flex_none().text_color(muted).child(ty))
             })
-            .when(item.detail.is_some(), |this| {
+            .when_some(detail, |this, detail| {
                 this.child(
-                    Label::new(item.detail.as_deref().unwrap_or("").to_string())
+                    Label::new(detail)
                         .text_color(cx.theme().muted_foreground)
                         .when(deprecated, |this| this.line_through())
                         .italic(),
@@ -195,6 +207,7 @@ impl ListDelegate for ContextMenuDelegate {
         let item = self.items.get(ix.row)?;
         let mut item = CompletionMenuItem::new(ix.row, item.clone()).highlight_prefix(self.query.clone());
         item.font_size = self.font_size;
+        item.max_chars = self.max_chars;
         Some(item)
     }
 
@@ -257,6 +270,7 @@ impl CompletionMenu {
                 items: vec![],
                 selected_ix: 0,
                 font_size: None,
+                max_chars: usize::MAX,
             };
 
             let list = cx.new(|cx| ListState::new(menu, window, cx));
@@ -398,6 +412,11 @@ impl CompletionMenu {
         self.open = true;
         let editor = self.editor.upgrade();
         let font_size = editor.as_ref().and_then(|editor| editor.read(cx).font_size());
+        // The icon and the paddings take some 60px.
+        let max_chars = editor.as_ref().map_or(usize::MAX, |editor| {
+            let width = editor.read(cx).lsp().completion_menu.max_width - px(60.);
+            (width / (font_size.unwrap_or(px(12.)) * 0.6)).max(0.) as usize
+        });
         self.docs = editor.is_some_and(|editor| editor.read(cx).completion_menu_state().docs);
         // Junction: the same items again (Quick Documentation was asked for)
         // keep the selection.
@@ -414,10 +433,11 @@ impl CompletionMenu {
         self.generation = self.generation.wrapping_add(1);
         self.list.update(cx, |this, cx| {
             this.delegate_mut().font_size = font_size;
+            this.delegate_mut().max_chars = max_chars;
             let longest_ix = items
                 .iter()
                 .enumerate()
-                .max_by_key(|(_, item)| shown_len(item))
+                .max_by_key(|(_, item)| shown_len(item).min(max_chars))
                 .map(|(ix, _)| ix)
                 .unwrap_or(0);
 
@@ -502,6 +522,15 @@ fn shown_len(item: &CompletionItem) -> usize {
             d.detail.as_ref().map_or(0, |s| s.chars().count()) + d.description.as_ref().map_or(0, |s| s.chars().count() + 2)
         })
         + item.detail.as_ref().map_or(0, |d| d.chars().count() + 2)
+}
+
+/// Junction: `text` with an ellipsis where it goes past `max` characters: a
+/// type text too long for the widest menu is cut, not the name before it.
+fn cut(text: &str, max: usize) -> String {
+    match text.char_indices().nth(max) {
+        Some(_) => text.chars().take(max.saturating_sub(1)).chain(['…']).collect(),
+        None => text.to_owned(),
+    }
 }
 
 /// Junction: the byte ranges of `label` that `query` matched, prefix or
@@ -692,6 +721,13 @@ mod tests {
         // Neither fits: the roomier side.
         assert!(doc_side_right(px(100.), px(200.), px(450.), px(600.)));
         assert!(!doc_side_right(px(300.), px(200.), px(450.), px(600.)));
+    }
+
+    #[test]
+    fn a_long_type_text_is_cut() {
+        assert_eq!(cut("for (item in expr) {}", 40), "for (item in expr) {}");
+        assert_eq!(cut("String", 6), "String");
+        assert_eq!(cut("val iterator = expr.iterator()", 12), "val iterato…");
     }
 
     #[test]

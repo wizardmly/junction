@@ -98,6 +98,12 @@ impl VirtualListScrollHandle {
         }
     }
 
+    /// Junction: measures the items afresh, not in the width the list has:
+    /// other ones came, which may want another.
+    pub fn forget_width(&self) {
+        self.state.borrow_mut().last_content_size = None;
+    }
+
     /// Get the base scroll handle.
     pub fn base_handle(&self) -> &ScrollHandle {
         &self.base_handle
