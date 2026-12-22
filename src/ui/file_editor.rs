@@ -1888,7 +1888,17 @@ impl FileEditor {
         let title = if style == ImportStyle::Java { "Extract Method" } else { "Extract Function" };
         let text = self.text(cx);
         let selection = self.state.read(cx).selected_range();
-        let plan = match crate::index::extract_method::plan(lang, &text, selection) {
+        let index = self.code_index.as_ref().map(|i| i.read(cx).index.clone());
+        let planned = {
+            use crate::index::kotlin_types::{it_lambda, type_ending};
+            let index = index.as_ref().and_then(|i| i.read().ok());
+            let infer = crate::index::extract_method::Inference {
+                ty: &|end| type_ending(index.as_deref()?, &text, end),
+                it: &|at| it_lambda(index.as_deref()?, &text, at),
+            };
+            crate::index::extract_method::plan_with(lang, &text, selection, &infer)
+        };
+        let plan = match planned {
             Ok(plan) => plan,
             Err(message) => return Self::hint(title, format!("Cannot perform refactoring.\n{message}"), window, cx),
         };
@@ -1900,6 +1910,14 @@ impl FileEditor {
             // One edit: the selection, the duplicates taken, the new method.
             let apply = {
                 let (editor, plan, request, text) = (editor.clone(), plan.clone(), request.clone(), text.clone());
+                // The classes the Kotlin signature names and the file doesn't import.
+                let imports: Vec<String> = match index.as_ref().and_then(|i| i.read().ok()).filter(|_| style == ImportStyle::Kotlin) {
+                    Some(index) => {
+                        let types = request.parameters.iter().map(|(_, ty)| ty.as_str()).chain(plan.output.as_ref().map(|o| o.ty()));
+                        crate::index::kotlin_types::imports(&index, &text, &types.collect::<Vec<_>>().join(", "))
+                    }
+                    None => Vec::new(),
+                };
                 move |duplicates: &[crate::domain::extract_method::Duplicate], window: &mut Window, cx: &mut gpui_kit::App| {
                     editor
                         .update(cx, |this, cx| {
@@ -1909,11 +1927,14 @@ impl FileEditor {
                             let unit = crate::domain::surround::indent_unit(&text);
                             match crate::domain::extract_method::extract(style, &text, &plan, &request, &unit, duplicates) {
                                 Err(message) => Self::hint(title, message, window, cx),
-                                Ok(done) => this.state.update(cx, |state, cx| {
-                                    state.set_selected_range(done.range.clone(), cx);
-                                    state.replace(&done.text, window, cx);
-                                    state.set_selected_range(done.select.clone(), cx);
-                                }),
+                                Ok(done) => {
+                                    let (range, new, shift) = with_imports(style, &text, done.range.clone(), &done.text, &imports);
+                                    this.state.update(cx, |state, cx| {
+                                        state.set_selected_range(range, cx);
+                                        state.replace(&new, window, cx);
+                                        state.set_selected_range(done.select.start + shift..done.select.end + shift, cx);
+                                    })
+                                }
                             }
                         })
                         .ok();
@@ -1963,10 +1984,14 @@ impl FileEditor {
         let Some((lang, style)) = self.jvm_style().filter(|_| !self.read_only()) else { return };
         let text = self.text(cx);
         let selection = self.state.read(cx).selected_range();
-        let (plan, source) = match plan_with(lang, &text, selection, &|n| self.class_texts(n, false, cx)) {
+        let (mut plan, source) = match plan_with(lang, &text, selection, &|n| self.class_texts(n, false, cx)) {
             Ok(found) => found,
             Err(message) => return Self::hint(TITLE, format!("Cannot perform refactoring.\n{message}"), window, cx),
         };
+        if plan.ty.is_empty() {
+            plan.ty = self.kotlin_type(&text, plan.occurrences[plan.selected].clone(), cx).map(|t| t.ty).unwrap_or_default();
+        }
+        let plan = plan;
         let suggestions = crate::domain::introduce_variable::suggest_names(style, &source, &|n| plan.taken.iter().any(|t| t == n) || plan.params.iter().any(|p| p == n));
         let root = self.code_index.as_ref().and_then(|i| i.read(cx).root().map(|r| r.to_path_buf()));
         let own = self.path.clone();
@@ -2626,7 +2651,8 @@ impl FileEditor {
                 Ok((mut extraction, taken)) => {
                     // A call's or member's type, from its declaration.
                     if extraction.java_type.is_none() && extraction.kotlin_type.is_none() {
-                        if let Some(found) = crate::index::types::type_of(lang, &text, range.clone(), &|n| self.class_texts(n, false, cx)) {
+                        let declared = crate::index::types::type_of(lang, &text, range.clone(), &|n| self.class_texts(n, false, cx));
+                        if let Some(found) = declared.or_else(|| self.kotlin_type(&text, range.clone(), cx)) {
                             if style == ImportStyle::Java {
                                 extraction.java_type = Some(found.ty);
                             } else {
@@ -2934,6 +2960,15 @@ impl FileEditor {
     /// in the project's and the libraries' classes.
     fn thrown_exceptions(&self, lang: crate::index::lang::Lang, text: &str, range: Range<usize>, cx: &gpui_kit::App) -> Vec<crate::index::catches::Thrown> {
         crate::index::catches::caught_exceptions(lang, text, range, &|name| self.class_texts(name, false, cx))
+    }
+
+    /// The type of the Kotlin expression at `range`, inferred by the index
+    /// where no declaration writes it; None in other files.
+    fn kotlin_type(&self, text: &str, range: Range<usize>, cx: &gpui_kit::App) -> Option<crate::index::types::Typed> {
+        self.jvm_style().filter(|(lang, _)| *lang == crate::index::lang::Lang::Kotlin)?;
+        let index = self.code_index.as_ref()?.read(cx).index.clone();
+        let index = index.read().ok()?;
+        crate::index::kotlin_types::type_of(&index, text, range)
     }
 
     /// The texts of the Java / Kotlin files (project's, then libraries')

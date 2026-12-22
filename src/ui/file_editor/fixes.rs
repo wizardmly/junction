@@ -219,10 +219,11 @@ impl FileEditor {
                 for intention in crate::index::intentions::intentions(&text, cursor).into_iter().filter(on) {
                     items.push((intention.range.clone(), Choice::Intention(intention)));
                 }
-                if let Some((intention, imports)) = crate::index::intentions::specify_inferred_type(&text, cursor, &|n| self.class_texts(n, false, cx)).filter(|(i, _)| on(i)) {
+                let infer = |range| self.kotlin_type(&text, range, cx);
+                if let Some((intention, imports)) = crate::index::intentions::specify_inferred_type(&text, cursor, &|n| self.class_texts(n, false, cx), &infer).filter(|(i, _)| on(i)) {
                     items.push((intention.range.clone(), Choice::Typed(intention, imports)));
                 }
-                if let Some((intention, imports)) = crate::index::intentions::property_initializer_to_getter(&text, cursor, &|n| self.class_texts(n, false, cx)).filter(|(i, _)| on(i)) {
+                if let Some((intention, imports)) = crate::index::intentions::property_initializer_to_getter(&text, cursor, &|n| self.class_texts(n, false, cx), &infer).filter(|(i, _)| on(i)) {
                     items.push((intention.range.clone(), Choice::Typed(intention, imports)));
                 }
                 let classes = |n: &str| self.class_texts(n, false, cx);

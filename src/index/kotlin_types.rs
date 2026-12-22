@@ -16,6 +16,7 @@ use super::nav::{self, Brace, brace_kind, cached_regex, is_word_char, unmatched_
 use super::special;
 use super::store::ProjectIndex;
 use super::symbols::{Symbol, SymbolKind};
+use super::types::Typed;
 
 /// How far receivers, initializers and callees are followed.
 pub(super) const DEPTH: usize = 24;
@@ -109,6 +110,73 @@ pub(super) fn receiver_type(index: &ProjectIndex, text: &str, start: usize) -> O
     let before = before.strip_suffix("?.").or_else(|| before.strip_suffix("!!.")).or_else(|| before.strip_suffix('.'))?;
     let ty = full_type(index, text, before.trim_end().len(), 0)?;
     signature::function_type(&ty).is_none().then_some(ty)
+}
+
+/// The type of the expression ending at `end`, as code there can write it:
+/// None when a part of it isn't known.
+pub fn type_ending(index: &ProjectIndex, text: &str, end: usize) -> Option<String> {
+    Infer::new(index).full(text, end, 0).filter(|t| is_writable(index, t))
+}
+
+/// The type of the whole expression at `range`, with the classes it names
+/// that the file must import.
+pub fn type_of(index: &ProjectIndex, text: &str, range: Range<usize>) -> Option<Typed> {
+    let ty = Infer::new(index).expression(text, range, 0).filter(|t| is_writable(index, t))?;
+    let imports = imports(index, text, &ty);
+    Some(Typed { ty, imports })
+}
+
+/// The brace of the lambda whose implicit parameter the `it` at `at` is.
+pub fn it_lambda(index: &ProjectIndex, text: &str, at: usize) -> Option<usize> {
+    Infer::new(index).lambda_parameter(text, at, "it", 0).map(|(brace, _)| brace)
+}
+
+/// Whether each class `ty` names has the type arguments it needs:
+/// `List` alone isn't a type.
+fn is_writable(index: &ProjectIndex, ty: &str) -> bool {
+    if ty.is_empty() || !is_complete(ty) {
+        return false;
+    }
+    if let Some(f) = signature::function_type(ty) {
+        return f.params.iter().chain([&f.returns]).all(|t| is_writable(index, t));
+    }
+    let (class, args) = parts(ty);
+    if !args.is_empty() {
+        return args.iter().all(|a| *a == "*" || is_writable(index, a));
+    }
+    let builtin = is_container(class) || is_map(class) || is_holder(class) || matches!(class, "Pair" | "Triple" | "Result" | "Entry" | "IndexedValue" | "Array");
+    !builtin && !index.symbols_named(class).any(|(p, _, s)| s.kind.is_type() && p.ends_with(".kt") && index.read_text(p).is_some_and(|t| offset(&t, s).is_some_and(|at| !signature::class_type_params(&t, at).is_empty())))
+}
+
+/// The classes `ty` names that aren't visible in `text`, qualified: the
+/// project's class of the name before a library's.
+pub fn imports(index: &ProjectIndex, text: &str, ty: &str) -> Vec<String> {
+    use crate::domain::imports::{ImportStyle, header, implicit_packages, is_implicit_type, is_visible};
+    let h = header(text);
+    let imported: Vec<String> = h.imports.iter().map(|(_, q)| q.clone()).chain(h.wildcards.iter().map(|w| format!("{w}.*"))).collect();
+    let implicit = implicit_packages(ImportStyle::Kotlin);
+    let mut out: Vec<String> = Vec::new();
+    for word in ty.split(|c: char| !is_word_char(c) && c != '.').filter(|w| w.starts_with(char::is_uppercase)) {
+        // `FeedState.Shown`: the outer class.
+        let name = word.split('.').next().unwrap_or(word);
+        if is_implicit_type(ImportStyle::Kotlin, name) {
+            continue;
+        }
+        let qualified: Vec<String> = index
+            .symbols_named(name)
+            .filter(|(p, _, s)| s.kind.is_type() && (p.ends_with(".kt") || p.ends_with(".java")))
+            .take(16)
+            .filter_map(|(p, _, s)| {
+                let package = crate::domain::debugger::package_of(&index.read_text(p)?);
+                Some([package.as_str(), s.container.as_deref().unwrap_or_default(), name].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join("."))
+            })
+            .collect();
+        if qualified.iter().any(|q| is_visible(q, Some(&h.package), &imported, &implicit)) {
+            continue;
+        }
+        out.extend(qualified.into_iter().next().filter(|q| !out.contains(q)));
+    }
+    out
 }
 
 /// A call's declaration, with what its type parameters stand for.
@@ -282,7 +350,7 @@ impl<'a> Infer<'a> {
         let owner = self.full(text, receiver, depth + 1).or_else(|| self.by_nav(text, receiver, depth));
         // Flow's functions are imported by name: the import tells what an
         // unknown receiver is.
-        let owner = owner.or_else(|| (segment.is_call() && imports(text, &format!("kotlinx.coroutines.flow.{name}"))).then(|| "Flow<?>".to_owned()));
+        let owner = owner.or_else(|| (segment.is_call() && is_imported(text, &format!("kotlinx.coroutines.flow.{name}"))).then(|| "Flow<?>".to_owned()));
         if let Some(owner) = &owner {
             if let Some(ty) = self.library_result(text, segment, owner, depth) {
                 return Some(ty);
@@ -430,7 +498,7 @@ impl<'a> Infer<'a> {
             if let Some(ty) = destructuring::variable_type(self.index, text, at, name, depth + 1) {
                 return ty;
             }
-            if let Some(ty) = self.lambda_parameter(text, at, name, depth) {
+            if let Some((_, ty)) = self.lambda_parameter(text, at, name, depth) {
                 return ty;
             }
             if let Some(ty) = self.loop_variable(text, at, name, depth) {
@@ -670,9 +738,9 @@ impl<'a> Infer<'a> {
         fallback
     }
 
-    /// The type of `name` as a parameter of a lambda around `at`:
-    /// `Some(None)` when it is one, but its type can't be told.
-    fn lambda_parameter(&self, text: &str, at: usize, name: &str, depth: usize) -> Option<Option<String>> {
+    /// `name` as a parameter of a lambda around `at`: the lambda's brace,
+    /// and the parameter's type when it can be told.
+    fn lambda_parameter(&self, text: &str, at: usize, name: &str, depth: usize) -> Option<(usize, Option<String>)> {
         let mut end = at;
         for _ in 0..24 {
             let brace = unmatched_before(text, end, '{', '}')?;
@@ -698,14 +766,14 @@ impl<'a> Infer<'a> {
             let slot = if params.is_empty() { (name == "it").then_some(0) } else { params.iter().position(|p| p.split(':').next().is_some_and(|n| n.trim() == name)) };
             let Some(slot) = slot else { continue };
             if let Some((_, ty)) = params.get(slot).and_then(|p| p.split_once(':')) {
-                return Some(Some(ty.trim().to_owned()));
+                return Some((brace, Some(ty.trim().to_owned())));
             }
-            let Some((Tail::Name(mut segment), _)) = tail(text, callee_end) else { return Some(None) };
+            let Some((Tail::Name(mut segment), _)) = tail(text, callee_end) else { return Some((brace, None)) };
             if !matches!(passed, Passed::Trailing) {
                 segment.args = Some(callee_end + 1..closing(text, callee_end).unwrap_or(brace));
             }
             match self.parameter_type(text, &segment, &passed, slot, depth) {
-                Slot::Type(ty) => return Some(ty),
+                Slot::Type(ty) => return Some((brace, ty)),
                 // A lambda without parameters has no `it`: one further out has.
                 Slot::Missing => {}
             }
@@ -984,7 +1052,7 @@ fn offset(text: &str, s: &Symbol) -> Option<usize> {
 }
 
 /// Whether the file imports `path` by name.
-fn imports(text: &str, path: &str) -> bool {
+fn is_imported(text: &str, path: &str) -> bool {
     text.match_indices(path).any(|(i, _)| text[..i].ends_with("import ") && text[i + path.len()..].starts_with(['\n', '\r']))
 }
 
@@ -1169,6 +1237,23 @@ fun <T> choose(from: List<T>, onPick: (T) -> Unit, title: () -> String) {}
             let shown = crate::index::type_info::kotlin_local_definition(&text, text.find("user").unwrap(), &|_| Vec::new(), &receiver, &|_| None);
             assert_eq!(shown.as_deref(), Some("local val user: Topic"));
         }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn writes_types_with_their_imports() {
+        let ui = "package ui\nimport data.Entity\nsealed interface State {\n    class Shown : State\n}\n";
+        let (dir, index) = nav::tests::project(&[("data/Model.kt", MODEL), ("ui/State.kt", ui)]);
+        let typed = |text: &str, what: &str| {
+            let at = text.find(what).unwrap();
+            type_of(&index, text, at..at + what.len()).map(|t| (t.ty, t.imports))
+        };
+        let text = "package app\nimport data.sampleTopics\nfun f(box: Box<Topic>, e: Entity) {\n    val a = sampleTopics.first()\n    val b = Box(1)\n    val c = e.asTopic().tags.size\n}\n";
+        assert_eq!(typed(text, "sampleTopics.first()"), Some(("Topic".into(), vec!["data.Topic".into()])));
+        assert_eq!(typed(text, "Box(1)"), None, "its type argument isn't known");
+        assert_eq!(typed(text, "e.asTopic().tags.size"), Some(("Int".into(), vec![])));
+        assert_eq!(imports(&index, "package ui\nimport data.*\n", "Map<Topic, State.Shown>"), Vec::<String>::new());
+        assert_eq!(imports(&index, "package app\n", "Map<Topic, State.Shown>"), ["data.Topic", "ui.State"]);
         std::fs::remove_dir_all(&dir).ok();
     }
 

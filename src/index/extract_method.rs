@@ -208,6 +208,17 @@ pub(super) fn kotlin_decls(function: Node, text: &str) -> Vec<Decl> {
                         }
                         (parent.byte_range(), false)
                     }
+                    // `val (a, b) = …`, `for ((a, b) in …)`, `{ (a, b) -> … }`.
+                    "multi_variable_declaration" => {
+                        let Some(owner) = parent.parent() else { continue };
+                        let around = owner.parent().map_or(owner.byte_range(), |p| p.byte_range());
+                        match owner.kind() {
+                            "property_declaration" => (owner.start_byte()..around.end, children(owner).first().is_some_and(|k| &text[k.byte_range()] == "var")),
+                            "for_statement" => (owner.byte_range(), false),
+                            "lambda_parameters" => (around, false),
+                            _ => continue,
+                        }
+                    }
                     // A lambda's parameters.
                     "lambda_parameters" => (parent.parent().map_or(parent.byte_range(), |l| l.byte_range()), false),
                     _ => continue,
@@ -223,6 +234,23 @@ pub(super) fn kotlin_decls(function: Node, text: &str) -> Vec<Decl> {
         }
     }
     out
+}
+
+/// The `it` of the lambdas around the method's uses of it, as declared by
+/// their braces.
+fn implicit_parameters(function: Node, text: &str, infer: &Inference, decls: &mut Vec<Decl>) {
+    let mut braces: Vec<usize> = Vec::new();
+    for n in descendants(function) {
+        if !is_reference(Lang::Kotlin, n, text) || text[n.byte_range()].trim_start_matches('$') != "it" {
+            continue;
+        }
+        let Some(brace) = (infer.it)(n.end_byte() - 2).filter(|b| !braces.contains(b)) else { continue };
+        braces.push(brace);
+        let lambda = std::iter::successors(Some(n), |p| p.parent()).find(|p| p.kind() == "lambda_literal" && p.start_byte() == brace);
+        if let Some(lambda) = lambda {
+            decls.push(Decl { name: "it".into(), ty: String::new(), at: brace + 1, scope: lambda.byte_range(), mutable: false });
+        }
+    }
 }
 
 /// The declarations in the method, Java.
@@ -348,8 +376,23 @@ fn statements<'t>(lang: Lang, function: Node<'t>, range: &Range<usize>) -> Optio
     }
 }
 
-/// Extract Method for the selection.
+/// What the text alone doesn't tell of a Kotlin file.
+pub struct Inference<'a> {
+    /// The type of the expression ending at a byte.
+    pub ty: &'a dyn Fn(usize) -> Option<String>,
+    /// The brace of the lambda whose parameter the `it` at a byte is.
+    pub it: &'a dyn Fn(usize) -> Option<usize>,
+}
+
+/// Extract Method for the selection, by the text alone.
+#[cfg(test)]
 pub fn plan(lang: Lang, text: &str, selection: Range<usize>) -> Result<MethodPlan, String> {
+    plan_with(lang, text, selection, &Inference { ty: &|_| None, it: &|_| None })
+}
+
+/// Extract Method for the selection; the types nothing in the method
+/// writes come from `infer`.
+pub fn plan_with(lang: Lang, text: &str, selection: Range<usize>, infer: &Inference) -> Result<MethodPlan, String> {
     if !matches!(lang, Lang::Kotlin | Lang::Java) {
         return Err("Extract Method works in Kotlin and Java files".into());
     }
@@ -373,10 +416,14 @@ pub fn plan(lang: Lang, text: &str, selection: Range<usize>) -> Result<MethodPla
             (node.byte_range(), true, Some(node))
         }
     };
-    let decls = match lang {
+    let mut decls = match lang {
         Lang::Kotlin => kotlin_decls(function, text),
         _ => java_decls(function, text),
     };
+    if lang == Lang::Kotlin {
+        implicit_parameters(function, text, infer, &mut decls);
+    }
+    let decls = decls;
     // A reference's declaration: the latest visible one with its name.
     let resolve = |name: &str, at: usize| decls.iter().enumerate().filter(|(_, d)| d.name == name && d.at <= at && inside(&(at..at), &d.scope)).max_by_key(|(_, d)| d.at).map(|(i, _)| i);
     let refs: Vec<(usize, Range<usize>, bool)> = descendants(function)
@@ -387,6 +434,14 @@ pub fn plan(lang: Lang, text: &str, selection: Range<usize>) -> Result<MethodPla
             Some((resolve(name, n.start_byte())?, n.byte_range(), is_assigned(lang, n, text)))
         })
         .collect();
+    // The type a declaration writes, or what a use of it has.
+    let type_of = |decl: usize, uses: &dyn Fn(&Range<usize>) -> bool| {
+        let written = decls[decl].ty.clone();
+        if !written.is_empty() || lang != Lang::Kotlin {
+            return written;
+        }
+        refs.iter().filter(|(d, r, assigned)| *d == decl && !assigned && uses(r)).find_map(|(_, r, _)| (infer.ty)(r.end)).unwrap_or_default()
+    };
     // Parameters: declared before the selection, used in it.
     let mut parameters: Vec<(usize, Parameter)> = Vec::new();
     for (decl, r, assigned) in refs.iter().filter(|(_, r, _)| inside(r, &range)) {
@@ -401,7 +456,7 @@ pub fn plan(lang: Lang, text: &str, selection: Range<usize>) -> Result<MethodPla
                 p.uses.push(rel);
                 p.assigned |= *assigned;
             }
-            None => parameters.push((*decl, Parameter { name: d.name.clone(), ty: d.ty.clone(), uses: vec![rel], assigned: *assigned })),
+            None => parameters.push((*decl, Parameter { name: d.name.clone(), ty: type_of(*decl, &|r| inside(r, &range)), uses: vec![rel], assigned: *assigned })),
         }
     }
     // The result: what the code after the selection reads of it.
@@ -410,7 +465,7 @@ pub fn plan(lang: Lang, text: &str, selection: Range<usize>) -> Result<MethodPla
         let after = |decl: usize| refs.iter().any(|(d, r, _)| *d == decl && r.start >= range.end && r.end <= function.end_byte());
         for (i, d) in decls.iter().enumerate() {
             if inside(&(d.at..d.at), &range) && d.scope.end > range.end && after(i) {
-                outputs.push(Output::Declared { name: d.name.clone(), ty: d.ty.clone(), mutable: d.mutable });
+                outputs.push(Output::Declared { name: d.name.clone(), ty: type_of(i, &|_| true), mutable: d.mutable });
             }
         }
         for (i, p) in &parameters {
@@ -851,6 +906,33 @@ mod tests {
         let text = "fun f(name: String) {\n    println(\"Hi $name\")\n}\n";
         let t = super::plan(Lang::Kotlin, text, span(text, "println", "\")")).unwrap();
         assert_eq!(t.parameters.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["name"]);
+    }
+
+    #[test]
+    fn infers_kotlin_types() {
+        use crate::index::kotlin_types;
+        let model = "package data\nclass Topic(val name: String)\ninterface Repo { fun load(): Flow<List<Topic>> }\n";
+        let (dir, index) = crate::index::nav::tests::project(&[("data/Topic.kt", model)]);
+        let run = |text: &str, from: &str, to: &str| {
+            let infer = Inference { ty: &|end| kotlin_types::type_ending(&index, text, end), it: &|at| kotlin_types::it_lambda(&index, text, at) };
+            let plan = plan_with(Lang::Kotlin, text, span(text, from, to), &infer).unwrap();
+            let parameters: Vec<String> = plan.parameters.iter().map(|p| format!("{}: {}", p.name, p.ty)).collect();
+            (parameters.join(", "), plan.output.map(|o| format!("{}: {}", o.name(), o.ty())))
+        };
+        let text = "fun f(repo: Repo) {\n    val topics = repo.load().first()\n    for (topic in topics) {\n        println(topic.name)\n    }\n    topics.forEach { println(\"$it\" + it.name) }\n    val first = topics.first()\n    use(first)\n}\n";
+        assert_eq!(run(text, "println(topic", "name)").0, "topic: Topic");
+        assert_eq!(run(text, "for (", "    }").0, "topics: List<Topic>");
+        // `it` of a lambda outside the selection is a parameter, IntelliJ's too.
+        assert_eq!(run(text, "\"$it", "it.name").0, "it: Topic");
+        assert_eq!(run(text, "topics.forEach", "it.name) }").0, "topics: List<Topic>");
+        assert_eq!(run(text, "val first", ".first()").1.as_deref(), Some("first: Topic"), "the result's");
+        let text = "fun f(byId: Map<String, Topic>) {\n    for ((id, topic) in byId) {\n        println(id + topic.name)\n    }\n    byId.forEach { (key, value) -> println(value) }\n}\n";
+        assert_eq!(run(text, "println(id", "name)").0, "id: String, topic: Topic");
+        assert_eq!(run(text, "println(value", "value)").0, "value: Topic");
+        // An inner lambda without a parameter leaves `it` to the outer one.
+        let text = "fun f(topics: List<Topic>) {\n    topics.map { run { println(it.name) } }\n}\n";
+        assert_eq!(run(text, "println(", "name)").0, "it: Topic");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
