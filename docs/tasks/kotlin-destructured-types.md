@@ -5,7 +5,7 @@ features: [编辑器]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/kotlin-destructured-types
-pr:
+pr: 722
 claimed: 2026-12-22
 files: [src/index/destructuring.rs, src/index/nav.rs, src/index/types.rs, src/index/type_info.rs]
 ---
