@@ -5,7 +5,7 @@ features: [Live Templates]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/postfix-popup-by-type
-pr:
+pr: 725
 claimed: 2026-12-22
 files: [src/domain/postfix_templates.rs, src/ui/completion.rs, src/ui/file_editor/postfix.rs, src/index/kotlin_types.rs, src/index/postfix.rs, vendor/gpui-component/src/input/popovers/completion_menu.rs]
 ---
