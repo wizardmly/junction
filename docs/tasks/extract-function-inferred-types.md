@@ -5,7 +5,7 @@ features: [Extract Method, Introduce Variable]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/extract-function-inferred-types
-pr:
+pr: 724
 claimed: 2026-12-22
 files: [src/index/extract_method.rs, src/index/kotlin_types.rs, src/index/intentions.rs, src/ui/file_editor.rs, src/ui/file_editor/fixes.rs]
 ---
