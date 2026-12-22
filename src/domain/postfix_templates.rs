@@ -32,6 +32,9 @@ pub enum Ty {
     Int,
     /// Anything but an `Int` (what is iterated).
     NotInt,
+    /// What iterates over things to destructure: a map, pairs, data
+    /// classes (`for destructuring`).
+    Destructuring,
     /// Java: not a primitive (`nn`, `synchronized`).
     NotPrimitive,
     /// Java: an array or an `Iterable` (`for`).
@@ -70,7 +73,8 @@ const fn s(key: &'static str, example: &'static str, surrounder: Surrounder, sta
 
 /// IntelliJ's Kotlin postfix templates (`KotlinPostfixTemplateProvider`),
 /// in its order; `fori` / `forr` twice, for what is iterated and for an
-/// `Int`. Not here: `for destructuring` (a map's `(key, value)`).
+/// `Int`; `for` twice too, `for destructuring` first (Tab takes it where
+/// both apply, as IntelliJ's `findApplicableTemplate` the first).
 pub const KOTLIN: &[Postfix] = &[
     t("if", "if (expr) {}", "if ($SELECTION$) {\n$END$\n}", true, Ty::Boolean),
     t("else", "if (!expr) {}", "if (!$SELECTION$) {\n$END$\n}", true, Ty::Boolean),
@@ -81,6 +85,7 @@ pub const KOTLIN: &[Postfix] = &[
     t("while", "while(expr) {}", "while($SELECTION$) {\n$END$\n}", true, Ty::Boolean),
     t("return", "return expr", "return $SELECTION$$END$", true, Ty::Any),
     t("spread", "*expr", "*$SELECTION$$END$", false, Ty::Any),
+    t("for", "for ((key, value) in expr) {}", "for (($COMPONENTS$) in $SELECTION$) {\n$END$\n}", true, Ty::Destructuring),
     t("for", "for (item in expr) {}", "for ($NAME$ in $SELECTION$) {\n$END$\n}", true, Ty::NotInt),
     t("iter", "for (item in expr) {}", "for ($NAME$ in $SELECTION$) {\n$END$\n}", true, Ty::NotInt),
     t(
@@ -154,21 +159,117 @@ pub fn at(text: &str, cursor: usize) -> Option<(&'static Postfix, std::ops::Rang
     at_typed(text, cursor, &|_| false)
 }
 
-/// The postfix template typed before `cursor` (`expr.key`) that applies
-/// there, with the expression's range and the dot; `is_int` telling whether the expression at a range is an
+/// [`at`], `is_int` telling whether the expression at a range is an
 /// `Int` (beyond an integer literal).
+#[cfg(test)]
 pub fn at_typed(text: &str, cursor: usize, is_int: &dyn Fn(std::ops::Range<usize>) -> bool) -> Option<(&'static Postfix, std::ops::Range<usize>, usize)> {
+    let found = at_kotlin(text, cursor, &|r| is_int(r).then(|| "Int".to_owned()), &|_| None)?;
+    Some((found.templates[0], found.range, found.dot))
+}
+
+/// The Kotlin postfix templates typed before `cursor` (`expr.key`).
+pub struct Found {
+    /// Each that applies, in the provider's order: Tab takes the first,
+    /// the popup lists them all.
+    pub templates: Vec<&'static Postfix>,
+    /// The expression.
+    pub range: std::ops::Range<usize>,
+    pub dot: usize,
+    /// `for destructuring`'s names, where it applies.
+    pub components: Option<Vec<String>>,
+}
+
+/// The Kotlin postfix templates typed before `cursor` that apply there;
+/// `type_of` giving the expression's type at a range where known,
+/// `data_class` a data class's visible properties.
+pub fn at_kotlin(
+    text: &str,
+    cursor: usize,
+    type_of: &dyn Fn(std::ops::Range<usize>) -> Option<String>,
+    data_class: &dyn Fn(&str) -> Option<Vec<String>>,
+) -> Option<Found> {
     let (typed, start, end, dot) = site(KOTLIN, text, cursor)?;
     let expr = &text[start..end];
-    let int = std::cell::OnceCell::new();
-    let int = || *int.get_or_init(|| is_int_literal(expr) || is_int(start..end));
-    let p = KOTLIN.iter().filter(|p| p.key.eq_ignore_ascii_case(typed)).find(|p| match p.ty {
-        Ty::Boolean => maybe_boolean(expr),
-        Ty::Int => int(),
-        Ty::NotInt => !int(),
-        _ => true,
-    })?;
-    Some((p, start..end, dot))
+    let ty = std::cell::OnceCell::new();
+    let ty = || ty.get_or_init(|| if is_int_literal(expr) { Some("Int".to_owned()) } else { type_of(start..end) }).as_deref();
+    let int = || ty() == Some("Int");
+    let components = std::cell::OnceCell::new();
+    let components = || components.get_or_init(|| destructuring(ty(), expr, data_class)).clone();
+    let templates: Vec<&'static Postfix> = KOTLIN
+        .iter()
+        .filter(|p| p.key.eq_ignore_ascii_case(typed))
+        .filter(|p| match p.ty {
+            Ty::Boolean => maybe_boolean(expr),
+            Ty::Int => int(),
+            Ty::NotInt => !int(),
+            Ty::Destructuring => components().is_some(),
+            _ => true,
+        })
+        .collect();
+    if templates.is_empty() {
+        return None;
+    }
+    let components = templates.iter().any(|p| p.ty == Ty::Destructuring).then(components).flatten();
+    Some(Found { templates, range: start..end, dot, components })
+}
+
+/// The names `for destructuring` gives what iterating a `ty` yields
+/// (IntelliJ's `destructuringComponentNamesForIteration`): a map's
+/// `key, value`, a pair's `first, second`, a data class's properties.
+pub fn destructuring(ty: Option<&str>, expr: &str, data_class: &dyn Fn(&str) -> Option<Vec<String>>) -> Option<Vec<String>> {
+    let names = |n: &[&str]| Some(n.iter().map(|s| (*s).to_owned()).collect());
+    if expr.ends_with(".withIndex()") {
+        return names(&["index", "value"]);
+    }
+    let ty = ty?.trim();
+    if ty.ends_with('?') {
+        return None;
+    }
+    let simple = kotlin_simple(ty);
+    if simple.ends_with("Map") {
+        return names(&["key", "value"]);
+    }
+    let containers = ["List", "MutableList", "ArrayList", "Set", "MutableSet", "HashSet", "LinkedHashSet", "Collection", "MutableCollection", "Iterable", "Sequence", "Array", "ArrayDeque"];
+    if !containers.contains(&simple) {
+        return None;
+    }
+    let element = first_type_argument(ty)?;
+    if element.ends_with('?') {
+        return None;
+    }
+    match kotlin_simple(element) {
+        "Pair" => names(&["first", "second"]),
+        "Triple" => names(&["first", "second", "third"]),
+        "IndexedValue" => names(&["index", "value"]),
+        "Entry" | "MutableEntry" => names(&["key", "value"]),
+        class => data_class(class).filter(|n| !n.is_empty()),
+    }
+}
+
+/// `Map.Entry<K, V>` → `Entry`, `kotlin.collections.List<T>` → `List`.
+fn kotlin_simple(ty: &str) -> &str {
+    let base = ty.split('<').next().unwrap_or(ty).trim();
+    base.rsplit('.').next().unwrap_or(base)
+}
+
+/// `List<Pair<A, B>>` → `Pair<A, B>` (variance left out).
+fn first_type_argument(ty: &str) -> Option<&str> {
+    let args = &ty[ty.find('<')? + 1..ty.rfind('>')?];
+    let mut depth = 0;
+    let end = args
+        .char_indices()
+        .find(|&(_, c)| {
+            match c {
+                '<' | '(' => depth += 1,
+                '>' | ')' => depth -= 1,
+                _ => {}
+            }
+            c == ',' && depth == 0
+        })
+        .map_or(args.len(), |(i, _)| i);
+    let first = args[..end].trim();
+    let first = first.strip_prefix("out ").or_else(|| first.strip_prefix("in ")).unwrap_or(first).trim();
+    (!first.is_empty() && first != "*").then_some(first)
 }
 
 /// The Java postfix template typed before `cursor`, as [`at_typed`];
@@ -281,7 +382,7 @@ fn java_fits<'a>(ty: Ty, expr: &str, known: impl Fn() -> Option<&'a str>) -> boo
         Ty::Str => known().is_some_and(|t| simple(t) == "String"),
         Ty::Array => known().is_some_and(|t| t.ends_with("[]")),
         Ty::Constructor => is_constructor(expr),
-        Ty::Int | Ty::NotInt => true,
+        Ty::Int | Ty::NotInt | Ty::Destructuring => true,
     }
 }
 
@@ -477,11 +578,21 @@ pub fn item_name(expr: &str) -> String {
 
 /// The live template a postfix template expands to, the expression as
 /// its selection.
-pub fn template(p: &Postfix, expr: &str) -> Option<Template> {
+pub fn template(p: &Postfix, expr: &str, components: Option<&[String]>) -> Option<Template> {
     let Action::Template(value) = p.action else { return None };
     let value = if p.key == "not" && needs_parentheses(expr) { "!($SELECTION$)$END$" } else { value };
     let var = |name: &'static str, default: String| Var { name: Cow::Borrowed(name), default: Cow::Owned(default), stop: true, copy_of: None, computed: None, skip: false };
     let mut vars = Vec::new();
+    // `for ((key, value) in map)`: a variable for each name.
+    let mut value = Cow::Borrowed(value);
+    if value.contains("$COMPONENTS$") {
+        let names = components?;
+        let list: Vec<String> = (0..names.len()).map(|i| format!("$COMPONENT{i}$")).collect();
+        value = Cow::Owned(value.replace("$COMPONENTS$", &list.join(", ")));
+        for (i, name) in names.iter().enumerate() {
+            vars.push(Var { name: Cow::Owned(format!("COMPONENT{i}")), default: Cow::Owned(name.clone()), stop: true, copy_of: None, computed: None, skip: false });
+        }
+    }
     if value.contains("$ITERATOR$") {
         vars.push(var("ITERATOR", "iterator".to_owned()));
         vars.push(var("NEXT", "next".to_owned()));
@@ -498,7 +609,7 @@ pub fn template(p: &Postfix, expr: &str) -> Option<Template> {
     if value.contains("$CALL$") {
         vars.push(var("CALL", String::new()));
     }
-    Some(Template { name: Cow::Borrowed(p.key), description: Cow::Borrowed(p.example), value: Cow::Borrowed(value), vars: Cow::Owned(vars), contexts: Cow::Borrowed(&[]) })
+    Some(Template { name: Cow::Borrowed(p.key), description: Cow::Borrowed(p.example), value, vars: Cow::Owned(vars), contexts: Cow::Borrowed(&[]) })
 }
 
 /// The live template a Java postfix template expands to, with the
@@ -631,7 +742,7 @@ mod tests {
         assert_eq!(key_and_example("    42.for", false), None, "an Int isn't iterated");
         assert_eq!(key_and_example("    1L.fori", false).unwrap().1, "for ((index, name) in expr.withIndex())");
         let int = KOTLIN.iter().find(|p| p.ty == Ty::Int).unwrap();
-        let template = template(int, "42").unwrap();
+        let template = template(int, "42", None).unwrap();
         assert_eq!(template.vars[0].default, "i");
     }
 
@@ -643,7 +754,7 @@ mod tests {
         assert_eq!(action("    val r = direction.when"), Some(Action::Surround(Surrounder::When)));
         assert_eq!(action("    load(1).try"), Some(Action::Surround(Surrounder::TryCatchExpression)));
         assert_eq!(action("    val r = load(1).try"), None, "try only as a statement");
-        let itor = template(find("itor").unwrap(), "list").unwrap();
+        let itor = template(find("itor").unwrap(), "list", None).unwrap();
         assert_eq!(itor.vars.iter().map(|v| v.default.as_ref()).collect::<Vec<_>>(), ["iterator", "next"]);
     }
 
@@ -722,12 +833,43 @@ mod tests {
     }
 
     #[test]
+    fn destructures_what_is_iterated() {
+        let topic = |name: &str| (name == "Topic").then(|| vec!["id".to_owned(), "name".to_owned()]);
+        let names = |ty: &str| destructuring(Some(ty), "x", &topic).map(|n| n.join(", "));
+        assert_eq!(names("Map<String, Int>").as_deref(), Some("key, value"));
+        assert_eq!(names("MutableMap<String, List<Int>>").as_deref(), Some("key, value"));
+        assert_eq!(names("List<Pair<String, Int>>").as_deref(), Some("first, second"));
+        assert_eq!(names("Set<Triple<A, B, C>>").as_deref(), Some("first, second, third"));
+        assert_eq!(names("Iterable<IndexedValue<String>>").as_deref(), Some("index, value"));
+        assert_eq!(names("Set<Map.Entry<String, Int>>").as_deref(), Some("key, value"));
+        assert_eq!(names("kotlin.collections.List<out Topic>").as_deref(), Some("id, name"));
+        assert_eq!(names("List<String>"), None);
+        assert_eq!(names("Map<String, Int>?"), None, "a nullable map isn't iterated");
+        assert_eq!(names("List<Topic?>"), None);
+        assert_eq!(names("Topic"), None, "a data class alone isn't iterated");
+        assert_eq!(destructuring(None, "names.withIndex()", &topic).unwrap(), ["index", "value"]);
+    }
+
+    #[test]
+    fn for_destructuring_comes_before_for() {
+        let found = at_kotlin("    scores.for", 14, &|_| Some("Map<String, Int>".to_owned()), &|_| None).unwrap();
+        assert_eq!(found.templates.iter().map(|p| p.example).collect::<Vec<_>>(), ["for ((key, value) in expr) {}", "for (item in expr) {}"]);
+        assert_eq!(found.components.as_deref(), Some(&["key".to_owned(), "value".to_owned()][..]));
+        let template = template(found.templates[0], "scores", found.components.as_deref()).unwrap();
+        assert_eq!(template.value, "for (($COMPONENT0$, $COMPONENT1$) in $SELECTION$) {\n$END$\n}");
+        assert_eq!(template.vars.iter().map(|v| v.default.as_ref()).collect::<Vec<_>>(), ["key", "value"]);
+        let plain = at_kotlin("    names.for", 13, &|_| Some("List<String>".to_owned()), &|_| None).unwrap();
+        assert_eq!(plain.templates.len(), 1);
+        assert_eq!(plain.components, None);
+    }
+
+        #[test]
     fn keys_match_ignoring_case() {
         assert_eq!(find("nn").unwrap().example, "if (expr != null) {}");
         assert_eq!(find("listof").unwrap().key, "listOf");
         assert!(find("n").is_none());
-        assert_eq!(template(find("for").unwrap(), "topics").unwrap().vars[0].default, "topic");
-        assert!(template(find("val").unwrap(), "x").is_none());
+        assert_eq!(template(KOTLIN.iter().find(|p| p.key == "for" && p.ty == Ty::NotInt).unwrap(), "topics", None).unwrap().vars[0].default, "topic");
+        assert!(template(find("val").unwrap(), "x", None).is_none());
     }
 }
 #[cfg(test)]

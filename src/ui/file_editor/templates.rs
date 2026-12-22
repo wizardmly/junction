@@ -75,7 +75,7 @@ impl FileEditor {
     /// Expands the abbreviation before the caret, if a template has it here.
     pub(super) fn expand_template(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         // `expr.key`: a postfix template.
-        if self.expand_postfix(window, cx) {
+        if self.expand_postfix(0, window, cx) {
             return true;
         }
         let Some((lang, style)) = self.jvm_style() else { return false };

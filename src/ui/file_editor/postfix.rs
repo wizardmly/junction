@@ -13,9 +13,10 @@ use crate::domain::postfix_templates::{self, Action};
 pub const POSTFIX_COMMAND: &str = "junction.expandPostfixTemplate";
 
 impl FileEditor {
-    /// Expands the postfix template typed before the caret; false when
-    /// there is none that applies.
-    pub(super) fn expand_postfix(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    /// Expands the postfix template typed before the caret, the
+    /// `choice`th of those that apply (Tab: the first); false when there
+    /// is none.
+    pub(super) fn expand_postfix(&mut self, choice: usize, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.read_only() {
             return false;
         }
@@ -28,8 +29,10 @@ impl FileEditor {
         let text = self.text(cx);
         let cursor = self.state.read(cx).cursor();
         let classes = |n: &str| self.class_texts(n, false, cx);
-        let is_int = |range: std::ops::Range<usize>| crate::index::types::type_of(crate::index::lang::Lang::Kotlin, &text, range, &classes).is_some_and(|t| t.ty == "Int");
-        let Some((postfix, range, _)) = postfix_templates::at_typed(&text, cursor, &is_int) else { return false };
+        let type_of = |range: std::ops::Range<usize>| crate::index::types::type_of(crate::index::lang::Lang::Kotlin, &text, range, &classes).map(|t| t.ty);
+        let data_class = |name: &str| self.code_index.as_ref().and_then(|i| i.read(cx).data_class_components(name));
+        let Some(found) = postfix_templates::at_kotlin(&text, cursor, &type_of, &data_class) else { return false };
+        let (postfix, range) = (found.templates.get(choice).copied().unwrap_or(found.templates[0]), found.range.clone());
         let start = range.start;
         let expr = text[range.clone()].to_owned();
         match postfix.action {
@@ -52,7 +55,7 @@ impl FileEditor {
                 self.surround(surrounder, range, true, window, cx);
             }
             Action::Template(_) => {
-                let Some(template) = postfix_templates::template(postfix, &expr) else { return false };
+                let Some(template) = postfix_templates::template(postfix, &expr, found.components.as_deref()) else { return false };
                 let line_start = text[..start].rfind('\n').map_or(0, |i| i + 1);
                 let indent: String = text[line_start..start].chars().take_while(|c| c.is_whitespace()).collect();
                 let expansion = crate::domain::live_templates::expand_around(&template, &expr, &indent, &crate::domain::surround::indent_unit(&text));

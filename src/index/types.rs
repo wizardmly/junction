@@ -47,6 +47,42 @@ pub fn type_of(lang: Lang, text: &str, range: Range<usize>, classes: Classes) ->
     Some(Typed { ty, imports })
 }
 
+/// The properties a Kotlin data class named `name` in `text` destructures
+/// into, as its primary constructor declares them, up to the first one
+/// not visible: the names go by position, so none after it can be used
+/// (IntelliJ's `extractVisibleDataClassParameters`). None when it's not
+/// a data class there.
+pub fn data_class_components(text: &str, name: &str) -> Option<Vec<String>> {
+    if !text.contains("data class") {
+        return None;
+    }
+    let tree = symbols::parse(Lang::Kotlin, text)?;
+    let class = find_class(tree.root_node(), text, name)?;
+    let mut c = class.walk();
+    let children: Vec<Node> = class.named_children(&mut c).collect();
+    let data = children.iter().any(|n| n.kind() == "modifiers" && text[n.byte_range()].split_whitespace().any(|w| w == "data"));
+    if !data {
+        return None;
+    }
+    let constructor = children.iter().find(|n| n.kind() == "primary_constructor")?;
+    let mut out = Vec::new();
+    let mut stack = vec![*constructor];
+    while let Some(n) = stack.pop() {
+        if n.kind() == "class_parameter" {
+            let mut d = n.walk();
+            if let Some(id) = n.named_children(&mut d).find(|k| k.kind() == "simple_identifier") {
+                let hidden = text[n.start_byte()..id.start_byte()].split_whitespace().any(|w| matches!(w, "private" | "protected"));
+                out.push((n.start_byte(), hidden, text[id.byte_range()].to_owned()));
+            }
+            continue;
+        }
+        let mut d = n.walk();
+        stack.extend(n.named_children(&mut d));
+    }
+    out.sort();
+    Some(out.into_iter().take_while(|(_, hidden, _)| !hidden).map(|(_, _, n)| n).collect())
+}
+
 /// The simple names of a class's supertypes (superclasses and
 /// interfaces, nearest first), as `text` names the class; None when one
 /// of them can't be found, so the list may be incomplete.
@@ -445,6 +481,14 @@ mod tests {
     const PERSON: &str = "package com.model;\n\npublic class Person {\n    public String getName() { return \"\"; }\n}\n";
     const ADDRESS: &str = "package com.model;\n\npublic class Address {\n    public String city;\n}\n";
     const BOX: &str = "package com.model;\n\npublic class Box<T> {\n    public T get() { return null; }\n}\n";
+
+    #[test]
+    fn finds_a_data_class_components() {
+        let text = "package a\n\ndata class Topic(\n    val id: String,\n    @Json val name: String = \"\",\n    private val secret: Int,\n    var url: String,\n)\n\nclass Plain(val x: Int)\n";
+        assert_eq!(data_class_components(text, "Topic"), Some(vec!["id".to_owned(), "name".to_owned()]), "url after a private one is the fourth");
+        assert_eq!(data_class_components(text, "Plain"), None);
+        assert_eq!(data_class_components(text, "Missing"), None);
+    }
 
     #[test]
     fn types_java_calls() {

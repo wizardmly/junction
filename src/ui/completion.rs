@@ -199,8 +199,11 @@ impl CompletionProvider for IndexCompletion {
         let rope = rope.clone();
         // `expr.nn`: the postfix template, first.
         let postfix = match lang {
-            crate::index::lang::Lang::Kotlin | crate::index::lang::Lang::Java => postfix_item(lang, &text, offset, &rope),
-            _ => None,
+            crate::index::lang::Lang::Kotlin | crate::index::lang::Lang::Java => {
+                let code = self.index.read(cx);
+                postfix_items(lang, &text, offset, &rope, &|name| code.data_class_components(name))
+            }
+            _ => Vec::new(),
         };
         cx.background_spawn(async move {
             let named = match named {
@@ -422,32 +425,47 @@ fn server_items(lang: crate::index::lang::Lang, text: &str, offset: usize, expli
 /// The postfix template typed before `offset` (`user.nn`), as IntelliJ's
 /// popup lists it when the typed word is its key: the key, its example
 /// greyed at the right; picked, the editor expands it.
-fn postfix_item(lang: crate::index::lang::Lang, text: &str, offset: usize, rope: &Rope) -> Option<CompletionItem> {
+fn postfix_items(lang: crate::index::lang::Lang, text: &str, offset: usize, rope: &Rope, data_class: &dyn Fn(&str) -> Option<Vec<String>>) -> Vec<CompletionItem> {
     use crate::domain::postfix_templates as postfix;
     use crate::index::lang::Lang;
-    let (postfix, dot) = if lang == Lang::Java {
+    let (templates, dot) = if lang == Lang::Java {
         // Its type as the file shows (`count.fori` loops up to a number).
         let type_of = |range: std::ops::Range<usize>| {
             let dot = text[range.end..offset].find('.').map_or(range.end, |i| range.end + i);
             crate::index::types::type_of(Lang::Java, &postfix::java_text(text, dot, offset), range, &|_| Vec::new()).map(|t| t.ty)
         };
-        postfix::at_java(text, offset, &type_of).map(|(p, _, dot, _)| (p, dot))?
+        match postfix::at_java(text, offset, &type_of) {
+            Some((p, _, dot, _)) => (vec![p], dot),
+            None => return Vec::new(),
+        }
     } else {
-        // An `Int` as its declaration shows (`count.fori` loops over numbers).
-        let is_int = |range| crate::index::types::type_of(Lang::Kotlin, text, range, &|_| Vec::new()).is_some_and(|t| t.ty == "Int");
-        postfix::at_typed(text, offset, &is_int).map(|(p, _, dot)| (p, dot))?
+        // Its type as its declaration shows (`count.fori` loops over
+        // numbers, `map.for` destructures).
+        let type_of = |range| crate::index::types::type_of(Lang::Kotlin, text, range, &|_| Vec::new()).map(|t| t.ty);
+        match postfix::at_kotlin(text, offset, &type_of, data_class) {
+            Some(found) => (found.templates, found.dot),
+            None => return Vec::new(),
+        }
     };
     let typed = &text[dot + 1..offset];
     let range = lsp_types::Range { start: rope.offset_to_position(dot + 1), end: rope.offset_to_position(offset) };
-    Some(CompletionItem {
-        label: postfix.key.to_owned(),
-        label_details: Some(CompletionItemLabelDetails { detail: None, description: Some(postfix.example.to_owned()) }),
-        filter_text: Some(typed.to_owned()),
-        kind: Some(CompletionItemKind::SNIPPET),
-        text_edit: Some(CompletionTextEdit::Edit(TextEdit { range, new_text: typed.to_owned() })),
-        command: Some(lsp_types::Command { title: postfix.example.to_owned(), command: crate::ui::file_editor::postfix::POSTFIX_COMMAND.to_owned(), arguments: None }),
-        ..Default::default()
-    })
+    templates
+        .into_iter()
+        .enumerate()
+        .map(|(i, postfix)| CompletionItem {
+            label: postfix.key.to_owned(),
+            label_details: Some(CompletionItemLabelDetails { detail: None, description: Some(postfix.example.to_owned()) }),
+            filter_text: Some(typed.to_owned()),
+            kind: Some(CompletionItemKind::SNIPPET),
+            text_edit: Some(CompletionTextEdit::Edit(TextEdit { range, new_text: typed.to_owned() })),
+            command: Some(lsp_types::Command {
+                title: postfix.example.to_owned(),
+                command: crate::ui::file_editor::postfix::POSTFIX_COMMAND.to_owned(),
+                arguments: Some(vec![serde_json::Value::String(i.to_string())]),
+            }),
+            ..Default::default()
+        })
+        .collect()
 }
 
 fn template_items(lang: crate::index::lang::Lang, text: &str, start: usize, typed: &str, range: lsp_types::Range) -> Vec<(bool, CompletionItem)> {
