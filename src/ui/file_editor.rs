@@ -1105,8 +1105,9 @@ impl FileEditor {
                     this.expand_template(window, cx);
                 }
                 // A postfix template picked there: `expr.nn` expands.
-                InputEvent::CompletionCommand { command, .. } if command == postfix::POSTFIX_COMMAND => {
-                    this.expand_postfix(window, cx);
+                InputEvent::CompletionCommand { command, argument } if command == postfix::POSTFIX_COMMAND => {
+                    let choice = argument.as_deref().and_then(|a| a.parse().ok()).unwrap_or(0);
+                    this.expand_postfix(choice, window, cx);
                 }
                 // An XML attribute name put in `=""`: its values pop up.
                 InputEvent::CompletionCommand { command, .. } if command == crate::ui::completion::VALUE_POPUP_COMMAND => {
