@@ -463,7 +463,7 @@ pub(crate) fn names_type(s: &super::symbols::Symbol, ty: &str) -> bool {
 }
 
 /// A type and its supertypes, nearest first.
-fn with_supers(index: &ProjectIndex, ty: String) -> Vec<String> {
+pub(super) fn with_supers(index: &ProjectIndex, ty: String) -> Vec<String> {
     let simple = ty.rsplit('.').next().unwrap_or_default();
     let supers: Vec<String> = index.symbols_named(simple).filter(|(_, _, s)| s.kind.is_type() && names_type(s, &ty)).flat_map(|(_, _, s)| s.supers.clone()).collect();
     std::iter::once(ty).chain(super::special::super_chain(index, &supers)).collect()
@@ -472,7 +472,7 @@ fn with_supers(index: &ProjectIndex, ty: String) -> Vec<String> {
 /// The declared type of the receiver of the member at `start`, from the
 /// file's own declarations or a member's declaration line. A best effort:
 /// the index has no types.
-fn receiver_type(index: &ProjectIndex, lang: Lang, text: &str, start: usize, depth: usize) -> Option<String> {
+pub(super) fn receiver_type(index: &ProjectIndex, lang: Lang, text: &str, start: usize, depth: usize) -> Option<String> {
     let (name, at) = qualifier(text, start)?;
     // `self()` is an ordinary method in Kotlin and Java.
     if matches!(name.as_str(), "this" | "super") || matches!(name.as_str(), "self" | "Self") && !matches!(lang, Lang::Kotlin | Lang::Java) || depth > 6 {
@@ -494,10 +494,14 @@ fn receiver_type(index: &ProjectIndex, lang: Lang, text: &str, start: usize, dep
         if !call && let Some(ty) = smart_cast(text, at, &name) {
             return Some(ty);
         }
+        // What its declaration, its initializer or its function gives.
+        if depth == 0 && let Some(ty) = super::kotlin_types::receiver_type(index, text, start) {
+            return Some(super::kotlin_types::class_name(&ty));
+        }
         // `for ((id, topic) in topicsById)`: a component of what is
         // destructured, or unknown.
         if !call && let Some(ty) = super::destructuring::variable_type(index, text, at, &name, depth) {
-            return ty.map(|t| super::destructuring::class_name(&t));
+            return ty.map(|t| super::kotlin_types::class_name(&t));
         }
         // `it` and lambda parameters shadow the file's other declarations.
         if !call {
@@ -537,7 +541,7 @@ fn receiver_type(index: &ProjectIndex, lang: Lang, text: &str, start: usize, dep
 /// `when { name is T -> … }` branch, an `if (name is T) { … }` block
 /// (`&&`-joined conditions too), the right of `name is T &&`, or after an
 /// `if (name !is T) return` in the block. The type as written (`FeedState.Success`).
-fn smart_cast(text: &str, at: usize, name: &str) -> Option<String> {
+pub(super) fn smart_cast(text: &str, at: usize, name: &str) -> Option<String> {
     if !text.contains(" is ") && !text.contains("!is ") || !name.chars().all(is_word_char) {
         return None;
     }
@@ -846,7 +850,7 @@ fn lambda_param_type(index: &ProjectIndex, lang: Lang, text: &str, at: usize, na
 
 /// Inside `with(x) { … }`, `x.apply { … }` or `x.run { … }` around `at`:
 /// the type of `x`, the lambda's implicit `this`.
-fn scope_receiver(index: &ProjectIndex, lang: Lang, text: &str, at: usize) -> Option<String> {
+pub(super) fn scope_receiver(index: &ProjectIndex, lang: Lang, text: &str, at: usize) -> Option<String> {
     if lang != Lang::Kotlin {
         return None;
     }
@@ -860,9 +864,9 @@ fn scope_receiver(index: &ProjectIndex, lang: Lang, text: &str, at: usize) -> Op
                     // The argument's type, as the receiver of a member after it.
                     Some(args) if call.name == "with" => {
                         let probe = format!("{}.x", &text[..args.end]);
-                        receiver_type(index, lang, &probe, args.end + 1, 1)
+                        receiver_type(index, lang, &probe, args.end + 1, 0)
                     }
-                    _ => receiver_type(index, lang, text, call.start, 1),
+                    _ => receiver_type(index, lang, text, call.start, 0),
                 };
                 if ty.is_some() {
                     return ty;
@@ -2798,7 +2802,7 @@ pub(super) mod tests {
         };
         assert_eq!(first("fun f(topics: List<Topic>) {\n    for (topic in topics) {\n        topic.\n    }\n}\n").as_deref(), Some("Topic"));
         assert_eq!(first("fun f(h: Holder) {\n    for (topic in h.topics.filter { it.name != \"\" }) {\n        topic.\n    }\n}\n").as_deref(), Some("Topic"));
-        assert_eq!(first("fun f(n: Int) {\n    for (i in 0 until n) {\n        i.\n    }\n}\n"), None);
+        assert_eq!(first("fun f(n: Int) {\n    for (i in 0 until n) {\n        i.\n    }\n}\n").as_deref(), Some("Int"));
         std::fs::remove_dir_all(&dir).ok();
     }
 
