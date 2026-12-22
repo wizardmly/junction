@@ -80,9 +80,12 @@ fn declaration(node: Node) -> Option<Target> {
     // `for ((key, value) in map)`: one of a destructuring's names.
     let destructured = owner.kind() == "multi_variable_declaration";
     let owner = if destructured { owner.parent()? } else { owner };
+    // `val state by …`: what its delegate holds, not the delegate's type.
+    let mut c = owner.walk();
+    let delegated = owner.named_children(&mut c).any(|n| n.kind() == "property_delegate");
     match owner.kind() {
         // Typed where the next statement starts (not on the end of this one).
-        "property_declaration" if destructured => {
+        "property_declaration" if destructured || delegated => {
             let next = std::iter::successors(Some(owner), |n| n.parent()).find_map(|n| n.next_sibling());
             let after = next.map_or(owner.end_byte(), |n| n.start_byte());
             Some(Target { range: node.byte_range(), typed: after..after, parameter: true })
@@ -151,9 +154,10 @@ pub type Function<'a> = &'a dyn Fn(&str) -> Option<Option<String>>;
 pub fn receiver_type(index: &super::store::ProjectIndex, lang: Lang, text: &str, at: usize, name: &str) -> Option<String> {
     let probe = format!("{}{name}.x{}", &text[..at], &text[at..]);
     let start = at + name.len() + 1;
-    // A destructured variable's with its type arguments.
-    let destructured = (lang == Lang::Kotlin).then(|| super::destructuring::receiver_type(index, &probe, start)).flatten();
-    destructured.or_else(|| super::nav::member_receivers(index, lang, &probe, start)?.into_iter().next())
+    // With its type arguments when they are all known.
+    let full = (lang == Lang::Kotlin).then(|| super::kotlin_types::receiver_type(index, &probe, start)).flatten();
+    let full = full.map(|t| if super::kotlin_types::is_complete(&t) { t } else { super::kotlin_types::class_name(&t) });
+    full.or_else(|| super::nav::member_receivers(index, lang, &probe, start)?.into_iter().next())
 }
 
 /// Some when `name` is a function's in the index, not a class's: the

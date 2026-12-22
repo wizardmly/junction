@@ -1,0 +1,1180 @@
+//! The type of a Kotlin expression, by the text and the index: what its
+//! declaration writes, or what its initializer, the lambda it is a
+//! parameter of, or the function called gives. Type arguments are kept
+//! (`Flow<List<Topic>>`), so what a chain of collection or flow functions
+//! makes of them can be followed. A best effort: `None` when it can't be told.
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::ops::Range;
+use std::rc::Rc;
+
+use super::destructuring;
+use super::kotlin_signature::{self as signature, FunctionType, Segment, Signature, Tail, Value, arguments, closing, find_top, parts, tail, type_text};
+use super::lang::Lang;
+use super::nav::{self, Brace, brace_kind, cached_regex, is_word_char, unmatched_before};
+use super::special;
+use super::store::ProjectIndex;
+use super::symbols::{Symbol, SymbolKind};
+
+/// How far receivers, initializers and callees are followed.
+pub(super) const DEPTH: usize = 24;
+/// How many expressions one question may look at.
+const STEPS: u32 = 160;
+/// How many declarations of one name in a file are looked at.
+const MAX_DECLARATIONS: usize = 300;
+
+thread_local! {
+    /// The expressions looked at for the question being answered; None
+    /// between questions.
+    static USED: Cell<Option<u32>> = const { Cell::new(None) };
+}
+
+/// Holds the budget of one question, however the inference reenters.
+struct Question {
+    outermost: bool,
+}
+
+impl Question {
+    fn new() -> Self {
+        let outermost = USED.get().is_none();
+        if outermost {
+            USED.set(Some(0));
+        }
+        Question { outermost }
+    }
+}
+
+impl Drop for Question {
+    fn drop(&mut self) {
+        if self.outermost {
+            USED.set(None);
+        }
+    }
+}
+
+fn is_flow(name: &str) -> bool {
+    matches!(name, "Flow" | "StateFlow" | "MutableStateFlow" | "SharedFlow" | "MutableSharedFlow")
+}
+
+/// What holds one value read by `.value` or `by`.
+fn is_holder(name: &str) -> bool {
+    matches!(name, "State" | "MutableState" | "Lazy" | "StateFlow" | "MutableStateFlow" | "LiveData" | "MutableLiveData")
+}
+
+fn is_container(name: &str) -> bool {
+    nav::CONTAINERS.contains(&name) || matches!(name, "ImmutableList" | "PersistentList" | "ImmutableSet" | "PersistentSet" | "SnapshotStateList" | "ReceiveChannel")
+}
+
+pub(super) fn is_map(name: &str) -> bool {
+    matches!(name, "Map" | "MutableMap" | "HashMap" | "LinkedHashMap" | "TreeMap" | "SortedMap" | "ConcurrentHashMap" | "ConcurrentMap" | "PersistentMap" | "ImmutableMap" | "ArrayMap" | "SnapshotStateMap")
+}
+
+/// A type argument that says something: not `*`, nor this module's `?`
+/// for one it couldn't tell.
+pub(super) fn known(ty: Option<&&str>) -> Option<String> {
+    ty.filter(|t| !matches!(**t, "*" | "?" | "")).map(|t| (*t).to_owned())
+}
+
+/// What iterating a `ty` gives: a map's entries, a collection's elements.
+pub(super) fn element(ty: &str) -> Option<String> {
+    match parts(ty) {
+        (name, args) if is_map(name) && args.len() == 2 => Some(format!("Map.Entry<{}, {}>", args[0], args[1])),
+        (name, args) if is_container(name) => known(args.first()),
+        ("IntRange" | "IntProgression", _) => Some("Int".to_owned()),
+        ("String", _) => Some("Char".to_owned()),
+        _ => None,
+    }
+}
+
+/// The class a type names, for its members: `List<Topic>?` → `List`.
+pub(super) fn class_name(ty: &str) -> String {
+    let ty = ty.split('<').next().unwrap_or(ty);
+    ty.trim().trim_end_matches('?').to_owned()
+}
+
+/// Whether every part of `ty` is known, for showing it.
+pub(super) fn is_complete(ty: &str) -> bool {
+    !parts(ty).1.iter().any(|a| matches!(*a, "?") || !is_complete(a))
+}
+
+/// The type of the expression ending at `end`.
+pub(super) fn full_type(index: &ProjectIndex, text: &str, end: usize, depth: usize) -> Option<String> {
+    Infer::new(index).full(text, end, depth)
+}
+
+/// The type of the receiver of the member at `start`.
+pub(super) fn receiver_type(index: &ProjectIndex, text: &str, start: usize) -> Option<String> {
+    let before = text[..start].trim_end();
+    let before = before.strip_suffix("?.").or_else(|| before.strip_suffix("!!.")).or_else(|| before.strip_suffix('.'))?;
+    let ty = full_type(index, text, before.trim_end().len(), 0)?;
+    signature::function_type(&ty).is_none().then_some(ty)
+}
+
+/// A call's declaration, with what its type parameters stand for.
+struct Callee {
+    text: Rc<str>,
+    signature: Signature,
+    bound: HashMap<String, String>,
+}
+
+/// What the lambda opened at a brace is passed to, and as what.
+enum Passed {
+    /// After the parentheses.
+    Trailing,
+    /// Between them: `key = { … }`, `f({ … })`.
+    Named(String),
+    Position(usize),
+}
+
+struct Infer<'a> {
+    index: &'a ProjectIndex,
+    texts: RefCell<HashMap<String, Option<Rc<str>>>>,
+    _question: Question,
+}
+
+impl<'a> Infer<'a> {
+    fn new(index: &'a ProjectIndex) -> Self {
+        Infer { index, texts: RefCell::default(), _question: Question::new() }
+    }
+
+    fn read(&self, path: &str) -> Option<Rc<str>> {
+        self.texts.borrow_mut().entry(path.to_owned()).or_insert_with(|| self.index.read_text(path).map(Rc::from)).clone()
+    }
+
+    fn full(&self, text: &str, end: usize, depth: usize) -> Option<String> {
+        let used = USED.get().unwrap_or(0);
+        if depth > DEPTH || used > STEPS {
+            return None;
+        }
+        USED.set(Some(used + 1));
+        match tail(text, end)?.0 {
+            Tail::Text => Some("String".to_owned()),
+            Tail::Literal(ty) => Some(ty.to_owned()),
+            Tail::Paren(range) => self.expression(text, range, depth + 1),
+            Tail::Index(base) => {
+                let ty = self.full(text, base, depth + 1)?;
+                match parts(&ty) {
+                    (name, args) if is_map(name) => known(args.get(1)),
+                    _ => element(&ty),
+                }
+            }
+            Tail::Name(segment) => match segment.receiver {
+                Some(receiver) => self.member(text, &segment, receiver, depth),
+                None => self.name(text, &segment, depth),
+            },
+        }
+    }
+
+    /// The type of the whole expression in `range`.
+    fn expression(&self, text: &str, range: Range<usize>, depth: usize) -> Option<String> {
+        let source = &text[range.clone()];
+        let from = range.start + (source.len() - source.trim_start().len());
+        let range = from..(range.start + source.trim_end().len()).max(from);
+        let source = &text[range.clone()];
+        if source.is_empty() || ["if", "when", "try", "object", "fun", "{", "return", "throw"].iter().any(|k| source.strip_prefix(k).is_some_and(|r| !r.starts_with(is_word_char))) {
+            return None;
+        }
+        if let Some(at) = find_top(text, &range, "?:") {
+            let left = self.expression(text, range.start..at, depth + 1).map(|t| t.trim_end_matches('?').to_owned());
+            return left.or_else(|| self.expression(text, at + 2..range.end, depth + 1));
+        }
+        if ["&&", "||", "==", "!=", " is ", " !is ", " in ", " !in "].iter().any(|op| find_top(text, &range, op).is_some()) {
+            return Some("Boolean".to_owned());
+        }
+        for (cast, nullable) in [(" as? ", "?"), (" as ", "")] {
+            if let Some(at) = find_top(text, &range, cast) {
+                return type_text(&text[at + cast.len()..range.end]).map(|(t, _)| format!("{t}{nullable}"));
+            }
+        }
+        if let Some(at) = find_top(text, &range, " to ") {
+            let of = |r: Range<usize>| self.expression(text, r, depth + 1).unwrap_or_else(|| "?".to_owned());
+            return Some(format!("Pair<{}, {}>", of(range.start..at), of(at + 4..range.end)));
+        }
+        if ["..", " until ", " downTo "].iter().any(|op| find_top(text, &range, op).is_some()) {
+            return None;
+        }
+        for op in [" + ", " - "] {
+            if let Some(at) = find_top(text, &range, op) {
+                return self.expression(text, range.start..at, depth + 1).filter(|t| t == "String" || is_container(parts(t).0) || is_map(parts(t).0));
+            }
+        }
+        if source.starts_with('!') {
+            return Some("Boolean".to_owned());
+        }
+        let start = signature::chain_start(text, range.end)?;
+        (start == range.start || start > range.start && text[range.start..start].trim() == "-").then(|| self.full(text, range.end, depth + 1))?
+    }
+
+    /// What the lambda whose body is `body` returns: its last statement.
+    fn lambda_result(&self, text: &str, body: Range<usize>, depth: usize) -> Option<String> {
+        let source = &text[body.clone()];
+        let from = if destructuring::parameters(source).is_empty() { body.start } else { body.start + source.find("->")? + 2 };
+        let end = from + text[from..body.end].trim_end().len();
+        // The last statement starts on the line its last chain does.
+        let start = signature::chain_start(text, end)?;
+        let line = text[..start].rfind(['\n', ';']).map_or(0, |i| i + 1).max(from);
+        let line = line + (text[line..start].len() - text[line..start].trim_start().len());
+        // A block's or a condition's isn't the statement's own.
+        if text[line..start].starts_with('}') {
+            return None;
+        }
+        let line = if text[line..].starts_with("return@") { line + text[line..end].find(' ')? } else { line };
+        self.expression(text, line..end, depth + 1)
+    }
+
+    /// What the function passed to `segment` returns: its trailing
+    /// lambda, or a `Topic::asEntity` or `::Topic` between the parentheses.
+    fn passed_result(&self, text: &str, segment: &Segment, item: Option<&str>, depth: usize) -> Option<String> {
+        if let Some(body) = &segment.lambda {
+            return self.lambda_result(text, body.clone(), depth);
+        }
+        let (_, argument) = arguments(text, segment.args.clone()?).pop()?;
+        self.function_result(text, argument, item, depth)
+    }
+
+    /// What the function value in `range` returns.
+    fn function_result(&self, text: &str, range: Range<usize>, item: Option<&str>, depth: usize) -> Option<String> {
+        let source = &text[range.clone()];
+        if source.starts_with('{') && source.ends_with('}') {
+            return self.lambda_result(text, range.start + 1..range.end - 1, depth);
+        }
+        let (owner, name) = source.rsplit_once("::")?;
+        if name == "class" || !name.chars().all(is_word_char) || name.is_empty() {
+            return None;
+        }
+        let segment = Segment { name: name.to_owned(), at: range.end - name.len(), ..Segment::default() };
+        let owner = owner.trim();
+        if owner.is_empty() {
+            if name.starts_with(char::is_uppercase) {
+                return Some(name.to_owned()).filter(|n| !matches!(n.as_str(), "Pair" | "Triple"));
+            }
+            return self.returned(self.callee(text, &segment, None, depth)?, text, &segment, depth);
+        }
+        // `.map(FeedState::Success)`: a nested class's constructor.
+        if name.starts_with(char::is_uppercase) && owner.starts_with(char::is_uppercase) {
+            return Some(format!("{owner}.{name}"));
+        }
+        let owner = if owner.starts_with(char::is_uppercase) { item.filter(|i| parts(i).0 == parts(owner).0).unwrap_or(owner).to_owned() } else { self.full(text, range.start + owner.len(), depth + 1)? };
+        self.returned(self.callee(text, &segment, Some(&owner), depth)?, text, &segment, depth)
+    }
+
+    /// The type of `receiver.name`, `receiver.name(…)`.
+    fn member(&self, text: &str, segment: &Segment, receiver: usize, depth: usize) -> Option<String> {
+        let name = segment.name.as_str();
+        let on_type = match tail(text, receiver) {
+            Some((Tail::Name(s), _)) if !s.is_call() && s.name.starts_with(char::is_uppercase) && self.is_type(&s.name) => Some(s.name),
+            _ => None,
+        };
+        if let Some(ty) = on_type {
+            match name {
+                "entries" if !segment.is_call() => return Some(format!("List<{ty}>")),
+                "values" if segment.is_call() => return Some(format!("Array<{ty}>")),
+                "valueOf" => return Some(ty),
+                _ => {}
+            }
+            if name.starts_with(char::is_uppercase) {
+                let constant = self.index.symbols_named(name).any(|(_, _, s)| s.kind == SymbolKind::EnumMember && nav::owned_by(s.container.as_deref(), &ty));
+                return Some(if constant { ty } else { name.to_owned() });
+            }
+            return self.returned(self.callee(text, segment, Some(&ty), depth)?, text, segment, depth);
+        }
+        let owner = self.full(text, receiver, depth + 1).or_else(|| self.by_nav(text, receiver, depth));
+        // Flow's functions are imported by name: the import tells what an
+        // unknown receiver is.
+        let owner = owner.or_else(|| (segment.is_call() && imports(text, &format!("kotlinx.coroutines.flow.{name}"))).then(|| "Flow<?>".to_owned()));
+        if let Some(owner) = &owner {
+            if let Some(ty) = self.library_result(text, segment, owner, depth) {
+                return Some(ty);
+            }
+            if let Some(ty) = self.callee(text, segment, Some(owner), depth).and_then(|c| self.returned(c, text, segment, depth)) {
+                return Some(ty);
+            }
+        }
+        // `Outer.Inner(…)`, in a package or a type not indexed.
+        if name.starts_with(char::is_uppercase) && segment.is_call() {
+            return Some(name.to_owned());
+        }
+        let ty = match name {
+            "toString" | "trim" | "lowercase" | "uppercase" | "substring" | "substringBefore" | "substringAfter" | "substringBeforeLast" | "substringAfterLast" | "joinToString" | "trimIndent" | "removePrefix" | "removeSuffix" | "readText" if segment.is_call() => "String",
+            "toInt" | "count" | "indexOf" | "indexOfFirst" | "indexOfLast" | "hashCode" if segment.is_call() => "Int",
+            "size" | "length" | "lastIndex" if !segment.is_call() => "Int",
+            "toLong" if segment.is_call() => "Long",
+            "toFloat" if segment.is_call() => "Float",
+            "toDouble" if segment.is_call() => "Double",
+            "isEmpty" | "isNotEmpty" | "isBlank" | "isNotBlank" | "isNullOrEmpty" | "isNullOrBlank" | "contains" | "startsWith" | "endsWith" | "any" | "all" | "none" if segment.is_call() => "Boolean",
+            "lines" if segment.is_call() => "List<String>",
+            "split" if segment.is_call() && owner.as_deref().is_some_and(|t| parts(t).0 == "String") => "List<String>",
+            _ => return None,
+        };
+        Some(ty.to_owned())
+    }
+
+    /// What the standard library's and kotlinx.coroutines' generic
+    /// functions make of an `owner`: they are known whether or not the
+    /// libraries' sources are.
+    fn library_result(&self, text: &str, segment: &Segment, owner: &str, depth: usize) -> Option<String> {
+        let name = segment.name.as_str();
+        let call = segment.is_call();
+        let (outer, args) = parts(owner);
+        let map = is_map(outer);
+        let flow = is_flow(outer);
+        let container = is_container(outer);
+        let item = element(owner);
+        let of = |wrapper: &str, item: Option<String>| Some(format!("{wrapper}<{}>", item?));
+        let same = if flow { "Flow" } else if outer == "Sequence" { "Sequence" } else { "List" };
+        let result = || self.passed_result(text, segment, item.as_deref(), depth);
+        let own = || Some(owner.trim_end_matches('?').to_owned());
+        if !call {
+            return match name {
+                "value" if is_holder(outer) => known(args.first()),
+                "entries" if map => of("Set", item),
+                "keys" if map => of("Set", known(args.first())),
+                "values" if map => of("Collection", known(args.get(1))),
+                "key" | "value" if outer == "Entry" => known(args.get(usize::from(name == "value"))),
+                "first" | "second" if matches!(outer, "Pair" | "Triple") => known(args.get(usize::from(name == "second"))),
+                "third" if outer == "Triple" => known(args.get(2)),
+                "index" if outer == "IndexedValue" => Some("Int".to_owned()),
+                "value" if outer == "IndexedValue" => known(args.first()),
+                "replayCache" if flow => of("List", item),
+                "indices" if container => Some("IntRange".to_owned()),
+                _ => None,
+            };
+        }
+        // Any type's.
+        match name {
+            "let" | "run" => return self.passed_result(text, segment, Some(owner), depth),
+            "also" | "apply" => return own(),
+            "takeIf" | "takeUnless" => return own().map(|t| format!("{t}?")),
+            "get" if matches!(outer, "Lazy" | "Provider") => return known(args.first()),
+            "orEmpty" if map || container || outer == "String" => return own(),
+            _ => {}
+        }
+        if map {
+            let (key, value) = (args.first()?, args.get(1)?);
+            return match name {
+                "filter" | "filterNot" | "filterKeys" | "filterValues" | "toMap" | "plus" | "minus" | "onEach" => Some(format!("Map<{key}, {value}>")),
+                "toMutableMap" => Some(format!("MutableMap<{key}, {value}>")),
+                "toSortedMap" => Some(format!("SortedMap<{key}, {value}>")),
+                "toList" => Some(format!("List<Pair<{key}, {value}>>")),
+                "get" | "getValue" | "getOrDefault" | "getOrElse" | "getOrPut" | "remove" => known(Some(value)),
+                "mapValues" => Some(format!("Map<{key}, {}>", result().unwrap_or_else(|| "?".to_owned()))),
+                "mapKeys" => Some(format!("Map<{}, {value}>", result().unwrap_or_else(|| "?".to_owned()))),
+                "map" | "mapNotNull" => of("List", result().map(|t| t.trim_end_matches('?').to_owned())),
+                "flatMap" => of("List", result().and_then(|t| element(&t))),
+                "maxByOrNull" | "minByOrNull" | "maxBy" | "minBy" | "firstOrNull" | "first" => item,
+                _ => None,
+            };
+        }
+        if is_holder(outer) && matches!(name, "collectAsState" | "collectAsStateWithLifecycle" | "observeAsState") {
+            return of("State", item.or_else(|| known(args.first())));
+        }
+        if !container && outer != "String" {
+            return None;
+        }
+        // A string's own of these names give strings.
+        if outer == "String" && !matches!(name, "map" | "mapNotNull" | "mapIndexed" | "first" | "last" | "firstOrNull" | "lastOrNull" | "find" | "toList" | "toSet" | "single" | "split" | "withIndex") {
+            return None;
+        }
+        let unwrapped = |t: String| t.trim_end_matches('?').to_owned();
+        match name {
+            "split" => None,
+            "map" | "mapIndexed" | "mapLatest" => of(same, result()),
+            "mapNotNull" | "mapIndexedNotNull" => of(same, result().map(unwrapped)),
+            "flatMap" | "flatMapLatest" | "flatMapConcat" | "flatMapMerge" | "flatMapIndexed" => of(same, result().and_then(|t| element(&t))),
+            "collectAsState" | "collectAsStateWithLifecycle" if flow => of("State", item),
+            "stateIn" | "asStateFlow" if flow => of("StateFlow", item),
+            "shareIn" | "asSharedFlow" if flow => of("SharedFlow", item),
+            "distinctUntilChanged" | "distinctUntilChangedBy" | "onStart" | "onCompletion" | "catch" | "flowOn" | "conflate" | "buffer" | "debounce" | "sample" | "retry" | "retryWhen" | "cancellable" if flow => of("Flow", item),
+            "asFlow" => of("Flow", item),
+            "filterNotNull" => of(same, item.map(unwrapped)),
+            "filterIsInstance" => of(same, segment.type_args.clone()),
+            "toSet" => of("Set", item),
+            "toMutableSet" => of("MutableSet", item),
+            "toMutableList" => of("MutableList", item),
+            "toList" => of("List", item),
+            "asSequence" => of("Sequence", item),
+            "asIterable" => of("Iterable", item),
+            "union" | "intersect" | "subtract" => of("Set", item),
+            "withIndex" => of(if flow { "Flow" } else { "Iterable" }, of("IndexedValue", item)),
+            "partition" => item.map(|e| format!("Pair<List<{e}>, List<{e}>>")),
+            "chunked" | "windowed" if segment.lambda.is_none() => of(same, of("List", item)),
+            "zipWithNext" if segment.lambda.is_none() => of(same, item.map(|e| format!("Pair<{e}, {e}>"))),
+            "groupBy" if segment.args.is_none() => item.as_ref().map(|e| format!("Map<{}, List<{e}>>", result().unwrap_or_else(|| "?".to_owned()))),
+            "groupingBy" => None,
+            "associateBy" if segment.args.is_none() => item.as_ref().map(|e| format!("Map<{}, {e}>", result().unwrap_or_else(|| "?".to_owned()))),
+            "associateWith" => item.as_ref().map(|e| format!("Map<{e}, {}>", result().unwrap_or_else(|| "?".to_owned()))),
+            "associate" => result().filter(|t| parts(t).0 == "Pair").map(|t| format!("Map<{}>", parts(&t).1.join(", "))),
+            "toMap" => item.filter(|t| parts(t).0 == "Pair").map(|t| format!("Map<{}>", parts(&t).1.join(", "))),
+            "flatten" => of(same, item.and_then(|t| element(&t))),
+            "zip" if segment.lambda.is_none() => item.map(|e| {
+                let other = segment.args.clone().and_then(|r| self.expression(text, r, depth + 1)).and_then(|t| element(&t));
+                format!("List<Pair<{e}, {}>>", other.as_deref().unwrap_or("?"))
+            }),
+            _ if nav::SAME_ELEMENTS.contains(&name) => of(same, item),
+            _ if nav::ELEMENT.contains(&name) => item.map(|t| if name.ends_with("OrNull") || matches!(name, "find" | "findLast") { format!("{}?", unwrapped(t)) } else { t }),
+            _ => None,
+        }
+    }
+
+    /// The type of `name`, `name(…)`, without a receiver.
+    fn name(&self, text: &str, segment: &Segment, depth: usize) -> Option<String> {
+        let (name, at) = (segment.name.as_str(), segment.at);
+        if matches!(name, "this" | "super") {
+            return None;
+        }
+        if !segment.is_call() {
+            if let Some(ty) = nav::smart_cast(text, at, name) {
+                return Some(ty);
+            }
+            if let Some(ty) = destructuring::variable_type(self.index, text, at, name, depth + 1) {
+                return ty;
+            }
+            if let Some(ty) = self.lambda_parameter(text, at, name, depth) {
+                return ty;
+            }
+            if let Some(ty) = self.loop_variable(text, at, name, depth) {
+                return ty;
+            }
+            if let Some(ty) = self.declared(text, at, name, depth) {
+                return ty;
+            }
+        } else if let Some(ty) = self.builder(text, segment, depth) {
+            return Some(ty);
+        }
+        if name.starts_with(char::is_uppercase) && self.is_type(name) {
+            return Some(match &segment.type_args {
+                Some(args) => format!("{name}<{args}>"),
+                None => name.to_owned(),
+            });
+        }
+        let callee = self.callee(text, segment, None, depth);
+        if callee.is_none() && name.starts_with(char::is_uppercase) && segment.is_call() {
+            return Some(name.to_owned());
+        }
+        self.returned(callee?, text, segment, depth)
+    }
+
+    fn is_type(&self, name: &str) -> bool {
+        self.index.symbols_named(name).any(|(_, _, s)| s.kind.is_type())
+    }
+
+    /// `listOf(a)`, `mutableStateOf(x)`, `remember { … }`: what the well
+    /// known functions make.
+    fn builder(&self, text: &str, segment: &Segment, depth: usize) -> Option<String> {
+        let name = segment.name.as_str();
+        let written = segment.type_args.clone();
+        let list = match name {
+            "listOf" | "listOfNotNull" | "emptyList" | "buildList" => "List",
+            "mutableListOf" | "arrayListOf" => "MutableList",
+            "mutableStateListOf" => "SnapshotStateList",
+            "setOf" | "emptySet" | "setOfNotNull" | "buildSet" => "Set",
+            "mutableSetOf" | "hashSetOf" | "linkedSetOf" => "MutableSet",
+            "sequenceOf" | "emptySequence" => "Sequence",
+            "arrayOf" => "Array",
+            "flowOf" | "emptyFlow" | "flow" | "channelFlow" | "callbackFlow" => "Flow",
+            "MutableStateFlow" => "MutableStateFlow",
+            "MutableSharedFlow" => "MutableSharedFlow",
+            "mutableStateOf" => "MutableState",
+            "viewModels" | "activityViewModels" | "inject" => "Lazy",
+            "mapOf" | "emptyMap" | "buildMap" => "Map",
+            "mutableMapOf" | "hashMapOf" | "linkedMapOf" => "MutableMap",
+            "mutableStateMapOf" => "SnapshotStateMap",
+            _ => "",
+        };
+        if !list.is_empty() {
+            if let Some(args) = written {
+                return Some(format!("{list}<{args}>"));
+            }
+            let of = |(_, r): (Option<String>, Range<usize>)| self.expression(text, r, depth + 1);
+            let item = arguments(text, segment.args.clone()?).into_iter().take(3).find_map(of)?;
+            if is_map(list) {
+                return (parts(&item).0 == "Pair").then(|| format!("{list}<{}>", parts(&item).1.join(", ")));
+            }
+            let item = if name.ends_with("NotNull") { item.trim_end_matches('?').to_owned() } else { item };
+            return Some(format!("{list}<{item}>"));
+        }
+        let result = || self.passed_result(text, segment, None, depth);
+        match name {
+            "Pair" | "Triple" => Some(format!(
+                "{name}<{}>",
+                written.unwrap_or_else(|| {
+                    let args = arguments(text, segment.args.clone().unwrap_or_default());
+                    args.into_iter().map(|(_, r)| self.expression(text, r, depth + 1).unwrap_or_else(|| "?".to_owned())).collect::<Vec<_>>().join(", ")
+                })
+            )),
+            "remember" | "rememberSaveable" | "run" | "runBlocking" | "runCatching" | "withContext" | "coroutineScope" => {
+                let ty = written.or_else(result)?;
+                Some(if name == "runCatching" { format!("Result<{ty}>") } else { ty })
+            }
+            "rememberUpdatedState" => self.argument(text, segment, 0, depth).map(|t| format!("State<{t}>")),
+            "derivedStateOf" => written.or_else(result).map(|t| format!("State<{t}>")),
+            "lazy" => written.or_else(result).map(|t| format!("Lazy<{t}>")),
+            "snapshotFlow" => written.or_else(result).map(|t| format!("Flow<{t}>")),
+            "with" => result(),
+            "requireNotNull" | "checkNotNull" => self.argument(text, segment, 0, depth).map(|t| t.trim_end_matches('?').to_owned()),
+            "hiltViewModel" | "viewModel" | "koinViewModel" | "get" => written,
+            "buildString" => Some("String".to_owned()),
+            "mutableIntStateOf" => Some("MutableState<Int>".to_owned()),
+            "mutableFloatStateOf" => Some("MutableState<Float>".to_owned()),
+            "combine" => result().map(|t| format!("Flow<{t}>")),
+            _ => None,
+        }
+    }
+
+    fn argument(&self, text: &str, segment: &Segment, at: usize, depth: usize) -> Option<String> {
+        let (_, range) = arguments(text, segment.args.clone()?).into_iter().nth(at)?;
+        self.expression(text, range, depth + 1)
+    }
+
+    /// The type a declaration's signature gives, by what is written or
+    /// by its value.
+    fn returned(&self, callee: Callee, text: &str, segment: &Segment, depth: usize) -> Option<String> {
+        let Callee { text: source, signature, mut bound } = callee;
+        let Some(ty) = &signature.returns else { return self.value(&source, signature.value?, depth) };
+        // `invoke`d properties: `onClick()`.
+        if signature.params.is_empty() && segment.is_call()
+            && let Some(f) = signature::function_type(ty)
+        {
+            return substitute(&f.returns, &signature.type_params, &bound);
+        }
+        // A lambda's result tells the type parameters left.
+        let open = signature.type_params.iter().any(|t| !bound.contains_key(t) && mentions(ty, t));
+        if open {
+            for (parameter, argument) in self.passed(text, segment, &signature) {
+                let Some(f) = signature::function_type(&parameter) else { continue };
+                if let Some(result) = self.function_result(text, argument, None, depth) {
+                    unify(&f.returns, &result, &signature.type_params, &mut bound);
+                }
+            }
+        }
+        substitute(ty, &signature.type_params, &bound)
+    }
+
+    fn value(&self, source: &str, value: Value, depth: usize) -> Option<String> {
+        match value {
+            Value::Expression(range) => self.expression(source, range, depth + 1),
+            Value::Delegate(range) => {
+                let ty = self.expression(source, range, depth + 1)?;
+                let (outer, args) = parts(&ty);
+                is_holder(outer).then(|| known(args.first()))?
+            }
+        }
+    }
+
+    /// The parameter types of `signature`, each with the argument passed
+    /// for it (a trailing lambda with its braces).
+    fn passed(&self, text: &str, segment: &Segment, signature: &Signature) -> Vec<(String, Range<usize>)> {
+        let mut out = Vec::new();
+        for (at, (name, range)) in segment.args.clone().map(|r| arguments(text, r)).unwrap_or_default().into_iter().enumerate() {
+            let parameter = match &name {
+                Some(name) => signature.params.iter().find(|(n, _)| n == name),
+                None => signature.params.get(at),
+            };
+            out.extend(parameter.map(|(_, ty)| (ty.clone(), range)));
+        }
+        if let Some(body) = &segment.lambda {
+            out.extend(signature.params.last().map(|(_, ty)| (ty.clone(), body.start - 1..body.end + 1)));
+        }
+        out
+    }
+
+    /// What `segment` calls (or reads): a member or extension of `owner`,
+    /// or without one, of the implicit receivers, else a top-level one.
+    fn callee(&self, text: &str, segment: &Segment, owner: Option<&str>, depth: usize) -> Option<Callee> {
+        let name = segment.name.as_str();
+        // Most names are only declared elsewhere, or nowhere.
+        self.index.symbols_named(name).next()?;
+        let owners: Vec<String> = match owner {
+            Some(owner) => nav::with_supers(self.index, class_name(owner)),
+            None => {
+                let mut owners = nav::scope_receiver(self.index, Lang::Kotlin, text, segment.at).map(|s| nav::with_supers(self.index, s)).unwrap_or_default();
+                owners.extend(special::receivers(self.index, Lang::Kotlin, text, "", segment.at));
+                owners
+            }
+        };
+        let extension = |s: &Symbol| s.detail.as_deref().is_some_and(|d| d.split(' ').any(|w| w == "extension"));
+        let mut found: Vec<(usize, usize, &str, &Symbol)> = Vec::new();
+        for (path, entry, s) in self.index.symbols_named(name) {
+            if entry.lang != Lang::Kotlin || !(s.kind.is_callable() || matches!(s.kind, SymbolKind::Property | SymbolKind::Field | SymbolKind::Constant | SymbolKind::Variable)) || s.kind == SymbolKind::Constructor {
+                continue;
+            }
+            let far = usize::from(ProjectIndex::is_external(path));
+            let rank = owners.iter().position(|o| nav::owned_by(s.container.as_deref(), o));
+            match rank {
+                Some(rank) if !extension(s) => found.push((rank, far, path, s)),
+                // An extension, or a top-level declaration.
+                _ if s.container.is_none() || extension(s) => found.push((owners.len(), far, path, s)),
+                _ => {}
+            }
+        }
+        found.sort_by_key(|(rank, far, ..)| (*rank, *far));
+        let mut fallback = None;
+        for (rank, _, path, s) in found.into_iter().take(12) {
+            let member = rank < owners.len();
+            let Some(source) = self.read(path) else { continue };
+            let Some(at) = offset(&source, s) else { continue };
+            let signature = signature::signature(&source, at);
+            let mut bound = HashMap::new();
+            let mut class_params = Vec::new();
+            if member {
+                // The class's own type parameters, and what they stand for.
+                if let Some(class) = s.container.as_deref() {
+                    let class = class.rsplit('.').next().unwrap_or(class);
+                    let declared = self.index.symbols_named(class).find(|(p, _, c)| *p == path && c.kind.is_type());
+                    class_params = declared.and_then(|(_, _, c)| offset(&source, c)).map(|at| signature::class_type_params(&source, at)).unwrap_or_default();
+                    if let Some(owner) = owner.filter(|_| rank == 0) {
+                        bound.extend(class_params.iter().cloned().zip(parts(owner).1.into_iter().map(str::to_owned)));
+                    }
+                }
+            } else {
+                match (&signature.receiver, owner) {
+                    (None, None) => {}
+                    (Some(receiver), _) => {
+                        let class = parts(receiver).0;
+                        let generic = signature.type_params.iter().any(|t| t == class);
+                        if !generic && !owners.iter().any(|o| o.rsplit('.').next() == Some(class)) || owner.is_none() && generic {
+                            continue;
+                        }
+                        if let Some(owner) = owner {
+                            unify(receiver, owner, &signature.type_params, &mut bound);
+                        }
+                    }
+                    (None, Some(_)) => continue,
+                }
+            }
+            if let Some(args) = &segment.type_args {
+                bound.extend(signature.type_params.iter().cloned().zip(signature::split(args).into_iter().map(str::to_owned)));
+            }
+            let mut signature = signature;
+            if !signature.type_params.is_empty() {
+                for (parameter, argument) in self.passed(text, segment, &signature) {
+                    let open = signature.type_params.iter().any(|t| !bound.contains_key(t) && mentions(&parameter, t));
+                    if open && signature::function_type(&parameter).is_none()
+                        && let Some(ty) = self.expression(text, argument, depth + 1)
+                    {
+                        unify(&parameter, &ty, &signature.type_params, &mut bound);
+                    }
+                }
+            }
+            // The class's parameters are substituted like the function's.
+            signature.type_params.extend(class_params);
+            let given = segment.args.clone().map_or(0, |r| arguments(text, r).len()) + usize::from(segment.lambda.is_some());
+            let fits = !segment.is_call() || given <= signature.params.len() || signature.returns.as_deref().is_some_and(|t| signature::function_type(t).is_some());
+            let callee = Callee { text: source, signature, bound };
+            if fits {
+                return Some(callee);
+            }
+            fallback.get_or_insert(callee);
+        }
+        fallback
+    }
+
+    /// The type of `name` as a parameter of a lambda around `at`:
+    /// `Some(None)` when it is one, but its type can't be told.
+    fn lambda_parameter(&self, text: &str, at: usize, name: &str, depth: usize) -> Option<Option<String>> {
+        let mut end = at;
+        for _ in 0..24 {
+            let brace = unmatched_before(text, end, '{', '}')?;
+            end = brace;
+            let (callee_end, passed) = match brace_kind(text, brace) {
+                Brace::Declaration => return None,
+                Brace::Lambda(_) => (brace, Passed::Trailing),
+                Brace::Other => {
+                    // `f(key = { … })`: inside a call's parentheses.
+                    let Some(open) = unmatched_before(text, brace, '(', ')') else { continue };
+                    if unmatched_before(text, brace, '{', '}').is_some_and(|outer| outer > open) {
+                        continue;
+                    }
+                    let before = arguments(text, open + 1..brace + 1);
+                    let Some((name, range)) = before.last() else { continue };
+                    if range.start != brace {
+                        continue;
+                    }
+                    (open, name.clone().map_or(Passed::Position(before.len() - 1), Passed::Named))
+                }
+            };
+            let params = destructuring::parameters(&text[brace + 1..]);
+            let slot = if params.is_empty() { (name == "it").then_some(0) } else { params.iter().position(|p| p.split(':').next().is_some_and(|n| n.trim() == name)) };
+            let Some(slot) = slot else { continue };
+            if let Some((_, ty)) = params.get(slot).and_then(|p| p.split_once(':')) {
+                return Some(Some(ty.trim().to_owned()));
+            }
+            let Some((Tail::Name(mut segment), _)) = tail(text, callee_end) else { return Some(None) };
+            if !matches!(passed, Passed::Trailing) {
+                segment.args = Some(callee_end + 1..closing(text, callee_end).unwrap_or(brace));
+            }
+            match self.parameter_type(text, &segment, &passed, slot, depth) {
+                Slot::Type(ty) => return Some(ty),
+                // A lambda without parameters has no `it`: one further out has.
+                Slot::Missing => {}
+            }
+        }
+        None
+    }
+
+    /// The type a function gives the `slot`th parameter of a lambda.
+    fn parameter_type(&self, text: &str, segment: &Segment, passed: &Passed, slot: usize, depth: usize) -> Slot {
+        let name = segment.name.as_str();
+        let trailing = matches!(passed, Passed::Trailing | Passed::Position(_));
+        let owner = segment.receiver.map(|r| self.full(text, r, depth + 1).or_else(|| self.by_nav(text, r, depth)));
+        if let Some(owner) = &owner {
+            let item = || owner.as_deref().and_then(element);
+            if trailing && nav::IT_SCOPE.contains(&name) && slot == 0 {
+                return Slot::Type(owner.as_deref().map(|t| t.trim_end_matches('?').to_owned()));
+            }
+            let indexed = usize::from(name.ends_with("Indexed") || name == "mapIndexedNotNull");
+            let each = nav::EACH.contains(&name)
+                || matches!(name, "mapLatest" | "flatMapLatest" | "flatMapConcat" | "flatMapMerge" | "collectLatest" | "collectIndexed" | "transform" | "transformLatest" | "onEachIndexed" | "associate" | "mapTo" | "filterTo" | "flatMapTo" | "flatMapIndexed" | "mapValues" | "mapKeys" | "distinctUntilChangedBy" | "sumBy" | "maxOfOrNull" | "minOfOrNull" | "firstNotNullOfOrNull" | "firstNotNullOf" | "dropLastWhile" | "takeLastWhile" | "sortBy" | "sortByDescending" | "groupingBy");
+            let known_owner = owner.as_deref().is_some_and(|t| is_container(parts(t).0) || is_map(parts(t).0) || parts(t).0 == "String");
+            // The project's own `map` of some other class isn't these.
+            if each && (known_owner || owner.is_none()) {
+                return Slot::Type(if indexed == 1 && slot == 0 { Some("Int".to_owned()) } else if slot == indexed { item() } else { None });
+            }
+            if let Some(owner) = owner.as_deref() {
+                let args = parts(owner).1;
+                match name {
+                    "filterKeys" if known_owner => return Slot::Type(known(args.first())),
+                    "filterValues" if known_owner => return Slot::Type(known(args.get(1))),
+                    "update" | "updateAndGet" | "getAndUpdate" if is_holder(parts(owner).0) => return Slot::Type(known(args.first())),
+                    "fold" | "runningFold" if known_owner && slot == 1 => return Slot::Type(item()),
+                    "fold" | "runningFold" if known_owner => return Slot::Type(self.argument(text, segment, 0, depth)),
+                    "reduce" if known_owner => return Slot::Type(item()),
+                    "combine" | "zip" if known_owner => return Slot::Type(if slot == 0 { item() } else { self.argument(text, segment, slot - 1, depth).and_then(|t| element(&t)) }),
+                    _ => {}
+                }
+            }
+        } else {
+            let collection = |at: usize| self.argument(text, segment, at, depth).and_then(|t| element(&t));
+            let items = || {
+                let given = arguments(text, segment.args.clone().unwrap_or_default()).into_iter().find(|(n, _)| n.as_deref().is_none_or(|n| n == "items"));
+                given.and_then(|(_, r)| self.expression(text, r, depth + 1))
+            };
+            match name {
+                "combine" => return Slot::Type(collection(slot)),
+                // The lazy lists' DSL.
+                "items" | "itemsIndexed" => {
+                    if let Some(ty) = items() {
+                        let first = usize::from(name == "itemsIndexed");
+                        return Slot::Type(if slot < first || ty == "Int" { Some("Int".to_owned()) } else { element(&ty) });
+                    }
+                }
+                "with" | "run" | "apply" | "lazy" | "remember" | "rememberSaveable" | "derivedStateOf" | "launch" | "LaunchedEffect" => return Slot::Missing,
+                _ => {}
+            }
+        }
+        let Some(callee) = self.callee(text, segment, owner.as_ref().and_then(|o| o.as_deref()), depth) else {
+            // A composable's content; the scope functions' `this`.
+            let content = name.starts_with(char::is_uppercase) || matches!(name, "apply" | "run" | "with");
+            return if content && slot == 0 && matches!(passed, Passed::Trailing) { Slot::Missing } else { Slot::Type(None) };
+        };
+        let params = &callee.signature.params;
+        let parameter = match passed {
+            Passed::Trailing => params.last(),
+            Passed::Named(name) => params.iter().find(|(n, _)| n == name),
+            Passed::Position(at) => params.get(*at),
+        };
+        let Some(FunctionType { params, .. }) = parameter.and_then(|(_, ty)| signature::function_type(ty)) else { return Slot::Type(None) };
+        match params.get(slot) {
+            Some(ty) => Slot::Type(substitute(ty, &callee.signature.type_params, &callee.bound)),
+            None => Slot::Missing,
+        }
+    }
+
+    /// The type of `name` as the variable of a `for` around `at`.
+    fn loop_variable(&self, text: &str, at: usize, name: &str, depth: usize) -> Option<Option<String>> {
+        if !text.contains("for") {
+            return None;
+        }
+        let re = cached_regex(&format!(r"\bfor\s*\(\s*{}\s*(?::\s*([\w.<>?, ]+?)\s*)?\bin\s+", regex::escape(name)))?;
+        let (start, written, close) = re
+            .captures_iter(&text[..at])
+            .filter_map(|c| {
+                let whole = c.get(0)?;
+                let close = closing(text, whole.start() + whole.as_str().find('(')?)?;
+                (at > close && destructuring::in_loop(text, close, at)).then(|| (whole.end(), c.get(1).map(|t| t.as_str().to_owned()), close))
+            })
+            .last()?;
+        if written.is_some() {
+            return Some(written);
+        }
+        let range = start..close;
+        if ["..", " until ", " downTo "].iter().any(|op| find_top(text, &range, op).is_some()) {
+            return Some(Some("Int".to_owned()));
+        }
+        Some(self.expression(text, range, depth + 1).and_then(|t| element(&t)))
+    }
+
+    /// The type of the variable, parameter or property `name` this file
+    /// declares and `at` sees, the innermost; `Some(None)` when its type
+    /// can't be told.
+    fn declared(&self, text: &str, at: usize, name: &str, depth: usize) -> Option<Option<String>> {
+        let (_, value) = declaration(text, at, name)?;
+        Some(match value {
+            Declared::Written(ty) => Some(ty),
+            Declared::Value(value) => self.value(text, value?, depth),
+        })
+    }
+
+    /// What the plain lookups make of the expression ending at `end`:
+    /// Java's members among others.
+    fn by_nav(&self, text: &str, end: usize, depth: usize) -> Option<String> {
+        if depth > 4 {
+            return None;
+        }
+        let probe = format!("{}.x{}", &text[..end], &text[end..]);
+        nav::receiver_type(self.index, Lang::Kotlin, &probe, end + 1, depth + 1)
+    }
+}
+
+/// What a function says about one of its lambda's parameters.
+enum Slot {
+    Type(Option<String>),
+    /// It has no such parameter.
+    Missing,
+}
+
+/// How a declaration in the file gives its type.
+enum Declared {
+    Written(String),
+    Value(Option<Value>),
+}
+
+/// The innermost declaration of `name` that `at` sees: a parameter in its
+/// function, a `val` or `var` in its block, with where its scope starts.
+fn declaration(text: &str, at: usize, name: &str) -> Option<(usize, Declared)> {
+    let mut found: Vec<(usize, bool)> = Vec::new();
+    for (i, _) in text.match_indices(name) {
+        let end = i + name.len();
+        if text[..i].ends_with(is_word_char) || text[end..].starts_with(is_word_char) || i == at {
+            continue;
+        }
+        let before = text[..i].trim_end();
+        let property = before.len() < i && (before.ends_with("val") || before.ends_with("var")) && !before[..before.len() - 3].ends_with(is_word_char);
+        if !property && !text[end..].trim_start().starts_with(':') || text[end..].trim_start().starts_with("::") {
+            continue;
+        }
+        found.push((i, property));
+    }
+    if found.is_empty() {
+        return None;
+    }
+    // The brackets around each, and around `at`, in one pass.
+    let mut places: Vec<usize> = found.iter().map(|(i, _)| *i).chain([at]).collect();
+    places.sort_unstable();
+    let open = signature::open_brackets(text, &places);
+    let around = |i: usize| places.binary_search(&i).ok().and_then(|n| open[n].as_deref());
+    // In a string template, `at` has no place of its own.
+    let blocks: Vec<usize> = match around(at) {
+        Some(open) => open.iter().copied().filter(|o| text[*o..].starts_with('{')).collect(),
+        None => std::iter::successors(unmatched_before(text, at, '{', '}'), |b| unmatched_before(text, *b, '{', '}')).collect(),
+    };
+    // The nearest before `at` first: once one is in scope, those starting
+    // before its scope are around it, hidden.
+    let after = found.partition_point(|(i, _)| *i < at);
+    let mut best: Option<(usize, usize)> = None;
+    for &(i, property) in found[..after].iter().rev().chain(&found[after..]).take(MAX_DECLARATIONS) {
+        if i < at && best.is_some_and(|(s, _)| s > i) {
+            continue;
+        }
+        let Some(open) = around(i) else { continue };
+        let Some(scope) = scope(text, i, at, property, open, &blocks) else { continue };
+        if best.is_none_or(|(s, _)| scope > s) {
+            best = Some((scope, i));
+        }
+    }
+    let (scope, i) = best?;
+    let end = i + name.len();
+    let after = end + (text[end..].len() - text[end..].trim_start().len());
+    let declared = match text[after..].strip_prefix(':').and_then(|t| type_text(t.trim_start())) {
+        Some((ty, _)) => Declared::Written(ty),
+        None => Declared::Value(signature::value(text, end)),
+    };
+    Some((scope, declared))
+}
+
+/// Where the scope of the declaration at `i` starts, when `at` is in it:
+/// `open` are the brackets around `i`, `blocks` the braces around `at`.
+fn scope(text: &str, i: usize, at: usize, property: bool, open: &[usize], blocks: &[usize]) -> Option<usize> {
+    let innermost = open.last().copied();
+    let brace = innermost.filter(|o| text[*o..].starts_with('{'));
+    if let Some(paren) = innermost.filter(|_| brace.is_none()) {
+        // A parameter comes before what sees it.
+        if paren > at || !text[paren..].starts_with('(') {
+            return None;
+        }
+        let line = text[..paren].rfind('\n').map_or(0, |n| n + 1);
+        let head = &text[line..paren];
+        let close = closing(text, paren)?;
+        // Past the result or the supertypes, to the body.
+        let body = |mut from: usize| {
+            from += text[from..].len() - text[from..].trim_start().len();
+            if let Some(ty) = text[from..].strip_prefix(':') {
+                let skipped = ty.len() - ty.trim_start().len();
+                from += 1 + skipped + type_text(ty.trim_start()).map_or(0, |(_, end)| end);
+                from += text[from..].len() - text[from..].trim_start().len();
+            }
+            from
+        };
+        if cached_regex(r"\bfun\b[^(){}=]*$")?.is_match(head) {
+            let from = body(close + 1);
+            let to = if text[from..].starts_with('{') { closing(text, from).unwrap_or(text.len()) } else if let Some(e) = text[from..].strip_prefix('=') { signature::expression_end(text, text.len() - e.trim_start().len()) } else { close };
+            return (paren < at && at <= to).then_some(paren);
+        }
+        if cached_regex(r"\b(?:class|constructor)\b[^(){}=]*(?:\([^()]*\)[^(){}=]*)*$")?.is_match(head) {
+            // `: Base(x), Other {`.
+            let rest = &text[close + 1..];
+            let open = rest.find('{').filter(|o| !rest[..*o].contains("\n\n") && !rest[..*o].contains(';')).map(|o| close + 1 + o);
+            let to = open.map_or(close, |o| closing(text, o).unwrap_or(text.len()));
+            return (paren < at && at <= to).then_some(paren);
+        }
+        // `when (val x = …) {`, `catch (e: IOException) {`.
+        if !property && !head.trim_end().ends_with("catch") {
+            return None;
+        }
+        let from = body(close + 1);
+        let to = if text[from..].starts_with('{') { closing(text, from).unwrap_or(text.len()) } else { close };
+        return (close < at && at <= to).then_some(paren);
+    }
+    if !property {
+        return None;
+    }
+    // Not in its own initializer, nor before a local declaration of it.
+    if i < at {
+        let name_end = i + text[i..].find(|c: char| !is_word_char(c)).unwrap_or(0);
+        if let Some(Value::Expression(range) | Value::Delegate(range)) = signature::value(text, name_end)
+            && range.start <= at
+            && at < range.end
+        {
+            return None;
+        }
+    }
+    match brace {
+        None => Some(0),
+        Some(brace) => {
+            let member = matches!(brace_kind(text, brace), Brace::Declaration) && is_class_body(text, brace);
+            ((member || i < at) && blocks.contains(&brace)).then_some(brace + 1)
+        }
+    }
+}
+
+/// Whether the brace at `brace` opens a class's body, not a function's.
+fn is_class_body(text: &str, brace: usize) -> bool {
+    let head = text[..brace].trim_end();
+    let from = head.rfind(['{', '}', ';']).map_or(0, |i| i + 1);
+    let Some(re) = cached_regex(r"\b(fun|class|object|interface|init|get|set|constructor)\b") else { return false };
+    let first = re.find_iter(&head[from..]).map(|m| m.as_str()).find(|k| *k != "constructor");
+    matches!(first, Some("class" | "object" | "interface"))
+}
+
+/// Where the symbol's name is in its file's text.
+fn offset(text: &str, s: &Symbol) -> Option<usize> {
+    let mut line = 0;
+    for _ in 0..s.line {
+        line += text[line..].find('\n')? + 1;
+    }
+    let mut units = 0;
+    for (i, c) in text[line..].char_indices() {
+        if units >= s.col as usize {
+            return text[line + i..].starts_with(&s.name).then_some(line + i);
+        }
+        units += c.len_utf16();
+    }
+    None
+}
+
+/// Whether the file imports `path` by name.
+fn imports(text: &str, path: &str) -> bool {
+    text.match_indices(path).any(|(i, _)| text[..i].ends_with("import ") && text[i + path.len()..].starts_with(['\n', '\r']))
+}
+
+/// Whether `word` is one of the names in the type `ty`.
+fn mentions(ty: &str, word: &str) -> bool {
+    ty.split(|c: char| !is_word_char(c)).any(|w| w == word)
+}
+
+/// Binds the type parameters in `pattern` to what `actual` has there:
+/// `List<T>` and `List<Topic>` → `T` = `Topic`.
+fn unify(pattern: &str, actual: &str, params: &[String], bound: &mut HashMap<String, String>) {
+    let bare = pattern.trim().trim_end_matches('?').trim();
+    if params.iter().any(|p| p == bare) {
+        if !matches!(actual, "?" | "*" | "") {
+            bound.entry(bare.to_owned()).or_insert_with(|| actual.trim_end_matches('?').to_owned());
+        }
+        return;
+    }
+    if signature::function_type(pattern).is_some() {
+        return;
+    }
+    let (wants, has) = (parts(pattern).1, parts(actual).1);
+    if wants.len() == has.len() {
+        for (want, has) in wants.into_iter().zip(has) {
+            unify(want, has, params, bound);
+        }
+    }
+}
+
+/// `ty` with its type parameters replaced by what they stand for; an
+/// unknown one is `?`, or nothing when it is all there is.
+fn substitute(ty: &str, params: &[String], bound: &HashMap<String, String>) -> Option<String> {
+    if params.is_empty() {
+        return Some(ty.to_owned());
+    }
+    let mut out = String::with_capacity(ty.len());
+    let mut rest = ty;
+    while !rest.is_empty() {
+        let end = rest.find(|c: char| !is_word_char(c)).unwrap_or(rest.len());
+        if end == 0 {
+            let c = rest.chars().next()?;
+            out.push(c);
+            rest = &rest[c.len_utf8()..];
+            continue;
+        }
+        let word = &rest[..end];
+        match bound.get(word) {
+            Some(ty) => out.push_str(ty),
+            None if params.iter().any(|p| p == word) => out.push('?'),
+            None => out.push_str(word),
+        }
+        rest = &rest[end..];
+    }
+    let out = out.replace("??", "?");
+    (!out.starts_with('?')).then_some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MODEL: &str = "package data
+
+data class Topic(val id: String, val name: String?, val tags: List<String>)
+data class Entity(val topic: Topic)
+
+fun Entity.asTopic() = topic
+fun Topic.asEntity(): Entity = Entity(this)
+
+val sampleTopics = listOf(Topic(\"1\", null, emptyList()))
+
+enum class Mode { ON, OFF }
+
+interface Repository {
+    val user: Flow<Topic>
+    fun getTopics(
+        ids: Set<String> = emptySet(),
+        limit: Int = 1,
+    ): Flow<
+        List<Topic>,
+        >
+    fun getOne(id: String): Flow<Topic?>
+}
+
+open class Base {
+    protected lateinit var repository: Repository
+    val cached get() = sampleTopics.firstOrNull() ?: Topic(\"\", null, emptyList())
+}
+
+class Box<T>(val content: T) {
+    fun load(): Result<T> = TODO()
+}
+
+fun <T, R> List<T>.convert(block: (index: Int, item: T) -> R): Map<T, R> = TODO()
+fun <T> choose(from: List<T>, onPick: (T) -> Unit, title: () -> String) {}
+@Composable fun TopicList(topics: List<Topic>, onClick: (Topic) -> Unit, content: @Composable () -> Unit) {}
+";
+
+    /// The type of the expression before the `|`.
+    fn typed(text: &str) -> Option<String> {
+        let (dir, index) = nav::tests::project(&[("data/Model.kt", MODEL)]);
+        let at = text.find('|').unwrap();
+        let text = text.replacen('|', "", 1);
+        let found = full_type(&index, &text, at, 0);
+        std::fs::remove_dir_all(&dir).ok();
+        found
+    }
+
+    /// In a function of a class with a repository.
+    fn local(body: &str) -> Option<String> {
+        typed(&format!("class Model(private val repository: Repository, val box: Box<Topic>) : Base() {{\n    fun f(topics: List<Topic>) {{\n{body}\n    }}\n}}\n"))
+    }
+
+    #[test]
+    fn a_local_has_its_initializers_type() {
+        assert_eq!(local("val all = repository.getTopics(limit = 2).first()\nall|").as_deref(), Some("List<Topic>"));
+        assert_eq!(local("val first = repository\n    .getTopics()\n    .map { it.first() }\nfirst|").as_deref(), Some("Flow<Topic>"));
+        assert_eq!(local("val one = topics[0]\none|").as_deref(), Some("Topic"));
+        assert_eq!(local("val name = topics.find { it.id == \"\" }?.name ?: \"none\"\nname|").as_deref(), Some("String"));
+        assert_eq!(local("val ok = topics.size == 1 && x\nok|").as_deref(), Some("Boolean"));
+        assert_eq!(local("val pair = topics.first() to 1\npair|").as_deref(), Some("Pair<Topic, Int>"));
+        assert_eq!(local("val x = other as? Topic\nx|").as_deref(), Some("Topic?"));
+        assert_eq!(local("val x = unknown()\nx|"), None);
+        assert_eq!(local("val e = sampleTopics.map(Topic::asEntity)\ne|").as_deref(), Some("List<Entity>"));
+        assert_eq!(local("val e = Mode.entries.first()\ne|").as_deref(), Some("Mode"));
+    }
+
+    #[test]
+    fn a_delegate_gives_what_it_holds() {
+        assert_eq!(local("val user by repository.user.collectAsStateWithLifecycle()\nuser|").as_deref(), Some("Topic"));
+        assert_eq!(local("var topic by remember { mutableStateOf<Topic?>(null) }\ntopic|").as_deref(), Some("Topic?"));
+        assert_eq!(local("var open by rememberSaveable { mutableStateOf(false) }\nopen|").as_deref(), Some("Boolean"));
+        assert_eq!(local("val ids by lazy { topics.map { it.id } }\nids|").as_deref(), Some("List<String>"));
+        assert_eq!(local("val state = repository.user.stateIn(scope)\nstate.value|").as_deref(), Some("Topic"));
+    }
+
+    #[test]
+    fn a_lambdas_parameter_is_what_its_function_passes() {
+        assert_eq!(local("repository.getTopics().map { it.filter { it| } }").as_deref(), Some("Topic"));
+        assert_eq!(local("repository.getTopics().map { it| }").as_deref(), Some("List<Topic>"));
+        assert_eq!(local("topics.convert { i, topic -> topic| }").as_deref(), Some("Topic"));
+        assert_eq!(local("topics.convert { i, topic -> i| }").as_deref(), Some("Int"));
+        assert_eq!(local("choose(from = topics, onPick = { it| })").as_deref(), Some("Topic"));
+        assert_eq!(local("topics.forEach {\n    choose(topics.map { t -> t.id }, { x -> x }) { it| }\n}").as_deref(), Some("Topic"), "title has no `it`");
+        assert_eq!(local("TopicList(topics, onClick = { clicked -> clicked| }) {}").as_deref(), Some("Topic"));
+        assert_eq!(local("items(topics, key = { it| }) { topic -> }").as_deref(), Some("Topic"));
+        assert_eq!(local("itemsIndexed(items = topics) { i, topic -> topic| }").as_deref(), Some("Topic"));
+        assert_eq!(local("topics.forEach { Column { it| } }").as_deref(), Some("Topic"), "a content lambda has no `it`");
+        assert_eq!(local("combine(repository.user, repository.getTopics()) { user, all -> all| }").as_deref(), Some("List<Topic>"));
+        assert_eq!(local("something { it| }"), None);
+    }
+
+    #[test]
+    fn a_function_gives_its_return_type() {
+        assert_eq!(local("Entity(topics[0]).asTopic()|").as_deref(), Some("Topic"), "its body's");
+        assert_eq!(local("topics.convert { i, t -> t.tags }|").as_deref(), Some("Map<Topic, List<String>>"));
+        assert_eq!(local("box.content|").as_deref(), Some("Topic"));
+        assert_eq!(local("box.load()|").as_deref(), Some("Result<Topic>"));
+        assert_eq!(local("cached|").as_deref(), Some("Topic"), "inherited");
+        assert_eq!(typed("class Test : Base() {\n    fun f() {\n        repository|\n    }\n}\n").as_deref(), Some("Repository"), "inherited");
+        assert_eq!(typed("fun f(box: Box<Topic>) {\n    with(box) {\n        load()|\n    }\n}\n").as_deref(), Some("Result<?>"), "of the scope's receiver");
+        assert_eq!(local("val first = topics.first()\nfirst.apply { tags| }").as_deref(), Some("List<String>"), "of an inferred one");
+    }
+
+    #[test]
+    fn the_declaration_in_scope_counts() {
+        let text = "fun a(item: Topic) = item.id\nfun b(item: Entity) {\n    item@\n    if (x) {\n        val item = 1\n    }\n}\nclass C(val item: String) {\n    fun c() = item#\n}\n";
+        assert_eq!(typed(&text.replace('@', "|").replace('#', "")).as_deref(), Some("Entity"));
+        assert_eq!(typed(&text.replace('#', "|").replace('@', "")).as_deref(), Some("String"));
+        assert_eq!(typed("fun f(topics: List<Topic>) {\n    val topics = topics|.map { it.id }\n}\n").as_deref(), Some("List<Topic>"), "not its own initializer");
+        assert_eq!(typed("fun f(size: Scope.(size: Topic) -> Int, size: Int) {\n    size|\n}\n").as_deref(), Some("Int"), "a function type's names declare nothing");
+        assert_eq!(typed("fun f() {\n    for (i in 0 until 3) {\n        i|\n    }\n}\n").as_deref(), Some("Int"));
+        assert_eq!(typed("fun f() {\n    try { } catch (e: IOException) {\n        e|\n    }\n}\n").as_deref(), Some("IOException"));
+    }
+
+    #[test]
+    fn quick_doc_types_a_delegated_val() {
+        let (dir, index) = nav::tests::project(&[("data/Model.kt", MODEL)]);
+        for tail in ["\n    println(user)\n}\n", "\n}\n"] {
+            let text = format!("fun f(repository: Repository) {{\n    val user by repository.user.collectAsState(){tail}");
+            let receiver = |at: usize, name: &str| crate::index::type_info::receiver_type(&index, Lang::Kotlin, &text, at, name);
+            let shown = crate::index::type_info::kotlin_local_definition(&text, text.find("user").unwrap(), &|_| Vec::new(), &receiver, &|_| None);
+            assert_eq!(shown.as_deref(), Some("local val user: Topic"));
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_recursive_initializer_ends() {
+        assert_eq!(typed("val a = b.x\nval b = a.y\nfun f() = a|\n"), None);
+        assert_eq!(typed("fun f() = g()\nfun g() = f()|\n"), None);
+    }
+}
