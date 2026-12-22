@@ -62,18 +62,31 @@ fn shows_type(lang: Lang, node: Node) -> bool {
     }
 }
 
+/// The name `node` is, or is the soft keyword of (`value`, `data`): the
+/// grammar has it as a token within the identifier.
+fn identifier(node: Node) -> Option<Node> {
+    if node.kind() == "simple_identifier" { Some(node) } else { node.parent().filter(|p| p.kind() == "simple_identifier" && p.byte_range() == node.byte_range()) }
+}
+
 /// The untyped declaration whose name `node` is.
 fn declaration(node: Node) -> Option<Target> {
-    if node.kind() != "simple_identifier" {
-        return None;
-    }
+    let node = identifier(node)?;
     let variable = node.parent().filter(|p| p.kind() == "variable_declaration")?;
     let mut c = variable.walk();
     if variable.named_children(&mut c).any(|n| n.kind().ends_with("type")) {
         return None;
     }
     let owner = variable.parent()?;
+    // `for ((key, value) in map)`: one of a destructuring's names.
+    let destructured = owner.kind() == "multi_variable_declaration";
+    let owner = if destructured { owner.parent()? } else { owner };
     match owner.kind() {
+        // Typed where the next statement starts (not on the end of this one).
+        "property_declaration" if destructured => {
+            let next = std::iter::successors(Some(owner), |n| n.parent()).find_map(|n| n.next_sibling());
+            let after = next.map_or(owner.end_byte(), |n| n.start_byte());
+            Some(Target { range: node.byte_range(), typed: after..after, parameter: true })
+        }
         "property_declaration" => {
             let mut c = owner.walk();
             let children: Vec<Node> = owner.children(&mut c).collect();
@@ -137,7 +150,10 @@ pub type Function<'a> = &'a dyn Fn(&str) -> Option<Option<String>>;
 /// the receiver of a member after it would be (`nav::member_receivers`).
 pub fn receiver_type(index: &super::store::ProjectIndex, lang: Lang, text: &str, at: usize, name: &str) -> Option<String> {
     let probe = format!("{}{name}.x{}", &text[..at], &text[at..]);
-    super::nav::member_receivers(index, lang, &probe, at + name.len() + 1)?.into_iter().next()
+    let start = at + name.len() + 1;
+    // A destructured variable's with its type arguments.
+    let destructured = (lang == Lang::Kotlin).then(|| super::destructuring::receiver_type(index, &probe, start)).flatten();
+    destructured.or_else(|| super::nav::member_receivers(index, lang, &probe, start)?.into_iter().next())
 }
 
 /// Some when `name` is a function's in the index, not a class's: the
@@ -198,7 +214,7 @@ fn kotlin_return_type(declaration: &str, name: &str) -> Option<String> {
 /// parameter; the type left out when it can't be told.
 pub fn kotlin_local_definition(text: &str, decl: usize, classes: Classes, receiver: &dyn Fn(usize, &str) -> Option<String>, function: Function) -> Option<String> {
     let tree = symbols::parse(Lang::Kotlin, text)?;
-    let name = tree.root_node().descendant_for_byte_range(decl, decl).filter(|n| n.kind() == "simple_identifier")?;
+    let name = tree.root_node().descendant_for_byte_range(decl, decl).and_then(identifier)?;
     let variable = name.parent().filter(|p| p.kind() == "variable_declaration")?;
     let owner = variable.parent()?;
     let named = &text[name.byte_range()];
@@ -216,6 +232,12 @@ pub fn kotlin_local_definition(text: &str, decl: usize, classes: Classes, receiv
             Some(typed(format!("local {keyword} {named}")))
         }
         "for_statement" | "lambda_parameters" => Some(typed(named.to_owned())),
+        // One of a destructuring's names: a `val` of its own.
+        "multi_variable_declaration" => {
+            let property = owner.parent().filter(|p| p.kind() == "property_declaration");
+            let var = property.is_some_and(|p| symbols::binding_keyword(p, text) == Some("var"));
+            Some(typed(format!("local {} {named}", if var { "var" } else { "val" })))
+        }
         _ => None,
     }
 }
@@ -254,6 +276,8 @@ mod tests {
         assert_eq!(shown(Lang::Kotlin, "fun f() {\n    val sett|ings = load()\n}\n"), ["val settings = load()"]);
         assert!(shown(Lang::Kotlin, "fun f() {\n    val sett|ings: Settings = load()\n}\n").is_empty());
         assert_eq!(shown(Lang::Kotlin, "fun f(xs: List<Topic>) {\n    for (top|ic in xs) {}\n}\n"), ["topic"]);
+        assert_eq!(shown(Lang::Kotlin, "fun f(m: Map<String, Topic>) {\n    for ((key, val|ue) in m) {}\n}\n"), ["value"]);
+        assert_eq!(shown(Lang::Kotlin, "fun f(p: Pair<Int, Int>) {\n    val (a|a, bb) = p\n}\n"), ["aa"]);
     }
 
     #[test]
@@ -272,6 +296,16 @@ mod tests {
         let topic = |_: usize, name: &str| (name == " topic").then(|| "Topic".to_owned());
         assert_eq!(shown("fun f(xs: List<Topic>) {\n    for (|topic in xs) {}\n}\n", &topic).as_deref(), Some("topic: Topic"));
         assert_eq!(shown("fun f(xs: List<Topic>) {\n    xs.forEach { |topic -> }\n}\n", &topic).as_deref(), Some("topic: Topic"));
+        let entry = |_: usize, name: &str| match name {
+            " key" => Some("String".to_owned()),
+            " value" => Some("Topic".to_owned()),
+            " rest" => Some("List<Topic>".to_owned()),
+            _ => None,
+        };
+        assert_eq!(shown("fun f(m: Map<String, Topic>) {\n    for ((|key, value) in m) {}\n}\n", &entry).as_deref(), Some("local val key: String"));
+        assert_eq!(shown("fun f(m: Map<String, Topic>) {\n    for ((key, |value) in m) {}\n}\n", &entry).as_deref(), Some("local val value: Topic"), "a soft keyword");
+        assert_eq!(shown("fun f(m: Map<String, Topic>) {\n    m.forEach { (|key, value) -> }\n}\n", &entry).as_deref(), Some("local val key: String"));
+        assert_eq!(shown("fun f(xs: List<Topic>) {\n    var (first, |rest) = xs.partition { true }\n}\n", &entry).as_deref(), Some("local var rest: List<Topic>"));
         // A function's parameter isn't a local.
         assert_eq!(shown("fun f(|x: Int) {}\n", &no_receiver), None);
     }

@@ -1651,7 +1651,8 @@ fn binding_doc(index: &RwLock<ProjectIndex>, root: &Path, lang: Lang, source: &s
         out.push_str(&doc);
         out.push_str("\n\n");
     }
-    let kind = if list.is_some() { "parameter" } else { "local variable" };
+    // A destructuring's names are listed in parentheses too.
+    let kind = if list.is_some() && !shown.starts_with("local ") { "parameter" } else { "local variable" };
     out.push_str(&format!("{kind} · {} · {path}", lang.name()));
     Some(out)
 }

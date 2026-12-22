@@ -8,6 +8,7 @@ pub mod bridge;
 pub mod store;
 pub mod libraries;
 pub mod nav;
+mod destructuring;
 pub mod groovy_scripts;
 pub mod hierarchy;
 pub mod type_declaration;
