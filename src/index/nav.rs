@@ -359,7 +359,7 @@ fn used_as_type(text: &str, start: usize, end: usize) -> bool {
 }
 
 /// The identifier before `.` / `->` / `::` / `?.` ending right before `start`.
-fn qualifier(text: &str, start: usize) -> Option<(String, usize)> {
+pub(super) fn qualifier(text: &str, start: usize) -> Option<(String, usize)> {
     let before = text[..start].trim_end();
     let before = before.strip_suffix("?.").or_else(|| before.strip_suffix("!!.")).or_else(|| before.strip_suffix('.')).or_else(|| before.strip_suffix("->")).or_else(|| before.strip_suffix("::"))?;
     let mut before = before.trim_end().trim_end_matches(['?', '!']);
@@ -493,6 +493,11 @@ fn receiver_type(index: &ProjectIndex, lang: Lang, text: &str, start: usize, dep
         // `is Success -> state.feed`: the type it was smart-cast to.
         if !call && let Some(ty) = smart_cast(text, at, &name) {
             return Some(ty);
+        }
+        // `for ((id, topic) in topicsById)`: a component of what is
+        // destructured, or unknown.
+        if !call && let Some(ty) = super::destructuring::variable_type(index, text, at, &name, depth) {
+            return ty.map(|t| super::destructuring::class_name(&t));
         }
         // `it` and lambda parameters shadow the file's other declarations.
         if !call {
@@ -651,20 +656,20 @@ fn loop_element_type(index: &ProjectIndex, lang: Lang, text: &str, at: usize, na
 }
 
 /// Kotlin scope functions passing their receiver to the lambda as `it`.
-const IT_SCOPE: &[&str] = &["let", "also", "takeIf", "takeUnless"];
+pub(super) const IT_SCOPE: &[&str] = &["let", "also", "takeIf", "takeUnless"];
 /// Kotlin scope functions making their receiver the lambda's `this`.
 const THIS_SCOPE: &[&str] = &["apply", "run", "with"];
 /// Collection functions passing each element to their lambda (the
 /// `…Indexed` ones pass its index first).
-const EACH: &[&str] = &[
+pub(super) const EACH: &[&str] = &[
     "forEach", "forEachIndexed", "map", "mapIndexed", "mapNotNull", "mapIndexedNotNull", "flatMap", "filter", "filterIndexed", "filterNot", "any", "all", "none", "first", "firstOrNull", "last", "lastOrNull", "find", "findLast", "single", "singleOrNull", "onEach", "sortedBy", "sortedByDescending", "groupBy", "associateBy", "associateWith", "count", "sumOf", "maxBy", "maxByOrNull", "minBy", "minByOrNull", "maxOf", "minOf", "partition", "takeWhile", "dropWhile", "distinctBy", "collect", "removeIf", "removeAll", "retainAll", "indexOfFirst", "indexOfLast",
 ];
 /// Collection functions returning one of the elements.
-const ELEMENT: &[&str] = &["first", "firstOrNull", "last", "lastOrNull", "single", "singleOrNull", "get", "getOrNull", "getOrElse", "elementAt", "elementAtOrNull", "random", "randomOrNull", "find", "findLast", "removeAt", "removeFirst", "removeLast", "maxBy", "maxByOrNull", "minBy", "minByOrNull"];
+pub(super) const ELEMENT: &[&str] = &["first", "firstOrNull", "last", "lastOrNull", "single", "singleOrNull", "get", "getOrNull", "getOrElse", "elementAt", "elementAtOrNull", "random", "randomOrNull", "find", "findLast", "removeAt", "removeFirst", "removeLast", "maxBy", "maxByOrNull", "minBy", "minByOrNull"];
 /// Collection functions returning a collection of the same elements.
-const SAME_ELEMENTS: &[&str] = &["filter", "filterNot", "filterNotNull", "filterIndexed", "sorted", "sortedBy", "sortedByDescending", "sortedWith", "reversed", "distinct", "distinctBy", "take", "takeLast", "takeWhile", "drop", "dropLast", "dropWhile", "shuffled", "toList", "toMutableList", "toSet", "toMutableSet", "asSequence", "asIterable", "onEach", "plus", "minus"];
+pub(super) const SAME_ELEMENTS: &[&str] = &["filter", "filterNot", "filterNotNull", "filterIndexed", "sorted", "sortedBy", "sortedByDescending", "sortedWith", "reversed", "distinct", "distinctBy", "take", "takeLast", "takeWhile", "drop", "dropLast", "dropWhile", "shuffled", "toList", "toMutableList", "toSet", "toMutableSet", "asSequence", "asIterable", "onEach", "plus", "minus"];
 /// Generic types whose first type argument is their element.
-const CONTAINERS: &[&str] = &[
+pub(super) const CONTAINERS: &[&str] = &[
     "List", "MutableList", "ArrayList", "Set", "MutableSet", "HashSet", "LinkedHashSet", "Collection", "MutableCollection", "Iterable", "Sequence", "Array", "Flow", "StateFlow", "MutableStateFlow", "SharedFlow", "MutableSharedFlow", "ArrayDeque", "Deque", "Queue",
 ];
 
@@ -693,7 +698,7 @@ fn code_chars(line: &str) -> Vec<(usize, char)> {
 
 /// The `open` before `end` that isn't closed before it, skipping nested
 /// pairs, strings and line comments.
-fn unmatched_before(text: &str, end: usize, open: char, close: char) -> Option<usize> {
+pub(super) fn unmatched_before(text: &str, end: usize, open: char, close: char) -> Option<usize> {
     let mut depth = 0;
     let mut line_end = end;
     loop {
@@ -716,16 +721,16 @@ fn unmatched_before(text: &str, end: usize, open: char, close: char) -> Option<u
 }
 
 /// The call a Kotlin lambda is passed to: `name(args) { … }` or `name { … }`.
-struct LambdaCall {
-    name: String,
+pub(super) struct LambdaCall {
+    pub(super) name: String,
     /// Where the name starts.
-    start: usize,
+    pub(super) start: usize,
     /// The arguments in parentheses, if any.
     args: Option<std::ops::Range<usize>>,
 }
 
 /// What a `{` opens.
-enum Brace {
+pub(super) enum Brace {
     /// A lambda passed to a call.
     Lambda(LambdaCall),
     /// A function's, class's, accessor's or `init` body: no lambda
@@ -735,7 +740,7 @@ enum Brace {
     Other,
 }
 
-fn brace_kind(text: &str, brace: usize) -> Brace {
+pub(super) fn brace_kind(text: &str, brace: usize) -> Brace {
     let mut pre = text[..brace].trim_end();
     let mut args = None;
     if let Some(inner) = pre.strip_suffix(')') {
@@ -882,22 +887,30 @@ fn element_type(index: &ProjectIndex, lang: Lang, text: &str, start: usize, dept
     if call && SAME_ELEMENTS.contains(&name.as_str()) {
         return element_type(index, lang, text, at, depth + 1);
     }
+    if lang == Lang::Kotlin
+        && !call
+        && let Some(ty) = super::destructuring::variable_element(index, text, at, &name, depth)
+    {
+        return ty;
+    }
     let element = |found: Option<(String, String)>| found.filter(|(outer, _)| CONTAINERS.contains(&outer.as_str())).map(|(_, e)| e);
     if let Some(ty) = element(generic_type(text, &name)) {
         return Some(ty);
     }
     // A member of another receiver: `holder.repos.first()`.
-    let owner = receiver_type(index, lang, text, at, depth + 1)?;
-    for (p, _, s) in index.symbols_named(&name) {
-        if !owned_by(s.container.as_deref(), &owner) {
-            continue;
-        }
-        let line = index.read_text(p).and_then(|t| t.lines().nth(s.line as usize).map(str::to_owned))?;
-        if let Some(ty) = element(generic_type(&line, &name)) {
-            return Some(ty);
+    if let Some(owner) = receiver_type(index, lang, text, at, depth + 1) {
+        for (p, _, s) in index.symbols_named(&name) {
+            if !owned_by(s.container.as_deref(), &owner) {
+                continue;
+            }
+            let line = index.read_text(p).and_then(|t| t.lines().nth(s.line as usize).map(str::to_owned))?;
+            if let Some(ty) = element(generic_type(&line, &name)) {
+                return Some(ty);
+            }
         }
     }
-    None
+    // `topicsById.values`: the map's type arguments tell.
+    (lang == Lang::Kotlin).then(|| super::destructuring::receiver_element(index, text, start, depth)).flatten()
 }
 
 /// `name: List<Repo>`, `fun name(): List<Repo>`, `name = listOf(Repo(…))`,
@@ -957,7 +970,7 @@ pub(crate) fn cached_regex(pattern: &str) -> Option<regex::Regex> {
 
 /// The lines of `text` mentioning `name` as a whole word, in order: where
 /// a declaration of it can be, so the patterns needn't scan the rest.
-fn lines_mentioning<'a>(text: &'a str, name: &str) -> Vec<&'a str> {
+pub(super) fn lines_mentioning<'a>(text: &'a str, name: &str) -> Vec<&'a str> {
     let mut out: Vec<&str> = Vec::new();
     let mut last_start = usize::MAX;
     for (i, _) in text.match_indices(name) {
@@ -2345,7 +2358,7 @@ pub fn search_files(index: &ProjectIndex, query: &str, libraries: bool, limit: u
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     #[test]
@@ -2452,7 +2465,7 @@ mod tests {
         assert_eq!(found, [(1, "load".to_owned(), "Base".to_owned()), (1, "count".to_owned(), "Base".to_owned())]);
     }
 
-    fn project(files: &[(&str, &str)]) -> (std::path::PathBuf, ProjectIndex) {
+    pub(in crate::index) fn project(files: &[(&str, &str)]) -> (std::path::PathBuf, ProjectIndex) {
         // One folder per call: tests run in parallel.
         static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
