@@ -938,11 +938,19 @@ impl<'a> Infer<'a> {
         let name = segment.name.as_str();
         // Most names are only declared elsewhere, or nowhere.
         self.index.symbols_named(name).next()?;
+        // The receivers' types and those above them, with their arguments.
+        let above = |ty: &str| super::extensions::above(self.index, ty.trim_end_matches('?'));
+        let types: Vec<String>;
         let owners: Vec<String> = match owner {
-            Some(owner) => implicit_receivers::chain(self.index, owner),
+            Some(owner) => {
+                types = above(owner);
+                implicit_receivers::chain(self.index, owner)
+            }
             None => {
                 let mut owners: Vec<String> = Vec::new();
-                let found = self.implicit(text, segment.at, depth).into_iter().map(|r| implicit_receivers::chain(self.index, &r.ty));
+                let implicit = self.implicit(text, segment.at, depth);
+                types = implicit.iter().flat_map(|r| above(&r.ty)).collect();
+                let found = implicit.into_iter().map(|r| implicit_receivers::chain(self.index, &r.ty));
                 for class in found.chain([special::receivers(self.index, Lang::Kotlin, text, "", segment.at)]).flatten() {
                     if !owners.contains(&class) {
                         owners.push(class);
@@ -1002,8 +1010,11 @@ impl<'a> Infer<'a> {
                     let class = class.rsplit('.').next().unwrap_or(class);
                     let declared = self.index.symbols_named(class).find(|(p, _, c)| *p == path && c.kind.is_type());
                     class_params = declared.and_then(|(_, _, c)| offset(&source, c)).map(|at| signature::class_type_params(&source, at)).unwrap_or_default();
-                    if let Some(owner) = owner.filter(|_| rank == 0) {
-                        bound.extend(class_params.iter().cloned().zip(parts(owner).1.into_iter().map(str::to_owned)));
+                    if !class_params.is_empty()
+                        && let Some(ty) = types.iter().find(|t| parts(t).0 == class)
+                    {
+                        let args = parts(ty).1.into_iter().map(str::to_owned);
+                        bound.extend(class_params.iter().cloned().zip(args).filter(|(_, ty)| !matches!(ty.as_str(), "?" | "*")));
                     }
                 }
             } else {
@@ -1015,7 +1026,8 @@ impl<'a> Infer<'a> {
                         if !generic && !owners.iter().any(|o| o.rsplit('.').next() == Some(class)) || owner.is_none() && generic {
                             continue;
                         }
-                        if let Some(owner) = owner {
+                        // As the type above it that the extension is on.
+                        if let Some(owner) = types.iter().find(|t| parts(t).0 == class).map(String::as_str).or(owner) {
                             // `Iterable<Long>.sum()` isn't a `List<Int>`'s.
                             let (on, has) = (parts(receiver).1, parts(owner).1);
                             let basic = |t: &str| BASIC.contains(&t);
@@ -1551,7 +1563,7 @@ pub(super) fn unify(pattern: &str, actual: &str, params: &[String], bound: &mut 
 
 /// `ty` with its type parameters replaced by what they stand for; an
 /// unknown one is `?`, or nothing when it is all there is.
-fn substitute(ty: &str, params: &[String], bound: &HashMap<String, String>) -> Option<String> {
+pub(super) fn substitute(ty: &str, params: &[String], bound: &HashMap<String, String>) -> Option<String> {
     if params.is_empty() {
         return Some(ty.to_owned());
     }
@@ -1703,6 +1715,23 @@ fun <T> choose(from: List<T>, onPick: (T) -> Unit, title: () -> String) {}
     }
 
     #[test]
+    fn an_inherited_member_has_its_class_arguments() {
+        let base = "open class Dao<K, T> {\n    fun load(id: K): T? = null\n    fun all(): List<T> = x\n    val state: StateFlow<T> = x\n    fun on(block: (T) -> Unit) {}\n    fun edit(block: T.() -> Unit) {}\n}\nabstract class Named<V> : Dao<String, V>()\nclass Row(val title: String)\nclass RowDao : Named<Row>()\nfun <T> Dao<String, T>.newest(): T = x\n";
+        let (dir, index) = nav::tests::project(&[("Dao.kt", base), ("Main.kt", "class Main : Named<Row>()\n")]);
+        let of = |code: &str| full_type(&index, &code.replacen('|', "", 1), code.find('|').unwrap(), 0);
+        let local = |expr: &str| of(&format!("fun f(dao: RowDao) {{\n    {expr}\n}}\n"));
+        assert_eq!(local("dao.load(\"\")|").as_deref(), Some("Row?"));
+        assert_eq!(local("dao.all()|").as_deref(), Some("List<Row>"));
+        assert_eq!(local("dao.all().first().title|").as_deref(), Some("String"));
+        assert_eq!(local("dao.state|").as_deref(), Some("StateFlow<Row>"));
+        assert_eq!(local("dao.on { it| }").as_deref(), Some("Row"));
+        assert_eq!(local("dao.edit { title| }").as_deref(), Some("String"));
+        assert_eq!(local("dao.newest()|").as_deref(), Some("Row"));
+        assert_eq!(of("class Main : Named<Row>() {\n    fun f() {\n        all()|\n    }\n}\n").as_deref(), Some("List<Row>"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn a_function_gives_its_return_type() {
         assert_eq!(local("Entity(topics[0]).asTopic()|").as_deref(), Some("Topic"), "its body's");
         assert_eq!(local("topics.convert { i, t -> t.tags }|").as_deref(), Some("Map<Topic, List<String>>"));
@@ -1710,7 +1739,7 @@ fun <T> choose(from: List<T>, onPick: (T) -> Unit, title: () -> String) {}
         assert_eq!(local("box.load()|").as_deref(), Some("Result<Topic>"));
         assert_eq!(local("cached|").as_deref(), Some("Topic"), "inherited");
         assert_eq!(typed("class Test : Base() {\n    fun f() {\n        repository|\n    }\n}\n").as_deref(), Some("Repository"), "inherited");
-        assert_eq!(typed("fun f(box: Box<Topic>) {\n    with(box) {\n        load()|\n    }\n}\n").as_deref(), Some("Result<?>"), "of the scope's receiver");
+        assert_eq!(typed("fun f(box: Box<Topic>) {\n    with(box) {\n        load()|\n    }\n}\n").as_deref(), Some("Result<Topic>"), "of the scope's receiver");
         assert_eq!(local("val first = topics.first()\nfirst.apply { tags| }").as_deref(), Some("List<String>"), "of an inferred one");
     }
 

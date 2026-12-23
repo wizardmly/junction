@@ -13,6 +13,7 @@ use super::kotlin_types;
 use super::lang::Lang;
 use super::nav;
 use super::store::{FileEntry, ProjectIndex};
+use super::super_types;
 use super::symbols::{self, Symbol};
 
 /// How deep nested type arguments are compared.
@@ -176,7 +177,8 @@ pub(super) fn direct_supers(index: &ProjectIndex, ty: &str) -> Option<Vec<String
     match class {
         "MutableList" => return with(&["List", "MutableCollection"]),
         "MutableSet" => return with(&["Set", "MutableCollection"]),
-        "ArrayList" | "ArrayDeque" | "LinkedList" | "SnapshotStateList" => return with(&["MutableList"]),
+        "ArrayDeque" => return with(&["MutableList", "AbstractMutableList"]),
+        "ArrayList" | "LinkedList" | "SnapshotStateList" => return with(&["MutableList"]),
         "HashSet" | "LinkedHashSet" | "TreeSet" | "SortedSet" => return with(&["MutableSet"]),
         "PersistentList" => return with(&["ImmutableList"]),
         "PersistentSet" => return with(&["ImmutableSet"]),
@@ -213,9 +215,9 @@ pub(super) fn direct_supers(index: &ProjectIndex, ty: &str) -> Option<Vec<String
     let mut known = false;
     let mut out = Vec::new();
     let name = ty.split(['<', '?']).next().unwrap_or(ty).trim();
-    for (_, _, s) in index.symbols_named(class).filter(|(_, _, s)| s.kind.is_type() && nav::names_type(s, name)) {
+    for (path, entry, s) in index.symbols_named(class).filter(|(_, _, s)| s.kind.is_type() && nav::names_type(s, name)) {
         known = true;
-        out.extend(s.supers.iter().cloned());
+        out.extend(super_types::of(index, path, entry.lang, s, ty));
         if s.kind == symbols::SymbolKind::Enum {
             out.extend([format!("Enum<{class}>"), format!("Comparable<{class}>")]);
         }
