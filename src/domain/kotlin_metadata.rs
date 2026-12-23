@@ -19,6 +19,10 @@ pub struct Metadata {
     pub kind: i32,
     pub d1: Vec<String>,
     pub d2: Vec<String>,
+    /// `pn`: a facade's Kotlin package where it isn't its class's
+    /// (`@JvmPackageName`): `kotlin.collections` of
+    /// `kotlin.collections.unsigned.UArraysKt`.
+    pub package: Option<String>,
 }
 
 // --- Protobuf --------------------------------------------------------------

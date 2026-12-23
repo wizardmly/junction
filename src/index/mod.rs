@@ -3,6 +3,7 @@
 //! Objective-C).
 
 pub mod lang;
+pub mod sources;
 pub mod symbols;
 pub mod bridge;
 pub mod store;

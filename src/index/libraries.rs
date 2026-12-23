@@ -1165,7 +1165,7 @@ fn decompile_stubs(archive: &Path, name: &str, coordinate: &str) -> Option<PathB
     let dest = cache_dir()?.join("decompiled").join(name);
     let marker = dest.join(".junction-complete");
     // The stubs' format version: a change redoes them.
-    let stamp = store::stat(archive).map(|(size, mtime)| format!("4:{size}:{mtime}"))?;
+    let stamp = store::stat(archive).map(|(size, mtime)| format!("5:{size}:{mtime}"))?;
     if read(&marker) == stamp {
         if read(&dest.join(COORDINATE_FILE)) != coordinate {
             std::fs::write(dest.join(COORDINATE_FILE), coordinate).ok();
@@ -1239,6 +1239,20 @@ pub fn decompiled_coordinates(libraries: &[LibraryInfo]) -> Vec<String> {
 /// A decompiled stub's library: `group:artifact:version`, from its folder.
 pub fn decompiled_coordinate(path: &Path) -> Option<String> {
     path.ancestors().skip(1).take(64).find_map(|dir| std::fs::read_to_string(dir.join(COORDINATE_FILE)).ok()).map(|s| s.trim().to_owned())
+}
+
+/// A decompiled stub's library's folder of sources, there once they are
+/// downloaded and [`unpacked`], and the stub's path in the library.
+pub fn decompiled_library(path: &Path) -> Option<(PathBuf, String)> {
+    let root = path.ancestors().skip(1).take(64).find(|dir| dir.join(COORDINATE_FILE).is_file())?;
+    let stub = path.strip_prefix(root).ok()?.to_string_lossy().replace('\\', "/");
+    let cache = cache_dir()?;
+    Some((cache.join("sources").join(root.strip_prefix(cache.join("decompiled")).ok()?), stub))
+}
+
+/// Whether a library's sources are all in its folder.
+pub fn unpacked(sources: &Path) -> bool {
+    sources.join(".junction-complete").is_file()
 }
 
 /// Unpacks the source files of a jar / zip once, into the cache.
