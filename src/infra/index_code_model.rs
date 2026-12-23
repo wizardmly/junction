@@ -245,7 +245,7 @@ impl CodeModel for IndexCodeModel<'_> {
                         // `get(index: Int): Topic` of a `List<Topic>`.
                         let params: Vec<String> = text.class_params.iter().filter(|p| !text.type_params.contains(p)).cloned().collect();
                         if !params.is_empty()
-                            && let Some(actual) = ctx.value_types.iter().find(|t| kotlin_types::class_name(t) == simple)
+                            && let Some(actual) = ctx.value_types.iter().find(|t| kotlin_types::class_name(t).rsplit('.').next() == Some(simple))
                         {
                             let pattern = format!("{simple}<{}>", text.class_params.join(", "));
                             kotlin_types::instantiate(&pattern, actual, &params, &mut [&mut c.tail, &mut c.trailing, &mut c.type_text]);
@@ -938,6 +938,23 @@ mod tests {
         assert_eq!(listed("fun f() { em| }\n"), ["emTop() (lib)"]);
         // What a lambda is passed to isn't known: any may apply.
         assert!(listed("fun f() { unknown { em| } }\n").iter().any(|c| c.starts_with("emString")));
+    }
+
+    #[test]
+    fn inherited_members_have_the_types_of_the_class() {
+        let dao = "package a\n\nabstract class Store<K, V> {\n    fun put(key: K, value: V) {}\n    val entries: Map<K, V> = x\n    fun all(): List<V> = x\n    interface Slot<S> { val held: S }\n}\nclass RowStore : Store<Long, Row>()\nclass Row(val name: String)\n";
+        let (_dir, index) = project(&[("a/Store.kt", dao)]);
+        let model = IndexCodeModel::new(&index, Lang::Kotlin, "Main.kt");
+        let listed = |code: &str| -> Vec<String> {
+            let text = format!("package a\n\n{code}");
+            let out = complete_code::complete(&model, &text.replacen('|', "", 1), text.find('|').unwrap(), false, Some(ImportStyle::Kotlin));
+            out.items.into_iter().map(|c| c.candidate).filter(|c| !of_any(&c.name)).map(|c| format!("{}{}: {}", c.name, c.tail.unwrap_or_default(), c.type_text.unwrap_or_default())).collect()
+        };
+        assert_eq!(listed("fun f(s: RowStore) {\n    s.|\n}\n"), ["all(): List<Row>", "entries: Map<Long, Row>", "put(key: Long, value: Row): Unit"]);
+        assert_eq!(listed("fun f(s: RowStore) {\n    with(s) { pu| }\n}\n")[0], "put(key: Long, value: Row): Unit");
+        assert_eq!(listed("fun f(s: RowStore) {\n    s.entries.values.first().|\n}\n"), ["name: String"]);
+        assert_eq!(listed("fun f(s: RowStore) {\n    s.all().first().|\n}\n"), ["name: String"]);
+        assert_eq!(listed("fun f(s: Store.Slot<Row>) {\n    s.|\n}\n"), ["held: Row"]);
     }
 
     #[test]

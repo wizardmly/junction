@@ -510,6 +510,13 @@ pub(super) fn receiver_type(index: &ProjectIndex, lang: Lang, text: &str, start:
     }
     if lang == Lang::Kotlin {
         let call = text[at + name.len()..].trim_start().starts_with(['(', '{']);
+        // What the function gives, with the types put in.
+        if call
+            && depth == 0
+            && let Some(ty) = super::kotlin_types::receiver_type(index, text, start)
+        {
+            return Some(super::kotlin_types::class_name(&ty));
+        }
         // `repos.first()`: an element of the collection.
         if call && ELEMENT.contains(&name.as_str()) {
             if let Some(ty) = element_type(index, lang, text, at, depth + 1) {
@@ -520,8 +527,11 @@ pub(super) fn receiver_type(index: &ProjectIndex, lang: Lang, text: &str, start:
         if !call && let Some(ty) = smart_cast(text, at, &name) {
             return Some(ty);
         }
-        // What its declaration, its initializer or its function gives.
-        if depth == 0 && let Some(ty) = super::kotlin_types::receiver_type(index, text, start) {
+        // What its declaration or its initializer gives.
+        if !call
+            && depth == 0
+            && let Some(ty) = super::kotlin_types::receiver_type(index, text, start)
+        {
             return Some(super::kotlin_types::class_name(&ty));
         }
         // `for ((id, topic) in topicsById)`: a component of what is
