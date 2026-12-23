@@ -151,8 +151,16 @@ pub fn definitions(index: &ProjectIndex, path: &str, lang: Lang, text: &str, off
         },
     };
     let jvm = matches!(lang, Lang::Java | Lang::Kotlin);
+    // `topic.copy(…)`, which the compiler writes: the data class.
+    if lang == Lang::Kotlin
+        && word == "copy"
+        && call
+        && let Some(class) = receivers.iter().find_map(|ty| super::data_class::of(index, ty))
+    {
+        return vec![symbol_target(class.path, lang, class.symbol)];
+    }
     for (p, e, s) in index.symbols_named(&word) {
-        if !family.contains(&e.lang) {
+        if !family.contains(&e.lang) || jvm && p != path && s.container.is_none() && e.is_local(s) {
             continue;
         }
         if p == path && s.line == line && s.col == col {
@@ -382,8 +390,10 @@ fn used_as_type(text: &str, start: usize, end: usize) -> bool {
 
 /// The identifier before `.` / `->` / `::` / `?.` ending right before `start`.
 pub(super) fn qualifier(text: &str, start: usize) -> Option<(String, usize)> {
+    // `p->x`, not a lambda's or a branch's `x -> f()`.
+    let pointer = text[..start].ends_with("->");
     let before = text[..start].trim_end();
-    let before = before.strip_suffix("?.").or_else(|| before.strip_suffix("!!.")).or_else(|| before.strip_suffix('.')).or_else(|| before.strip_suffix("->")).or_else(|| before.strip_suffix("::"))?;
+    let before = before.strip_suffix("?.").or_else(|| before.strip_suffix("!!.")).or_else(|| before.strip_suffix('.')).or_else(|| before.strip_suffix("->").filter(|_| pointer)).or_else(|| before.strip_suffix("::"))?;
     let mut before = before.trim_end().trim_end_matches(['?', '!']);
     // `items.filter { … }.bar`: the call taking the trailing lambda.
     if let Some(inner) = before.strip_suffix('}') {
@@ -810,7 +820,8 @@ pub(super) fn brace_kind(text: &str, brace: usize) -> Brace {
     if declared {
         return Brace::Declaration;
     }
-    if matches!(name, "if" | "else" | "when" | "for" | "while" | "do" | "try" | "catch" | "finally") {
+    // `flow.catch { … }` is a call.
+    if matches!(name, "if" | "else" | "when" | "for" | "while" | "do" | "try" | "catch" | "finally") && !pre[..begin].ends_with('.') {
         return Brace::Other;
     }
     Brace::Lambda(LambdaCall { name: name.to_owned(), start: begin })

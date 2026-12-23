@@ -936,6 +936,16 @@ impl<'a> Infer<'a> {
     /// or without one, of the implicit receivers, else a top-level one.
     fn callee(&self, text: &str, segment: &Segment, owner: Option<&str>, depth: usize) -> Option<Callee> {
         let name = segment.name.as_str();
+        if name == "copy" && segment.is_call() {
+            // A data class's own: what it is called on.
+            let types = owner.map_or_else(|| self.implicit(text, segment.at, depth).into_iter().map(|r| r.ty).collect(), |ty| vec![ty.to_owned()]);
+            let copied = types.iter().find_map(|ty| Some((ty, super::data_class::of(self.index, &class_name(ty))?)));
+            if let Some((ty, class)) = copied {
+                let bound = class.type_params.iter().cloned().zip(parts(ty).1.into_iter().map(str::to_owned)).collect();
+                let returns = Some(ty.trim_end_matches('?').to_owned());
+                return Some(Callee { text: self.read(class.path)?, signature: Signature { type_params: class.type_params, params: class.params, returns, ..Signature::default() }, bound });
+            }
+        }
         // Most names are only declared elsewhere, or nowhere.
         self.index.symbols_named(name).next()?;
         // The receivers' types and those above them, with their arguments.
@@ -1712,6 +1722,26 @@ fun <T> choose(from: List<T>, onPick: (T) -> Unit, title: () -> String) {}
         assert_eq!(local("topics.forEach { Column { it| } }").as_deref(), Some("Topic"), "a content lambda has no `it`");
         assert_eq!(local("combine(repository.user, repository.getTopics()) { user, all -> all| }").as_deref(), Some("List<Topic>"));
         assert_eq!(local("something { it| }"), None);
+    }
+
+    #[test]
+    fn a_copy_is_of_the_same_type() {
+        let data = "data class Cell<T>(val held: T, val next: Cell<T>?)\n";
+        let (dir, index) = nav::tests::project(&[("Cell.kt", data), ("Other.kt", "fun walk() {\n    fun copy(): Int = 1\n}\nfun edit(block: Cell<Int>.(Int) -> Cell<Int>) {}\n")]);
+        let of = |code: &str| full_type(&index, &code.replacen('|', "", 1), code.find('|').unwrap(), 0);
+        assert_eq!(of("fun f(c: Cell<Int>) {\n    c.copy(next = c)|\n}\n").as_deref(), Some("Cell<Int>"));
+        assert_eq!(of("fun f(c: Cell<Int>?) {\n    c?.copy(next = c).held|\n}\n").as_deref(), Some("Int"));
+        assert_eq!(of("fun f(c: Cell<Int>) {\n    c.apply { copy(next = c)| }\n}\n").as_deref(), Some("Cell<Int>"));
+        let target = |code: &str| {
+            let text = code.replacen('|', "", 1);
+            nav::definitions(&index, "Use.kt", Lang::Kotlin, &text, code.find('|').unwrap()).into_iter().map(|t| format!("{}:{}", t.path, t.name)).collect::<Vec<_>>()
+        };
+        assert_eq!(target("fun f(c: Cell<Int>) {\n    c.co|py(held = 1)\n}\n"), ["Cell.kt:Cell"]);
+        assert_eq!(target("fun f(c: Cell<Int>) {\n    c.copy(he|ld = 1)\n}\n"), ["Cell.kt:held"]);
+        assert_eq!(target("fun f() {\n    edit { it ->\n        co|py(held = it)\n    }\n}\n"), ["Cell.kt:Cell"]);
+        // Another function's own isn't meant.
+        assert_eq!(target("fun f(c: Unknown) {\n    c.co|py()\n}\n"), Vec::<String>::new());
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

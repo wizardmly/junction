@@ -519,7 +519,7 @@ pub(super) fn tail(text: &str, end: usize) -> Option<(Tail, usize)> {
     }
     let begin = text[..end].rfind(|c: char| !is_word_char(c)).map_or(0, |i| i + text[i..].chars().next().map_or(1, char::len_utf8));
     let word = &text[begin..end];
-    if word.is_empty() || matches!(word, "if" | "else" | "when" | "for" | "while" | "try" | "catch" | "finally" | "do" | "return" | "throw" | "in" | "is" | "as" | "null" | "object" | "fun") {
+    if word.is_empty() || !text[..begin].ends_with('.') && matches!(word, "if" | "else" | "when" | "for" | "while" | "try" | "catch" | "finally" | "do" | "return" | "throw" | "in" | "is" | "as" | "null" | "object" | "fun") {
         return None;
     }
     if !segment.is_call() && matches!(word, "true" | "false") {

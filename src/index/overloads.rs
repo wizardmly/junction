@@ -55,9 +55,9 @@ struct Call {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-struct Parameter {
-    name: String,
-    ty: String,
+pub(super) struct Parameter {
+    pub(super) name: String,
+    pub(super) ty: String,
     default: bool,
     vararg: bool,
 }
@@ -218,7 +218,7 @@ pub fn imported_from_elsewhere(index: &ProjectIndex, imports: &[(String, String)
 }
 
 /// Whether the declaration's line has the modifier before the name.
-fn modified(text: &str, symbol: &Symbol, modifier: &str) -> bool {
+pub(super) fn modified(text: &str, symbol: &Symbol, modifier: &str) -> bool {
     let Some(at) = crate::domain::rename::offset_of(text, symbol.line, symbol.col) else { return false };
     let line = text[..at].rfind('\n').map_or(0, |i| i + 1);
     text[line..at].split_whitespace().any(|w| w == modifier)
@@ -607,7 +607,7 @@ fn primary(text: &str, symbol: &Symbol) -> Option<usize> {
 
 /// The parameters of the function, constructor or class `symbol` declared in
 /// `text`; None when they can't be told.
-fn parameters(lang: Lang, text: &str, symbol: &Symbol) -> Option<Vec<Parameter>> {
+pub(super) fn parameters(lang: Lang, text: &str, symbol: &Symbol) -> Option<Vec<Parameter>> {
     let at = crate::domain::rename::offset_of(text, symbol.line, symbol.col)?;
     let mut open = at + text[at..].find(|c: char| !is_word_char(c) && c != '`')?;
     if symbol.kind.is_type() {

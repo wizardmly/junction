@@ -29,6 +29,14 @@ pub struct FileEntry {
     pub bridges: Vec<BridgeItem>,
 }
 
+impl FileEntry {
+    /// Whether `symbol`, which no class holds, is written inside another
+    /// declaration: a function's own, or a member of an object in one.
+    pub fn is_local(&self, symbol: &Symbol) -> bool {
+        self.symbols.iter().any(|o| o.line < symbol.line && symbol.end_line <= o.end_line)
+    }
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct ProjectIndex {
     version: u32,

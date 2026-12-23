@@ -215,7 +215,9 @@ mod tests {
         fun row(spacing: Int = 0, content: @Composable Row.(Int) -> Unit) {}\n\
         fun panel(title: Row.() -> Unit, body: () -> Unit) {}\n\
         fun <T> T.edit(block: T.() -> Unit) {}\n\
-        fun <T> many(vararg items: T, block: List<T>.() -> Unit) {}\n";
+        fun <T> many(vararg items: T, block: List<T>.() -> Unit) {}\n\
+        fun Base.sync(\n    reader: (Row) -> Int,\n    fetch: suspend (Int) -> List<Int>,\n    update: Row.(Int) -> Row,\n    delete: suspend (Int) -> Unit,\n) = run {\n}\n\
+        fun <T> Builder.catch(block: suspend Collector<T>.(Throwable) -> Unit) {}\n";
 
     fn receivers(code: &str) -> Vec<String> {
         let at = code.find('|').unwrap();
@@ -236,6 +238,9 @@ mod tests {
         assert_eq!(receivers("fun f(b: Builder) {\n    b.edit { | }\n}\n"), ["Builder"]);
         assert_eq!(receivers("fun f(b: Builder) {\n    if (true) {\n        b.apply { listOf(1).forEach { | } }\n    }\n}\n"), ["Builder"]);
         assert_eq!(receivers("fun f(b: Builder?) {\n    with(b!!) { | }\n}\n"), ["Builder"]);
+        assert_eq!(receivers("fun f(b: Builder) {\n    b.catch { | }\n}\n"), ["Collector<?>"]);
+        assert_eq!(receivers("fun f(b: Base) {\n    try { } catch (e: Exception) { | }\n}\n"), Vec::<String>::new());
+        assert_eq!(receivers("class A {\n    fun f(b: Builder): Boolean {\n        var first = 0\n        return b.sync(\n            reader = Row::weight,\n            fetch = { current ->\n                first = current <= 0\n                load(after = current)\n            },\n            update = { latest ->\n                |\n            },\n            delete = dao::delete,\n        )\n    }\n}\n"), ["Row", "class A"]);
         assert_eq!(receivers("fun f() {\n    many(\"a\") { | }\n}\n"), ["List<String>"]);
     }
 
