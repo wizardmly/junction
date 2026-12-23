@@ -8,10 +8,11 @@ use std::path::PathBuf;
 
 use crate::domain::completion::{self, Candidate, CandidateKind, CodeContext, CodeModel, Flavor, ImplicitMembers, Scope};
 use crate::domain::imports::ImportStyle;
+use crate::domain::java_in_kotlin;
 use crate::index::data_class;
 use crate::index::extensions;
 use crate::index::implicit_receivers;
-use crate::index::java_interop::Seen;
+use crate::index::java_interop::{self, Seen};
 use crate::index::java_types;
 use crate::index::kotlin_types;
 use crate::index::lang::Lang;
@@ -96,6 +97,21 @@ impl<'a> IndexCodeModel<'a> {
         types.iter().map(|ty| presentation::short_type(ty)).collect()
     }
 
+    /// The classes around `at` and the types above them.
+    fn classes_around(&self, text: &str, at: usize) -> Vec<String> {
+        let line = text[..at].matches('\n').count() as u32;
+        let symbols = symbols::extract_shared(self.lang, text);
+        let mut out = Vec::new();
+        for class in symbols.iter().filter(|s| s.kind.is_type() && s.line <= line && line <= s.end_line) {
+            out.push(class.name.clone());
+            // What is written here, which the index may not have yet.
+            for ty in class.supers.iter().map(|s| kotlin_types::class_name(s)).chain([class.name.clone()]) {
+                out.extend(nav::with_supers(self.index, ty));
+            }
+        }
+        out
+    }
+
     /// The types that are `this` at `at`: the classes around it, the
     /// receivers of the lambdas around it, and the types above them.
     fn implicit_receivers(&self, text: &str, at: usize) -> Vec<String> {
@@ -163,7 +179,8 @@ impl CodeModel for IndexCodeModel<'_> {
             Some(_) if self.lang == Lang::Java && !type_access => java_types::value_types(self.index, text, start),
             _ => Vec::new(),
         };
-        CodeContext { prefix: start..offset, member_access: receivers.is_some(), receivers: receivers.unwrap_or_default(), value_types, type_access, in_comment_or_string, package, imports, implicit_packages }
+        let inherited = (self.jvm() && receivers.is_some()).then(|| self.classes_around(text, start));
+        CodeContext { prefix: start..offset, member_access: receivers.is_some(), receivers: receivers.unwrap_or_default(), value_types, type_access, inherited, in_comment_or_string, package, imports, implicit_packages }
     }
 
     fn locals(&self, text: &str, offset: usize) -> Vec<Candidate> {
@@ -207,6 +224,7 @@ impl CodeModel for IndexCodeModel<'_> {
         let family = self.lang.family();
         let mut out = Vec::new();
         let mut seen_files = std::collections::HashSet::new();
+        let mut accessors: Vec<Accessor> = Vec::new();
         if self.lang == Lang::Kotlin && !type_access {
             out.extend(types.first().and_then(|ty| self.copy_of(ty, ctx.value_types.first().map(String::as_str), Scope::Project)));
         }
@@ -263,14 +281,23 @@ impl CodeModel for IndexCodeModel<'_> {
                         } else {
                             !class_level && !m.kind.is_type() && m.kind != SymbolKind::EnumMember
                         };
-                    if !offered || text.is_some_and(|t| self.out_of_reach(path, t)) {
+                    let kept = |t: &presentation::CompletionText| {
+                        t.protected && path != self.path && ctx.inherited.as_ref().is_some_and(|c| !c.iter().any(|c| nav::owned_by(m.container.as_deref(), c))) && ((self.lang == Lang::Kotlin && kotlin) || ctx.package != self.package_of(path))
+                    };
+                    if !offered || text.is_some_and(|t| self.out_of_reach(path, t) || kept(t)) {
+                        continue;
+                    }
+                    if self.lang == Lang::Kotlin && java && java_interop::is_renamed(&m.name, types) {
                         continue;
                     }
                     let mut c = Candidate::new(m.name.clone(), kind_of(m.kind), scope);
                     c.owner = Some(simple.to_owned());
                     c.flavor = flavor(m);
                     if let Some(text) = text.filter(|t| !t.is_type) {
-                        describe(&mut c, text, None);
+                        if self.lang == Lang::Kotlin && java && !type_access && m.kind.is_callable() && text.type_params.is_empty() {
+                            accessors.extend(Accessor::of(out.len(), text));
+                        }
+                        describe(&mut c, &text.seen_from(self.lang), None);
                         c.deprecated = text.deprecated;
                         // `get(index: Int): Topic` of a `List<Topic>`.
                         let params: Vec<String> = text.class_params.iter().filter(|p| !text.type_params.contains(p)).cloned().collect();
@@ -291,6 +318,7 @@ impl CodeModel for IndexCodeModel<'_> {
                 }
             }
         }
+        as_properties(&mut out, &accessors);
         out
     }
 
@@ -408,7 +436,8 @@ impl CodeModel for IndexCodeModel<'_> {
             let own = classes.first().cloned().unwrap_or_default();
             // The class around it: the file's symbols are its own members.
             let receivers = if receiver.class { classes.iter().filter(|c| **c != own).cloned().collect() } else { classes.clone() };
-            let of = CodeContext { receivers, value_types, member_access: true, type_access: false, ..ctx.clone() };
+            let inherited = (!receiver.class).then(|| self.classes_around(text, at));
+            let of = CodeContext { receivers, value_types, member_access: true, type_access: false, inherited, ..ctx.clone() };
             let scoped = |mut c: Candidate| {
                 c.scope = if !receiver.class && c.owner.as_deref() == Some(own.as_str()) { Scope::Member } else { Scope::BaseMember };
                 c
@@ -456,11 +485,75 @@ impl CodeModel for IndexCodeModel<'_> {
                     describe_type(c, package.as_deref());
                 }
             } else if let Some(text) = text {
-                describe(c, text, package.as_deref());
+                describe(c, &text.seen_from(self.lang), package.as_deref());
             }
             text.is_none_or(|t| !self.out_of_reach(&path, t))
         });
     }
+}
+
+/// A Java method that may be a property's getter or setter in Kotlin.
+struct Accessor {
+    /// Which candidate it is.
+    at: usize,
+    /// What a setter takes; None for a getter.
+    takes: Option<String>,
+    returns: String,
+}
+
+impl Accessor {
+    fn of(at: usize, text: &presentation::CompletionText) -> Option<Accessor> {
+        let returns = text.ty.clone()?;
+        let params = text.params.as_deref()?.trim_start_matches('(').trim_end_matches(')');
+        if params.is_empty() {
+            return (returns != "void").then_some(Accessor { at, takes: None, returns });
+        }
+        let one = !params.contains(',') || params.contains('<') && completion::parameter_types(text.params.as_deref()?).len() == 1;
+        let (ty, _) = params.rsplit_once(' ').filter(|(ty, _)| one && !ty.ends_with("..."))?;
+        Some(Accessor { at, takes: Some(ty.to_owned()), returns })
+    }
+}
+
+/// Java's getters among a Kotlin value's `members` as the properties they
+/// are there, ` (from getText()/setText())`; without the setters, but for
+/// those that return something.
+fn as_properties(members: &mut Vec<Candidate>, accessors: &[Accessor]) {
+    let mut gone = vec![false; members.len()];
+    let mut setters: HashMap<&str, Vec<&Accessor>> = HashMap::new();
+    let names: Vec<String> = accessors.iter().map(|a| members[a.at].name.clone()).collect();
+    for (accessor, name) in accessors.iter().zip(&names).filter(|(a, _)| a.takes.is_some()) {
+        setters.entry(name).or_default().push(accessor);
+    }
+    let fields: std::collections::HashSet<String> = members.iter().filter(|c| !c.kind.is_callable()).map(|c| c.name.clone()).collect();
+    for (accessor, name) in accessors.iter().zip(&names).filter(|(a, _)| a.takes.is_none()) {
+        let Some(property) = java_in_kotlin::property(name) else { continue };
+        let owner = members[accessor.at].owner.clone().unwrap_or_default();
+        if fields.contains(&property) || java_in_kotlin::is_not_property(&owner, name) {
+            continue;
+        }
+        let setter_name = java_in_kotlin::setter(name);
+        let all: Vec<&&Accessor> = setters.get(setter_name.as_str()).into_iter().flatten().filter(|s| s.takes.as_ref() == Some(&accessor.returns)).collect();
+        let deprecated = |a: &Accessor| members[a.at].deprecated;
+        let struck = deprecated(accessor) && all.iter().all(|s| deprecated(s));
+        for s in all.iter().filter(|s| s.returns == "void") {
+            gone[s.at] = true;
+        }
+        let c = &mut members[accessor.at];
+        c.aliases = vec![name.clone()];
+        c.tail = Some(match all.is_empty() {
+            true => format!(" (from {name}())"),
+            false => format!(" (from {name}()/{setter_name}())"),
+        });
+        if !all.is_empty() {
+            c.aliases.push(setter_name);
+        }
+        c.name = property;
+        c.kind = CandidateKind::Property;
+        c.flavor.read_only = Some(all.is_empty());
+        c.deprecated = struck;
+    }
+    let mut gone = gone.into_iter();
+    members.retain(|_| !gone.next().unwrap_or(false));
 }
 
 /// The containers (as symbols write them, `Outer.Inner`) whose members a
@@ -1052,6 +1145,57 @@ mod tests {
         assert_eq!(listed("var b = shelf.load(\"a\"); b.|"), ["title()  String"]);
     }
 
+    /// `c.resources` in Kotlin for Java's `c.getResources()`.
+    #[test]
+    fn java_getters_are_properties() {
+        let context = "package lib;\n\npublic abstract class Screen {\n    public abstract Assets getAssets();\n    public final String getString(int id) { return null; }\n    protected void onDraw() {}\n    public ClassLoader getClassLoader() { return null; }\n}\n";
+        let assets = "package lib;\n\npublic class Assets {\n    public java.util.List<String> getNames() { return null; }\n    public boolean isDirty() { return false; }\n    public void setDirty(boolean dirty) {}\n    public java.net.URL getURL() { return null; }\n}\n";
+        let label = "package lib;\n\npublic class Label<T> extends Screen {\n    private CharSequence text;\n    public int width;\n    public int getWidth() { return 0; }\n    public @Nullable CharSequence getText() { return null; }\n    public final void setText(CharSequence text) {}\n    public final void setText(int id) {}\n    public T getTag() { return null; }\n    public Label setTag(@NonNull T tag) { return this; }\n    public static int getCount() { return 0; }\n    public void getNothing() {}\n}\n";
+        let (_dir, index) = project(&[("lib/Screen.java", context), ("lib/Assets.java", assets), ("lib/Label.java", label)]);
+        let model = IndexCodeModel::new(&index, Lang::Kotlin, "a/Getters.kt");
+        let code = |body: &str| {
+            let text = format!("package a\n\nimport lib.*\n\nfun f(s: Screen, l: Label<String>) {{\n    {body}\n}}\n\nclass Own : Screen() {{\n    fun g() {{\n        onD\n    }}\n}}\n");
+            let at = text.find('|').unwrap();
+            (text.replacen('|', "", 1), at)
+        };
+        let listed = |body: &str| -> Vec<String> {
+            let (text, at) = code(body);
+            let shown = |c: Candidate| format!("{}{}: {}", c.name, c.tail.unwrap_or_default(), c.type_text.unwrap_or_default());
+            complete_code::complete(&model, &text, at, false, Some(ImportStyle::Kotlin)).items.into_iter().filter(|c| !of_any(&c.candidate.name)).map(|c| shown(c.candidate)).collect()
+        };
+        assert_eq!(listed("s.|"), ["assets (from getAssets()): Assets!", "classLoader (from getClassLoader()): ClassLoader!", "getString(id: Int): String!"]);
+        assert_eq!(listed("s.getAss|"), ["assets (from getAssets()): Assets!"]);
+        let of_assets = ["isDirty (from isDirty()/setDirty()): Boolean", "names (from getNames()): (Mutable)List<String!>!", "url (from getURL()): URL!"];
+        assert_eq!(listed("s.assets.|"), of_assets);
+        assert_eq!(listed("val a = s.getAssets()\n    a.|"), of_assets);
+        assert_eq!(listed("with(s) { asse| }")[0], "assets (from getAssets()): Assets!");
+        let of_label = listed("l.|");
+        assert!(of_label.contains(&"text (from getText()/setText()): CharSequence?".to_owned()), "{of_label:?}");
+        assert!(of_label.contains(&"tag (from getTag()/setTag()): String!".to_owned()), "{of_label:?}");
+        assert!(of_label.contains(&"setTag(tag: String): Label!".to_owned()), "one that returns something stays: {of_label:?}");
+        assert!(of_label.contains(&"setText(id: Int): Unit".to_owned()), "{of_label:?}");
+        assert!(of_label.contains(&"getWidth(): Int".to_owned()) && of_label.contains(&"width: Int".to_owned()), "a field goes first: {of_label:?}");
+        assert!(!of_label.iter().any(|l| l.starts_with("onDraw") || l.starts_with("count") || l.starts_with("nothing") || l.starts_with("setText(text")), "{of_label:?}");
+        let (text, _) = code("|");
+        let own = text.find("onD\n").unwrap() + 3;
+        assert_eq!(complete_code::complete(&model, &text, own, false, Some(ImportStyle::Kotlin)).items[0].candidate.name, "onDraw", "a protected one below its class");
+        let goes_to = |body: &str| -> Vec<String> {
+            let (text, at) = code(body);
+            nav::definitions(&index, "a/Getters.kt", Lang::Kotlin, &text, at).into_iter().map(|t| t.name).collect()
+        };
+        assert_eq!(goes_to("s.asse|ts"), ["getAssets"]);
+        assert_eq!(goes_to("s.assets.na|mes"), ["getNames"]);
+        assert_eq!(goes_to("s.assets.ur|l"), ["getURL"]);
+        assert_eq!(goes_to("with(s) { asse|ts }"), ["getAssets"]);
+        assert_eq!(goes_to("l.te|xt = \"a\""), ["setText"]);
+        assert_eq!(goes_to("l.te|xt == null"), ["getText"]);
+        assert_eq!(goes_to("l.te|xt += \"a\""), ["getText", "setText"]);
+        assert_eq!(goes_to("s.assets.is|Dirty = true"), ["setDirty"]);
+        assert_eq!(goes_to("println(s.assets.is|Dirty)"), ["isDirty"]);
+        assert_eq!(goes_to("l.wid|th"), ["width"]);
+        assert_eq!(goes_to("l.cou|nt"), Vec::<String>::new());
+    }
+
     /// The JDK's `List` and Kotlin's, both in the libraries.
     #[test]
     fn each_language_has_its_own_list() {
@@ -1072,7 +1216,7 @@ mod tests {
         let in_kotlin = |ty: &str| listed(Lang::Kotlin, "a/K.kt", &format!("package a\n\nfun f(v: {ty}) {{\n    v.|\n}}\n"));
         assert_eq!(java("List<String>"), ["get(int i)", "replaceAll(UnaryOperator<String> o)", "size()", "sort(Comparator<? super String> c)", "stream()"]);
         assert_eq!(in_kotlin("List<String>"), ["get(index: Int)", "size", "stream()"]);
-        assert_eq!(in_kotlin("MutableList<String>"), ["clear()", "get(index: Int)", "replaceAll(UnaryOperator<String> o)", "size", "stream()"]);
+        assert_eq!(in_kotlin("MutableList<String>"), ["clear()", "get(index: Int)", "replaceAll(o: UnaryOperator<String!>!)", "size", "stream()"]);
         assert_eq!(java("Loaded"), ["load(String s)"], "overridden, with another parameter name");
     }
 

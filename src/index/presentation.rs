@@ -14,6 +14,7 @@ use super::extract_method::{children, descendants};
 use super::kotlin_signature;
 use super::lang::Lang;
 use super::symbols;
+use crate::domain::java_in_kotlin::{Null, shown_type};
 
 /// Each member's text, by the 0-based line of its name and the name.
 pub fn member_texts(lang: Lang, text: &str) -> HashMap<(u32, String), String> {
@@ -119,8 +120,8 @@ pub fn completion_texts(lang: Lang, text: &str) -> HashMap<(u32, String), Comple
             Lang::Kotlin => in_companion(name),
             _ => java_static(name),
         };
-        let Reach { private, internal, hidden, deprecated } = reach(name, text);
-        out.insert((name.start_position().row as u32, text[name.byte_range()].to_owned()), CompletionText { params, ty, receiver, class_level, private, internal, hidden, deprecated, class_params, ..more });
+        let Reach { private, protected, internal, hidden, deprecated } = reach(name, text);
+        out.insert((name.start_position().row as u32, text[name.byte_range()].to_owned()), CompletionText { params, ty, receiver, class_level, private, protected, internal, hidden, deprecated, class_params, ..more });
     };
     for node in descendants(tree.root_node()) {
         match (lang, node.kind()) {
@@ -178,13 +179,15 @@ pub fn completion_texts(lang: Lang, text: &str) -> HashMap<(u32, String), Comple
                         _ => None,
                     })
                     .collect();
-                put(name, Some(format!("({})", list.join(", "))), node.child_by_field_name("type").map(src), None, CompletionText { type_params: type_params(node, text), ..Default::default() });
+                let in_kotlin = java_in_kotlin(node, params, text);
+                put(name, Some(format!("({})", list.join(", "))), node.child_by_field_name("type").map(src), None, CompletionText { type_params: type_params(node, text), in_kotlin, ..Default::default() });
             }
             (Lang::Java, "field_declaration" | "constant_declaration") => {
                 let Some(ty) = node.child_by_field_name("type") else { continue };
                 for declarator in children(node).into_iter().filter(|c| c.kind() == "variable_declarator") {
                     if let Some(name) = declarator.child_by_field_name("name") {
-                        put(name, None, Some(src(ty)), None, Default::default());
+                        let in_kotlin = Some((None, shown_type(&src(ty), null_of(node, text))));
+                        put(name, None, Some(src(ty)), None, CompletionText { in_kotlin, ..Default::default() });
                     }
                 }
             }
@@ -222,6 +225,9 @@ pub struct CompletionText {
     pub class_level: bool,
     /// Declared `private`: out of reach outside its class.
     pub private: bool,
+    /// Declared `protected`: for the classes below its own, and Java's
+    /// package.
+    pub protected: bool,
     /// Declared Kotlin's `internal`: out of reach outside its module.
     pub internal: bool,
     /// `@Deprecated` at the level that leaves it to binaries only.
@@ -238,6 +244,47 @@ pub struct CompletionText {
     /// The receiver its last parameter gives the lambda: `RowScope` for
     /// `content: @Composable RowScope.() -> Unit`.
     pub scope: Option<String>,
+    /// A Java member's parameters and type as Kotlin code sees them:
+    /// `(intent: Intent!)`, `Unit`.
+    pub in_kotlin: Option<(Option<String>, String)>,
+}
+
+impl CompletionText {
+    /// As a `lang` file's list shows it.
+    pub fn seen_from(&self, lang: Lang) -> std::borrow::Cow<'_, CompletionText> {
+        match &self.in_kotlin {
+            Some((params, ty)) if lang == Lang::Kotlin => std::borrow::Cow::Owned(CompletionText { params: params.clone(), ty: Some(ty.clone()), ..self.clone() }),
+            _ => std::borrow::Cow::Borrowed(self),
+        }
+    }
+}
+
+/// What a Java declaration's annotations say of null.
+fn null_of(declaration: Node, text: &str) -> Null {
+    let modifiers = children(declaration).into_iter().filter(|c| c.kind() == "modifiers");
+    modifiers.flat_map(children).map(|a| Null::of(&text[a.byte_range()])).find(|n| *n != Null::Unsaid).unwrap_or_default()
+}
+
+/// A Java method's parameters and return type as Kotlin's.
+fn java_in_kotlin(method: Node, params: Node, text: &str) -> Option<(Option<String>, String)> {
+    let mut list = Vec::new();
+    for p in children(params) {
+        match p.kind() {
+            "formal_parameter" => {
+                let (name, ty) = (p.child_by_field_name("name")?, p.child_by_field_name("type")?);
+                list.push(format!("{}: {}", &text[name.byte_range()], shown_type(&text[ty.byte_range()], null_of(p, text))));
+            }
+            "spread_parameter" => {
+                let named = children(p);
+                let ty = named.iter().find(|c| c.kind() != "modifiers" && c.kind() != "variable_declarator")?;
+                let name = named.iter().find(|c| c.kind() == "variable_declarator")?.child_by_field_name("name")?;
+                list.push(format!("vararg {}: {}", &text[name.byte_range()], shown_type(&text[ty.byte_range()], null_of(p, text))));
+            }
+            _ => {}
+        }
+    }
+    let returns = method.child_by_field_name("type")?;
+    Some((Some(format!("({})", list.join(", "))), shown_type(&text[returns.byte_range()], null_of(method, text))))
 }
 
 /// The names of a declaration's type parameters.
@@ -318,6 +365,7 @@ fn in_companion(name: Node) -> bool {
 #[derive(Default)]
 struct Reach {
     private: bool,
+    protected: bool,
     internal: bool,
     hidden: bool,
     deprecated: bool,
@@ -345,6 +393,7 @@ fn reach(name: Node, text: &str) -> Reach {
         let word = &text[modifier.byte_range()];
         match word {
             "private" => out.private = true,
+            "protected" => out.protected = true,
             "internal" => out.internal = true,
             _ if modifier.kind().ends_with("annotation") => match symbols::deprecation(word) {
                 Some(true) => out.hidden = true,
@@ -470,8 +519,8 @@ mod tests {
         assert_eq!(ty(6, "make"), some("Repo"));
         let java = "class A {\n    int count;\n    String get(int index, String... rest) { return null; }\n}\n";
         let texts = completion_texts(Lang::Java, java);
-        assert_eq!(texts[&(1, "count".to_owned())], CompletionText { ty: some("int"), ..Default::default() });
-        assert_eq!(texts[&(2, "get".to_owned())], CompletionText { params: some("(int index, String... rest)"), ty: some("String"), ..Default::default() });
+        assert_eq!(texts[&(1, "count".to_owned())], CompletionText { ty: some("int"), in_kotlin: Some((None, "Int".to_owned())), ..Default::default() });
+        assert_eq!(texts[&(2, "get".to_owned())], CompletionText { params: some("(int index, String... rest)"), ty: some("String"), in_kotlin: Some((some("(index: Int, vararg rest: String!)"), "String!".to_owned())), ..Default::default() });
     }
 
     #[test]

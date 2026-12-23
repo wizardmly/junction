@@ -252,10 +252,12 @@ impl CompletionProvider for IndexCompletion {
                     let callable = callable && !(c.candidate.trailing.is_some() && brace_follows);
                     let lambda = c.candidate.lambda && callable;
                     let parens = callable && c.candidate.tail.is_none();
+                    // Found by its getter's name: nothing of its own is typed.
+                    let own = c.candidate.aliases.is_empty() || crate::domain::completion::match_score(&typed, &name).is_some();
                     CompletionItem {
                         label: if parens { format!("{name}()") } else { name.clone() },
                         label_details: signature,
-                        filter_text: Some(typed.clone()),
+                        filter_text: Some(if own { typed.clone() } else { String::new() }),
                         kind: Some(kind_of(c.candidate.kind)),
                         detail,
                         insert_text_format: callable.then_some(InsertTextFormat::SNIPPET),

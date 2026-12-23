@@ -11,6 +11,7 @@ use std::rc::Rc;
 
 use super::branches::{self, Branch};
 use super::destructuring;
+use super::java_interop::{self, Seen};
 use super::implicit_receivers::{self, Place, Receiver};
 use super::kotlin_signature::{self as signature, FunctionType, Segment, Signature, Tail, Value, arguments, closing, find_top, parts, tail, type_text};
 use super::lang::Lang;
@@ -21,6 +22,7 @@ use super::store::ProjectIndex;
 use super::symbols::{self, Symbol, SymbolKind};
 use super::types::Typed;
 use crate::domain::imports::ImportStyle;
+use crate::domain::java_in_kotlin::getters;
 
 /// How far receivers, initializers and callees are followed.
 pub(super) const DEPTH: usize = 24;
@@ -947,8 +949,12 @@ impl<'a> Infer<'a> {
                 return Some(Callee { text: self.read(class.path)?, signature: Signature { type_params: class.type_params, params: class.params, returns, ..Signature::default() }, bound });
             }
         }
+        // `context.resources`: Java's `getResources()`.
+        let getters = if segment.is_call() { Vec::new() } else { getters(name) };
         // Most names are only declared elsewhere, or nowhere.
-        self.index.symbols_named(name).next()?;
+        if !std::iter::once(name).chain(getters.iter().map(String::as_str)).any(|n| self.index.symbols_named(n).next().is_some()) {
+            return None;
+        }
         // The receivers' types and those above them, with their arguments.
         let above = |ty: &str| super::extensions::above(self.index, ty.trim_end_matches('?'));
         let types: Vec<String>;
@@ -975,7 +981,14 @@ impl<'a> Infer<'a> {
         // `:Bound` are a type parameter's.
         let receiver = |s: &Symbol| s.detail.as_deref().and_then(|d| d.split(' ').find_map(|w| w.strip_prefix("on:"))).map(|on| parts(on.trim_end_matches('?')).0.to_owned());
         let mut found: Vec<(usize, usize, usize, &str, &Symbol)> = Vec::new();
+        let mut java: Vec<(usize, &str, &super::store::FileEntry, &Symbol)> = Vec::new();
         for (path, entry, s) in self.index.symbols_named(name) {
+            if entry.lang == Lang::Java {
+                if let Some(rank) = owners.iter().position(|o| nav::owned_by(s.container.as_deref(), o)).filter(|_| s.kind.is_callable() == segment.is_call() && !java_interop::is_private(self.index, path, s)) {
+                    java.push((rank, path, entry, s));
+                }
+                continue;
+            }
             if entry.lang != Lang::Kotlin || !(s.kind.is_callable() || matches!(s.kind, SymbolKind::Property | SymbolKind::Field | SymbolKind::Constant | SymbolKind::Variable)) || s.kind == SymbolKind::Constructor {
                 continue;
             }
@@ -1000,6 +1013,21 @@ impl<'a> Infer<'a> {
                 _ => {}
             }
         }
+        // Java's members, but where Kotlin has a type of its own.
+        if java.is_empty() && !found.iter().any(|f| f.0 < owners.len()) {
+            for (path, entry, s) in getters.iter().flat_map(|n| self.index.symbols_named(n)).filter(|(_, e, _)| e.lang == Lang::Java) {
+                let Some(rank) = owners.iter().position(|o| nav::owned_by(s.container.as_deref(), o)) else { continue };
+                if super::java_types::is_getter(self.index, path, s) {
+                    java.push((rank, path, entry, s));
+                }
+            }
+        }
+        for (rank, path, entry, s) in java {
+            let class = s.container.as_deref().unwrap_or_default();
+            if s.kind != SymbolKind::Constructor && !s.kind.is_type() && entry.holding_member(s).is_none() && Seen::of(self.index, Lang::Kotlin, path, class).has(&s.name, &owners) {
+                found.push((rank, 0, usize::from(ProjectIndex::is_external(path)), path, s));
+            }
+        }
         found.sort_by_key(|(rank, distance, far, ..)| (*rank, *distance, *far));
         let mut fallback = None;
         // Those that fit, as far from the receiver as the first that does.
@@ -1012,7 +1040,9 @@ impl<'a> Infer<'a> {
             let member = rank < owners.len();
             let Some(source) = self.read(path) else { continue };
             let Some(at) = offset(&source, s) else { continue };
-            let signature = signature::signature(&source, at);
+            let in_java = self.index.file(path).is_some_and(|e| e.lang == Lang::Java);
+            let signature = if in_java { super::java_types::in_kotlin(&source, s) } else { Some(signature::signature(&source, at)) };
+            let Some(signature) = signature else { continue };
             let mut bound = HashMap::new();
             let mut class_params = Vec::new();
             if member {
@@ -1020,7 +1050,7 @@ impl<'a> Infer<'a> {
                 if let Some(class) = s.container.as_deref() {
                     let class = class.rsplit('.').next().unwrap_or(class);
                     let declared = self.index.symbols_named(class).find(|(p, _, c)| *p == path && c.kind.is_type());
-                    class_params = declared.and_then(|(_, _, c)| offset(&source, c)).map(|at| signature::class_type_params(&source, at)).unwrap_or_default();
+                    class_params = declared.and_then(|(_, _, c)| if in_java { Some(super::java_types::class_type_params(&source, c)) } else { offset(&source, c).map(|at| signature::class_type_params(&source, at)) }).unwrap_or_default();
                     if !class_params.is_empty()
                         && let Some(ty) = types.iter().find(|t| parts(t).0 == class)
                     {

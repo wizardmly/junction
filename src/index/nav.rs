@@ -8,7 +8,7 @@ use std::path::Path;
 use super::bridge::Role;
 use super::lang::Lang;
 use super::store::ProjectIndex;
-use super::symbols::SymbolKind;
+use super::symbols::{Symbol, SymbolKind};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Target {
@@ -197,6 +197,8 @@ pub fn definitions(index: &ProjectIndex, path: &str, lang: Lang, text: &str, off
         let here = holder.is_some_and(|m| implied && p == path && m.line <= line && line <= m.end_line);
         if here && !receivers.is_empty() {
             score += RECEIVER * 201;
+        } else if lang == Lang::Kotlin && e.lang == Lang::Java && !receivers.is_empty() && s.container.is_some() && !s.kind.is_type() && super::java_interop::is_private(index, p, s) {
+            continue;
         } else if let Some(depth) = receivers.iter().position(|r| owned_by(s.container.as_deref(), r) || companion(r)).filter(|_| holder.is_none()) {
             score += RECEIVER * (200 - depth.min(199) as i32);
         } else if jvm && ProjectIndex::is_external(p) && (holder.is_some() && p != path || !usage.reaches(p, e, s)) {
@@ -214,6 +216,13 @@ pub fn definitions(index: &ProjectIndex, path: &str, lang: Lang, text: &str, off
         score += shared_prefix(p, path) as i32;
         kinds.push((s.kind.is_type(), s.kind == super::symbols::SymbolKind::Constructor));
         candidates.push((score, symbol_target(p, e.lang, s)));
+    }
+    // `context.resources`: Java's `getResources()`.
+    if lang == Lang::Kotlin && !call && !as_type && !receivers.is_empty() && (word.starts_with("is") || !candidates.iter().any(|(score, _)| *score >= RECEIVER)) {
+        let accessors = java_accessors(index, text, &word, range.end, &receivers);
+        if !accessors.is_empty() {
+            return accessors;
+        }
     }
     // The JDK's `String` and Kotlin's are both in the libraries.
     if jvm && !receivers.is_empty() {
@@ -1245,6 +1254,43 @@ pub(super) fn of_scope<T>(text: &str, class: &str, found: &mut Vec<T>, path: imp
     if found.iter().any(|f| !super::java_interop::is_kotlin_own(path(f))) {
         found.retain(|f| !super::java_interop::is_kotlin_own(path(f)));
     }
+}
+
+/// The Java getter that the property `name` is in Kotlin, on a value of the
+/// first of `receivers`, the rest being those above it; its setter where
+/// the use ending at `end` assigns, both for `+=`.
+fn java_accessors(index: &ProjectIndex, text: &str, name: &str, end: usize, receivers: &[String]) -> Vec<Target> {
+    use crate::domain::java_in_kotlin;
+    // `topics.first { … }` is a call.
+    if text[end..].trim_start_matches([' ', '\t']).starts_with('{') {
+        return Vec::new();
+    }
+    let methods = |name: &str| -> Vec<(&str, &Symbol)> {
+        // Not what a Kotlin type of the same name has no part in.
+        let seen = |p: &str, s: &Symbol| s.container.as_deref().is_some_and(|c| super::java_interop::Seen::of(index, Lang::Kotlin, p, c).has(name, receivers));
+        let all: Vec<_> = index.symbols_named(name).filter(|(p, e, s)| e.lang == Lang::Java && seen(p, s)).collect();
+        let of = |r: &String| all.iter().filter(|(_, e, s)| owned_by(s.container.as_deref(), r) && e.holding_member(s).is_none()).map(|(p, _, s)| (*p, *s)).collect::<Vec<_>>();
+        receivers.iter().map(of).find(|found| !found.is_empty()).unwrap_or_default()
+    };
+    let Some((getter, found)) = java_in_kotlin::getters(name).into_iter().find_map(|getter| {
+        let found: Vec<_> = methods(&getter).into_iter().filter(|(p, s)| super::java_types::is_getter(index, p, s)).collect();
+        (!found.is_empty()).then_some((getter, found))
+    }) else {
+        return Vec::new();
+    };
+    let after = text[end..].trim_start();
+    let assigned = after.starts_with('=') && !after.starts_with("==");
+    let updated = ["+=", "-=", "*=", "/=", "%=", "++", "--"].iter().any(|op| after.starts_with(op));
+    let signature = |(path, s): &(&str, &Symbol)| super::java_types::in_kotlin(&index.read_text(path)?, s);
+    let mut out = Vec::new();
+    if assigned || updated {
+        let ty = found.first().and_then(signature).and_then(|s| s.returns);
+        out = methods(&java_in_kotlin::setter(&getter)).into_iter().filter(|m| signature(m).is_some_and(|s| s.params.len() == 1 && Some(&s.params[0].1) == ty.as_ref())).collect();
+    }
+    if out.is_empty() || updated {
+        out.splice(0..0, found);
+    }
+    dedup(out.into_iter().map(|(p, s)| symbol_target(p, Lang::Java, s)).collect())
 }
 
 /// Whether the file at `path` declares into `package` (`a/b`), by its
