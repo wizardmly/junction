@@ -57,6 +57,7 @@ mod select_word;
 pub mod selection;
 pub mod generate;
 pub mod overrides;
+mod branches;
 mod smart_cast;
 pub mod special;
 pub mod lsp;

@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 
+use super::branches::{self, Branch};
 use super::destructuring;
 use super::kotlin_signature::{self as signature, FunctionType, Segment, Signature, Tail, Value, arguments, closing, find_top, parts, tail, type_text};
 use super::lang::Lang;
@@ -89,6 +90,21 @@ pub(super) fn element(ty: &str) -> Option<String> {
         (name, []) => name.strip_suffix("Array").filter(|t| matches!(*t, "Boolean" | "Byte" | "Char" | "Short" | "Int" | "Long" | "Float" | "Double")).map(str::to_owned),
         _ => None,
     }
+}
+
+/// The type above one of the standard library's or kotlinx.coroutines'.
+fn library_super(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "MutableList" | "ArrayList" | "ImmutableList" | "PersistentList" | "SnapshotStateList" => "List",
+        "MutableSet" | "HashSet" | "LinkedHashSet" | "ImmutableSet" | "PersistentSet" => "Set",
+        "List" | "Set" => "Collection",
+        "MutableStateFlow" => "StateFlow",
+        "StateFlow" | "MutableSharedFlow" => "SharedFlow",
+        "SharedFlow" => "Flow",
+        "MutableState" => "State",
+        _ if name != "Map" && is_map(name) => "Map",
+        _ => return None,
+    })
 }
 
 /// `ty`, or null.
@@ -177,6 +193,13 @@ pub fn type_of(index: &ProjectIndex, text: &str, range: Range<usize>) -> Option<
 /// argument that can't be told.
 pub fn expression_type(index: &ProjectIndex, text: &str, range: Range<usize>) -> Option<String> {
     Infer::new(index).expression(text, range, 0)
+}
+
+/// The type of the `if`, `when` or `try` at `range`; None when it is
+/// something else.
+pub fn branches_type(index: &ProjectIndex, text: &str, range: Range<usize>) -> Option<String> {
+    let ty = branches::starts(&text[range.clone()]).then(|| Infer::new(index).expression(text, range, 0))??;
+    Some(if is_complete(&ty) { ty } else { class_name(&ty) })
 }
 
 /// The type the name or member in `range` is smart cast to, and the one
@@ -294,7 +317,7 @@ enum Passed {
 struct Infer<'a> {
     index: &'a ProjectIndex,
     texts: RefCell<HashMap<String, Option<Rc<str>>>>,
-    /// The trees of the texts looked for smart casts in, by their address.
+    /// The trees of the texts looked into, by their address.
     trees: RefCell<Vec<(*const u8, usize, Option<tree_sitter::Tree>)>>,
     /// Where the expression ends whose declared type is asked for.
     uncast: Option<usize>,
@@ -308,6 +331,16 @@ impl<'a> Infer<'a> {
 
     fn read(&self, path: &str) -> Option<Rc<str>> {
         self.texts.borrow_mut().entry(path.to_owned()).or_insert_with(|| self.index.read_text(path).map(Rc::from)).clone()
+    }
+
+    fn tree(&self, text: &str) -> Option<tree_sitter::Tree> {
+        let key = (text.as_ptr(), text.len());
+        let parsed = self.trees.borrow().iter().find(|t| (t.0, t.1) == key).map(|t| t.2.clone());
+        parsed.unwrap_or_else(|| {
+            let tree = symbols::parse(Lang::Kotlin, text);
+            self.trees.borrow_mut().push((key.0, key.1, tree.clone()));
+            tree
+        })
     }
 
     fn full(&self, text: &str, end: usize, depth: usize) -> Option<String> {
@@ -351,14 +384,7 @@ impl<'a> Infer<'a> {
         if self.uncast == Some(end) || !ty.as_deref().is_some_and(|t| t.ends_with('?')) && !checked() || !smart_cast::has_checks(text) {
             return ty;
         }
-        let key = (text.as_ptr(), text.len());
-        let parsed = self.trees.borrow().iter().find(|t| (t.0, t.1) == key).map(|t| t.2.clone());
-        let tree = parsed.unwrap_or_else(|| {
-            let tree = symbols::parse(Lang::Kotlin, text);
-            self.trees.borrow_mut().push((key.0, key.1, tree.clone()));
-            tree
-        });
-        let (Some(tree), Some(start)) = (tree, chain_start(text, end)) else { return ty };
+        let (Some(tree), Some(start)) = (self.tree(text), chain_start(text, end)) else { return ty };
         let cast = smart_cast::at(&tree, text, start..end, &|end| self.is_stable(text, end, depth).unwrap_or(false));
         // By the text, for code that doesn't parse yet.
         let class = cast.ty.or_else(|| nav::smart_cast(text, segment.at, name).filter(|_| segment.receiver.is_none()));
@@ -402,12 +428,20 @@ impl<'a> Infer<'a> {
         let from = range.start + (source.len() - source.trim_start().len());
         let range = from..(range.start + source.trim_end().len()).max(from);
         let source = &text[range.clone()];
-        if source.is_empty() || ["if", "when", "try", "object", "fun", "{", "return", "throw"].iter().any(|k| source.strip_prefix(k).is_some_and(|r| !r.starts_with(is_word_char))) {
+        if branches::starts(source)
+            && let Some(found) = branches::of(&self.tree(text)?, text, &range)
+        {
+            return self.common(text, found, depth);
+        }
+        if source.is_empty() || ["object", "fun", "{", "return", "throw"].iter().any(|k| source.strip_prefix(k).is_some_and(|r| !r.starts_with(is_word_char))) {
             return None;
         }
         if let Some(at) = find_top(text, &range, "?:") {
             let left = self.expression(text, range.start..at, depth + 1).map(|t| t.trim_end_matches('?').to_owned());
             return left.or_else(|| self.expression(text, at + 2..range.end, depth + 1));
+        }
+        if branches::starts(source) {
+            return None;
         }
         if ["&&", "||", "==", "!=", " is ", " !is ", " in ", " !in ", " < ", " > ", " <= ", " >= "].iter().any(|op| find_top(text, &range, op).is_some()) {
             return Some("Boolean".to_owned());
@@ -440,9 +474,64 @@ impl<'a> Infer<'a> {
         (start == range.start || start > range.start && text[range.start..start].trim() == "-").then(|| self.full(text, range.end, depth + 1))?
     }
 
+    /// The type the branches of an `if`, `when` or `try` have together.
+    fn common(&self, text: &str, branches: Vec<Branch>, depth: usize) -> Option<String> {
+        let mut null = false;
+        let mut types: Vec<String> = Vec::new();
+        for branch in branches {
+            let ty = match branch {
+                Branch::Leaves => continue,
+                Branch::Unit => "Unit".to_owned(),
+                Branch::Value(range) if &text[range.clone()] == "null" => {
+                    null = true;
+                    continue;
+                }
+                Branch::Value(range) => self.expression(text, range, depth + 1)?,
+            };
+            null |= ty.ends_with('?');
+            let ty = ty.trim_end_matches('?').to_owned();
+            if !types.contains(&ty) {
+                types.push(ty);
+            }
+        }
+        // `emptyList()` beside a `List<Topic>` is one too.
+        let told: Vec<String> = types.iter().filter(|t| is_complete(t)).cloned().collect();
+        types.retain(|t| is_complete(t) || !told.iter().any(|o| parts(o).0 == parts(t).0));
+        let ty = match types.as_slice() {
+            [] => "Nothing".to_owned(),
+            [only] => only.clone(),
+            [first, others @ ..] => {
+                let others: Vec<Vec<String>> = others.iter().map(|t| self.supers(t)).collect();
+                let same = |a: &str, b: &str| a == b || a.rsplit('.').next() == b.rsplit('.').next() && (!a.contains('.') || !b.contains('.'));
+                self.supers(first).into_iter().find(|s| others.iter().all(|o| o.iter().any(|t| same(s, t))))?
+            }
+        };
+        Some(if null { nullable(ty) } else { ty })
+    }
+
+    /// `ty` and the types above it, the nearest first.
+    fn supers(&self, ty: &str) -> Vec<String> {
+        let (mut name, args) = parts(ty);
+        let args = if args.is_empty() { String::new() } else { format!("<{}>", args.join(", ")) };
+        let mut out = vec![ty.to_owned()];
+        while let Some(above) = library_super(name) {
+            out.push(format!("{above}{args}"));
+            name = above;
+        }
+        if out.len() == 1 {
+            out.extend(nav::with_supers(self.index, class_name(ty)).into_iter().skip(1).filter(|s| s != "Any"));
+        }
+        out
+    }
+
     /// What the lambda whose body is `body` returns: its last statement.
     fn lambda_result(&self, text: &str, body: Range<usize>, depth: usize) -> Option<String> {
         let source = &text[body.clone()];
+        if ["if", "when", "try"].iter().any(|k| source.contains(k))
+            && let Some(last) = self.tree(text).and_then(|tree| branches::last_of(&tree, body.start - 1..body.end + 1))
+        {
+            return self.expression(text, last, depth + 1);
+        }
         let from = if destructuring::parameters(source).is_empty() { body.start } else { body.start + source.find("->")? + 2 };
         let end = from + text[from..body.end].trim_end().len();
         // The last statement starts on the line its last chain does.
@@ -508,8 +597,13 @@ impl<'a> Infer<'a> {
                 _ => {}
             }
             if name.starts_with(char::is_uppercase) {
-                let constant = self.index.symbols_named(name).any(|(_, _, s)| s.kind == SymbolKind::EnumMember && nav::owned_by(s.container.as_deref(), &ty));
-                return Some(if constant { ty } else { name.to_owned() });
+                let of_type = |kind: fn(SymbolKind) -> bool| self.index.symbols_named(name).any(|(_, _, s)| kind(s.kind) && nav::owned_by(s.container.as_deref(), &ty));
+                return Some(match () {
+                    _ if of_type(|k| k == SymbolKind::EnumMember) => ty,
+                    // Other classes may have a `Success` too.
+                    _ if of_type(SymbolKind::is_type) => format!("{ty}.{name}"),
+                    _ => name.to_owned(),
+                });
             }
             return self.returned(self.callee(text, segment, Some(&ty), depth)?, text, segment, depth);
         }
@@ -721,10 +815,15 @@ impl<'a> Infer<'a> {
                 return Some(format!("{list}<{args}>"));
             }
             let of = |(_, r): (Option<String>, Range<usize>)| self.expression(text, r, depth + 1);
-            let item = arguments(text, segment.args.clone()?).into_iter().take(3).find_map(of)?;
+            let item = arguments(text, segment.args.clone().unwrap_or_default()).into_iter().take(3).find_map(of);
             if is_map(list) {
-                return (parts(&item).0 == "Pair").then(|| format!("{list}<{}>", parts(&item).1.join(", ")));
+                return Some(match item.as_deref().map(parts) {
+                    Some(("Pair", args)) => format!("{list}<{}>", args.join(", ")),
+                    _ => format!("{list}<?, ?>"),
+                });
             }
+            // `emptyList()`: what it is used as tells.
+            let item = item.unwrap_or_else(|| "?".to_owned());
             let item = if name.ends_with("NotNull") { item.trim_end_matches('?').to_owned() } else { item };
             return Some(format!("{list}<{item}>"));
         }
@@ -787,7 +886,11 @@ impl<'a> Infer<'a> {
 
     fn value(&self, source: &str, value: Value, depth: usize) -> Option<String> {
         match value {
-            Value::Expression(range) => self.expression(source, range, depth + 1),
+            Value::Expression(range) => {
+                // An `else` on its own line belongs to it.
+                let end = if branches::starts(&source[range.clone()]) { self.tree(source).and_then(|tree| branches::end(&tree, range.start)) } else { None };
+                self.expression(source, range.start..end.unwrap_or(range.end), depth + 1)
+            }
             Value::Delegate(range) => {
                 let ty = self.expression(source, range, depth + 1)?;
                 let (outer, args) = parts(&ty);
@@ -1470,6 +1573,35 @@ fun <T> choose(from: List<T>, onPick: (T) -> Unit, title: () -> String) {}
         let at = text.rfind("holder.topic").unwrap();
         assert_eq!(smart_cast_at(&index, text, at..at + 12), Some(("Topic".to_owned(), "Topic?".to_owned())));
         assert_eq!(smart_cast_at(&index, text, at..at + 6), None);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn branches_have_their_common_type() {
+        let model = "sealed interface State {\n    data object Loading : State\n    data class Shown(val topics: List<Topic>) : State\n}\nabstract class Base\nclass Left : Base()\nclass Right : Base()\nsealed interface Another {\n    class Shown : Another\n}\nclass Topic(val id: String, val name: String?)\nfun pick(x: Boolean) =\n    if (x) Left()\n    else Right()\n";
+        let (dir, index) = nav::tests::project(&[("Model.kt", model)]);
+        let ask = |body: &str| {
+            let text = format!("fun f(topic: Topic?, topics: List<Topic>, x: Boolean, n: Int) {{\n{body}\n}}\n");
+            let at = text.rfind('|').unwrap();
+            full_type(&index, &format!("{}{}", &text[..at], &text[at + 1..]), at, 0)
+        };
+        assert_eq!(ask("val a = if (x) \"one\" else \"two\"\na|").as_deref(), Some("String"));
+        assert_eq!(ask("val a = if (x) 1 else null\na|").as_deref(), Some("Int?"));
+        assert_eq!(ask("val a = if (topic != null) topic else return\na|").as_deref(), Some("Topic"));
+        assert_eq!(ask("val a = if (x) topic?.name else \"\"\na|").as_deref(), Some("String?"));
+        assert_eq!(ask("val a = when {\n    x -> State.Loading\n    else -> State.Shown(topics)\n}\na|").as_deref(), Some("State"));
+        assert_eq!(ask("val a = when (n) {\n    1 -> Left()\n    2 -> error(\"no\")\n    else -> Right()\n}\na|").as_deref(), Some("Base"));
+        assert_eq!(ask("val a = if (x) topics else emptyList()\na|").as_deref(), Some("List<Topic>"));
+        assert_eq!(ask("val a = if (x) topics else topics.toMutableList()\na|").as_deref(), Some("List<Topic>"));
+        assert_eq!(ask("val a = try {\n    topics.first()\n} catch (e: Exception) {\n    null\n}\na|").as_deref(), Some("Topic?"));
+        assert_eq!(ask("val a = State.Loading\na|").as_deref(), Some("State.Loading"));
+        assert_eq!(ask("val a = if (x) 1 else \"\"\na|"), None);
+        assert_eq!(ask("val a =\n    if (x) 1\n    else 2\na|").as_deref(), Some("Int"));
+        assert_eq!(ask("val a = when (n) {\n    1 -> topic\n    else -> null\n} ?: return\na|").as_deref(), Some("Topic"));
+        assert_eq!(ask("(if (x) topics else null)|").as_deref(), Some("List<Topic>?"));
+        assert_eq!(ask("pick(x)|").as_deref(), Some("Base"));
+        assert_eq!(ask("val a = topics.map { if (x) it.id else \"\" }\na|").as_deref(), Some("List<String>"));
+        assert_eq!(ask("val a = topics.map { t ->\n    log()\n    when (n) {\n        1 -> t\n        else -> t\n    }\n}\na|").as_deref(), Some("List<Topic>"));
         std::fs::remove_dir_all(&dir).ok();
     }
 }

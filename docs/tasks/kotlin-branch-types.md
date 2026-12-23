@@ -2,12 +2,12 @@
 id: kotlin-branch-types
 title: Kotlin 的 if / when / try 表达式也能推出类型
 features: [编辑器, Type Info, 补全, Introduce Variable]
-status: claimed
+status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/kotlin-branch-types
 pr:
 claimed: 2026-12-23
-files: [src/index/kotlin_types.rs, src/index/branches.rs, src/index/kotlin_signature.rs, src/index/type_info.rs]
+files: [src/index/kotlin_types.rs, src/index/branches.rs, src/index/introduce.rs, src/index/type_info.rs, src/ui/file_editor/type_info.rs]
 ---
 
 ## 要做什么
@@ -21,3 +21,9 @@ files: [src/index/kotlin_types.rs, src/index/branches.rs, src/index/kotlin_signa
 ### 2026-12-23
 
 - 认领。
+- `index::branches`（新）：`of(tree, text, range)` 给出每个分支的结果（`Branch::Value` / `Unit` / `Leaves`），`end` 找表达式真正的结尾（`else` 单独一行时 `signature::value` 会在上一行就断开），`last_of` 找 lambda 最后一句。
+- `Infer::common` 合成共同类型：去重，`null` 变可空，`emptyList()` 跟着旁边的 `List<Topic>` 走，不同的类取最近的共同父类型（`Infer::supers`，标准库和协程的容器在 `library_super`）。没有共同父类型时推不出。
+- `State.Shown(…)` 现在推成 `State.Shown` 而不是 `Shown`：nowinandroid 里有好几个 `Success`，只按简单名找父类型会找错。`emptyList()` / `mutableListOf()` 没有元素时推成 `List<?>`，以前推不出。
+- `introduce::is_value`：这三种只有值被用到时才算表达式，Introduce Variable 和 Type Info 的 Expressions 列表里才有它们。
+- 测过：单元测试；nowinandroid 里的 `if` / `when` / `try` 逐个核对，20708 个名字和成员问一遍 7.8 秒，没有变慢；Linux Xvfb 实测 Type Info、Introduce Variable、补全。
+- 没做：交叉类型；扩展函数里的 `this` 作为分支的值。
