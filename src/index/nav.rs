@@ -155,9 +155,9 @@ pub fn definitions(index: &ProjectIndex, path: &str, lang: Lang, text: &str, off
         },
     };
     // `load()`, `this.load()`: what the class around it, anonymous too, has.
-    let before = text[..range.start].trim_end();
+    let before = &text[..code_before(text, range.start)];
     let accessed = before.ends_with('.') || before.ends_with("::");
-    let implied = !accessed || qualifier(text, range.start).is_some_and(|(q, at)| q == "this" && !text[..at].trim_end().ends_with('.'));
+    let implied = !accessed || qualifier(text, range.start).is_some_and(|(q, at)| q == "this" && !text[..code_before(text, at)].ends_with('.'));
     // `topic.copy(…)`, which the compiler writes: the data class.
     if lang == Lang::Kotlin
         && word == "copy"
@@ -443,13 +443,51 @@ fn used_as_type(text: &str, start: usize, end: usize) -> bool {
     ident > 0 && trimmed[ident..].trim_start().starts_with(['=', ';', ',', ')', ':'])
 }
 
+/// Where the code before `end` ends, past blanks and the comments on the
+/// lines above: the full stop of `// Loads all.` starts no member.
+pub(super) fn code_before(text: &str, end: usize) -> usize {
+    let mut end = end;
+    loop {
+        let code = text[..end].trim_end();
+        let at = if let Some(comment) = code.strip_suffix("*/") {
+            comment.rfind("/*")
+        } else if text[code.len()..end].contains('\n') {
+            let line = code.rfind('\n').map_or(0, |i| i + 1);
+            code[line..].contains("//").then(|| comment_start(&code[line..])).flatten().map(|at| line + at)
+        } else {
+            None
+        };
+        match at {
+            Some(at) => end = at,
+            None => return code.len(),
+        }
+    }
+}
+
+/// Where the `//` comment that ends `line` starts.
+fn comment_start(line: &str) -> Option<usize> {
+    let (mut quoted, mut escaped, mut before) = (None, false, ' ');
+    for (i, c) in line.char_indices() {
+        match quoted {
+            Some(_) if escaped => escaped = false,
+            Some(_) if c == '\\' => escaped = true,
+            Some(q) => quoted = Some(q).filter(|q| *q != c),
+            None if matches!(c, '"' | '\'') => quoted = Some(c),
+            None if c == '/' && before == '/' => return Some(i - 1),
+            None => {}
+        }
+        before = if quoted.is_some() { ' ' } else { c };
+    }
+    None
+}
+
 /// The identifier before `.` / `->` / `::` / `?.` ending right before `start`.
 pub(super) fn qualifier(text: &str, start: usize) -> Option<(String, usize)> {
     // `p->x`, not a lambda's or a branch's `x -> f()`.
     let pointer = text[..start].ends_with("->");
-    let before = text[..start].trim_end();
+    let before = &text[..code_before(text, start)];
     let before = before.strip_suffix("?.").or_else(|| before.strip_suffix("!!.")).or_else(|| before.strip_suffix('.')).or_else(|| before.strip_suffix("->").filter(|_| pointer)).or_else(|| before.strip_suffix("::"))?;
-    let mut before = before.trim_end().trim_end_matches(['?', '!']);
+    let mut before = before[..code_before(before, before.len())].trim_end_matches(['?', '!']);
     // `items.filter { … }.bar`: the call taking the trailing lambda.
     if let Some(inner) = before.strip_suffix('}') {
         before = inner[..unmatched_before(inner, inner.len(), '{', '}')?].trim_end();
@@ -478,7 +516,7 @@ pub fn type_qualified(lang: Lang, text: &str, start: usize, receiver: &str) -> b
     if !matches!(lang, Lang::Kotlin | Lang::Java) {
         return false;
     }
-    let Some(before) = text[..start].trim_end().strip_suffix('.') else { return false };
+    let Some(before) = text[..code_before(text, start)].strip_suffix('.') else { return false };
     let before = before.trim_end();
     let begin = before.rfind(|c: char| !is_word_char(c)).map_or(0, |i| i + before[i..].chars().next().unwrap().len_utf8());
     let word = &before[begin..];
@@ -523,7 +561,7 @@ pub fn effectively_internal(symbols: &[super::symbols::Symbol], lines: &[&str], 
 pub fn member_receivers(index: &ProjectIndex, lang: Lang, text: &str, start: usize) -> Option<Vec<String>> {
     let Some((q, at)) = qualifier(text, start) else {
         // `"text".`, `(a ?: b).`: no name before the dot.
-        let ty = (lang == Lang::Kotlin && text[..start].trim_end().ends_with('.')).then(|| super::kotlin_types::receiver_type(index, text, start))??;
+        let ty = (lang == Lang::Kotlin && text[..code_before(text, start)].ends_with('.')).then(|| super::kotlin_types::receiver_type(index, text, start))??;
         return Some(with_supers(index, super::kotlin_types::class_name(&ty)));
     };
     if let Some(receiver) = receiver_type(index, lang, text, start, 0) {
@@ -3063,6 +3101,18 @@ pub(super) mod tests {
         assert!(declared_with("    internal val privateCount = 0", "privateCount", "internal"));
         assert!(declared_with("internal fun helper() {}", "helper", "internal"));
         assert!(!declared_with("fun internalHelper() = internal()", "internalHelper", "internal"));
+    }
+
+    #[test]
+    fn a_comments_full_stop_starts_no_member() {
+        let found = |text: &str| qualifier(text, text.len()).map(|(word, _)| word);
+        assert_eq!(found("load()\n    // Loads all of them.\n    "), None);
+        assert_eq!(found("load() /* All of them. */\n    "), None);
+        assert_eq!(found("topics // All of them.\n    // And more.\n    .").as_deref(), Some("topics"));
+        assert_eq!(found("val url = \"https://a.b\"\n    .").as_deref(), None);
+        assert_eq!(found("topics\n    .map { it }\n    ?.").as_deref(), Some("map"));
+        // In the comment itself.
+        assert_eq!(found("// See Topic.").as_deref(), Some("Topic"));
     }
 
     #[test]

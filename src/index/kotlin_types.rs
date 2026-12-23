@@ -94,6 +94,8 @@ pub(super) fn element(ty: &str) -> Option<String> {
         (name, args) if is_map(name) && args.len() == 2 => Some(format!("Map.Entry<{}, {}>", args[0], args[1])),
         (name, args) if is_container(name) => known(args.first()),
         ("IntRange" | "IntProgression", _) => Some("Int".to_owned()),
+        ("LongRange" | "LongProgression", _) => Some("Long".to_owned()),
+        ("CharRange" | "CharProgression", _) => Some("Char".to_owned()),
         ("String" | "CharSequence", _) => Some("Char".to_owned()),
         (name, []) => name.strip_suffix("Array").filter(|t| matches!(*t, "Boolean" | "Byte" | "Char" | "Short" | "Int" | "Long" | "Float" | "Double")).map(str::to_owned),
         _ => None,
@@ -187,9 +189,9 @@ pub(super) fn lambda_receiver(index: &ProjectIndex, text: &str, brace: usize) ->
 
 /// The type of the receiver of the member at `start`.
 pub(super) fn receiver_type(index: &ProjectIndex, text: &str, start: usize) -> Option<String> {
-    let before = text[..start].trim_end();
+    let before = &text[..nav::code_before(text, start)];
     let before = before.strip_suffix("?.").or_else(|| before.strip_suffix("!!.")).or_else(|| before.strip_suffix('.'))?;
-    let ty = full_type(index, text, before.trim_end().len(), 0)?;
+    let ty = full_type(index, text, nav::code_before(text, before.len()), 0)?;
     signature::function_type(&ty).is_none().then_some(ty)
 }
 
@@ -261,6 +263,13 @@ pub fn iterates(index: &ProjectIndex, ty: &str) -> Option<bool> {
         }
     }
     (!unknown).then_some(false)
+}
+
+/// The parameters of the lambda opened at `brace`, from the function it is
+/// passed to; None when it is passed to none, or takes a receiver. `named`
+/// of them have their names.
+pub fn lambda_parameters(index: &ProjectIndex, text: &str, brace: usize, named: usize) -> Option<Vec<LambdaParameter>> {
+    Infer::new(index).lambda_parameters(text, brace, named)
 }
 
 /// The brace of the lambda whose implicit parameter the `it` at `at` is.
@@ -475,8 +484,13 @@ impl<'a> Infer<'a> {
             let of = |r: Range<usize>| self.expression(text, r, depth + 1).unwrap_or_else(|| "?".to_owned());
             return Some(format!("Pair<{}, {}>", of(range.start..at), of(at + 4..range.end)));
         }
-        if ["..", " until ", " downTo "].iter().any(|op| find_top(text, &range, op).is_some()) {
-            return None;
+        if let Some((op, at)) = [" step ", "..", " until ", " downTo "].into_iter().find_map(|op| Some((op, find_top(text, &range, op)?))) {
+            let of = self.expression(text, range.start..at, depth + 1)?;
+            return match op {
+                " step " => Some(of.replace("Range", "Progression")).filter(|t| t.ends_with("Progression")),
+                _ if matches!(of.as_str(), "Int" | "Long" | "Char") => Some(format!("{of}{}", if op == " downTo " { "Progression" } else { "Range" })),
+                _ => None,
+            };
         }
         for op in [" + ", " - ", " * ", " / ", " % "] {
             if let Some(at) = find_top(text, &range, op) {
@@ -1108,7 +1122,9 @@ impl<'a> Infer<'a> {
             // The class's parameters are substituted like the function's.
             signature.type_params.extend(class_params);
             let given = segment.args.clone().map_or(0, |r| arguments(text, r).len()) + usize::from(segment.lambda.is_some());
-            let fits = !segment.is_call() || given <= signature.params.len() || signature.returns.as_deref().is_some_and(|t| signature::function_type(t).is_some());
+            // `replace(regex) { … }`: not the one taking two strings.
+            let takes_lambda = segment.lambda.is_none() || signature.params.last().is_none_or(|(_, ty)| signature::function_type(ty).is_some());
+            let fits = !segment.is_call() || takes_lambda && given <= signature.params.len() || signature.returns.as_deref().is_some_and(|t| signature::function_type(t).is_some());
             let callee = Callee { text: source, signature, bound };
             if fits {
                 nearest = Some((rank, distance));
@@ -1274,12 +1290,7 @@ impl<'a> Infer<'a> {
             if let Some((_, ty)) = params.get(slot).and_then(|p| p.split_once(':')) {
                 return Some((brace, Some(ty.trim().to_owned())));
             }
-            let Some((mut segment, callee_end)) = callee_ending(text, callee_end) else { return Some((brace, None)) };
-            if matches!(passed, Passed::Trailing) {
-                segment.lambda = Some(brace + 1..brace + 1);
-            } else {
-                segment.args = Some(callee_end + 1..closing(text, callee_end).unwrap_or(brace));
-            }
+            let Some(segment) = call_with(text, brace, callee_end, &passed) else { return Some((brace, None)) };
             match self.parameter_type(text, &segment, &passed, slot, depth) {
                 Slot::Type(ty) => return Some((brace, ty)),
                 // A lambda without parameters has no `it`: one further out has.
@@ -1302,7 +1313,15 @@ impl<'a> Infer<'a> {
             let indexed = usize::from(name.ends_with("Indexed") || name == "mapIndexedNotNull");
             let each = nav::EACH.contains(&name)
                 || matches!(name, "mapLatest" | "flatMapLatest" | "flatMapConcat" | "flatMapMerge" | "collectLatest" | "collectIndexed" | "transform" | "transformLatest" | "onEachIndexed" | "associate" | "mapTo" | "filterTo" | "flatMapTo" | "flatMapIndexed" | "mapValues" | "mapKeys" | "distinctUntilChangedBy" | "sumBy" | "maxOfOrNull" | "minOfOrNull" | "firstNotNullOfOrNull" | "firstNotNullOf" | "dropLastWhile" | "takeLastWhile" | "sortBy" | "sortByDescending" | "groupingBy");
-            let known_owner = owner.as_deref().is_some_and(|t| is_container(parts(t).0) || is_map(parts(t).0) || parts(t).0 == "String");
+            let known_owner = owner.as_deref().is_some_and(|t| is_container(parts(t).0) || is_map(parts(t).0) || parts(t).0 == "String" || element(t).is_some());
+            // Java's own, with the key and the value.
+            if name == "forEach"
+                && let Some(entry) = owner.as_deref().filter(|t| is_map(parts(t).0))
+                && let Some(from) = segment.lambda.as_ref().map(|l| l.start).filter(|_| matches!(passed, Passed::Trailing))
+                && destructuring::parameters(&text[from..]).len() == 2
+            {
+                return Slot::Type(known(parts(entry).1.get(slot)));
+            }
             // The project's own `map` of some other class isn't these.
             if each && (known_owner || owner.is_none()) {
                 return Slot::Type(if indexed == 1 && slot == 0 { Some("Int".to_owned()) } else if slot == indexed { item() } else { None });
@@ -1339,31 +1358,68 @@ impl<'a> Infer<'a> {
                 _ => {}
             }
         }
-        let Some(callee) = self.callee(text, segment, owner.as_ref().and_then(|o| o.as_deref()), depth) else {
-            // `Comparator<Topic> { a, b -> … }`, `View.OnClickListener { … }`.
-            let end = segment.at + name.len();
-            if name.starts_with(char::is_uppercase) && matches!(passed, Passed::Trailing)
-                && let Some(start) = chain_start(text, end)
-                && let ty = format!("{}{}", &text[start..end], segment.type_args.as_ref().map(|a| format!("<{a}>")).unwrap_or_default())
-                && let Some(f) = self.converted(functional::Place::Text(text), &ty).and_then(|f| signature::function_type(&f))
-            {
-                return f.params.get(slot).map_or(Slot::Missing, |ty| Slot::Type(known(Some(&ty.as_str()))));
-            }
+        let Some(function) = self.lambda_function(text, segment, passed, owner.as_ref().and_then(|o| o.as_deref()), depth) else {
             // A composable's content; the scope functions' `this`.
             let content = name.starts_with(char::is_uppercase) || matches!(name, "apply" | "run" | "with");
             return if content && slot == 0 && matches!(passed, Passed::Trailing) { Slot::Missing } else { Slot::Type(None) };
         };
-        let params = &callee.signature.params;
-        let parameter = match passed {
-            Passed::Trailing => params.last(),
-            Passed::Named(name) => params.iter().find(|(n, _)| n == name),
-            Passed::Position(at) => params.get(*at),
+        let Some(FunctionType { params, .. }) = signature::function_type(&function.ty) else { return Slot::Type(None) };
+        params.get(slot).map_or(Slot::Missing, |ty| Slot::Type(function.known(ty)))
+    }
+
+    /// The type of the parameter that a lambda `passed` to `segment` is for;
+    /// None when what is called isn't known.
+    fn lambda_function(&self, text: &str, segment: &Segment, passed: &Passed, owner: Option<&str>, depth: usize) -> Option<LambdaFunction> {
+        let name = segment.name.as_str();
+        let Some(callee) = self.callee(text, segment, owner, depth) else {
+            // `Comparator<Topic> { a, b -> … }`, `View.OnClickListener { … }`.
+            if !name.starts_with(char::is_uppercase) || !matches!(passed, Passed::Trailing) {
+                return None;
+            }
+            let end = segment.at + name.len();
+            let ty = format!("{}{}", &text[chain_start(text, end)?..end], segment.type_args.as_ref().map(|a| format!("<{a}>")).unwrap_or_default());
+            let ty = self.converted(functional::Place::Text(text), &ty)?;
+            return Some(LambdaFunction { ty, type_params: Vec::new(), bound: HashMap::new() });
         };
-        let Some(FunctionType { params, .. }) = parameter.and_then(|(_, ty)| signature::function_type(ty)) else { return Slot::Type(None) };
-        match params.get(slot) {
-            Some(ty) => Slot::Type(substitute(ty, &callee.signature.type_params, &callee.bound).and_then(|ty| known(Some(&ty.as_str())))),
-            None => Slot::Missing,
+        let Callee { mut signature, bound, .. } = callee;
+        let at = match passed {
+            Passed::Trailing => signature.params.len().checked_sub(1),
+            Passed::Named(name) => signature.params.iter().position(|(n, _)| n == name),
+            Passed::Position(at) => Some(*at).filter(|at| *at < signature.params.len()),
+        };
+        let ty = at.map(|at| signature.params.swap_remove(at).1).unwrap_or_default();
+        Some(LambdaFunction { ty, type_params: signature.type_params, bound })
+    }
+
+    /// See [`lambda_parameters`].
+    fn lambda_parameters(&self, text: &str, brace: usize, named: usize) -> Option<Vec<LambdaParameter>> {
+        let (end, passed) = passed_to(text, brace, brace_kind(text, brace))?;
+        let segment = call_with(text, brace, end, &passed)?;
+        let owner = segment.receiver.map(|r| self.full(text, r, 1).or_else(|| self.by_nav(text, r, 0)));
+        let of = |name: Option<&str>, ty: Option<&str>| LambdaParameter { name: name.map(str::to_owned), ty: ty.map(str::to_owned), written: String::new() };
+        if segment.name == "forEach"
+            && let Some(owner) = owner.as_ref().and_then(|o| o.as_deref())
+            && let Some(item) = element(owner)
+        {
+            // Kotlin's hides Java's, but for a map's key and value.
+            let entry = parts(owner).1;
+            return Some(if is_map(parts(owner).0) && named > 0 { vec![of(Some("t"), entry.first().copied()), of(Some("u"), entry.get(1).copied())] } else { vec![of(None, Some(&item))] });
         }
+        let ty = |slot| match self.parameter_type(text, &segment, &passed, slot, 0) {
+            Slot::Type(ty) => ty,
+            Slot::Missing => None,
+        };
+        let Some(function) = self.lambda_function(text, &segment, &passed, owner.as_ref().and_then(|o| o.as_deref()), 0) else {
+            // A function no file here declares: as far as its name tells.
+            let known = (0..2).map_while(ty).map(|ty| of(None, Some(&ty)));
+            return Some(known.collect());
+        };
+        let written = signature::function_type(&function.ty)?;
+        if written.receiver.is_some() {
+            return None;
+        }
+        let names = signature::parameter_names(&function.ty);
+        Some(written.params.iter().enumerate().map(|(slot, written)| LambdaParameter { name: names.get(slot).cloned().flatten(), ty: ty(slot), written: written.clone() }).collect())
     }
 
     /// The type of `name` as the variable of a `for` around `at`.
@@ -1410,6 +1466,29 @@ impl<'a> Infer<'a> {
         let probe = format!("{}.x{}", &text[..end], &text[end..]);
         nav::receiver_type(self.index, Lang::Kotlin, &probe, end + 1, depth + 1)
     }
+}
+
+/// The type of a parameter that takes a lambda, and what its type
+/// parameters stand for in a call.
+struct LambdaFunction {
+    ty: String,
+    type_params: Vec<String>,
+    bound: HashMap<String, String>,
+}
+
+impl LambdaFunction {
+    fn known(&self, ty: &str) -> Option<String> {
+        substitute(ty, &self.type_params, &self.bound).and_then(|ty| known(Some(&ty.as_str())))
+    }
+}
+
+/// A parameter of a lambda: its name where the function declares one, and
+/// its type where it can be told.
+pub struct LambdaParameter {
+    pub name: Option<String>,
+    pub ty: Option<String>,
+    /// Its type as the function has it: `T`.
+    pub written: String,
 }
 
 /// What a function says about one of its lambda's parameters.
@@ -1567,6 +1646,18 @@ fn callee_ending(text: &str, end: usize) -> Option<(Segment, usize)> {
     let (Tail::Name(mut segment), _) = tail(text, end)? else { return None };
     segment.type_args = segment.type_args.or(type_args);
     Some((segment, end))
+}
+
+/// The call, its callee ending at `end`, that the lambda opened at `brace`
+/// is passed to.
+fn call_with(text: &str, brace: usize, end: usize, passed: &Passed) -> Option<Segment> {
+    let (mut segment, end) = callee_ending(text, end)?;
+    if matches!(passed, Passed::Trailing) {
+        segment.lambda = Some(brace + 1..brace + 1);
+    } else {
+        segment.args = Some(end + 1..closing(text, end).unwrap_or(brace));
+    }
+    Some(segment)
 }
 
 /// What the lambda opened at `brace` is passed to: where the callee ends,
@@ -1850,6 +1941,17 @@ fun <T> choose(from: List<T>, onPick: (T) -> Unit, title: () -> String) {}
         // No `it` in what takes nothing: the one around it.
         assert_eq!(of("rows.forEach { view.post { it| } }").as_deref(), Some("Row"));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_lambdas_parameter_of_a_map_or_a_range() {
+        assert_eq!(local("val counts = topics.associateWith { 1 }\n    counts.forEach { t, n -> t| }").as_deref(), Some("Topic"), "Java's");
+        assert_eq!(local("val counts = topics.associateWith { 1 }\n    counts.forEach { t, n -> n| }").as_deref(), Some("Int"));
+        assert_eq!(local("val counts = topics.associateWith { 1 }\n    counts.forEach { (t, n) -> n| }").as_deref(), Some("Int"));
+        assert_eq!(local("(0 until 3).map { i -> i| }").as_deref(), Some("Int"));
+        assert_eq!(local("(9 downTo 0 step 2).forEach { it| }").as_deref(), Some("Int"));
+        assert_eq!(local("// Goes over them.\n    topics.forEach { it| }").as_deref(), Some("Topic"));
+        assert_eq!(local("topics // All of them.\n        .first()|").as_deref(), Some("Topic"));
     }
 
     #[test]

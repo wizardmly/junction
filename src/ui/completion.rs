@@ -228,8 +228,8 @@ impl CompletionProvider for IndexCompletion {
             let call_follows = text[offset..].trim_start().starts_with('(');
             // The index's names typed this far: templates that aren't an
             // exact match go after them.
-            let starting = found.items.iter().filter(|c| c.candidate.name.starts_with(&typed)).count();
-            let templates: Vec<_> = template_items(lang, &text, found.replace.start, &typed, range).into_iter().chain(postfix).collect();
+            let starting = found.items.iter().filter(|c| c.candidate.name.starts_with(&typed) || c.candidate.kind == CandidateKind::LambdaParameters).count();
+            let templates: Vec<_> = if found.only { Vec::new() } else { template_items(lang, &text, found.replace.start, &typed, range).into_iter().chain(postfix).collect() };
             let mut items: Vec<CompletionItem> = found
                 .items
                 .into_iter()
@@ -268,6 +268,7 @@ impl CompletionProvider for IndexCompletion {
                         text_edit: Some(CompletionTextEdit::Edit(TextEdit {
                             range,
                             new_text: match () {
+                                _ if c.candidate.kind == CandidateKind::LambdaParameters => format!("{name} -> "),
                                 _ if parameters.is_some() => name,
                                 _ if lambda => format!("{name} {{ $0 }}"),
                                 _ if callable => format!("{name}($0)"),
@@ -525,6 +526,8 @@ fn kind_of(kind: CandidateKind) -> CompletionItemKind {
         CandidateKind::Constant => CompletionItemKind::CONSTANT,
         CandidateKind::Module => CompletionItemKind::MODULE,
         CandidateKind::Macro => CompletionItemKind::FUNCTION,
+        // Drawn without an icon.
+        CandidateKind::LambdaParameters => CompletionItemKind::TEXT,
     }
 }
 

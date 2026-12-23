@@ -23,6 +23,9 @@ pub enum CandidateKind {
     Constant,
     Module,
     Macro,
+    /// Names for the parameters of the lambda that starts there: picked,
+    /// it's `topic -> `. Its type is theirs.
+    LambdaParameters,
 }
 
 impl CandidateKind {
@@ -230,6 +233,13 @@ pub struct ImplicitMembers {
     pub known: bool,
 }
 
+/// See [CodeModel::lambda_names].
+pub struct LambdaNames {
+    pub names: Vec<Candidate>,
+    /// Nothing else can stand there: `{ index, | }`, `{ to| -> }`.
+    pub only: bool,
+}
+
 /// The code model the completion use case reads: the editor's file, the
 /// project and its libraries. Implemented by the index adapter.
 pub trait CodeModel {
@@ -257,6 +267,11 @@ pub trait CodeModel {
     /// extensions of these.
     fn implicit_members(&self, _text: &str, _ctx: &CodeContext) -> ImplicitMembers {
         ImplicitMembers::default()
+    }
+    /// Where a lambda's parameters can be named, what to call them, the
+    /// best first.
+    fn lambda_names(&self, _text: &str, _ctx: &CodeContext) -> Option<LambdaNames> {
+        None
     }
     /// The language's keywords.
     fn keywords(&self) -> &'static [&'static str];

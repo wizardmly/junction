@@ -16,7 +16,7 @@ use super::extensions;
 use super::kotlin_signature::{self as signature, closing, parts, split};
 use super::kotlin_types::{known, substitute, unify};
 use super::lang::Lang;
-use super::nav::{Target, is_word_char, owned_by};
+use super::nav::{self, Target, is_word_char, owned_by};
 use super::overloads::{self, Parameter};
 use super::store::{ProjectIndex, holding_member};
 use super::super_types;
@@ -40,8 +40,9 @@ pub(super) fn receiver_type(index: &ProjectIndex, text: &str, start: usize) -> O
 }
 
 fn receiver(infer: &Infer, start: usize) -> Option<String> {
-    let before = infer.text[..start].trim_end();
-    let before = before.strip_suffix('.').or_else(|| before.strip_suffix("::"))?.trim_end();
+    let before = &infer.text[..nav::code_before(infer.text, start)];
+    let before = before.strip_suffix('.').or_else(|| before.strip_suffix("::"))?;
+    let before = &before[..nav::code_before(before, before.len())];
     let tree = symbols::parse(Lang::Java, infer.text)?;
     let node = ending(tree.root_node(), before.len())?;
     let ty = infer.of(node, 0)?;

@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use crate::domain::completion::{self, Candidate, CandidateKind, CodeContext, CodeModel, Flavor, ImplicitMembers, Scope};
+use crate::domain::completion::{self, Candidate, CandidateKind, CodeContext, CodeModel, Flavor, ImplicitMembers, LambdaNames, Scope};
 use crate::domain::imports::ImportStyle;
 use crate::domain::java_in_kotlin;
 use crate::index::data_class;
@@ -16,6 +16,7 @@ use crate::index::implicit_receivers;
 use crate::index::java_interop::{self, Seen};
 use crate::index::java_types;
 use crate::index::kotlin_types;
+use crate::index::lambda_names;
 use crate::index::lang::Lang;
 use crate::index::nav;
 use crate::index::presentation;
@@ -528,6 +529,25 @@ impl CodeModel for IndexCodeModel<'_> {
             out.push(c);
         }
         out
+    }
+
+    fn lambda_names(&self, text: &str, ctx: &CodeContext) -> Option<LambdaNames> {
+        if self.lang != Lang::Kotlin || ctx.member_access {
+            return None;
+        }
+        let place = lambda_names::place(text, ctx.prefix.start, ctx.prefix.end)?;
+        let visible = |path: &str, name: &str| self.package_of(path).is_none_or(|p| crate::domain::imports::is_callable_visible(&format!("{p}.{name}"), ctx.package.as_deref(), &ctx.imports, &ctx.implicit_packages));
+        let names = lambda_names::suggestions(self.index, text, &place, &visible)
+            .into_iter()
+            .map(|n| {
+                let mut c = Candidate::new(n.text, CandidateKind::LambdaParameters, Scope::Local);
+                c.tail = Some(" ->".to_owned());
+                c.type_text = Some(n.ty);
+                c.aliases = if n.names.len() > 1 { n.names } else { Vec::new() };
+                c
+            })
+            .collect();
+        Some(LambdaNames { names, only: place.only })
     }
 
     fn implicit_members(&self, text: &str, ctx: &CodeContext) -> ImplicitMembers {
@@ -1052,6 +1072,29 @@ mod tests {
     }
 
     const COLLECTIONS: &str = "package kotlin.collections\n\npublic inline fun <T, R> Iterable<T>.map(transform: (T) -> R): List<R> = x\npublic fun <T> List<T>.last(): T = x\npublic inline fun <T> Iterable<T>.last(predicate: (T) -> Boolean): T = x\npublic fun <T : Comparable<T>> Iterable<T>.sorted(): List<T> = x\npublic fun <T> Iterable<T>.joinToString(separator: CharSequence = \", \", transform: ((T) -> CharSequence)? = null): String = x\npublic val <T> List<T>.lastIndex: Int get() = 0\ninternal fun <T> List<T>.hidden() {}\nprivate fun <T> List<T>.own() {}\npublic inline fun <T> T.let(block: (T) -> Int) {}\n";
+
+    #[test]
+    fn a_line_after_a_comments_full_stop_is_no_member() {
+        for (lang, end) in [(Lang::Kotlin, ""), (Lang::Java, ";")] {
+            let (_dir, index) = project(&[("Topic.kt", "class Topic(val size: Int)\n")]);
+            let model = IndexCodeModel::new(&index, lang, "Main");
+            let text = format!("class A {{\n    // Every topic.\n    si{end}\n}}\n");
+            assert!(!model.context(&text, text.find("si").unwrap() + 2).member_access, "{lang:?}");
+        }
+    }
+
+    #[test]
+    fn a_lambda_starts_with_its_parameters_names() {
+        let files = [("kotlin/Collections.kt", COLLECTIONS), ("lib/Topic.kt", "package lib\n\ndata class Topic(val id: String, val size: Int)\nclass Spot\noperator fun Spot.component1(): Int = 1\noperator fun Spot.component2(): Int = 2\n")];
+        let at = |head: &str, body: &str| completed(&files, &format!("package app\n\n{head}fun f(topics: List<Topic>, topicIds: List<String>, spot: Spot) {{\n    {body}\n}}\n"));
+        let found = at("", "topics.map { toX }");
+        assert_eq!(found[..2], ["topic ->: Topic", "topics: List<Topic>"]);
+        assert_eq!(at("", "topics.map { iX }")[..1], ["(id, size) ->: (String, Int)"], "by any of its names");
+        assert_eq!(at("", "topics.map { toX -> topic }"), [""; 0], "a parameter's own name");
+        // An extension that has to be imported doesn't take it apart.
+        assert_eq!(at("", "listOf(spot).map { iX }").iter().filter(|l| l.contains("->:")).count(), 0);
+        assert_eq!(at("import lib.component1\nimport lib.component2\n", "spot.let { iX }")[..1], ["(i, i1) ->: (Int, Int)"]);
+    }
 
     #[test]
     fn a_kotlin_value_has_the_extensions_of_its_type() {
