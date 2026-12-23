@@ -5,7 +5,7 @@ features: [代码补全]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/completion-implicit-receivers
-pr:
+pr: 734
 claimed: 2026-12-23
 files: [src/index/implicit_receivers.rs, src/index/kotlin_types.rs, src/index/nav.rs, src/index/overloads.rs, src/infra/index_code_model.rs, src/usecase/complete_code.rs, src/domain/completion.rs]
 ---
@@ -26,6 +26,6 @@ files: [src/index/implicit_receivers.rs, src/index/kotlin_types.rs, src/index/na
 - `nav::definitions`、`Infer::callee`、`overloads::receiver_types` 都改用这份接收者；原来的 `nav::scope_receiver`（只认 with / apply / run）和 `lambda_calls` 删掉了。
 - 补全：`CodeModel::implicit_members`，新的排序层 `Scope::BaseMember` / `ThisExtension` / `BaseThisExtension`。`describe` 现在会去掉够不着的声明（`out_of_reach`），`completion_texts` 里也有类型的可见性（`is_type`）。
 - 顺带修好：`else -> abs(x)`、`{ x -> f(x) }` 里箭头后面的名字被当成类型（`used_as_type`），挑不了重载；顶层函数的重载在补全里只剩一个。
-- nowinandroid 上 10143 个调用和成员名，和改之前比 46 处结果变了，逐个看过：45 处更准；`append(BuildConfig.X)` 参数类型不知道，从 3 个（都不对）变成 10 个重载。总时间不变（约 11 秒，最慢 0.11 秒）。
+- nowinandroid 上 10143 个调用和成员名，和改之前比 44 处结果变了，都看过：除一处外更准；`append(BuildConfig.X)` 参数类型不知道，从 3 个（都不对）变成 10 个重载。总时间不变（约 11 秒，最慢 0.11 秒）。
 - 补全耗时（release，小项目 + 标准库和协程源码）：首次 50 毫秒左右，之后 1 到 40 毫秒。
 - 没做：`@DslMarker`；父类型成员的泛型代入（`send(element: E)`，`extensions::direct_supers` 对一般的泛型类不代入）；在 Windows 上手动试。
