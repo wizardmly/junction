@@ -27,4 +27,5 @@ files: [src/index/symbols.rs, src/index/store.rs, src/index/libraries.rs, src/in
 - 顺带：类里声明的扩展不再当成那个类的成员列出；`"text".`、`(a ?: b).` 后也有补全；成员的重载以前只列一个，现在都列。
 - 坑：索引格式变了但版本号没变时，旧缓存会让结果看着没生效，调试时换一个 `XDG_CACHE_HOME`。
 - 测试：1230 项通过；用 kotlin-stdlib 2.0.21、coroutines 1.9.0 的源码核对 `List` / `Map` / `String` / `Int` / `StateFlow` / `Array` 等 19 种接收者的列表，首次 1～180 ms（要读声明文件），之后 2 ms 以内；nowinandroid 里 `NetworkTopic` 列出 `asEntity` / `asExternalModel` 并补 import；Xvfb 实测弹窗、选中 `filter { }`、补 import。
-- 剩下：没有源码的库从 `@Metadata` 读 Kotlin 声明；可空接收者后面的成员变灰。
+- 剩下：可空接收者后面的成员变灰。
+- 更正（kotlin-binary-library-members）：没有源码的库早就按 `kotlin.Metadata` 生成存根，扩展能列出来，原来这里写的“还列不出来”不对；真正缺的是内置类型的成员等，见那个任务。

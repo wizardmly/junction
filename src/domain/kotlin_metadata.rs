@@ -5,6 +5,12 @@
 //! file keeps private. `d1` is a protobuf message (the compiler's
 //! `metadata.proto`) after a string table (`JvmProtoBuf.StringTableTypes`),
 //! its strings in `d2`.
+//!
+//! The types without a class file (`List`, `Int`, `String`) are in the
+//! standard library's `*.kotlin_builtins`, the same messages with their own
+//! string table ([`builtins`]).
+
+use super::class_stub::{Annotation, Value};
 
 /// The annotation's values: `k` (1 class, 2 file facade, 4 multi-file
 /// facade, 5 multi-file part), `d1`, `d2`.
@@ -221,6 +227,8 @@ fn string_table(types: &Msg, d2: &[String]) -> Vec<String> {
 /// constructors, enum entries, as Kotlin source lines.
 pub struct Decoded<'a> {
     names: Vec<String>,
+    /// The class names of a `.kotlin_builtins`, which numbers them apart.
+    classes: Option<Vec<String>>,
     kind: i32,
     root: Msg<'a>,
     table: Vec<Msg<'a>>,
@@ -255,6 +263,7 @@ fn bit(flags: u64, n: u32) -> bool {
 
 struct Scope<'s> {
     names: &'s [String],
+    classes: &'s [String],
     params: Vec<(u64, String)>,
     table: &'s [Msg<'s>],
     first_nullable: Option<usize>,
@@ -265,14 +274,19 @@ impl<'s> Scope<'s> {
         self.names.get(ix as usize).cloned().unwrap_or_default()
     }
 
+    /// `kotlin/collections/Map.Entry`.
+    fn class_name(&self, ix: u64) -> String {
+        self.classes.get(ix as usize).cloned().unwrap_or_default()
+    }
+
     /// A class name as written: `kotlin/collections/Map.Entry` → `Map.Entry`.
     fn class(&self, ix: u64) -> String {
-        let full = self.name(ix);
+        let full = self.class_name(ix);
         full.rsplit('/').next().unwrap_or(&full).trim_start_matches('.').to_owned()
     }
 
     fn with_params(&self, params: &[Msg<'s>]) -> Scope<'s> {
-        let mut out = Scope { names: self.names, params: self.params.clone(), table: self.table, first_nullable: self.first_nullable };
+        let mut out = Scope { names: self.names, classes: self.classes, params: self.params.clone(), table: self.table, first_nullable: self.first_nullable };
         out.params.extend(params.iter().map(|p| (p.int(1).unwrap_or(0), self.name(p.int(2).unwrap_or(0)))));
         out
     }
@@ -312,7 +326,7 @@ impl<'s> Scope<'s> {
             })
             .collect();
         let text = if let Some(ix) = t.int(6) {
-            let full = self.name(ix);
+            let full = self.class_name(ix);
             let function = full.strip_prefix("kotlin/Function").or_else(|| full.strip_prefix("kotlin/jvm/functions/Function")).is_some_and(|n| n.parse::<u32>().is_ok());
             if function && !args.is_empty() {
                 // `(A) -> R`, `T.() -> Unit`, `suspend () -> R`.
@@ -324,7 +338,7 @@ impl<'s> Scope<'s> {
                     ret = r.to_owned();
                     params = &params[..params.len() - 1];
                 }
-                let extension = t.msgs(100).iter().any(|a| a.int(1).is_some_and(|id| self.name(id) == "kotlin/ExtensionFunctionType"));
+                let extension = [100, 150].iter().flat_map(|field| t.msgs(*field)).any(|a| a.int(1).is_some_and(|id| self.class_name(id) == "kotlin/ExtensionFunctionType"));
                 let (receiver, params) = match (extension, params.split_first()) {
                     (true, Some((r, rest))) => (format!("{}.", if r.contains("->") { format!("({r})") } else { r.clone() }), rest),
                     _ => (String::new(), params),
@@ -366,13 +380,95 @@ impl<'s> Scope<'s> {
                     _ => {}
                 }
                 s.push_str(&self.name(p.int(2).unwrap_or(0)));
-                if let Some(bound) = self.ty_of(p, 5, 6).filter(|b| b != "Any?") {
+                if let [bound] = &self.bounds(p)[..] {
                     s.push_str(&format!(" : {bound}"));
                 }
                 s
             })
             .collect();
         format!("<{}> ", items.join(", "))
+    }
+
+    /// A type parameter's bounds, without the `Any?` every one has.
+    fn bounds(&self, param: &Msg<'s>) -> Vec<String> {
+        let inline = param.msgs(5).iter().map(|t| self.ty(t, false)).collect::<Vec<_>>();
+        let listed = param.ints(6).into_iter().filter_map(|id| Some(self.ty(self.table.get(id as usize)?, self.first_nullable.is_some_and(|f| id as usize >= f))));
+        inline.into_iter().chain(listed).filter(|b| b != "Any?").collect()
+    }
+
+    /// ` where C : Collection<*>, C : R`: the type parameters with more than
+    /// one bound.
+    fn constraints(&self, params: &[Msg<'s>]) -> String {
+        let mut out = Vec::new();
+        for p in params {
+            let bounds = self.bounds(p);
+            if bounds.len() > 1 {
+                let name = self.name(p.int(2).unwrap_or(0));
+                out.extend(bounds.into_iter().map(|b| format!("{name} : {b}")));
+            }
+        }
+        if out.is_empty() { String::new() } else { format!(" where {}", out.join(", ")) }
+    }
+
+    /// The JVM descriptor of a type that is a class (`JvmProtoBufUtil
+    /// .mapTypeDefault`); a declaration with any other states its own.
+    fn descriptor(&self, m: &Msg<'s>, field: u32, id_field: u32) -> Option<String> {
+        let inline = m.msg(field);
+        let t = match &inline {
+            Some(t) => t,
+            None => self.table.get(m.int(id_field)? as usize)?,
+        };
+        Some(jvm_class(&self.class_name(t.int(6)?)))
+    }
+
+    /// The JVM name and descriptor of a function or constructor `m`
+    /// (`JvmProtoBufUtil.getJvmMethodSignature`), whose annotations the
+    /// class file keeps on its method.
+    fn jvm_signature(&self, m: &Msg<'s>, constructor: bool) -> Option<(String, String)> {
+        let own = m.msg(100);
+        let stated = |field: u32| own.as_ref().and_then(|s| s.int(field)).map(|ix| self.name(ix));
+        let name = stated(1).unwrap_or_else(|| if constructor { "<init>".to_owned() } else { self.name(m.int(2).unwrap_or(0)) });
+        if let Some(desc) = stated(2) {
+            return Some((name, desc));
+        }
+        let mut desc = String::from("(");
+        if !constructor && (m.msg(5).is_some() || m.int(8).is_some()) {
+            desc.push_str(&self.descriptor(m, 5, 8)?);
+        }
+        for p in m.msgs(if constructor { 2 } else { 6 }) {
+            desc.push_str(&self.descriptor(&p, 3, 5)?);
+        }
+        desc.push(')');
+        desc.push_str(&if constructor { "V".to_owned() } else { self.descriptor(m, 3, 7)? });
+        Some((name, desc))
+    }
+
+    /// The annotations a `.kotlin_builtins` writes on `m` itself.
+    fn annotations(&self, m: &Msg<'s>, field: u32) -> Vec<Annotation> {
+        m.msgs(field).iter().map(|a| self.annotation(a, 0)).collect()
+    }
+
+    fn annotation(&self, a: &Msg<'s>, depth: usize) -> Annotation {
+        let args = a.msgs(2);
+        let args = args.iter().filter_map(|arg| Some((self.name(arg.int(1)?), self.value(&arg.msg(2)?, depth)?)));
+        Annotation { class: self.class_name(a.int(1).unwrap_or(0)).replace('.', "$"), args: args.collect() }
+    }
+
+    fn value(&self, v: &Msg<'s>, depth: usize) -> Option<Value> {
+        // Zigzag.
+        let int = || v.int(2).map_or(0, |i| (i >> 1) as i64 ^ -((i & 1) as i64));
+        let class = |field: u32| v.int(field).map(|ix| self.class_name(ix).replace('.', "$"));
+        Some(match v.int(1)? {
+            1 => Value::Char(char::from_u32(int() as u32)?),
+            0 | 2..=4 => Value::Number(int().to_string()),
+            7 => Value::Bool(int() != 0),
+            8 => Value::Text(self.name(v.int(5)?)),
+            9 => Value::Class(class(6)?),
+            10 => Value::Enum(class(6)?, self.name(v.int(7)?)),
+            11 if depth < 8 => Value::Annotation(self.annotation(&v.msg(8)?, depth + 1)),
+            12 if depth < 8 => Value::Array(v.msgs(9).iter().filter_map(|e| self.value(e, depth + 1)).collect()),
+            _ => return None,
+        })
     }
 
     fn value_params(&self, params: &[Msg<'s>]) -> String {
@@ -402,6 +498,47 @@ impl<'s> Scope<'s> {
     }
 }
 
+/// A Kotlin class's JVM descriptor (`ClassMapperLite`).
+fn jvm_class(name: &str) -> String {
+    let primitive = |name: &str| {
+        Some(match name {
+            "Boolean" => "Z",
+            "Char" => "C",
+            "Byte" => "B",
+            "Short" => "S",
+            "Int" => "I",
+            "Float" => "F",
+            "Long" => "J",
+            "Double" => "D",
+            _ => return None,
+        })
+    };
+    let class = |name: &str| format!("L{};", name.replace('.', "$"));
+    let Some(short) = name.strip_prefix("kotlin/") else { return class(name) };
+    if let Some(p) = primitive(short) {
+        return p.to_owned();
+    }
+    if let Some(p) = short.strip_suffix("Array").and_then(primitive) {
+        return format!("[{p}");
+    }
+    if let Some(n) = short.strip_prefix("Function").filter(|n| n.parse::<u32>().is_ok()) {
+        return format!("Lkotlin/jvm/functions/Function{n};");
+    }
+    match short {
+        "Unit" => "V".to_owned(),
+        "Any" => "Ljava/lang/Object;".to_owned(),
+        "Nothing" => "Ljava/lang/Void;".to_owned(),
+        "Annotation" => "Ljava/lang/annotation/Annotation;".to_owned(),
+        "String" | "CharSequence" | "Throwable" | "Cloneable" | "Number" | "Comparable" | "Enum" => format!("Ljava/lang/{short};"),
+        "collections/Iterable" | "collections/MutableIterable" => "Ljava/lang/Iterable;".to_owned(),
+        "collections/Map.Entry" | "collections/MutableMap.MutableEntry" => "Ljava/util/Map$Entry;".to_owned(),
+        _ => match short.strip_prefix("collections/").map(|c| c.strip_prefix("Mutable").unwrap_or(c)) {
+            Some(c @ ("Iterator" | "Collection" | "List" | "Set" | "Map" | "ListIterator")) => format!("Ljava/util/{c};"),
+            _ => class(name),
+        },
+    }
+}
+
 const BODY: &str = "{ /* compiled code */ }";
 
 fn modality(flags: u64, interface: bool) -> &'static str {
@@ -420,7 +557,7 @@ fn vis(flags: u64) -> &'static str {
 
 impl<'a> Decoded<'a> {
     fn scope(&self) -> Scope<'_> {
-        Scope { names: &self.names, params: Vec::new(), table: &self.table, first_nullable: self.first_nullable }
+        Scope { names: &self.names, classes: self.classes.as_ref().unwrap_or(&self.names), params: Vec::new(), table: &self.table, first_nullable: self.first_nullable }
     }
 
     /// The class's kind (a class's metadata only).
@@ -476,7 +613,7 @@ impl<'a> Decoded<'a> {
         let mut supers = Vec::new();
         for t in self.root.msgs(6).iter().map(|t| (t, false)).chain(self.root.ints(2).iter().filter_map(|id| scope.table.get(*id as usize).map(|t| (t, true)))) {
             let text = scope.ty(t.0, false);
-            let full = t.0.int(6).map(|ix| scope.name(ix)).unwrap_or_default();
+            let full = t.0.int(6).map(|ix| scope.class_name(ix)).unwrap_or_default();
             if matches!(full.as_str(), "kotlin/Any" | "kotlin/Enum" | "kotlin/Annotation") {
                 continue;
             }
@@ -486,12 +623,18 @@ impl<'a> Decoded<'a> {
         if !supers.is_empty() {
             s.push_str(&format!(" : {}", supers.join(", ")));
         }
+        s.push_str(&scope.constraints(&params));
         s
     }
 
     /// The members as Kotlin lines (no indent): enum entries, constructors,
-    /// properties, functions.
-    pub fn members(&self) -> Vec<String> {
+    /// properties, functions, type aliases. `annotations` gives those the
+    /// class file has on a method (its name and descriptor).
+    pub fn members(&self, annotations: &dyn Fn(&str, &str) -> Vec<Annotation>) -> Vec<String> {
+        let written = |own: Vec<Annotation>, jvm: Option<(String, String)>| {
+            let jvm = jvm.map(|(name, desc)| annotations(&name, &desc)).unwrap_or_default();
+            own.iter().chain(&jvm).map(|a| format!("{a} ")).collect::<String>()
+        };
         let mut out = Vec::new();
         let class = self.kind == 1;
         let kind = if class { self.class_kind() } else { ClassKind::Class };
@@ -507,7 +650,8 @@ impl<'a> Decoded<'a> {
                 for c in self.root.msgs(8) {
                     let flags = c.int(1).unwrap_or(6);
                     if shown(flags) && kind != ClassKind::EnumClass {
-                        out.push(format!("{}constructor({}) {BODY}", vis(flags), scope.value_params(&c.msgs(2))));
+                        let annotated = written(scope.annotations(&c, 150), scope.jvm_signature(&c, true));
+                        out.push(format!("{annotated}{}constructor({}) {BODY}", vis(flags), scope.value_params(&c.msgs(2))));
                     }
                 }
             }
@@ -532,7 +676,11 @@ impl<'a> Decoded<'a> {
             };
             let receiver = scope.ty_of(&p, 5, 10).map(|r| format!("{r}.")).unwrap_or_default();
             let ty = scope.ty_of(&p, 3, 9).unwrap_or_else(|| "Any".into());
-            out.push(format!("{}{}{keyword} {}{receiver}{}: {ty}", vis(flags), modality(flags, interface || !class), scope.type_params(&params), scope.name(p.int(2).unwrap_or(0))));
+            // Its annotations are on a synthetic method, `getX$annotations`.
+            let synthetic = p.msg(100).and_then(|s| s.msg(2)).and_then(|m| Some((scope.name(m.int(1)?), scope.name(m.int(2)?))));
+            let annotated = written(scope.annotations(&p, 150), synthetic);
+            let constraints = scope.constraints(&params);
+            out.push(format!("{annotated}{}{}{keyword} {}{receiver}{}: {ty}{constraints}", vis(flags), modality(flags, interface || !class), scope.type_params(&params), scope.name(p.int(2).unwrap_or(0))));
         }
         for f in self.root.msgs(functions) {
             let flags = f.int(9).unwrap_or(6);
@@ -541,7 +689,8 @@ impl<'a> Decoded<'a> {
             }
             let params = f.msgs(4);
             let scope = scope.with_params(&params);
-            let mut s = format!("{}{}", vis(flags), modality(flags, interface || !class));
+            let mut s = written(scope.annotations(&f, 150), scope.jvm_signature(&f, false));
+            s.push_str(&format!("{}{}", vis(flags), modality(flags, interface || !class)));
             for (n, word) in [(10, "inline "), (9, "infix "), (8, "operator "), (13, "suspend "), (11, "tailrec "), (12, "external ")] {
                 if bit(flags, n) {
                     s.push_str(word);
@@ -552,11 +701,79 @@ impl<'a> Decoded<'a> {
             let returns = if ret == "Unit" { String::new() } else { format!(": {ret}") };
             let abstract_ = (flags >> 4) & 3 == 2;
             let body = if abstract_ { String::new() } else { format!(" {BODY}") };
-            s.push_str(&format!("fun {}{receiver}{}({}){returns}{body}", scope.type_params(&params), scope.name(f.int(2).unwrap_or(0)), scope.value_params(&f.msgs(6))));
+            s.push_str(&format!("fun {}{receiver}{}({}){returns}{}{body}", scope.type_params(&params), scope.name(f.int(2).unwrap_or(0)), scope.value_params(&f.msgs(6)), scope.constraints(&params)));
             out.push(s);
+        }
+        for a in if class { Vec::new() } else { self.root.msgs(5) } {
+            if !shown(a.int(1).unwrap_or(6)) {
+                continue;
+            }
+            let params = a.msgs(3);
+            let scope = scope.with_params(&params);
+            // `typealias ArrayList<E> = java.util.ArrayList<E>`: qualified,
+            // or it would name itself.
+            let inline = a.msg(4);
+            let Some(ty) = inline.as_ref().or_else(|| scope.table.get(a.int(5)? as usize)) else { continue };
+            let mut text = scope.ty(ty, false);
+            if let Some(full) = ty.int(6).map(|ix| scope.class_name(ix))
+                && let Some((package, class)) = full.rsplit_once('/')
+                && text.starts_with(class)
+            {
+                text = format!("{}.{text}", package.replace('/', "."));
+            }
+            let annotated = written(scope.annotations(&a, 8), None);
+            out.push(format!("{annotated}typealias {}{} = {text}", scope.name(a.int(2).unwrap_or(0)), scope.type_params(&params).trim_end()));
         }
         out
     }
+
+    /// The annotations a `.kotlin_builtins` has on the class.
+    pub fn class_annotations(&self) -> Vec<Annotation> {
+        self.scope().annotations(&self.root, 150)
+    }
+}
+
+/// The declarations of a `.kotlin_builtins`: its package's, and each class's
+/// with its name (`kotlin/collections/Map.Entry`). None for what can't be
+/// read.
+pub fn builtins<'a>(data: &'a [u8]) -> Option<(Option<Decoded<'a>>, Vec<(String, Decoded<'a>)>)> {
+    // The format's version: a count and that many numbers.
+    let count = u32::from_be_bytes(data.get(..4)?.try_into().ok()?) as usize;
+    let root = Msg::parse(data.get(count.checked_mul(4)?.checked_add(4)?..)?)?;
+    let strings = root.msg(1)?;
+    let strings = strings.0.iter().filter_map(|(field, v)| match v {
+        Val::Bytes(b) if *field == 1 => Some(String::from_utf8_lossy(b).into_owned()),
+        _ => None,
+    });
+    let names: Vec<String> = strings.collect();
+    // A qualified name: its parent, its last word, whether it's a class (0).
+    let parts: Vec<(Option<usize>, String, u64)> = root
+        .msg(2)?
+        .msgs(1)
+        .iter()
+        .map(|q| (q.int(1).map(|p| p as usize), names.get(q.int(2).unwrap_or(0) as usize).cloned().unwrap_or_default(), q.int(3).unwrap_or(1)))
+        .collect();
+    let classes: Vec<String> = (0..parts.len())
+        .map(|i| {
+            let mut out = parts[i].1.clone();
+            let mut parent = parts[i].0;
+            for _ in 0..32 {
+                let Some((up, name, kind)) = parent.and_then(|p| parts.get(p)) else { break };
+                out = format!("{name}{}{out}", if *kind == 1 { '/' } else { '.' });
+                parent = *up;
+            }
+            out
+        })
+        .collect();
+    let decoded = |kind: i32, root: Msg<'a>| -> Decoded<'a> {
+        let table = root.msg(30);
+        let first_nullable = table.as_ref().and_then(|t| t.int(2)).map(|n| n as usize);
+        let table = table.map(|t| t.msgs(1)).unwrap_or_default();
+        Decoded { names: names.clone(), classes: Some(classes.clone()), kind, root, table, first_nullable }
+    };
+    let package = root.msg(3).map(|p| decoded(2, p));
+    let types = root.msgs(4).into_iter().filter_map(|c| Some((classes.get(c.int(3)? as usize)?.clone(), decoded(1, c)))).collect();
+    Some((package, types))
 }
 
 /// `d1`'s bytes, for [`decode`].
@@ -578,7 +795,7 @@ pub fn decode<'a>(meta: &Metadata, bytes: &'a [u8]) -> Option<Decoded<'a>> {
     let table = root.msg(30);
     let first_nullable = table.as_ref().and_then(|t| t.int(2)).map(|n| n as usize);
     let table = table.map(|t| t.msgs(1)).unwrap_or_default();
-    Some(Decoded { names, kind: meta.kind, root, table, first_nullable })
+    Some(Decoded { names, classes: None, kind: meta.kind, root, table, first_nullable })
 }
 
 /// A multi-file facade's parts (`kotlin/collections/CollectionsKt___CollectionsKt`).

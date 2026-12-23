@@ -983,12 +983,11 @@ impl Walker<'_> {
                 words.push_str(modifier);
             }
         }
-        // `@Deprecated(…, level = DeprecationLevel.HIDDEN)`: only for binaries.
         let modifiers = children.iter().find(|c| c.kind() == "modifiers").map_or("", |c| self.text_of(*c));
-        if ["DeprecationLevel.HIDDEN", "level = HIDDEN", "hiddenSince"].iter().any(|w| modifiers.contains(w)) {
-            words.push_str(" hidden");
-        } else if modifiers.contains("@Deprecated") {
-            words.push_str(" deprecated");
+        match deprecation(modifiers) {
+            Some(true) => words.push_str(" hidden"),
+            Some(false) => words.push_str(" deprecated"),
+            None => {}
         }
         if in_function(node) {
             words.push_str(" local");
@@ -1242,6 +1241,16 @@ impl Walker<'_> {
         }
         out
     }
+}
+
+/// What a Kotlin or Java declaration's annotations say of its use: some
+/// true for `@Deprecated(…, level = DeprecationLevel.HIDDEN)`, which leaves it
+/// to binaries only, some false for any other `@Deprecated`.
+pub(super) fn deprecation(annotations: &str) -> Option<bool> {
+    if ["DeprecationLevel.HIDDEN", "level = HIDDEN", "hiddenSince"].iter().any(|w| annotations.contains(w)) {
+        return Some(true);
+    }
+    annotations.contains("@Deprecated").then_some(false)
 }
 
 /// Whether a Kotlin declaration is in a function's body.

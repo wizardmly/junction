@@ -1165,7 +1165,7 @@ fn decompile_stubs(archive: &Path, name: &str, coordinate: &str) -> Option<PathB
     let dest = cache_dir()?.join("decompiled").join(name);
     let marker = dest.join(".junction-complete");
     // The stubs' format version: a change redoes them.
-    let stamp = store::stat(archive).map(|(size, mtime)| format!("3:{size}:{mtime}"))?;
+    let stamp = store::stat(archive).map(|(size, mtime)| format!("4:{size}:{mtime}"))?;
     if read(&marker) == stamp {
         if read(&dest.join(COORDINATE_FILE)) != coordinate {
             std::fs::write(dest.join(COORDINATE_FILE), coordinate).ok();
@@ -1185,8 +1185,17 @@ fn decompile_stubs(archive: &Path, name: &str, coordinate: &str) -> Option<PathB
     };
     let mut classes = zip::ZipArchive::new(std::io::Cursor::new(jar)).ok()?;
     let mut all = std::collections::BTreeMap::new();
+    // kotlin-stdlib's types without a class file: `List`, `Int`, `String`.
+    let mut builtins = Vec::new();
     for i in 0..classes.len() {
         let Ok(mut entry) = classes.by_index(i) else { continue };
+        if entry.name().ends_with(".kotlin_builtins") {
+            let mut bytes = Vec::new();
+            if entry.read_to_end(&mut bytes).is_ok() {
+                builtins.push((entry.name().to_owned(), bytes));
+            }
+            continue;
+        }
         if !entry.name().ends_with(".class") || entry.name().starts_with("META-INF/") {
             continue;
         }
@@ -1198,8 +1207,8 @@ fn decompile_stubs(archive: &Path, name: &str, coordinate: &str) -> Option<PathB
             all.insert(class.name.clone(), class);
         }
     }
-    for class in all.values() {
-        let Some((rel, text)) = crate::domain::class_stub::stub(class, &all) else { continue };
+    let builtins = builtins.iter().filter_map(|(path, bytes)| crate::domain::class_stub::builtins_stub(path, bytes, &|name| all.contains_key(name)));
+    for (rel, text) in all.values().filter_map(|class| crate::domain::class_stub::stub(class, &all)).chain(builtins) {
         let path = dest.join(&rel);
         if !path.starts_with(&dest) {
             continue;

@@ -232,7 +232,8 @@ impl CodeModel for IndexCodeModel<'_> {
                     // A private member is out of reach from another file
                     // (IntelliJ's first completion leaves out what isn't
                     // accessible).
-                    if !offered || text.is_some_and(|t| t.private) && path != self.path {
+                    let out_of_reach = |t: &presentation::CompletionText| t.hidden || t.private && path != self.path || t.internal && scope == Scope::Library;
+                    if !offered || text.is_some_and(|t| out_of_reach(t)) {
                         continue;
                     }
                     let mut c = Candidate::new(m.name.clone(), kind_of(m.kind), scope);
@@ -240,6 +241,7 @@ impl CodeModel for IndexCodeModel<'_> {
                     c.flavor = flavor(m);
                     if let Some(text) = text {
                         describe(&mut c, text, None);
+                        c.deprecated = text.deprecated;
                         // `get(index: Int): Topic` of a `List<Topic>`.
                         let params: Vec<String> = text.class_params.iter().filter(|p| !text.type_params.contains(p)).cloned().collect();
                         if !params.is_empty()
@@ -623,6 +625,16 @@ mod tests {
                 // `twice` is an Int's.
             ]
         );
+    }
+
+    #[test]
+    fn members_out_of_reach_are_left_out() {
+        let lib = "package lib\n\nclass Box {\n    val open = 1\n    internal val inside = 2\n    @Deprecated(\"\", level = DeprecationLevel.HIDDEN)\n    fun gone() {}\n    @Deprecated(\"private since 2\")\n    fun old() {}\n}\n";
+        let (_dir, index) = project(&[("/lib/Box.kt", lib), ("Mine.kt", "class Mine {\n    internal val inside = 2\n    private val own = 3\n}\n")]);
+        let model = IndexCodeModel::new(&index, Lang::Kotlin, "Main.kt");
+        let of = |ty: &str| -> Vec<(String, bool)> { model.members(&CodeContext { receivers: vec![ty.to_owned()], ..Default::default() }).into_iter().map(|c| (c.name, c.deprecated)).collect() };
+        assert_eq!(of("Box"), [("open".to_owned(), false), ("old".to_owned(), true)]);
+        assert_eq!(of("Mine"), [("inside".to_owned(), false)]);
     }
 
     #[test]
