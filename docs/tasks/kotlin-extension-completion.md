@@ -5,7 +5,7 @@ features: [代码补全]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/kotlin-extension-completion
-pr:
+pr: 730
 claimed: 2026-12-23
 files: [src/index/symbols.rs, src/index/store.rs, src/index/libraries.rs, src/index/extensions.rs, src/index/presentation.rs, src/infra/index_code_model.rs, src/usecase/complete_code.rs, src/domain/completion.rs]
 ---
