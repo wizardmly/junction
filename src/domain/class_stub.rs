@@ -322,6 +322,7 @@ fn kotlin_metadata_of(a: Annotation) -> Metadata {
             ("k", Value::Number(n)) => meta.kind = n.parse().unwrap_or(0),
             ("d1", value) => meta.d1 = strings(value),
             ("d2", value) => meta.d2 = strings(value),
+            ("pn", Value::Text(package)) => meta.package = Some(package).filter(|p| !p.is_empty()),
             _ => {}
         }
     }
@@ -873,7 +874,8 @@ pub fn stub(class: &ClassInfo, all: &BTreeMap<String, ClassInfo>) -> Option<(Str
     if class.name.contains('$') || class.access & ACC_PUBLIC == 0 || class.access & ACC_SYNTHETIC != 0 || class.name.ends_with("package-info") || class.name == "module-info" {
         return None;
     }
-    let package = class.name.rsplit_once('/').map(|(p, _)| p.replace('/', ".")).unwrap_or_default();
+    let own = class.metadata.as_ref().and_then(|m| m.package.clone());
+    let package = own.clone().unwrap_or_else(|| class.name.rsplit_once('/').map(|(p, _)| p.replace('/', ".")).unwrap_or_default());
     let mut text = String::from("// Decompiled .class file: no sources were found for this library.\n");
     if !package.is_empty() {
         text.push_str(&format!("package {package}{}\n\n", if class.kotlin { "" } else { ";" }));
@@ -887,7 +889,9 @@ pub fn stub(class: &ClassInfo, all: &BTreeMap<String, ClassInfo>) -> Option<(Str
         render_java(class, all, "", &mut text);
         "java"
     };
-    Some((format!("{}.{ext}", class.name), text))
+    // In its Kotlin package's folder, unless a class there has its name.
+    let moved = own.map(|p| format!("{}/{}", p.replace('.', "/"), class.name.rsplit('/').next().unwrap_or(&class.name))).filter(|name| !all.contains_key(name));
+    Some((format!("{}.{ext}", moved.as_ref().unwrap_or(&class.name)), text))
 }
 
 #[cfg(test)]
@@ -948,7 +952,7 @@ mod tests {
             let mut class = load("Unit.class");
             class.name = name.to_owned();
             class.annotations = vec![];
-            class.metadata = Some(Metadata { kind: 4, d1: vec![format!("{name}__{part}")], d2: vec![] });
+            class.metadata = Some(Metadata { kind: 4, d1: vec![format!("{name}__{part}")], d2: vec![], package: None });
             one(class, vec![load(&format!("{}__{part}.class", name.rsplit('/').next().unwrap()))]).1
         };
         let ranges = facade("kotlin/ranges/RangesKt", "RangesKt");
@@ -962,6 +966,12 @@ mod tests {
             "@Deprecated(message = \"Use lowercaseChar() instead.\", replaceWith = ReplaceWith(expression = \"lowercaseChar()\", imports = [])) @DeprecatedSinceKotlin(warningSince = \"1.5\") @InlineOnly inline fun Char.toLowerCase(): Char { /* compiled code */ }"
         );
         assert!(!line("Char.isDigit()").contains("Deprecated"), "{chars}");
+        // `@JvmPackageName`: the package it is imported from, not its class's.
+        let mut aliases = load("TypeAliasesKt.class");
+        aliases.name = "kotlin/collections/jdk8/TypeAliasesKt".into();
+        aliases.metadata.as_mut().unwrap().package = Some("kotlin.collections".into());
+        let (path, text) = one(aliases, vec![]);
+        assert!(path == "kotlin/collections/TypeAliasesKt.kt" && text.contains("\npackage kotlin.collections\n"), "{path}\n{text}");
         let (_, aliases) = one(load("TypeAliasesKt.class"), vec![]);
         assert!(aliases.contains(" typealias HashMap<K, V> = java.util.HashMap<K, V>\n"), "{aliases}");
     }

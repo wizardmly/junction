@@ -3907,15 +3907,11 @@ impl FileEditor {
     fn download_sources(&mut self, coordinate: String, cx: &mut Context<Self>) {
         let mut parts = coordinate.splitn(3, ':');
         let (Some(group), Some(artifact), Some(version)) = (parts.next().map(str::to_owned), parts.next().map(str::to_owned), parts.next().map(str::to_owned)) else { return };
+        // Its folder of sources, once the scan unpacks them.
+        let Some((library, stub)) = crate::index::libraries::decompiled_library(std::path::Path::new(&self.path)) else { return };
         self.sources_status = Some((true, "Downloading sources…".into()));
         cx.notify();
         let task = cx.background_spawn(async move { crate::infra::sources_download::download(&group, &artifact, &version) });
-        // The source file the stub stands for, once the scan unpacks it.
-        let stub = self.path.replace('\\', "/");
-        let wanted: Vec<String> = ["kt", "java"]
-            .iter()
-            .filter_map(|ext| stub.rsplit_once('.').map(|(base, _)| format!("{}.{ext}", base.replacen("/decompiled/gradle/", "/sources/gradle/", 1))))
-            .collect();
         // The member the caret is in, to open the source at.
         let (stub_text, caret) = (self.state.read(cx).value().to_string(), self.caret_line(cx) as u32);
         cx.spawn(async move |this, cx| {
@@ -3942,15 +3938,16 @@ impl FileEditor {
             }
             for _ in 0..240 {
                 cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
-                if let Some(found) = wanted.iter().find(|p| std::path::Path::new(p).is_file()).cloned() {
+                if !crate::index::libraries::unpacked(&library) {
+                    continue;
+                }
+                let found = cx.background_executor().spawn(async move { crate::index::sources::declaration(&library, &stub, &stub_text, caret) }).await;
+                if let Some((path, line, col)) = found {
                     this.update(cx, |this, cx| {
                         this.sources_status = None;
-                        let name = found.rsplit('/').next().unwrap_or_default().to_owned();
-                        let lang = |p: &str| crate::index::lang::Lang::from_path(p);
-                        let (line, col) = (lang(&stub).zip(lang(&found)))
-                            .and_then(|(from, to)| crate::index::symbols::same_member(from, &stub_text, caret, to, &std::fs::read_to_string(&found).ok()?))
-                            .unwrap_or_default();
-                        let target = crate::index::nav::Target { path: found, line, col, name, label: String::new(), container: None };
+                        let path = path.to_string_lossy().replace('\\', "/");
+                        let name = path.rsplit('/').next().unwrap_or_default().to_owned();
+                        let target = crate::index::nav::Target { path, line, col, name, label: String::new(), container: None };
                         cx.emit(FileEditorEvent::Navigate { targets: vec![target], at: None });
                         // The source replaces the stub, as IntelliJ's.
                         cx.emit(FileEditorEvent::Deleted);
@@ -3958,6 +3955,7 @@ impl FileEditor {
                     .ok();
                     return;
                 }
+                break;
             }
             this.update(cx, |this, cx| {
                 this.sources_status = Some((false, "Sources downloaded; this class isn't in them".into()));
