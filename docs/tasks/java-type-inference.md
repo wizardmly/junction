@@ -5,7 +5,7 @@ features: [Go to Declaration, 代码补全, Type Info, Parameter Info]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/java-type-inference
-pr:
+pr: 737
 claimed: 2026-12-23
 files: [src/index/java_types.rs, src/index/nav.rs, src/index/overloads.rs, src/index/type_info.rs, src/infra/index_code_model.rs, src/ui/file_editor/parameter_info.rs]
 ---
