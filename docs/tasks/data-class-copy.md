@@ -5,7 +5,7 @@ features: [代码补全, Go to Declaration, 类型推断]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/data-class-copy
-pr:
+pr: 736
 claimed: 2026-12-23
 files: [src/index/data_class.rs, src/index/nav.rs, src/index/kotlin_types.rs, src/index/kotlin_signature.rs, src/index/store.rs, src/infra/index_code_model.rs]
 ---
