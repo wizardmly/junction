@@ -8,7 +8,7 @@ use std::ops::Range;
 
 use super::extensions;
 use super::lang::Lang;
-use super::nav::{Target, is_word_char};
+use super::nav::{Target, code_before, is_word_char};
 use super::overloads;
 use super::store::{FileEntry, ProjectIndex};
 use super::symbols::{Symbol, SymbolKind};
@@ -59,7 +59,7 @@ impl<'a> Use<'a> {
     /// class can't be meant by its name alone, nor, in Kotlin, another Java
     /// class's member or an extension that isn't imported.
     pub fn reaches(&self, path: &str, entry: &FileEntry, symbol: &Symbol) -> bool {
-        let before = self.text[..self.range.start].trim_end();
+        let before = &self.text[..code_before(self.text, self.range.start)];
         let accessed = before.ends_with('.') || before.ends_with("::");
         let known = accessed && !self.receivers.is_empty();
         let Some(class) = symbol.container.as_deref().map(|c| c.rsplit('.').next().unwrap_or(c)) else {
@@ -126,7 +126,7 @@ const MODIFIERS: &[&str] = &[
 pub fn is_modifier(text: &str, range: &Range<usize>) -> bool {
     let after = &text[range.end..];
     let word = &text[range.clone()];
-    if !MODIFIERS.contains(&word) || !after.starts_with([' ', '\t']) || after.trim_start_matches([' ', '\t']).starts_with(['\r', '\n']) || text[..range.start].trim_end().ends_with('.') {
+    if !MODIFIERS.contains(&word) || !after.starts_with([' ', '\t']) || after.trim_start_matches([' ', '\t']).starts_with(['\r', '\n']) || text[..code_before(text, range.start)].ends_with('.') {
         return false;
     }
     let next: String = after.trim_start().chars().take_while(|c| is_word_char(*c)).collect();

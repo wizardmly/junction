@@ -5,7 +5,7 @@
 
 use std::ops::Range;
 
-use super::nav::{is_word_char, unmatched_before};
+use super::nav::{code_before, is_word_char, unmatched_before};
 
 /// The code characters of `text` in `range`, with how deep in brackets
 /// each is: strings and comments are left out.
@@ -501,7 +501,7 @@ pub(super) enum Tail {
 
 /// What the expression ending at `end` ends with, and where that starts.
 pub(super) fn tail(text: &str, end: usize) -> Option<(Tail, usize)> {
-    let trim = |end: usize| text[..end].trim_end().len();
+    let trim = |end: usize| code_before(text, end);
     let mut end = trim(end);
     while text[..end].ends_with("!!") {
         end = trim(end - 2);
@@ -557,12 +557,12 @@ pub(super) fn tail(text: &str, end: usize) -> Option<(Tail, usize)> {
         };
         return (!segment.is_call()).then_some((Tail::Literal(ty), start));
     }
-    let before = text[..begin].trim_end();
+    let before = &text[..trim(begin)];
     // A member reference, a range, a label (`this@Main`).
     if before.ends_with("::") || before.ends_with("..") || before.ends_with('@') {
         return None;
     }
-    segment.receiver = before.strip_suffix("?.").or_else(|| before.strip_suffix("!!.")).or_else(|| before.strip_suffix('.')).map(|r| r.trim_end().len());
+    segment.receiver = before.strip_suffix("?.").or_else(|| before.strip_suffix("!!.")).or_else(|| before.strip_suffix('.')).map(|r| trim(r.len()));
     segment.name = word.to_owned();
     segment.at = begin;
     Some((Tail::Name(segment), begin))

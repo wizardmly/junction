@@ -98,7 +98,7 @@ fn lambda_binding(text: &str, at: usize, name: &str) -> Option<Result<(usize, Co
                         continue;
                     };
                     let Some(component) = component(names, name) else { continue };
-                    let receiver = text[..call.start].trim_end();
+                    let receiver = &text[..nav::code_before(text, call.start)];
                     let receiver = receiver.strip_suffix("?.").or_else(|| receiver.strip_suffix("!!.")).or_else(|| receiver.strip_suffix('.')).map(|r| r.trim_end().len());
                     let call_name = call.name.as_str();
                     let element = usize::from(call_name.ends_with("Indexed") || call_name == "mapIndexedNotNull");
@@ -183,9 +183,9 @@ pub(super) fn variable_element(index: &ProjectIndex, text: &str, at: usize, name
 /// What iterating the expression whose member is at `start` gives, where
 /// only its type arguments tell: `topicsById.values.first()`.
 pub(super) fn receiver_element(index: &ProjectIndex, text: &str, start: usize, depth: usize) -> Option<String> {
-    let before = text[..start].trim_end();
+    let before = &text[..nav::code_before(text, start)];
     let before = before.strip_suffix("?.").or_else(|| before.strip_suffix("!!.")).or_else(|| before.strip_suffix('.'))?;
-    full_type(index, text, before.trim_end().len(), depth + 1).and_then(|t| element(&t)).map(|e| class_name(&e))
+    full_type(index, text, nav::code_before(text, before.len()), depth + 1).and_then(|t| element(&t)).map(|e| class_name(&e))
 }
 
 #[cfg(test)]

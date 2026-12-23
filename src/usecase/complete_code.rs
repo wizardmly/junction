@@ -14,6 +14,8 @@ use crate::domain::imports::{self, ImportStyle};
 pub struct Completions {
     pub replace: Range<usize>,
     pub items: Vec<Completion>,
+    /// Nothing but these can stand there: no template either.
+    pub only: bool,
 }
 
 #[derive(Debug)]
@@ -33,11 +35,20 @@ const MEMBER_LIMIT: usize = 1000;
 pub fn complete(model: &dyn CodeModel, text: &str, offset: usize, explicit: bool, style: Option<ImportStyle>) -> Completions {
     let ctx = model.context(text, offset);
     let prefix = &text[ctx.prefix.clone()];
-    let empty = Completions { replace: ctx.prefix.clone(), items: Vec::new() };
+    let empty = Completions { replace: ctx.prefix.clone(), ..Completions::default() };
     if ctx.in_comment_or_string || (prefix.is_empty() && !explicit && !ctx.member_access) {
         return empty;
     }
     let kotlin = style == Some(ImportStyle::Kotlin);
+    // `{ topic -> }`: before all others (`TrailingLambdaParameterNameWeigher`).
+    let lambda = model.lambda_names(text, &ctx);
+    let only = lambda.as_ref().is_some_and(|l| l.only);
+    let mut names: Vec<Candidate> = lambda.map(|l| l.names).unwrap_or_default();
+    names.retain(|c| std::iter::once(&c.name).chain(&c.aliases).any(|n| completion::match_score(prefix, n).is_some()));
+    let names = names.into_iter().map(|candidate| Completion { candidate, import: None });
+    if only {
+        return Completions { replace: ctx.prefix.clone(), items: names.collect(), only };
+    }
     // An extension the file sees is picked as it is, others import.
     let extension = |mut c: Candidate| {
         let visible = |import: &String| imports::is_callable_visible(import, ctx.package.as_deref(), &ctx.imports, &ctx.implicit_packages);
@@ -92,7 +103,7 @@ pub fn complete(model: &dyn CodeModel, text: &str, offset: usize, explicit: bool
     }
     ranked.truncate(limit);
     let ranked = completion::overloads(ranked);
-    let items = ranked
+    let others = ranked
         .into_iter()
         .map(|candidate| {
             let import = match (style, &candidate.import) {
@@ -103,9 +114,8 @@ pub fn complete(model: &dyn CodeModel, text: &str, offset: usize, explicit: bool
                 _ => None,
             };
             Completion { candidate, import }
-        })
-        .collect();
-    Completions { replace: ctx.prefix, items }
+        });
+    Completions { items: names.chain(others).collect(), replace: ctx.prefix.clone(), only }
 }
 
 #[cfg(test)]

@@ -173,7 +173,7 @@ fn scope_of(binding: Node) -> Option<Node> {
 
 /// A member access (`x.name`, `x->name`), not a local.
 fn is_member_access(text: &str, start: usize) -> bool {
-    let before = text[..start].trim_end();
+    let before = &text[..super::nav::code_before(text, start)];
     (before.ends_with('.') && !before.ends_with("..")) || before.ends_with("->") || before.ends_with("::")
 }
 

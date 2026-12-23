@@ -54,7 +54,7 @@ fn suffix(text: &str, end: usize, open: char, close: Option<char>) -> Option<Str
 pub fn classify(lang: Lang, text: &str, offset: usize) -> Option<Special> {
     let (word, range) = nav::word_at(text, offset)?;
     let qualified = {
-        let before = text[..range.start].trim_end();
+        let before = &text[..nav::code_before(text, range.start)];
         before.ends_with('.') || before.ends_with("::") || before.ends_with("->") && matches!(lang, Lang::C | Lang::Cpp | Lang::ObjC)
     };
     if !qualified && this_word(lang, &word) {

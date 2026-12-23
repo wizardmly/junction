@@ -86,7 +86,7 @@ pub fn method<'a>(index: &'a ProjectIndex, from: Place, ty: &str) -> Option<Meth
 }
 
 /// The function type Kotlin converts a lambda from for the interface `ty`,
-/// as inference writes it: `(View) -> Unit`. What `ty` leaves open is `?`.
+/// as inference writes it: `(v: View) -> Unit`. What `ty` leaves open is `?`.
 pub(super) fn function(index: &ProjectIndex, from: Place, ty: &str, read: &dyn Fn(&str) -> Option<Rc<str>>) -> Option<String> {
     let method = method(index, from, ty)?;
     let text = read(method.path)?;
@@ -95,7 +95,7 @@ pub(super) fn function(index: &ProjectIndex, from: Place, ty: &str, read: &dyn F
         Lang::Java => (super::java_types::in_kotlin(&text, method.symbol)?, super::java_types::class_type_params(&text, method.class)),
         _ => (signature::signature(&text, at(method.symbol)?), signature::class_type_params(&text, at(method.class)?)),
     };
-    let params: Vec<&str> = signature.params.iter().map(|(_, ty)| ty.as_str()).collect();
+    let params: Vec<String> = signature.params.iter().map(|(name, ty)| if name.is_empty() { ty.clone() } else { format!("{name}: {ty}") }).collect();
     let function = format!("{}({}) -> {}", method.suspend(), params.join(", "), signature.returns.as_deref().unwrap_or("Unit"));
     let mut bound = Default::default();
     unify(&format!("{}<{}>", method.class.name, class_params.join(", ")), &method.ty, &class_params, &mut bound);
@@ -185,14 +185,14 @@ mod tests {
         let dialog = "package a;\n\npublic interface DialogInterface {\n    interface OnClickListener {\n        void onClick(DialogInterface dialog, int which);\n    }\n}\n";
         let (_dir, index) = project(&[("a/View.java", view), ("a/DialogInterface.java", dialog), ("f/Function.java", functions), ("f/UnaryOperator.java", unary), ("k/Task.kt", kotlin), ("jdk/java/lang/Iterable.java", "package java.lang;\n\npublic interface Iterable<T> {\n    Object iterator();\n}\n")]);
         let of = |from: &str, ty: &str| function(&index, Place::File(from), ty, &|p| index.read_text(p).map(Rc::from)).unwrap_or_default();
-        assert_eq!(of("a/View.java", "OnClickListener"), "(View) -> Unit");
-        assert_eq!(of("a/DialogInterface.java", "OnClickListener"), "(DialogInterface, Int) -> Unit");
-        assert_eq!(of("k/Task.kt", "View.OnClickListener?"), "(View) -> Unit");
-        assert_eq!(of("k/Task.kt", "a.View.OnTouchListener"), "(View, String) -> Boolean");
-        assert_eq!(of("k/Task.kt", "Function<in Topic, out List<K>>"), "(Topic) -> List<K>");
-        assert_eq!(of("k/Task.kt", "UnaryOperator<Topic>"), "(Topic) -> Topic");
-        assert_eq!(of("k/Task.kt", "Task<String>"), "(String) -> Int");
-        assert_eq!(of("k/Task.kt", "Collector<String>"), "suspend (String) -> Unit");
+        assert_eq!(of("a/View.java", "OnClickListener"), "(v: View) -> Unit");
+        assert_eq!(of("a/DialogInterface.java", "OnClickListener"), "(dialog: DialogInterface, which: Int) -> Unit");
+        assert_eq!(of("k/Task.kt", "View.OnClickListener?"), "(v: View) -> Unit");
+        assert_eq!(of("k/Task.kt", "a.View.OnTouchListener"), "(v: View, event: String) -> Boolean");
+        assert_eq!(of("k/Task.kt", "Function<in Topic, out List<K>>"), "(t: Topic) -> List<K>");
+        assert_eq!(of("k/Task.kt", "UnaryOperator<Topic>"), "(t: Topic) -> Topic");
+        assert_eq!(of("k/Task.kt", "Task<String>"), "(value: String) -> Int");
+        assert_eq!(of("k/Task.kt", "Collector<String>"), "suspend (value: String) -> Unit");
         assert_eq!(["Plain", "View", "View.Two", "OnClickListener", "Missing", "Iterable<Int>"].map(|ty| of("k/Task.kt", ty)), [""; 6]);
     }
 }

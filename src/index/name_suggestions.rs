@@ -116,28 +116,34 @@ pub fn lambda_parameters(tail: &str, names: &[Option<String>]) -> Vec<String> {
     let Some(function) = ty.and_then(|(_, ty)| super::kotlin_signature::function_type(ty)) else { return Vec::new() };
     let mut out: Vec<String> = Vec::new();
     for (i, ty) in function.params.iter().enumerate() {
-        let name = names.get(i).cloned().flatten().unwrap_or_else(|| parameter_name(ty));
-        let numbered = (1..).map(|n| format!("{name}{n}"));
-        out.extend(std::iter::once(name.clone()).chain(numbered).find(|n| !out.contains(n)));
+        let name = names.get(i).cloned().flatten().or_else(|| type_names(ty).into_iter().next()).unwrap_or_else(|| "value".to_owned());
+        out.push(unlike(&name, &out));
     }
     out
 }
 
-/// The first of `KotlinNameSuggester.suggestTypeNames`.
-fn parameter_name(ty: &str) -> String {
+/// `name`, numbered when it is among `taken` (`suggestNameByName`).
+pub(super) fn unlike(name: &str, taken: &[String]) -> String {
+    let numbered = (1..).map(|n| format!("{name}{n}"));
+    std::iter::once(name.to_owned()).chain(numbered).find(|n| !taken.contains(n)).unwrap_or_default()
+}
+
+/// `KotlinNameSuggester.suggestTypeNames`, those of the primitives too.
+pub(super) fn type_names(ty: &str) -> Vec<String> {
     let ty = ty.replace("(Mutable)", "").replace('!', "");
     let ty = ty.trim_end_matches('?');
-    match ty {
-        "Boolean" => "bool".to_owned(),
-        "Char" => "ch".to_owned(),
-        "Byte" | "UByte" => "b".to_owned(),
-        "Short" | "UShort" => "sh".to_owned(),
-        "Int" | "UInt" => "i".to_owned(),
-        "Long" | "ULong" => "lng".to_owned(),
-        "Float" => "f".to_owned(),
-        "Double" => "d".to_owned(),
-        _ => crate::domain::name_suggestions::type_names(ty).into_iter().next().unwrap_or_else(|| "value".to_owned()),
-    }
+    let names: &[&str] = match ty {
+        "Boolean" => &["bool", "b"],
+        "Char" => &["ch", "c"],
+        "Byte" | "UByte" => &["b"],
+        "Short" | "UShort" => &["sh", "s"],
+        "Int" | "UInt" => &["i", "n"],
+        "Long" | "ULong" => &["lng", "l"],
+        "Float" => &["f"],
+        "Double" => &["d"],
+        _ => return crate::domain::name_suggestions::type_names(ty),
+    };
+    names.iter().map(|n| (*n).to_owned()).collect()
 }
 
 #[cfg(test)]
