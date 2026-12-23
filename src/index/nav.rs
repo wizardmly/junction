@@ -252,6 +252,28 @@ pub fn definitions(index: &ProjectIndex, path: &str, lang: Lang, text: &str, off
             }
         }
     }
+    // `Text` that the file imports from a library not on this machine isn't
+    // another package's `Text`.
+    if jvm && qualifier(text, range.start).is_none() {
+        let imports = crate::domain::imports::header(text).imports;
+        if imports.iter().any(|(name, _)| *name == word) {
+            candidates.retain(|(_, t)| !super::overloads::imported_from_elsewhere(index, &imports, &word, t));
+        }
+    }
+    // The overload a Kotlin or Java call means.
+    let mut seen = false;
+    if candidates.len() > 1 && jvm && !as_type {
+        let at = super::overloads::Use { index, path, lang, text, word: &word, range: range.clone(), receivers: &receivers };
+        let found: Vec<super::overloads::Found> = candidates.iter().map(|(score, target)| super::overloads::Found { target, member: *score >= RECEIVER }).collect();
+        if let Some(chosen) = super::overloads::choose(&at, &found) {
+            let mut i = 0;
+            candidates.retain(|_| {
+                i += 1;
+                chosen.keep.contains(&(i - 1))
+            });
+            seen = chosen.visible;
+        }
+    }
     // Members of the receiver's type win over every other same-named member.
     // The nearest type in the receiver's hierarchy declaring it wins.
     if let Some(tier) = candidates.iter().map(|(s, _)| s / RECEIVER).max().filter(|t| *t > 0) {
@@ -280,7 +302,7 @@ pub fn definitions(index: &ProjectIndex, path: &str, lang: Lang, text: &str, off
         }
     }
     // Unrelated library symbols only count when nothing better exists.
-    let strong = candidates.iter().any(|(s, t)| !ProjectIndex::is_external(&t.path) || *s >= IMPORTED);
+    let strong = !seen && candidates.iter().any(|(s, t)| !ProjectIndex::is_external(&t.path) || *s >= IMPORTED);
     if strong {
         candidates.retain(|(s, t)| !ProjectIndex::is_external(&t.path) || *s >= IMPORTED);
     }

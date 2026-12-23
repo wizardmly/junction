@@ -69,7 +69,7 @@ fn files(root: &Path) -> Vec<(PathBuf, Lang)> {
     out
 }
 
-fn package(text: &str) -> Option<&str> {
+pub(super) fn package(text: &str) -> Option<&str> {
     static PACKAGE: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"(?m)^\s*package\s+([\w.`]+)").unwrap());
     Some(PACKAGE.captures(text)?.get(1)?.as_str())
 }

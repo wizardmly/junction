@@ -48,7 +48,7 @@ pub fn pick(chain: &[Header], shown: Option<u32>, visible: impl Fn(u32) -> bool)
 /// an expression body's `=`, or the name's line when there is neither).
 fn header(lines: &[&str], line: u32, col: u32, end_line: u32) -> Header {
     let mut start = line;
-    while start > 0 && lines.get(start as usize - 1).is_some_and(|l| l.trim_start().starts_with('@')) {
+    while start > 0 && lines.get(start as usize - 1).is_some_and(|l| super::quick_doc::is_annotation(l)) {
         start -= 1;
     }
     let mut depth = 0i32;

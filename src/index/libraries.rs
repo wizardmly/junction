@@ -117,7 +117,10 @@ impl ExternalIndex {
     fn rebuild_names(&mut self) {
         self.names.clear();
         self.subtypes.clear();
-        for (path, entry) in &self.files {
+        // By path: what is found first is the same on every run.
+        let mut files: Vec<(&String, &FileEntry)> = self.files.iter().collect();
+        files.sort_unstable_by_key(|(path, _)| *path);
+        for (path, entry) in files {
             let path: Arc<str> = Arc::from(path.as_str());
             for (i, s) in entry.symbols.iter().enumerate() {
                 self.names.entry(s.name.clone()).or_default().push((path.clone(), i as u32));

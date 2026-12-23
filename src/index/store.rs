@@ -557,7 +557,9 @@ impl ProjectIndex {
         self.names.clear();
         self.keys.clear();
         self.subtypes.clear();
-        let files: Vec<(Arc<str>, &FileEntry)> = self.files.iter().map(|(path, entry)| (Arc::from(path.as_str()), entry)).collect();
+        // By path: what is found first is the same on every run.
+        let mut files: Vec<(Arc<str>, &FileEntry)> = self.files.iter().map(|(path, entry)| (Arc::from(path.as_str()), entry)).collect();
+        files.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, SHARDS);
         let per_thread = SHARDS.div_ceil(threads);
         let (names, subtypes, keys) = (&mut self.names, &mut self.subtypes, &mut self.keys);

@@ -58,6 +58,7 @@ pub mod kotlin_selection;
 mod select_word;
 pub mod selection;
 pub mod generate;
+pub mod overloads;
 pub mod overrides;
 mod branches;
 mod smart_cast;
