@@ -109,6 +109,19 @@ fn vararg(ty: &str) -> String {
     }
 }
 
+/// What `+`, `-`, `*`, `/` and `%` make of two numbers: the wider type,
+/// `Int` at least.
+fn arithmetic(left: &str, right: &str) -> Option<&'static str> {
+    let width = |ty: &str| match ty {
+        "Byte" | "Short" | "Int" => Some(0),
+        "Long" => Some(1),
+        "Float" => Some(2),
+        "Double" => Some(3),
+        _ => None,
+    };
+    Some(["Int", "Long", "Float", "Double"][width(left)?.max(width(right)?)])
+}
+
 /// Whether the member after the receiver ending at `receiver` is reached
 /// by `?.`: null when the receiver is.
 fn is_safe(text: &str, receiver: usize) -> bool {
@@ -312,7 +325,7 @@ impl<'a> Infer<'a> {
             let left = self.expression(text, range.start..at, depth + 1).map(|t| t.trim_end_matches('?').to_owned());
             return left.or_else(|| self.expression(text, at + 2..range.end, depth + 1));
         }
-        if ["&&", "||", "==", "!=", " is ", " !is ", " in ", " !in "].iter().any(|op| find_top(text, &range, op).is_some()) {
+        if ["&&", "||", "==", "!=", " is ", " !is ", " in ", " !in ", " < ", " > ", " <= ", " >= "].iter().any(|op| find_top(text, &range, op).is_some()) {
             return Some("Boolean".to_owned());
         }
         for (cast, nullable) in [(" as? ", "?"), (" as ", "")] {
@@ -327,9 +340,13 @@ impl<'a> Infer<'a> {
         if ["..", " until ", " downTo "].iter().any(|op| find_top(text, &range, op).is_some()) {
             return None;
         }
-        for op in [" + ", " - "] {
+        for op in [" + ", " - ", " * ", " / ", " % "] {
             if let Some(at) = find_top(text, &range, op) {
-                return self.expression(text, range.start..at, depth + 1).filter(|t| t == "String" || is_container(parts(t).0) || is_map(parts(t).0));
+                let left = self.expression(text, range.start..at, depth + 1)?;
+                if op == " + " && left == "String" || matches!(op, " + " | " - ") && (is_container(parts(&left).0) || is_map(parts(&left).0)) {
+                    return Some(left);
+                }
+                return arithmetic(&left, &self.expression(text, at + op.len()..range.end, depth + 1)?).map(str::to_owned);
             }
         }
         if source.starts_with('!') {
