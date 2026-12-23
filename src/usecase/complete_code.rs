@@ -38,6 +38,15 @@ pub fn complete(model: &dyn CodeModel, text: &str, offset: usize, explicit: bool
         return empty;
     }
     let kotlin = style == Some(ImportStyle::Kotlin);
+    // An extension the file sees is picked as it is, others import.
+    let extension = |mut c: Candidate| {
+        let visible = |import: &String| imports::is_callable_visible(import, ctx.package.as_deref(), &ctx.imports, &ctx.implicit_packages);
+        match &c.import {
+            Some(import) if !visible(import) => c.scope = Scope::UnimportedExtension,
+            _ => c.import = None,
+        }
+        c
+    };
     let candidates: Vec<Candidate> = if ctx.member_access {
         let mut found: Vec<Candidate> = if ctx.receivers.is_empty() {
             // An unknown receiver: any member of that name, once typed.
@@ -51,14 +60,7 @@ pub fn complete(model: &dyn CodeModel, text: &str, offset: usize, explicit: bool
         // Any Kotlin value's: `let`, `apply`, `toString()`…, after the type's own.
         if kotlin {
             if !ctx.value_types.is_empty() {
-                found.extend(model.extensions(text, &ctx).into_iter().map(|mut c| {
-                    let visible = |import: &String| imports::is_callable_visible(import, ctx.package.as_deref(), &ctx.imports, &ctx.implicit_packages);
-                    match &c.import {
-                        Some(import) if !visible(import) => c.scope = Scope::UnimportedExtension,
-                        _ => c.import = None,
-                    }
-                    c
-                }));
+                found.extend(model.extensions(text, &ctx).into_iter().map(extension));
             }
             if !ctx.type_access || !ctx.value_types.is_empty() {
                 found.extend(completion::kotlin_any_members(ctx.value_types.first().map(String::as_str)));
@@ -68,14 +70,17 @@ pub fn complete(model: &dyn CodeModel, text: &str, offset: usize, explicit: bool
     } else {
         let mut all = model.locals(text, offset);
         all.extend(model.file_symbols(text, offset));
+        let implicit = model.implicit_members(text, &ctx);
+        all.extend(implicit.members.into_iter().map(|c| if c.receiver.is_some() { extension(c) } else { c }).filter(|c| !prefix.is_empty() || c.scope != Scope::UnimportedExtension));
         all.extend(model.keywords().iter().map(|k| Candidate::new(*k, completion::CandidateKind::Keyword, Scope::Keyword)));
         if !prefix.is_empty() {
-            // Members of other types need a receiver; top-level ones don't.
-            all.extend(model.declarations(prefix, LIMIT * 4).into_iter().filter(|c| c.owner.is_none() || c.kind.is_type()));
+            // Members of other types need a receiver, and extensions of
+            // them do; other top-level ones don't.
+            all.extend(model.declarations(prefix, LIMIT * 4).into_iter().filter(|c| c.owner.is_none() || c.kind.is_type()).filter(|c| !(kotlin && implicit.known && c.flavor.extension)));
         }
         all
     };
-    let mut ranked = completion::rank(prefix, candidates, if ctx.member_access { MEMBER_LIMIT } else { LIMIT });
+    let mut ranked = completion::rank(prefix, candidates, if ctx.member_access || prefix.is_empty() { MEMBER_LIMIT } else { LIMIT });
     model.describe(&mut ranked);
     let ranked = completion::overloads(ranked);
     let items = ranked

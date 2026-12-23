@@ -80,6 +80,7 @@ pub(super) fn package(text: &str) -> Option<&str> {
 fn signatures(lang: Lang, text: &str) -> std::collections::HashMap<(u32, String), String> {
     let texts = presentation::completion_texts(lang, text).into_iter();
     texts
+        .filter(|(_, t)| !t.is_type)
         .map(|(at, t)| {
             let params = t.params.unwrap_or_default();
             let params = if lang == Lang::Java { java_types(&params) } else { params };

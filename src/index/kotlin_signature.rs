@@ -241,6 +241,7 @@ pub(super) fn type_text(text: &str) -> Option<(String, usize)> {
 /// A function type's receiver, parameters and result:
 /// `(@Composable Scope.(item: T) -> Unit)?`.
 pub(super) struct FunctionType {
+    pub(super) receiver: Option<String>,
     pub(super) params: Vec<String>,
     pub(super) returns: String,
 }
@@ -287,7 +288,8 @@ pub(super) fn function_type(ty: &str) -> Option<FunctionType> {
             _ => p.to_owned(),
         })
         .collect();
-    Some(FunctionType { params, returns })
+    let receiver = Some(ty[..open].trim_end_matches('.')).filter(|r| !r.is_empty()).map(str::to_owned);
+    Some(FunctionType { receiver, params, returns })
 }
 
 /// What gives a declaration its type when none is written.

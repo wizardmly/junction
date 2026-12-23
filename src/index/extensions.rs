@@ -78,7 +78,14 @@ pub fn value_types(index: &ProjectIndex, text: &str, start: usize, receivers: &[
     let Some(class) = receivers.first() else { return Vec::new() };
     let simple = |ty: &str| parts(ty).0.to_owned();
     let full = kotlin_types::receiver_type(index, text, start).filter(|ty| simple(ty) == simple(class));
-    let mut out = above(index, full.as_deref().unwrap_or(class).trim_end_matches('?'));
+    value_types_of(index, full.as_deref().unwrap_or(class), receivers)
+}
+
+/// The type `ty` and those above it, nearest first, `receivers` being
+/// their classes.
+pub fn value_types_of(index: &ProjectIndex, ty: &str, receivers: &[String]) -> Vec<String> {
+    let simple = |ty: &str| parts(ty).0.to_owned();
+    let mut out = above(index, ty.trim_end_matches('?'));
     // `this` in a class being written, whose supertypes the index has not.
     for class in receivers {
         if !out.iter().any(|t| simple(t) == simple(class)) {

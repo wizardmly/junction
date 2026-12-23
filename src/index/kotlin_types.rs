@@ -11,6 +11,7 @@ use std::rc::Rc;
 
 use super::branches::{self, Branch};
 use super::destructuring;
+use super::implicit_receivers::{self, Place, Receiver};
 use super::kotlin_signature::{self as signature, FunctionType, Segment, Signature, Tail, Value, arguments, closing, find_top, parts, tail, type_text};
 use super::lang::Lang;
 use super::nav::{self, Brace, brace_kind, cached_regex, is_word_char, unmatched_before};
@@ -170,6 +171,16 @@ pub(super) fn full_type(index: &ProjectIndex, text: &str, end: usize, depth: usi
     Infer::new(index).full(text, end, depth)
 }
 
+/// The implicit receivers at `at` (see [`implicit_receivers::at`]).
+pub(super) fn implicit_receivers(index: &ProjectIndex, text: &str, at: usize) -> Vec<Receiver> {
+    Infer::new(index).implicit(text, at, 0)
+}
+
+/// What is `this` in the lambda opened at `brace`, when it has its own.
+pub(super) fn lambda_receiver(index: &ProjectIndex, text: &str, brace: usize) -> Option<String> {
+    Infer::new(index).lambda_receiver(text, brace, 0)
+}
+
 /// The type of the receiver of the member at `start`.
 pub(super) fn receiver_type(index: &ProjectIndex, text: &str, start: usize) -> Option<String> {
     let before = text[..start].trim_end();
@@ -319,6 +330,8 @@ enum Passed {
 
 struct Infer<'a> {
     index: &'a ProjectIndex,
+    /// The receivers of the lambdas asked for, by text and brace.
+    lambdas: RefCell<HashMap<(*const u8, usize), Option<String>>>,
     texts: RefCell<HashMap<String, Option<Rc<str>>>>,
     /// The trees of the texts looked into, by their address.
     trees: RefCell<Vec<(*const u8, usize, Option<tree_sitter::Tree>)>>,
@@ -329,7 +342,7 @@ struct Infer<'a> {
 
 impl<'a> Infer<'a> {
     fn new(index: &'a ProjectIndex) -> Self {
-        Infer { index, texts: RefCell::default(), trees: RefCell::default(), uncast: None, _question: Question::new() }
+        Infer { index, lambdas: RefCell::default(), texts: RefCell::default(), trees: RefCell::default(), uncast: None, _question: Question::new() }
     }
 
     fn read(&self, path: &str) -> Option<Rc<str>> {
@@ -926,19 +939,15 @@ impl<'a> Infer<'a> {
         // Most names are only declared elsewhere, or nowhere.
         self.index.symbols_named(name).next()?;
         let owners: Vec<String> = match owner {
-            Some(owner) => {
-                let mut owners = nav::with_supers(self.index, class_name(owner));
-                // A `List` is an `Iterable` without the library's sources too.
-                for class in super::extensions::above(self.index, owner.trim_end_matches('?')).iter().map(|t| class_name(t)) {
+            Some(owner) => implicit_receivers::chain(self.index, owner),
+            None => {
+                let mut owners: Vec<String> = Vec::new();
+                let found = self.implicit(text, segment.at, depth).into_iter().map(|r| implicit_receivers::chain(self.index, &r.ty));
+                for class in found.chain([special::receivers(self.index, Lang::Kotlin, text, "", segment.at)]).flatten() {
                     if !owners.contains(&class) {
                         owners.push(class);
                     }
                 }
-                owners
-            }
-            None => {
-                let mut owners = nav::scope_receiver(self.index, Lang::Kotlin, text, segment.at).map(|s| nav::with_supers(self.index, s)).unwrap_or_default();
-                owners.extend(special::receivers(self.index, Lang::Kotlin, text, "", segment.at));
                 owners
             }
         };
@@ -1089,6 +1098,104 @@ impl<'a> Infer<'a> {
         Some(cost)
     }
 
+    /// The implicit receivers at `at`, innermost first.
+    fn implicit(&self, text: &str, at: usize, depth: usize) -> Vec<Receiver> {
+        implicit_receivers::places(Lang::Kotlin, text, at)
+            .into_iter()
+            .filter_map(|place| match place {
+                Place::Lambda(brace) => self.lambda_receiver(text, brace, depth + 1).map(|ty| Receiver { ty, class: false }),
+                Place::Type(ty) => Some(Receiver { ty, class: false }),
+                Place::Class(ty) => Some(Receiver { ty, class: true }),
+            })
+            .collect()
+    }
+
+    /// What is `this` in the lambda opened at `brace`, when it has its own.
+    fn lambda_receiver(&self, text: &str, brace: usize, depth: usize) -> Option<String> {
+        let key = (text.as_ptr(), brace);
+        if let Some(known) = self.lambdas.borrow().get(&key) {
+            return known.clone();
+        }
+        // Asked for again while it is worked out: not known.
+        self.lambdas.borrow_mut().insert(key, None);
+        let found = self.find_lambda_receiver(text, brace, depth).map(|ty| ty.trim_end_matches('?').to_owned());
+        self.lambdas.borrow_mut().insert(key, found.clone());
+        found
+    }
+
+    fn find_lambda_receiver(&self, text: &str, brace: usize, depth: usize) -> Option<String> {
+        if depth > DEPTH {
+            return None;
+        }
+        let (mut callee_end, passed) = passed_to(text, brace, brace_kind(text, brace))?;
+        // `source<Int> {`.
+        let mut type_args = None;
+        let head = text[..callee_end].trim_end();
+        if head.ends_with('>') {
+            let open = unmatched_before(text, head.len() - 1, '<', '>')?;
+            type_args = Some(text[open + 1..head.len() - 1].to_owned());
+            callee_end = open;
+        }
+        let (Tail::Name(mut segment), _) = tail(text, callee_end)? else { return None };
+        segment.type_args = segment.type_args.or(type_args);
+        if matches!(passed, Passed::Trailing) {
+            segment.lambda = Some(brace + 1..brace + 1);
+        } else {
+            segment.args = Some(callee_end + 1..closing(text, callee_end).unwrap_or(brace));
+        }
+        let name = segment.name.as_str();
+        // `x.apply { … }`: `x` itself, whatever it is.
+        match (name, segment.receiver) {
+            ("apply" | "run" | "runCatching", Some(receiver)) => return self.full(text, receiver, depth + 1).or_else(|| self.by_nav(text, receiver, depth)),
+            ("with", None) => {
+                let args = segment.args.clone()?;
+                return self.argument(text, &segment, 0, depth).or_else(|| nav::receiver_type(self.index, Lang::Kotlin, &format!("{}.x", &text[..args.end]), args.end + 1, 0));
+            }
+            ("let" | "also" | "takeIf" | "takeUnless" | "use" | "forEach" | "map" | "filter" | "remember", _) => return None,
+            _ => {}
+        }
+        let owner = segment.receiver.map(|r| self.full(text, r, depth + 1).or_else(|| self.by_nav(text, r, depth)));
+        let given = |signature: &Signature| -> Option<String> {
+            let parameter = match &passed {
+                Passed::Trailing => signature.params.last(),
+                Passed::Named(name) => signature.params.iter().find(|(n, _)| n == name),
+                Passed::Position(at) => signature.params.get(*at),
+            };
+            signature::function_type(&parameter?.1)?.receiver
+        };
+        if !matches!(owner, Some(None))
+            && let Some(mut callee) = self.callee(text, &segment, owner.as_ref().and_then(|o| o.as_deref()), depth)
+        {
+            let ty = given(&callee.signature)?;
+            if let Some(args) = &segment.type_args {
+                callee.bound.extend(callee.signature.type_params.iter().cloned().zip(signature::split(args).into_iter().map(str::to_owned)));
+            }
+            return substitute(&ty, &callee.signature.type_params, &callee.bound);
+        }
+        // The value it is called on isn't known: what every function of the
+        // name gives.
+        let mut classes: Vec<String> = Vec::new();
+        for (path, entry, s) in self.index.symbols_named(name).filter(|(_, e, s)| e.lang == Lang::Kotlin && s.kind.is_callable()).take(8) {
+            if owner.is_none() || entry.lang != Lang::Kotlin {
+                return None;
+            }
+            let source = self.read(path)?;
+            let signature = signature::signature(&source, offset(&source, s)?);
+            let ty = given(&signature)?;
+            let class = class_name(&ty);
+            if signature.type_params.contains(&class) {
+                return None;
+            }
+            if !classes.contains(&class) {
+                classes.push(class);
+            }
+        }
+        match &classes[..] {
+            [only] => Some(only.clone()),
+            _ => None,
+        }
+    }
+
     /// `name` as a parameter of a lambda around `at`: the lambda's brace,
     /// and the parameter's type when it can be told.
     fn lambda_parameter(&self, text: &str, at: usize, name: &str, depth: usize) -> Option<(usize, Option<String>)> {
@@ -1096,23 +1203,11 @@ impl<'a> Infer<'a> {
         for _ in 0..24 {
             let brace = unmatched_before(text, end, '{', '}')?;
             end = brace;
-            let (callee_end, passed) = match brace_kind(text, brace) {
-                Brace::Declaration => return None,
-                Brace::Lambda(_) => (brace, Passed::Trailing),
-                Brace::Other => {
-                    // `f(key = { … })`: inside a call's parentheses.
-                    let Some(open) = unmatched_before(text, brace, '(', ')') else { continue };
-                    if unmatched_before(text, brace, '{', '}').is_some_and(|outer| outer > open) {
-                        continue;
-                    }
-                    let before = arguments(text, open + 1..brace + 1);
-                    let Some((name, range)) = before.last() else { continue };
-                    if range.start != brace {
-                        continue;
-                    }
-                    (open, name.clone().map_or(Passed::Position(before.len() - 1), Passed::Named))
-                }
-            };
+            let kind = brace_kind(text, brace);
+            if matches!(kind, Brace::Declaration) {
+                return None;
+            }
+            let Some((callee_end, passed)) = passed_to(text, brace, kind) else { continue };
             let params = destructuring::parameters(&text[brace + 1..]);
             let slot = if params.is_empty() { (name == "it").then_some(0) } else { params.iter().position(|p| p.split(':').next().is_some_and(|n| n.trim() == name)) };
             let Some(slot) = slot else { continue };
@@ -1380,12 +1475,31 @@ fn scope(text: &str, i: usize, at: usize, property: bool, open: &[usize], blocks
 }
 
 /// Whether the brace at `brace` opens a class's body, not a function's.
-fn is_class_body(text: &str, brace: usize) -> bool {
+pub(super) fn is_class_body(text: &str, brace: usize) -> bool {
     let head = text[..brace].trim_end();
     let from = head.rfind(['{', '}', ';']).map_or(0, |i| i + 1);
     let Some(re) = cached_regex(r"\b(fun|class|object|interface|init|get|set|constructor)\b") else { return false };
     let first = re.find_iter(&head[from..]).map(|m| m.as_str()).find(|k| *k != "constructor");
     matches!(first, Some("class" | "object" | "interface"))
+}
+
+/// What the lambda opened at `brace` is passed to: where the callee ends,
+/// and as which argument.
+fn passed_to(text: &str, brace: usize, kind: Brace) -> Option<(usize, Passed)> {
+    match kind {
+        Brace::Declaration => None,
+        Brace::Lambda(_) => Some((brace, Passed::Trailing)),
+        Brace::Other => {
+            // `f(key = { … })`: inside a call's parentheses.
+            let open = unmatched_before(text, brace, '(', ')')?;
+            if unmatched_before(text, brace, '{', '}').is_some_and(|outer| outer > open) {
+                return None;
+            }
+            let before = arguments(text, open + 1..brace + 1);
+            let (name, range) = before.last()?;
+            (range.start == brace).then(|| (open, name.clone().map_or(Passed::Position(before.len() - 1), Passed::Named)))
+        }
+    }
 }
 
 /// Where the symbol's name is in its file's text.

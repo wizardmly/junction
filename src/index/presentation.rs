@@ -188,6 +188,17 @@ pub fn completion_texts(lang: Lang, text: &str) -> HashMap<(u32, String), Comple
                     }
                 }
             }
+            // A type: only who can use it.
+            (Lang::Kotlin, "class_declaration" | "object_declaration" | "type_alias") => {
+                if let Some(name) = children(node).into_iter().find(|c| c.kind() == "type_identifier") {
+                    put(name, None, None, None, CompletionText { is_type: true, ..Default::default() });
+                }
+            }
+            (Lang::Java, "class_declaration" | "interface_declaration" | "enum_declaration" | "record_declaration" | "annotation_type_declaration") => {
+                if let Some(name) = node.child_by_field_name("name") {
+                    put(name, None, None, None, CompletionText { is_type: true, ..Default::default() });
+                }
+            }
             _ => {}
         }
     }
@@ -197,6 +208,8 @@ pub fn completion_texts(lang: Lang, text: &str) -> HashMap<(u32, String), Comple
 /// A declaration as the completion list shows it (see [completion_texts]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CompletionText {
+    /// A type, of which the rest says only who can use it.
+    pub is_type: bool,
     /// A function's parameters, `(name: Type)`.
     pub params: Option<String>,
     /// Its return type, or a property's type.
@@ -316,7 +329,10 @@ fn reach(name: Node, text: &str) -> Reach {
     let mut out = Reach::default();
     let mut decl = name.parent();
     while let Some(d) = decl.filter(|d| {
-        !matches!(d.kind(), "function_declaration" | "property_declaration" | "class_parameter" | "method_declaration" | "field_declaration" | "constant_declaration")
+        !matches!(
+            d.kind(),
+            "function_declaration" | "property_declaration" | "class_parameter" | "method_declaration" | "field_declaration" | "constant_declaration" | "class_declaration" | "object_declaration" | "type_alias" | "interface_declaration" | "enum_declaration" | "record_declaration" | "annotation_type_declaration"
+        )
     }) {
         if matches!(d.kind(), "class_body" | "source_file" | "program") {
             return out;

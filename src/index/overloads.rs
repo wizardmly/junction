@@ -15,7 +15,7 @@ use super::lang::Lang;
 use super::nav::{Target, is_word_char};
 use super::store::ProjectIndex;
 use super::symbols::{Symbol, SymbolKind};
-use super::{extensions, kotlin_types, sources};
+use super::{extensions, implicit_receivers, kotlin_types, sources};
 use crate::domain::imports;
 
 /// The use of a name whose declarations are looked for.
@@ -105,6 +105,7 @@ pub fn choose(at: &Use, found: &[Found]) -> Option<Chosen> {
     let mut distances: HashMap<usize, usize> = HashMap::new();
     // Used on a value whose type isn't known: any class's member may be it.
     let mut unknown = false;
+    let on_value = super::nav::qualifier(at.text, at.range.start).is_some() || infix(at.text, &at.range).is_some();
     if at.lang == Lang::Kotlin {
         let types = receiver_types(at);
         if !types.is_empty() {
@@ -114,9 +115,13 @@ pub fn choose(at: &Use, found: &[Found]) -> Option<Chosen> {
                 }
             }
             // On the receiver's type: its members and the extensions of it.
-            narrow(&mut keep, &|i| found[i].member || distances.contains_key(&i));
+            // Used by name alone, it may be a function without a receiver.
+            if on_value {
+                narrow(&mut keep, &|i| found[i].member || distances.contains_key(&i));
+            } else if !distances.is_empty() {
+                narrow(&mut keep, &|i| found[i].member || distances.contains_key(&i) || !extension(i));
+            }
         }
-        let on_value = super::nav::qualifier(at.text, at.range.start).is_some() || infix(at.text, &at.range).is_some();
         unknown = on_value && distances.is_empty();
         // A property is read, a function is called.
         let callable = |i: usize| symbols[i].is_none_or(|(s, _)| s.kind.is_callable() || s.kind.is_type() && s.kind != SymbolKind::Interface);
@@ -189,7 +194,7 @@ pub fn choose(at: &Use, found: &[Found]) -> Option<Chosen> {
     }
     // The most specific of those left.
     if let Some(nearest) = keep.iter().filter_map(|i| distances.get(i)).min().copied() {
-        narrow(&mut keep, &|i| distances.get(&i) == Some(&nearest));
+        narrow(&mut keep, &|i| distances.get(&i) == Some(&nearest) || !on_value && !extension(i));
     }
     if visible
         && let Some(best) = keep.iter().filter_map(|i| *fits.get(i)?).min()
@@ -219,12 +224,16 @@ fn modified(text: &str, symbol: &Symbol, modifier: &str) -> bool {
     text[line..at].split_whitespace().any(|w| w == modifier)
 }
 
-/// The types of the value the name is used on, nearest first.
+/// The types of the value the name is used on, nearest first; of every
+/// implied `this` when it is used by name alone.
 fn receiver_types(at: &Use) -> Vec<String> {
     let mut out = match at.receivers.first() {
         Some(_) if super::nav::qualifier(at.text, at.range.start).is_some() => extensions::value_types(at.index, at.text, at.range.start, at.receivers),
         _ => match infix(at.text, &at.range) {
             Some((left, _)) => kotlin_types::type_ending(at.index, at.text, left).map(|ty| extensions::above(at.index, ty.trim_end_matches('?'))).unwrap_or_default(),
+            None if super::nav::qualifier(at.text, at.range.start).is_none() => {
+                implicit_receivers::at(at.index, at.lang, at.text, at.range.start).iter().flat_map(|r| extensions::above(at.index, r.ty.trim_end_matches('?'))).collect()
+            }
             None => Vec::new(),
         },
     };

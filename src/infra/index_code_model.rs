@@ -6,9 +6,10 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use crate::domain::completion::{self, Candidate, CandidateKind, CodeContext, CodeModel, Flavor, Scope};
+use crate::domain::completion::{self, Candidate, CandidateKind, CodeContext, CodeModel, Flavor, ImplicitMembers, Scope};
 use crate::domain::imports::ImportStyle;
 use crate::index::extensions;
+use crate::index::implicit_receivers;
 use crate::index::kotlin_types;
 use crate::index::lang::Lang;
 use crate::index::nav;
@@ -98,16 +99,19 @@ impl<'a> IndexCodeModel<'a> {
         let line = text[..at].matches('\n').count() as u32;
         let symbols = symbols::extract_shared(self.lang, text);
         let mut out: Vec<String> = symbols.iter().filter(|s| s.kind.is_type() && s.line <= line && line <= s.end_line).map(|s| s.name.clone()).collect();
-        for call in nav::lambda_calls(text, at) {
-            let functions = self.index.symbols_named(&call).filter(|(_, entry, s)| entry.lang == Lang::Kotlin && s.kind.is_callable());
-            out.extend(functions.take(12).filter_map(|(path, entry, s)| self.completion_texts(path, entry).get(&(s.line, s.name.clone()))?.scope.clone()));
-        }
-        out.extend(nav::scope_receiver(self.index, self.lang, text, at));
+        out.extend(implicit_receivers::classes(self.index, self.lang, text, at));
         let supers: Vec<String> = out.iter().flat_map(|ty| nav::with_supers(self.index, ty.clone())).collect();
         // What is written here, which the index may not have yet.
         out.extend(symbols.iter().filter(|s| s.kind.is_type() && s.line <= line && line <= s.end_line).flat_map(|s| s.supers.clone()));
         out.extend(supers);
         out
+    }
+
+    /// Not to be used from the file: another file's private one, a
+    /// library's internal one, one deprecated as hidden (IntelliJ's first
+    /// completion leaves out what isn't accessible).
+    fn out_of_reach(&self, path: &str, text: &presentation::CompletionText) -> bool {
+        text.hidden || text.private && path != self.path || text.internal && ProjectIndex::is_external(path)
     }
 
     fn candidate(&self, path: &str, lang: Lang, s: &symbols::Symbol, scope: Scope) -> Candidate {
@@ -167,9 +171,9 @@ impl CodeModel for IndexCodeModel<'_> {
                 c.owner = s.container.clone();
                 c.flavor = flavor(s);
                 match texts.get(&(s.line, s.name.clone())) {
-                    Some(text) => describe(&mut c, text, package.as_deref()),
-                    None if s.kind.is_type() && c.owner.is_none() => describe_type(&mut c, package.as_deref()),
-                    None => {}
+                    Some(text) if !text.is_type => describe(&mut c, text, package.as_deref()),
+                    _ if s.kind.is_type() && c.owner.is_none() => describe_type(&mut c, package.as_deref()),
+                    _ => {}
                 }
                 c
             })
@@ -229,17 +233,13 @@ impl CodeModel for IndexCodeModel<'_> {
                         } else {
                             !class_level && !m.kind.is_type() && m.kind != SymbolKind::EnumMember
                         };
-                    // A private member is out of reach from another file
-                    // (IntelliJ's first completion leaves out what isn't
-                    // accessible).
-                    let out_of_reach = |t: &presentation::CompletionText| t.hidden || t.private && path != self.path || t.internal && scope == Scope::Library;
-                    if !offered || text.is_some_and(|t| out_of_reach(t)) {
+                    if !offered || text.is_some_and(|t| self.out_of_reach(path, t)) {
                         continue;
                     }
                     let mut c = Candidate::new(m.name.clone(), kind_of(m.kind), scope);
                     c.owner = Some(simple.to_owned());
                     c.flavor = flavor(m);
-                    if let Some(text) = text {
+                    if let Some(text) = text.filter(|t| !t.is_type) {
                         describe(&mut c, text, None);
                         c.deprecated = text.deprecated;
                         // `get(index: Int): Topic` of a `List<Topic>`.
@@ -281,6 +281,10 @@ impl CodeModel for IndexCodeModel<'_> {
             for (path, entry, s) in self.index.symbols_named(name) {
                 // What the file's module and source set can't see isn't offered.
                 if path == self.path || !family.contains(&entry.lang) || matches!(s.kind, SymbolKind::Variable | SymbolKind::Constructor | SymbolKind::Module) || !self.index.modules.visible(self.path, path) {
+                    continue;
+                }
+                // Nor is what a function declares, or an object written in one.
+                if self.jvm() && s.container.is_none() && entry.symbols.iter().any(|o| o.line < s.line && s.end_line <= o.end_line) {
                     continue;
                 }
                 let scope = if ProjectIndex::is_external(path) { Scope::Library } else { Scope::Project };
@@ -350,26 +354,81 @@ impl CodeModel for IndexCodeModel<'_> {
         out
     }
 
+    fn implicit_members(&self, text: &str, ctx: &CodeContext) -> ImplicitMembers {
+        let at = ctx.prefix.start;
+        if !self.jvm() || !implicit_receivers::expected(self.lang, text, at) {
+            return ImplicitMembers { members: Vec::new(), known: true };
+        }
+        let kotlin = self.lang == Lang::Kotlin;
+        let symbols = symbols::extract_shared(self.lang, text);
+        let receivers = implicit_receivers::at(self.index, self.lang, text, at);
+        let mut members = Vec::new();
+        let mut extensions = std::collections::HashSet::new();
+        for receiver in &receivers {
+            // The classes above one being written are in its text.
+            let supers: Vec<String> = symbols.iter().filter(|s| receiver.class && s.kind.is_type() && s.name == receiver.ty).flat_map(|s| s.supers.iter()).flat_map(|s| implicit_receivers::chain(self.index, s)).collect();
+            let mut classes = implicit_receivers::chain(self.index, &receiver.ty);
+            for class in supers {
+                if !classes.contains(&class) {
+                    classes.push(class);
+                }
+            }
+            let mut value_types = if kotlin { extensions::value_types_of(self.index, &receiver.ty, &classes) } else { Vec::new() };
+            value_types.iter_mut().for_each(|ty| *ty = presentation::short_type(ty));
+            let own = classes.first().cloned().unwrap_or_default();
+            // The class around it: the file's symbols are its own members.
+            let receivers = if receiver.class { classes.iter().filter(|c| **c != own).cloned().collect() } else { classes.clone() };
+            let of = CodeContext { receivers, value_types, member_access: true, type_access: false, ..ctx.clone() };
+            let scoped = |mut c: Candidate| {
+                c.scope = if !receiver.class && c.owner.as_deref() == Some(own.as_str()) { Scope::Member } else { Scope::BaseMember };
+                c
+            };
+            members.extend(self.members(&of).into_iter().map(scoped));
+            if receiver.class {
+                // What the classes above it have through their name.
+                for class in &of.receivers {
+                    members.extend(self.members(&CodeContext { receivers: vec![class.clone()], type_access: true, ..of.clone() }).into_iter().map(scoped));
+                }
+            }
+            if kotlin {
+                for mut c in self.extensions(text, &of) {
+                    if extensions.insert(c.source.clone()) {
+                        c.scope = match c.scope {
+                            Scope::Extension => Scope::ThisExtension,
+                            Scope::BaseExtension => Scope::BaseThisExtension,
+                            other => other,
+                        };
+                        members.push(c);
+                    }
+                }
+            }
+        }
+        if kotlin && let Some(first) = receivers.first() {
+            members.extend(completion::kotlin_any_members(Some(&presentation::short_type(&first.ty))));
+        }
+        ImplicitMembers { members, known: implicit_receivers::known(self.index, self.lang, text, at) }
+    }
+
     fn keywords(&self) -> &'static [&'static str] {
         keywords(self.lang)
     }
 
-    fn describe(&self, candidates: &mut [Candidate]) {
-        for c in candidates {
-            let Some((path, line)) = c.source.clone() else { continue };
+    fn describe(&self, candidates: &mut Vec<Candidate>) {
+        candidates.retain_mut(|c| {
+            let Some((path, line)) = c.source.clone() else { return true };
             // A JVM top-level declaration's location is its package.
             let package = c.location.clone().filter(|_| c.import.is_some() || c.receiver.is_some());
+            let texts = self.index.file(&path).filter(|e| matches!(e.lang, Lang::Java | Lang::Kotlin)).map(|entry| self.completion_texts(&path, entry));
+            let text = texts.as_ref().and_then(|t| t.get(&(line, c.name.clone())));
             if c.kind.is_type() {
                 if c.owner.is_none() {
                     describe_type(c, package.as_deref());
                 }
-                continue;
-            }
-            let Some(entry) = self.index.file(&path) else { continue };
-            if let Some(text) = self.completion_texts(&path, entry).get(&(line, c.name.clone())) {
+            } else if let Some(text) = text {
                 describe(c, text, package.as_deref());
             }
-        }
+            text.is_none_or(|t| !self.out_of_reach(&path, t))
+        });
     }
 }
 
@@ -435,7 +494,7 @@ fn flavor(s: &symbols::Symbol) -> Flavor {
     let words: Vec<&str> = s.detail.as_deref().unwrap_or_default().split(' ').collect();
     let read_only = if words.contains(&"val") { Some(true) } else if words.contains(&"var") { Some(false) } else { None };
     let callable = s.kind.is_callable();
-    Flavor { read_only, suspend: callable && words.contains(&"suspend"), is_abstract: callable && words.contains(&"abstract"), extension: callable && words.contains(&"extension") }
+    Flavor { read_only, suspend: callable && words.contains(&"suspend"), is_abstract: callable && words.contains(&"abstract"), extension: words.contains(&"extension") }
 }
 
 fn kind_of(kind: SymbolKind) -> CandidateKind {
@@ -835,10 +894,76 @@ mod tests {
             (c.tail.unwrap_or_default(), c.type_text.unwrap_or_default())
         };
         assert_eq!(shown("loa", "load"), ("(id: Int) (com.a)".to_owned(), "String".to_owned()));
-        assert_eq!(shown("tw", "twice"), ("() for String in com.a".to_owned(), "String".to_owned()));
+        assert_eq!(shown("\"a\".tw", "twice"), ("() for String in com.a".to_owned(), "String".to_owned()));
         assert_eq!(shown("Re", "Repo"), (" (com.a)".to_owned(), String::new()));
         // The edited file's own declarations, from its live text.
         assert_eq!(shown("loc", "local"), ("(flag: Boolean) (com.b)".to_owned(), "Unit".to_owned()));
+    }
+
+    #[test]
+    fn members_of_the_implied_this() {
+        let lib = "package lib\n\n\
+            interface Collector<T> : Sink {\n    fun emit(value: T)\n}\n\
+            interface Sink {\n    fun embark()\n}\n\
+            open class Base : Root() {\n    protected fun emerge() {}\n    private fun emHidden() {}\n    fun embark() {}\n    companion object { const val EMPTY = 1 }\n}\n\
+            open class Root {\n    val emblem = 1\n}\n\
+            fun <T> source(block: suspend Collector<T>.() -> Unit) {}\n\
+            fun <T> Collector<T>.emitAll(values: List<T>) {}\n\
+            fun Sink.emSink() {}\n\
+            fun String.emString() {}\n\
+            fun emTop() {}\n";
+        let far = "package far\n\nimport lib.*\n\nfun Sink.emFar() {}\n";
+        let (_dir, index) = project(&[("lib/Lib.kt", lib), ("far/Far.kt", far)]);
+        let model = IndexCodeModel::new(&index, Lang::Kotlin, "Main.kt");
+        let listed = |code: &str| -> Vec<String> {
+            let text = format!("import lib.*\n\n{code}");
+            let at = text.find('|').unwrap();
+            let out = complete_code::complete(&model, &text.replacen('|', "", 1), at, false, Some(ImportStyle::Kotlin));
+            out.items.into_iter().map(|c| format!("{}{}{}", c.candidate.name, c.candidate.tail.unwrap_or_default(), if c.import.is_some() { " import" } else { "" })).collect()
+        };
+        // Its own members, those above it, the extensions, the rest.
+        assert_eq!(
+            listed("fun f() {\n    source<Int> { em| }\n}\n"),
+            ["emit(value: Int)", "embark()", "emitAll(values: List<Int>) for Collector<T> in lib", "emSink() for Sink in lib", "emTop() (lib)", "emFar() for Sink in far import"]
+        );
+        // A class's inherited ones, and what a class above it has through
+        // its name.
+        assert_eq!(listed("class A : Base() {\n    fun f() { em| }\n}\n"), ["embark()", "emblem", "emerge()", "emTop() (lib)", "EMPTY"]);
+        // Both, the lambda's first.
+        let both = listed("class A : Base() {\n    fun emOwn() {}\n    fun f() { source<Int> { em| } }\n}\n");
+        assert_eq!(both[..4], ["emit(value: Int)", "emOwn()", "embark()", "emblem"]);
+        // Where a declaration starts, none; where no `this` is, no
+        // extension.
+        assert_eq!(listed("class A : Base() {\n    em|\n}\n"), ["emTop() (lib)"]);
+        assert_eq!(listed("fun f() { em| }\n"), ["emTop() (lib)"]);
+        // What a lambda is passed to isn't known: any may apply.
+        assert!(listed("fun f() { unknown { em| } }\n").iter().any(|c| c.starts_with("emString")));
+    }
+
+    #[test]
+    fn declarations_out_of_reach_are_left_out() {
+        let lib = "package lib\n\nprivate fun hidA() {}\nprivate class HidB\nprivate val hidC = 1\ninternal class HidD\ninternal val hidE = 1\nfun hideOut(): Any {\n    fun hidF() {}\n    return object : Any() {\n        fun hidG() {}\n    }\n}\nval Int.hidH: Int get() = 1\n";
+        let (_dir, index) = project(&[("Reach.kt", lib), ("/x/lib/Reach.kt", &lib.replace("hide", "hidi").replace("package lib", "package other"))]);
+        let model = IndexCodeModel::new(&index, Lang::Kotlin, "Main.kt");
+        let text = "fun f() {\n    hid\n}\n";
+        let mut listed: Vec<String> = complete_code::complete(&model, text, text.find("hid\n").unwrap() + 3, false, Some(ImportStyle::Kotlin)).items.into_iter().map(|c| c.import.map_or(c.candidate.name, |i| i.1.trim().to_owned())).collect();
+        listed.sort();
+        // The project's internal ones may be of the same module.
+        assert_eq!(listed, ["import lib.HidD", "import lib.hidE", "import lib.hideOut", "import other.hidiOut"]);
+    }
+
+    #[test]
+    fn a_java_class_inherits() {
+        let base = "package a;\n\npublic class Counting {\n    protected int count;\n    public static int COUNT = 1;\n    public void counted() {}\n    private void country() {}\n}\n";
+        let (_dir, index) = project(&[("a/Counting.java", base)]);
+        let model = IndexCodeModel::new(&index, Lang::Java, "a/A.java");
+        let listed = |method: &str| -> Vec<String> {
+            let text = format!("package a;\n\nclass A extends Counting {{\n    {method} {{\n        cou\n    }}\n}}\n");
+            let at = text.find("cou\n").unwrap() + 3;
+            complete_code::complete(&model, &text, at, false, Some(ImportStyle::Java)).items.into_iter().map(|c| c.candidate.name).collect()
+        };
+        assert_eq!(listed("void f()"), ["count", "counted", "COUNT", "Counting"]);
+        assert_eq!(listed("static void f()"), ["Counting"]);
     }
 
     #[test]

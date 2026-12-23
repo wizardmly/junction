@@ -42,6 +42,11 @@ impl CandidateKind {
 pub enum Scope {
     Local,
     Member,
+    /// A member of a type above the one that is `this`.
+    BaseMember,
+    /// A Kotlin extension on the type that is `this`, then on one above it.
+    ThisExtension,
+    BaseThisExtension,
     File,
     Project,
     Library,
@@ -210,6 +215,14 @@ pub struct CodeContext {
     pub implicit_packages: Vec<String>,
 }
 
+/// See [CodeModel::implicit_members].
+#[derive(Default)]
+pub struct ImplicitMembers {
+    pub members: Vec<Candidate>,
+    /// Every `this` around is known: no other type's extension applies.
+    pub known: bool,
+}
+
 /// The code model the completion use case reads: the editor's file, the
 /// project and its libraries. Implemented by the index adapter.
 pub trait CodeModel {
@@ -232,11 +245,18 @@ pub trait CodeModel {
     fn extensions(&self, _text: &str, _ctx: &CodeContext) -> Vec<Candidate> {
         Vec::new()
     }
+    /// What the implied `this` of the place has beyond what the file
+    /// declares: inherited members, those of a lambda's receiver, and the
+    /// extensions of these.
+    fn implicit_members(&self, _text: &str, _ctx: &CodeContext) -> ImplicitMembers {
+        ImplicitMembers::default()
+    }
     /// The language's keywords.
     fn keywords(&self) -> &'static [&'static str];
     /// Fills the tail and type text of the candidates the list shows, the
-    /// ones not described yet (reading their declarations costs).
-    fn describe(&self, _candidates: &mut [Candidate]) {}
+    /// ones not described yet (reading their declarations costs), and drops
+    /// what turns out not to be reachable (another file's private one).
+    fn describe(&self, _candidates: &mut Vec<Candidate>) {}
 }
 
 /// How well `name` matches the typed `prefix`, IntelliJ-style, or `None`.
@@ -304,8 +324,8 @@ pub fn rank(prefix: &str, candidates: Vec<Candidate>, limit: usize) -> Vec<Candi
     scored
         .into_iter()
         .map(|(_, c)| c)
-        // An extension's overloads are told apart once described.
-        .filter(|c| seen.insert((c.name.clone(), c.kind.is_callable(), c.kind.is_type(), c.owner.clone(), c.location.clone(), c.tail.clone(), c.source.clone().filter(|_| c.receiver.is_some()))))
+        // A callable's overloads are told apart once described.
+        .filter(|c| seen.insert((c.name.clone(), c.kind.is_callable(), c.kind.is_type(), c.owner.clone(), c.location.clone(), c.tail.clone(), c.source.clone().filter(|_| c.kind.is_callable()))))
         .take(limit)
         .collect()
 }
