@@ -5,7 +5,7 @@ features: 编辑器 / 补全
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/completion-first-parse
-pr:
+pr: 740
 claimed: 2026-12-23
 files: src/infra/index_code_model.rs, src/usecase/complete_code.rs, src/index/presentation.rs, src/domain/class_stub.rs
 ---
