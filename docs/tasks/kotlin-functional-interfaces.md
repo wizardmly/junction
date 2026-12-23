@@ -5,7 +5,7 @@ features: 编辑器 / 补全、类型推断
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/kotlin-functional-interfaces
-pr:
+pr: 741
 claimed: 2026-12-23
 files: src/index/functional.rs, src/index/kotlin_types.rs, src/index/presentation.rs, src/index/symbols.rs, src/infra/index_code_model.rs, src/domain/completion.rs, src/ui/completion.rs, src/ui/file_editor/templates.rs
 ---
