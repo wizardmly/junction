@@ -91,6 +91,8 @@ pub struct Candidate {
     /// T in kotlin`), when the function can be called so: it is listed
     /// for that besides (`createLookupWithTrailingLambda`).
     pub trailing: Option<String>,
+    /// What that lambda's parameters are named, where they are.
+    pub lambda_names: Vec<Option<String>>,
     /// For an extension, the type it takes the value as (`Iterable<Topic>`):
     /// its signature is shown for that.
     pub receiver: Option<String>,
@@ -113,7 +115,7 @@ pub struct Flavor {
 
 impl Candidate {
     pub fn new(name: impl Into<String>, kind: CandidateKind, scope: Scope) -> Self {
-        Self { name: name.into(), kind, scope, owner: None, location: None, import: None, flavor: Flavor::default(), tail: None, type_text: None, source: None, lambda: false, trailing: None, receiver: None, deprecated: false, aliases: Vec::new() }
+        Self { name: name.into(), kind, scope, owner: None, location: None, import: None, flavor: Flavor::default(), tail: None, type_text: None, source: None, lambda: false, trailing: None, lambda_names: Vec::new(), receiver: None, deprecated: false, aliases: Vec::new() }
     }
 }
 

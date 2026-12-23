@@ -247,6 +247,32 @@ pub(super) struct FunctionType {
 }
 
 pub(super) fn function_type(ty: &str) -> Option<FunctionType> {
+    let (receiver, params, returns) = function_parts(ty)?;
+    let params = params
+        .into_iter()
+        .map(|p| match named_parameter(p) {
+            Some((_, ty)) => ty.to_owned(),
+            None => p.to_owned(),
+        })
+        .collect();
+    Some(FunctionType { receiver, params, returns })
+}
+
+/// The names a function type gives its parameters: `acc` and none for
+/// `(acc: R, T) -> R`.
+pub(super) fn parameter_names(ty: &str) -> Vec<Option<String>> {
+    let params = function_parts(ty).map(|(_, params, _)| params).unwrap_or_default();
+    params.into_iter().map(|p| named_parameter(p).map(|(name, _)| name.to_owned())).collect()
+}
+
+/// `item: T` of a function type.
+fn named_parameter(parameter: &str) -> Option<(&str, &str)> {
+    let (name, ty) = parameter.split_once(':')?;
+    name.trim().chars().all(is_word_char).then_some((name.trim(), ty.trim()))
+}
+
+/// A function type's receiver, its parameters as written and its result.
+fn function_parts(ty: &str) -> Option<(Option<String>, Vec<&str>, String)> {
     let mut ty = ty.trim();
     loop {
         if let Some(rest) = ty.strip_prefix("suspend ") {
@@ -281,15 +307,9 @@ pub(super) fn function_type(ty: &str) -> Option<FunctionType> {
     }
     let close = closing(ty, open)?;
     let returns = ty[close + 1..].trim_start().strip_prefix("->")?.trim().to_owned();
-    let params = split(&ty[open + 1..close])
-        .into_iter()
-        .map(|p| match p.split_once(':') {
-            Some((name, ty)) if name.trim().chars().all(is_word_char) => ty.trim().to_owned(),
-            _ => p.to_owned(),
-        })
-        .collect();
+    let params = split(&ty[open + 1..close]);
     let receiver = Some(ty[..open].trim_end_matches('.')).filter(|r| !r.is_empty()).map(str::to_owned);
-    Some(FunctionType { receiver, params, returns })
+    Some((receiver, params, returns))
 }
 
 /// What gives a declaration its type when none is written.

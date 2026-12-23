@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use tree_sitter::Node;
 
 use super::extract_method::{children, descendants};
+use super::functional;
 use super::kotlin_signature;
 use super::lang::Lang;
 use super::symbols;
@@ -139,7 +140,10 @@ pub fn completion_texts(lang: Lang, text: &str) -> HashMap<(u32, String), Comple
                 };
                 let receiver = named[..at].iter().rev().find(|c| !matches!(c.kind(), "modifiers" | "type_parameters")).map(|r| src(*r));
                 let params = kotlin_named_params(named[params_at], text);
-                let more = CompletionText { type_params: type_params(node, text), ..trailing_lambda(&params) };
+                let mut more = CompletionText { type_params: type_params(node, text), ..trailing_lambda(&params) };
+                if more.trailing.is_some() {
+                    more.lambda_names = last_type(named[params_at]).map(|ty| kotlin_signature::parameter_names(&squash(&text[ty.byte_range()]))).unwrap_or_default();
+                }
                 put(named[at], Some(format!("({})", params.join(", "))), returns, receiver, more);
             }
             (Lang::Kotlin, "property_declaration") => {
@@ -180,7 +184,11 @@ pub fn completion_texts(lang: Lang, text: &str) -> HashMap<(u32, String), Comple
                     })
                     .collect();
                 let in_kotlin = java_in_kotlin(node, params, text);
-                put(name, Some(format!("({})", list.join(", "))), node.child_by_field_name("type").map(src), None, CompletionText { type_params: type_params(node, text), in_kotlin, ..Default::default() });
+                let functional = match &children(params).into_iter().filter(|p| p.kind().ends_with("_parameter") && p.kind() != "receiver_parameter").collect::<Vec<_>>()[..] {
+                    [one] if one.kind() == "formal_parameter" => one.child_by_field_name("name").map(src).zip(one.child_by_field_name("type").map(src)).filter(|(_, ty)| functional::may_be(ty)),
+                    _ => None,
+                };
+                put(name, Some(format!("({})", list.join(", "))), node.child_by_field_name("type").map(src), None, CompletionText { type_params: type_params(node, text), in_kotlin, functional, ..Default::default() });
             }
             (Lang::Java, "field_declaration" | "constant_declaration") => {
                 let Some(ty) = node.child_by_field_name("type") else { continue };
@@ -243,6 +251,12 @@ pub struct CompletionText {
     /// A Kotlin function to call with a lambda alone, the parameters before
     /// it having defaults: ` { predicate: (T) -> Boolean }`.
     pub trailing: Option<String>,
+    /// The names of that lambda's parameters, where they have some.
+    pub lambda_names: Vec<Option<String>>,
+    /// The name and type of the parameter that would take the lambda, were
+    /// it a functional interface's: `l`, `OnClickListener`
+    /// ([`super::functional`] tells).
+    pub functional: Option<(String, String)>,
     /// The receiver its last parameter gives the lambda: `RowScope` for
     /// `content: @Composable RowScope.() -> Unit`.
     pub scope: Option<String>,
@@ -337,12 +351,22 @@ pub fn short_type(ty: &str) -> String {
     out
 }
 
+/// The type of the last of a Kotlin function's parameters.
+fn last_type(params: Node) -> Option<Node> {
+    let last = children(params).into_iter().rfind(|c| c.kind() == "parameter")?;
+    children(last).into_iter().skip_while(|c| c.kind() != "simple_identifier").skip(1).find(|c| c.kind() != "type_modifiers")
+}
+
 /// What a function's parameters, as [`kotlin_named_params`] writes them,
 /// say of a call with a trailing lambda (`getTrailingFunctionSignature`).
 fn trailing_lambda(params: &[String]) -> CompletionText {
     let Some((last, before)) = params.split_last() else { return Default::default() };
     let last = last.strip_suffix(" = ...").unwrap_or(last);
-    let Some((_, ty)) = last.split_once(": ").filter(|(name, ty)| !name.starts_with("vararg ") && kotlin_signature::function_type(ty).is_some()) else { return Default::default() };
+    let Some((name, ty)) = last.split_once(": ").filter(|(name, _)| !name.starts_with("vararg ")) else { return Default::default() };
+    if kotlin_signature::function_type(ty).is_none() {
+        let functional = functional::may_be(ty) && before.iter().all(|p| p.ends_with(" = ..."));
+        return CompletionText { functional: functional.then(|| (name.to_owned(), ty.to_owned())), ..Default::default() };
+    }
     // Past its annotations and `suspend`.
     let ty = ty.trim_start_matches('(').split_once("->").map_or("", |(params, _)| params);
     let scope = ty.rfind(".(").map(|dot| ty[..dot].rsplit([' ', '(']).next().unwrap_or_default().split('<').next().unwrap_or_default().to_owned());

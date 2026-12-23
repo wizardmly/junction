@@ -21,6 +21,8 @@ pub(super) struct TemplateState {
     lookups: Vec<Vec<String>>,
     /// Each variable opens code completion when reached (`complete()`).
     complete: Vec<bool>,
+    /// Escape goes to the end too, not only the last Tab.
+    escapes_to_end: bool,
 }
 
 impl FileEditor {
@@ -250,7 +252,7 @@ impl FileEditor {
     /// (Up / Down, or a click), as IntelliJ's template lookups.
     pub(super) fn start_template_with_lookup(&mut self, session: Session, lookups: Vec<Vec<String>>, cx: &mut Context<Self>) {
         let text = self.state.read(cx).value().to_string();
-        self.template = (!session.stops.is_empty()).then_some(TemplateState { session, text, syncing: false, lookups, complete: Vec::new() });
+        self.template = (!session.stops.is_empty()).then_some(TemplateState { session, text, syncing: false, lookups, complete: Vec::new(), escapes_to_end: false });
         self.in_place = None;
         self.renaming = None;
         cx.notify();
@@ -260,12 +262,34 @@ impl FileEditor {
     /// caret and fills in its `values` one by one, each opening code
     /// completion, as IntelliJ's `XmlTagInsertHandler` template does.
     pub(super) fn insert_tag_tail(&mut self, tail: String, values: Vec<std::ops::Range<usize>>, window: &mut Window, cx: &mut Context<Self>) {
+        let (count, end) = (values.len(), tail.len());
+        self.insert_tail(tail, values, end, window, cx);
+        if let Some(t) = &mut self.template {
+            t.complete = vec![true; count];
+        }
+        self.complete_if_asked(window, cx);
+    }
+
+    /// Puts ` { v, event ->  }` at the caret, its `names` to be gone
+    /// through and the caret to end in the body, also on Escape
+    /// (IntelliJ's `TrailingLambdaInsertionHandler`).
+    pub(super) fn insert_lambda(&mut self, lambda: String, names: Vec<std::ops::Range<usize>>, window: &mut Window, cx: &mut Context<Self>) {
+        let end = lambda.len().saturating_sub(" }".len());
+        self.insert_tail(lambda, names, end, window, cx);
+        if let Some(t) = &mut self.template {
+            t.escapes_to_end = true;
+        }
+    }
+
+    /// Puts `tail` at the caret and starts filling in its `values`; past
+    /// them the caret goes to `end` of it.
+    fn insert_tail(&mut self, tail: String, values: Vec<std::ops::Range<usize>>, end: usize, window: &mut Window, cx: &mut Context<Self>) {
         if tail.is_empty() || values.iter().any(|r| r.end > tail.len() || !tail.is_char_boundary(r.start) || !tail.is_char_boundary(r.end)) {
             return;
         }
         let at = self.state.read(cx).cursor();
         let count = values.len();
-        let expansion = Expansion { end: tail.len(), names: (0..count).map(|i| format!("VALUE{i}")).collect(), stops: values.into_iter().map(|r| vec![r]).collect(), text: tail.clone() };
+        let expansion = Expansion { end, names: (0..count).map(|i| format!("VALUE{i}")).collect(), stops: values.into_iter().map(|r| vec![r]).collect(), text: tail.clone() };
         let session = Session::new(&expansion, at);
         let selection = session.selection().unwrap_or(session.end..session.end);
         self.state.update(cx, |state, cx| {
@@ -274,10 +298,6 @@ impl FileEditor {
             state.set_selected_range(selection, cx);
         });
         self.start_template(session, cx);
-        if let Some(t) = &mut self.template {
-            t.complete = vec![true; count];
-        }
-        self.complete_if_asked(window, cx);
     }
 
     /// The current variable is a `complete()` one: opens code completion
@@ -375,11 +395,13 @@ impl FileEditor {
 
     /// Escape: the template ends, the caret where it is.
     pub(super) fn template_escape(&mut self, cx: &mut Context<Self>) -> bool {
-        let active = self.template.take().is_some();
-        if active {
-            cx.notify();
+        let Some(template) = self.template.take() else { return false };
+        if template.escapes_to_end {
+            let end = template.session.end;
+            self.state.update(cx, |state, cx| state.set_selected_range(end..end, cx));
         }
-        active
+        cx.notify();
+        true
     }
 
     /// The text changed: an edit in the current variable updates its
