@@ -152,7 +152,7 @@ fn chain_start(text: &str, end: usize) -> Option<usize> {
 }
 
 /// The class a type names, for its members: `List<Topic>?` → `List`.
-pub(super) fn class_name(ty: &str) -> String {
+pub fn class_name(ty: &str) -> String {
     let ty = ty.split('<').next().unwrap_or(ty);
     ty.trim().trim_end_matches('?').to_owned()
 }
@@ -1334,7 +1334,7 @@ fn mentions(ty: &str, word: &str) -> bool {
 
 /// Binds the type parameters in `pattern` to what `actual` has there:
 /// `List<T>` and `List<Topic>` → `T` = `Topic`.
-fn unify(pattern: &str, actual: &str, params: &[String], bound: &mut HashMap<String, String>) {
+pub(super) fn unify(pattern: &str, actual: &str, params: &[String], bound: &mut HashMap<String, String>) {
     let bare = pattern.trim().trim_end_matches('?').trim();
     if params.iter().any(|p| p == bare) {
         if !matches!(actual, "?" | "*" | "") {
@@ -1379,6 +1379,33 @@ fn substitute(ty: &str, params: &[String], bound: &HashMap<String, String>) -> O
     }
     let out = out.replace("??", "?");
     (!out.starts_with('?')).then_some(out)
+}
+
+/// The type parameters `params` that `actual` gives a value where
+/// `pattern` is written (`T` in `Iterable<T>`), and `text`s with them put in:
+/// what isn't told stays as written, as completion shows a signature.
+pub fn instantiate(pattern: &str, actual: &str, params: &[String], texts: &mut [&mut Option<String>]) {
+    let mut bound = HashMap::new();
+    unify(pattern, actual, params, &mut bound);
+    bound.retain(|_, ty| is_complete(ty));
+    if bound.is_empty() {
+        return;
+    }
+    for text in texts.iter_mut().filter_map(|t| t.as_mut()) {
+        let mut out = String::with_capacity(text.len());
+        let mut rest = text.as_str();
+        while let Some(c) = rest.chars().next() {
+            let end = rest.find(|c: char| !is_word_char(c)).unwrap_or(rest.len());
+            let (word, after) = rest.split_at(end.max(if end == 0 { c.len_utf8() } else { 0 }));
+            // Not a parameter's name: `T: T`.
+            match bound.get(word).filter(|_| !after.starts_with(": ")) {
+                Some(ty) => out.push_str(ty),
+                None => out.push_str(word),
+            }
+            rest = after;
+        }
+        *text = out.replace("??", "?");
+    }
 }
 
 #[cfg(test)]

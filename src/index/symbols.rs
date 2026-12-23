@@ -74,6 +74,10 @@ impl SymbolKind {
     }
 }
 
+/// Before the class a Kotlin extension extends, in its [`Symbol::supers`]:
+/// `ext:Iterable`, no type's name.
+pub const EXTENDS: &str = "ext:";
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Symbol {
     pub name: String,
@@ -91,7 +95,8 @@ pub struct Symbol {
     /// Extra text: an Objective-C selector, a Rust impl's trait.
     pub detail: Option<String>,
     /// The types a type extends or implements, by simple name; for a method
-    /// in a Rust `impl Trait for T`, the trait.
+    /// in a Rust `impl Trait for T`, the trait; for a Kotlin extension, the
+    /// class it extends after [`EXTENDS`].
     pub supers: Vec<String>,
 }
 
@@ -881,7 +886,10 @@ impl Walker<'_> {
             name = last.to_owned();
         }
         let decl = self.is_declaration(node, kind, rule);
-        let supers = if rule.container && kind != K::Namespace && kind != K::Module {
+        let extended = (self.lang == Lang::Kotlin && matches!(node.kind(), "function_declaration" | "property_declaration")).then(|| self.extended(node)).flatten();
+        let supers = if let Some((class, _)) = &extended {
+            vec![format!("{EXTENDS}{class}")]
+        } else if rule.container && kind != K::Namespace && kind != K::Module {
             self.supertypes(node)
         } else if kind.is_callable() {
             self.impl_trait(node).into_iter().collect()
@@ -893,6 +901,7 @@ impl Walker<'_> {
             _ if node.kind() == "impl_item" => node.child_by_field_name("trait").map(|t| format!("impl {}", self.text_of(t))),
             // What the Project view's class icons tell apart.
             _ if self.lang == Lang::Kotlin && node.kind() == "object_declaration" => Some("object".into()),
+            _ if self.lang == Lang::Kotlin && node.kind() == "companion_object" => Some("companion".into()),
             _ if node.kind() == "annotation_type_declaration" => Some("annotation".into()),
             _ if self.lang == Lang::Kotlin && kind == K::Class && self.declared_with(node, "annotation") => Some("annotation".into()),
             _ if self.declared_with(node, "abstract") && kind == K::Class => Some("abstract".into()),
@@ -908,10 +917,14 @@ impl Walker<'_> {
                     .into_iter()
                     .filter_map(|(on, word)| on.then_some(word))
                     .collect();
-                (!words.is_empty()).then(|| words.join(" "))
+                let words = words.into_iter().map(str::to_owned).chain(extended.map(|(_, words)| words));
+                Some(words.collect::<Vec<_>>().join(" ")).filter(|words| !words.is_empty())
             }
             // A Kotlin property's `val` / `var`, for its icon.
-            _ if self.lang == Lang::Kotlin && kind == K::Property => binding_keyword(node, self.text).map(str::to_owned),
+            _ if self.lang == Lang::Kotlin && kind == K::Property => binding_keyword(node, self.text).map(|keyword| match extended {
+                Some((_, words)) => format!("{keyword} extension{} {words}", if in_kotlin_object(node) { " in-object" } else { "" }),
+                None => keyword.to_owned(),
+            }),
             _ => None,
         };
         // An impl block is a container, not a symbol of its own; a bodiless
@@ -920,6 +933,110 @@ impl Walker<'_> {
             return;
         }
         self.out.push(Symbol { name, kind, line: pos.row as u32, col, end_line: node.end_position().row as u32, container, decl, detail, supers });
+    }
+
+    /// The class a Kotlin extension extends, by its simple name (`*` for a
+    /// type parameter without a bound), and the words its [`Symbol::detail`]
+    /// adds for completion: the receiver type (`on:Iterable<*>`, see
+    /// [`super::extensions`]), what keeps it out of other files' reach.
+    /// None for one on a function type.
+    fn extended(&self, node: Node) -> Option<(String, String)> {
+        let mut cursor = node.walk();
+        let children: Vec<Node> = node.children(&mut cursor).collect();
+        let receiver = children.iter().find(|c| c.kind() == "receiver_type")?;
+        let mut cursor = receiver.walk();
+        let ty = receiver.named_children(&mut cursor).find(|c| c.kind() != "type_modifiers")?;
+        // Each type parameter and its bound.
+        let mut bounds: Vec<(&str, Option<Node>)> = Vec::new();
+        for list in children.iter().filter(|c| c.kind() == "type_parameters") {
+            let mut cursor = list.walk();
+            for parameter in list.named_children(&mut cursor) {
+                let mut cursor = parameter.walk();
+                let mut named = parameter.named_children(&mut cursor).skip_while(|c| c.kind() != "type_identifier");
+                if let Some(name) = named.next() {
+                    bounds.push((self.text_of(name), named.next()));
+                }
+            }
+        }
+        for list in children.iter().filter(|c| c.kind() == "type_constraints") {
+            let mut cursor = list.walk();
+            for constraint in list.named_children(&mut cursor) {
+                let mut cursor = constraint.walk();
+                let mut named = constraint.named_children(&mut cursor).skip_while(|c| c.kind() != "type_identifier");
+                if let (Some(name), Some(bound)) = (named.next(), named.next())
+                    && let Some(slot) = bounds.iter_mut().find(|(n, b)| *n == self.text_of(name) && b.is_none())
+                {
+                    slot.1 = Some(bound);
+                }
+            }
+        }
+        let class_of = |ty: &str| ty.split(['<', '?']).next().unwrap_or(ty).rsplit('.').next().unwrap_or(ty).trim().to_owned();
+        let on = self.extended_type(ty, &bounds, 0)?;
+        let class = match on.strip_prefix(':') {
+            Some(bound) => bound.to_owned(),
+            None => class_of(&on),
+        };
+        let mut words = format!("on:{on}");
+        for modifier in ["private", "internal", "protected"] {
+            if self.declared_with(node, modifier) {
+                words.push(' ');
+                words.push_str(modifier);
+            }
+        }
+        // `@Deprecated(…, level = DeprecationLevel.HIDDEN)`: only for binaries.
+        let modifiers = children.iter().find(|c| c.kind() == "modifiers").map_or("", |c| self.text_of(*c));
+        if ["DeprecationLevel.HIDDEN", "level = HIDDEN", "hiddenSince"].iter().any(|w| modifiers.contains(w)) {
+            words.push_str(" hidden");
+        } else if modifiers.contains("@Deprecated") {
+            words.push_str(" deprecated");
+        }
+        if in_function(node) {
+            words.push_str(" local");
+        }
+        Some((class, words))
+    }
+
+    /// A type an extension's receiver has, without spaces: `*` for a type
+    /// parameter, `:Bound` for one with a bound.
+    fn extended_type(&self, ty: Node, bounds: &[(&str, Option<Node>)], depth: usize) -> Option<String> {
+        if depth > 8 {
+            return None;
+        }
+        let mut cursor = ty.walk();
+        match ty.kind() {
+            "nullable_type" | "parenthesized_type" | "not_nullable_type" => {
+                let inner = ty.named_children(&mut cursor).find(|c| !matches!(c.kind(), "quest" | "type_modifiers"))?;
+                self.extended_type(inner, bounds, depth + 1)
+            }
+            "user_type" => {
+                let names: Vec<&str> = ty.named_children(&mut cursor).filter(|c| c.kind() == "type_identifier").map(|c| self.text_of(c)).collect();
+                let bound = |name: &str| bounds.iter().find(|(n, _)| *n == name).map(|(_, bound)| *bound);
+                if let [name] = names[..]
+                    && let Some(bound) = bound(name)
+                {
+                    let class = bound.and_then(|b| self.extended_type(b, bounds, depth + 1)).map(|b| b.split('<').next().unwrap_or_default().trim_start_matches(':').to_owned());
+                    return Some(match class.as_deref() {
+                        None | Some("*" | "Any" | "") => "*".to_owned(),
+                        Some(class) => format!(":{}", class.rsplit('.').next().unwrap_or(class)),
+                    });
+                }
+                // `kotlin.collections.Map` is Map; `Map.Entry` keeps its class.
+                let from = names.iter().position(|n| n.starts_with(char::is_uppercase)).unwrap_or(names.len().checked_sub(1)?);
+                let mut out = names[from..].join(".");
+                let mut cursor = ty.walk();
+                if let Some(list) = ty.named_children(&mut cursor).find(|c| c.kind() == "type_arguments") {
+                    let mut cursor = list.walk();
+                    let args = list.named_children(&mut cursor).map(|argument| {
+                        let mut cursor = argument.walk();
+                        let ty = argument.named_children(&mut cursor).find(|c| c.kind() != "type_projection_modifiers");
+                        ty.and_then(|t| self.extended_type(t, bounds, depth + 1)).unwrap_or_else(|| "*".to_owned())
+                    });
+                    out.push_str(&format!("<{}>", args.collect::<Vec<_>>().join(",")));
+                }
+                Some(out)
+            }
+            _ => None,
+        }
     }
 
     /// The supertypes a type declaration names: `extends` / `implements`
@@ -1127,7 +1244,19 @@ impl Walker<'_> {
     }
 }
 
-/// A Kotlin `fun Receiver.name()`: a `.` before the name.
+/// Whether a Kotlin declaration is in a function's body.
+fn in_function(node: Node) -> bool {
+    let mut up = node.parent();
+    while let Some(n) = up {
+        match n.kind() {
+            "function_body" | "lambda_literal" | "anonymous_initializer" => return true,
+            "class_body" | "enum_class_body" | "source_file" => return false,
+            _ => up = n.parent(),
+        }
+    }
+    false
+}
+
 /// Whether a Kotlin function's nearest enclosing named declaration is an
 /// `object` or a companion object, where IntelliJ draws it as a function,
 /// not a method (`KotlinIconProvider`: only a `KtClass` parent makes one).
@@ -1143,6 +1272,7 @@ fn in_kotlin_object(node: Node) -> bool {
     false
 }
 
+/// A Kotlin `fun Receiver.name()`: a `.` before the name.
 fn is_extension(node: Node) -> bool {
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
@@ -1456,7 +1586,32 @@ mod kotlin_kinds {
     fn kotlin_functions_keep_their_flavor() {
         let src = "suspend fun load() {}\nfun String.shout() = uppercase()\ninterface Repo {\n    fun all(): List<Int>\n    suspend fun sync(): Boolean\n    fun size() = 0\n}\nabstract class Base {\n    abstract fun Int.twice(): Int\n    fun plain() {}\n}\n";
         let got: Vec<String> = extract(Lang::Kotlin, src).into_iter().filter(|s| s.kind.is_callable()).map(|s| format!("{}:{}", s.name, s.detail.unwrap_or_default())).collect();
-        assert_eq!(got, ["load:suspend", "shout:extension", "all:abstract", "sync:abstract suspend", "size:", "twice:abstract extension", "plain:"]);
+        assert_eq!(got, ["load:suspend", "shout:extension on:String", "all:abstract", "sync:abstract suspend", "size:", "twice:abstract extension on:Int", "plain:"]);
+    }
+
+    #[test]
+    fn kotlin_extensions_keep_their_receiver() {
+        let src = "fun <T, R> Iterable<T>.map(transform: (T) -> R): List<R> = x\npublic inline fun <T : Any, C : MutableCollection<in T>> Iterable<T?>.to(d: C): C = d\nfun <T : Comparable<T>> Iterable<T>.max(): T = x\nfun <T> T.takes() where T : CharSequence, T : Any {}\nfun <T> T.let() {}\nfun Map.Entry<String, out List<Int>>.a() {}\nprivate fun kotlin.String?.b() {}\ninternal val <T> Array<T>.last: Int get() = 1\nvar @A Foo.c: Int\nfun (() -> Int).d() {}\nfun <S, T : S> Iterable<T>.reduce() {}\n@Deprecated(\"\", level = DeprecationLevel.HIDDEN)\nfun Int.e() {}\n@Deprecated(\"\")\nfun Int.f() {}\nclass Duration {\n    companion object {\n        val Int.seconds: Duration get() = x\n    }\n}\n";
+        let got: Vec<String> = extract(Lang::Kotlin, src).into_iter().filter(|s| !s.kind.is_type()).map(|s| format!("{}|{}|{}", s.name, s.supers.join(","), s.detail.unwrap_or_default())).collect();
+        assert_eq!(
+            got,
+            [
+                "map|ext:Iterable|extension on:Iterable<*>",
+                "to|ext:Iterable|extension on:Iterable<*>",
+                "max|ext:Iterable|extension on:Iterable<:Comparable>",
+                "takes|ext:CharSequence|extension on::CharSequence",
+                "let|ext:*|extension on:*",
+                "a|ext:Entry|extension on:Map.Entry<String,List<Int>>",
+                "b|ext:String|extension on:String private",
+                "last|ext:Array|val extension on:Array<*> internal",
+                "c|ext:Foo|var extension on:Foo",
+                "d||extension",
+                "reduce|ext:Iterable|extension on:Iterable<*>",
+                "e|ext:Int|extension on:Int hidden",
+                "f|ext:Int|extension on:Int deprecated",
+                "seconds|ext:Int|val extension in-object on:Int",
+            ]
+        );
     }
 
     #[test]

@@ -26,6 +26,9 @@ pub struct Completion {
 /// How many candidates the popup lists.
 const LIMIT: usize = 100;
 
+/// After `x.`: all of what the receiver has, a list's extensions included.
+const MEMBER_LIMIT: usize = 1000;
+
 /// `explicit`: Ctrl+Space, which lists candidates for an empty prefix too.
 pub fn complete(model: &dyn CodeModel, text: &str, offset: usize, explicit: bool, style: Option<ImportStyle>) -> Completions {
     let ctx = model.context(text, offset);
@@ -43,11 +46,23 @@ pub fn complete(model: &dyn CodeModel, text: &str, offset: usize, explicit: bool
             }
             model.declarations(prefix, LIMIT * 4).into_iter().filter(|c| c.owner.is_some()).collect()
         } else {
-            model.members(&ctx.receivers, ctx.type_access)
+            model.members(&ctx)
         };
         // Any Kotlin value's: `let`, `apply`, `toString()`…, after the type's own.
-        if kotlin && !ctx.type_access {
-            found.extend(completion::kotlin_any_members());
+        if kotlin {
+            if !ctx.value_types.is_empty() {
+                found.extend(model.extensions(text, &ctx).into_iter().map(|mut c| {
+                    let visible = |import: &String| imports::is_callable_visible(import, ctx.package.as_deref(), &ctx.imports, &ctx.implicit_packages);
+                    match &c.import {
+                        Some(import) if !visible(import) => c.scope = Scope::UnimportedExtension,
+                        _ => c.import = None,
+                    }
+                    c
+                }));
+            }
+            if !ctx.type_access || !ctx.value_types.is_empty() {
+                found.extend(completion::kotlin_any_members(ctx.value_types.first().map(String::as_str)));
+            }
         }
         found
     } else {
@@ -60,12 +75,14 @@ pub fn complete(model: &dyn CodeModel, text: &str, offset: usize, explicit: bool
         }
         all
     };
-    let mut ranked = completion::rank(prefix, candidates, LIMIT);
+    let mut ranked = completion::rank(prefix, candidates, if ctx.member_access { MEMBER_LIMIT } else { LIMIT });
     model.describe(&mut ranked);
+    let ranked = completion::overloads(ranked);
     let items = ranked
         .into_iter()
         .map(|candidate| {
             let import = match (style, &candidate.import) {
+                (Some(style), Some(qualified)) if candidate.scope == Scope::UnimportedExtension => Some(imports::import_edit(style, text, qualified)),
                 (Some(style), Some(qualified)) if !ctx.member_access && !imports::is_visible(qualified, ctx.package.as_deref(), &ctx.imports, &ctx.implicit_packages) => {
                     Some(imports::import_edit(style, text, qualified))
                 }
@@ -96,8 +113,8 @@ mod tests {
         fn file_symbols(&self, _: &str, _: usize) -> Vec<Candidate> {
             vec![Candidate::new("render", CandidateKind::Method, Scope::Member)]
         }
-        fn members(&self, types: &[String], _: bool) -> Vec<Candidate> {
-            assert_eq!(types, ["TextView"]);
+        fn members(&self, ctx: &CodeContext) -> Vec<Candidate> {
+            assert_eq!(ctx.receivers, ["TextView"]);
             vec![Candidate::new("setText", CandidateKind::Method, Scope::Library), Candidate::new("getText", CandidateKind::Method, Scope::Library)]
         }
         fn declarations(&self, _: &str, _: usize) -> Vec<Candidate> {
@@ -133,16 +150,18 @@ mod tests {
     #[test]
     fn kotlin_values_have_the_scope_functions() {
         let text = "view.le";
-        let model = Model { ctx: CodeContext { prefix: 5..7, member_access: true, receivers: vec!["TextView".into()], ..Default::default() } };
+        let model = Model { ctx: CodeContext { prefix: 5..7, member_access: true, receivers: vec!["TextView".into()], value_types: vec!["TextView".into()], ..Default::default() } };
         let out = complete(&model, text, 7, false, Some(ImportStyle::Kotlin));
         let names: Vec<&str> = out.items.iter().map(|c| c.candidate.name.as_str()).collect();
-        assert_eq!(names, ["let"]);
-        assert!(out.items[0].candidate.lambda);
+        // With a lambda alone first, then with its parentheses.
+        assert_eq!(names, ["let", "let"]);
+        let shown: Vec<(bool, &str)> = out.items.iter().map(|c| (c.candidate.lambda, c.candidate.tail.as_deref().unwrap())).collect();
+        assert_eq!(shown, [(true, " { block: (TextView) -> R } for T in kotlin"), (false, "(block: (TextView) -> R) for T in kotlin")]);
         // After the type's own members; none through a type's name.
         let model = Model { ctx: CodeContext { prefix: 5..5, member_access: true, receivers: vec!["TextView".into()], ..Default::default() } };
         let out = complete(&model, "view.", 5, false, Some(ImportStyle::Kotlin));
         let names: Vec<&str> = out.items.iter().map(|c| c.candidate.name.as_str()).collect();
-        assert_eq!(&names[..3], ["getText", "setText", "also"]);
+        assert_eq!(&names[..6], ["equals", "getText", "hashCode", "setText", "toString", "also"]);
         let model = Model { ctx: CodeContext { prefix: 5..5, member_access: true, type_access: true, receivers: vec!["TextView".into()], ..Default::default() } };
         assert_eq!(complete(&model, "View.", 5, false, Some(ImportStyle::Kotlin)).items.len(), 2);
     }

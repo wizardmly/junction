@@ -8,6 +8,8 @@ use std::path::PathBuf;
 
 use crate::domain::completion::{self, Candidate, CandidateKind, CodeContext, CodeModel, Flavor, Scope};
 use crate::domain::imports::ImportStyle;
+use crate::index::extensions;
+use crate::index::kotlin_types;
 use crate::index::lang::Lang;
 use crate::index::nav;
 use crate::index::presentation;
@@ -61,7 +63,8 @@ impl<'a> IndexCodeModel<'a> {
     fn completion_texts(&self, path: &str, entry: &FileEntry) -> std::sync::Arc<CompletionTexts> {
         type Cache = std::collections::HashMap<String, (u64, std::sync::Arc<CompletionTexts>)>;
         static CACHE: std::sync::OnceLock<std::sync::Mutex<Cache>> = std::sync::OnceLock::new();
-        const KEEP: usize = 64;
+        // A receiver's extensions are in many files (Compose's modifiers).
+        const KEEP: usize = 256;
         let cache = CACHE.get_or_init(Default::default);
         // An open file's unsaved text, whose lines the entry has, is keyed
         // by its hash (its entry's mtime is 0 for every edit).
@@ -77,6 +80,34 @@ impl<'a> IndexCodeModel<'a> {
             cache.insert(path.to_owned(), (key, texts.clone()));
         }
         texts
+    }
+
+    /// The types of the value before the member at `start`, nearest first;
+    /// none when it is only a class's name.
+    fn value_types(&self, text: &str, start: usize, receivers: &[String], type_access: bool) -> Vec<String> {
+        let types = match receivers.first() {
+            Some(ty) if type_access => extensions::object_types(self.index, ty),
+            _ => extensions::value_types(self.index, text, start, receivers),
+        };
+        types.iter().map(|ty| presentation::short_type(ty)).collect()
+    }
+
+    /// The types that are `this` at `at`: the classes around it, the
+    /// receivers of the lambdas around it, and the types above them.
+    fn implicit_receivers(&self, text: &str, at: usize) -> Vec<String> {
+        let line = text[..at].matches('\n').count() as u32;
+        let symbols = symbols::extract_shared(self.lang, text);
+        let mut out: Vec<String> = symbols.iter().filter(|s| s.kind.is_type() && s.line <= line && line <= s.end_line).map(|s| s.name.clone()).collect();
+        for call in nav::lambda_calls(text, at) {
+            let functions = self.index.symbols_named(&call).filter(|(_, entry, s)| entry.lang == Lang::Kotlin && s.kind.is_callable());
+            out.extend(functions.take(12).filter_map(|(path, entry, s)| self.completion_texts(path, entry).get(&(s.line, s.name.clone()))?.scope.clone()));
+        }
+        out.extend(nav::scope_receiver(self.index, self.lang, text, at));
+        let supers: Vec<String> = out.iter().flat_map(|ty| nav::with_supers(self.index, ty.clone())).collect();
+        // What is written here, which the index may not have yet.
+        out.extend(symbols.iter().filter(|s| s.kind.is_type() && s.line <= line && line <= s.end_line).flat_map(|s| s.supers.clone()));
+        out.extend(supers);
+        out
     }
 
     fn candidate(&self, path: &str, lang: Lang, s: &symbols::Symbol, scope: Scope) -> Candidate {
@@ -105,7 +136,8 @@ impl CodeModel for IndexCodeModel<'_> {
         let (package, imports) = if self.jvm() { (package_line(text), import_lines(text)) } else { (None, Vec::new()) };
         let implicit_packages = Self::import_style(self.lang).map(crate::domain::imports::implicit_packages).unwrap_or_default();
         let type_access = receivers.as_ref().and_then(|r| r.first()).is_some_and(|ty| nav::type_qualified(self.lang, text, start, ty));
-        CodeContext { prefix: start..offset, member_access: receivers.is_some(), receivers: receivers.unwrap_or_default(), type_access, in_comment_or_string, package, imports, implicit_packages }
+        let value_types = receivers.as_ref().filter(|_| self.lang == Lang::Kotlin).map(|r| self.value_types(text, start, r, type_access)).unwrap_or_default();
+        CodeContext { prefix: start..offset, member_access: receivers.is_some(), receivers: receivers.unwrap_or_default(), value_types, type_access, in_comment_or_string, package, imports, implicit_packages }
     }
 
     fn locals(&self, text: &str, offset: usize) -> Vec<Candidate> {
@@ -144,7 +176,8 @@ impl CodeModel for IndexCodeModel<'_> {
             .collect()
     }
 
-    fn members(&self, types: &[String], type_access: bool) -> Vec<Candidate> {
+    fn members(&self, ctx: &CodeContext) -> Vec<Candidate> {
+        let (types, type_access) = (&ctx.receivers, ctx.type_access);
         let family = self.lang.family();
         let mut out = Vec::new();
         let mut seen_files = std::collections::HashSet::new();
@@ -162,7 +195,9 @@ impl CodeModel for IndexCodeModel<'_> {
                 let object = s.detail.as_deref().is_some_and(|d| d.split_whitespace().any(|w| w == "object"));
                 let mut texts = None;
                 for m in &entry.symbols {
-                    if matches!(m.kind, SymbolKind::Constructor) {
+                    // An extension declared in the class is a member of
+                    // what it extends, there (see [Self::extensions]).
+                    if matches!(m.kind, SymbolKind::Constructor) || kotlin && extensions::says(m, "extension") {
                         continue;
                     }
                     let own = nav::owned_by(m.container.as_deref(), ty);
@@ -205,6 +240,14 @@ impl CodeModel for IndexCodeModel<'_> {
                     c.flavor = flavor(m);
                     if let Some(text) = text {
                         describe(&mut c, text, None);
+                        // `get(index: Int): Topic` of a `List<Topic>`.
+                        let params: Vec<String> = text.class_params.iter().filter(|p| !text.type_params.contains(p)).cloned().collect();
+                        if !params.is_empty()
+                            && let Some(actual) = ctx.value_types.iter().find(|t| kotlin_types::class_name(t) == simple)
+                        {
+                            let pattern = format!("{simple}<{}>", text.class_params.join(", "));
+                            kotlin_types::instantiate(&pattern, actual, &params, &mut [&mut c.tail, &mut c.trailing, &mut c.type_text]);
+                        }
                     }
                     out.push(c);
                 }
@@ -248,6 +291,63 @@ impl CodeModel for IndexCodeModel<'_> {
         out
     }
 
+    fn extensions(&self, text: &str, ctx: &CodeContext) -> Vec<Candidate> {
+        let (start, prefix) = (ctx.prefix.start, &text[ctx.prefix.clone()]);
+        let around = std::cell::OnceCell::new();
+        let known = completion::kotlin_any_members(None);
+        let mut out = Vec::new();
+        for found in extensions::applying(self.index, &ctx.value_types, &|name| completion::match_score(prefix, name).is_some()) {
+            let extensions::Extension { path, entry, symbol, receiver, distance } = found;
+            let external = ProjectIndex::is_external(path);
+            // A private one is its file's, an internal one its module's.
+            let own = path == self.path;
+            if !own && (extensions::says(symbol, "private") || external && extensions::says(symbol, "internal") || !self.index.modules.visible(self.path, path)) {
+                continue;
+            }
+            let package = self.package_of(path);
+            let qualified = |name: String| package.as_ref().map_or(name.clone(), |p| format!("{p}.{name}"));
+            let mut c = Candidate::new(symbol.name.clone(), kind_of(symbol.kind), Scope::AnyValue);
+            match &symbol.container {
+                None => {
+                    // `let`, `also`… are listed anyway.
+                    if distance.is_none() && package.as_deref().is_some_and(|p| matches!(p, "kotlin" | "kotlin.jvm")) && known.iter().any(|k| k.name == c.name) {
+                        continue;
+                    }
+                    c.import = Some(qualified(symbol.name.clone()));
+                    c.location = package;
+                }
+                // A class's: where that class is `this`; an object's can be
+                // imported.
+                Some(container) => {
+                    let around = around.get_or_init(|| self.implicit_receivers(text, start));
+                    if !around.iter().any(|ty| nav::owned_by(Some(container), ty)) {
+                        let holder = entry.symbols.iter().find(|s| s.kind.is_type() && s.container.as_ref().map_or_else(|| s.name == *container, |outer| format!("{outer}.{}", s.name) == *container));
+                        let Some(holder) = holder else { continue };
+                        if extensions::says(holder, "object") || extensions::says(holder, "companion") {
+                            c.import = Some(qualified(format!("{container}.{}", symbol.name)));
+                        } else if extensions::says(symbol, "in-object") {
+                            c.import = Some(qualified(format!("{container}.Companion.{}", symbol.name)));
+                        } else {
+                            continue;
+                        }
+                    }
+                    c.owner = Some(container.rsplit('.').next().unwrap_or(container).to_owned());
+                }
+            }
+            c.scope = match distance {
+                Some(0) => Scope::Extension,
+                Some(_) => Scope::BaseExtension,
+                None => Scope::AnyValue,
+            };
+            c.flavor = flavor(symbol);
+            c.source = Some((path.to_owned(), symbol.line));
+            c.receiver = Some(receiver);
+            c.deprecated = extensions::says(symbol, "deprecated");
+            out.push(c);
+        }
+        out
+    }
+
     fn keywords(&self) -> &'static [&'static str] {
         keywords(self.lang)
     }
@@ -256,7 +356,7 @@ impl CodeModel for IndexCodeModel<'_> {
         for c in candidates {
             let Some((path, line)) = c.source.clone() else { continue };
             // A JVM top-level declaration's location is its package.
-            let package = c.import.is_some().then(|| c.location.clone()).flatten();
+            let package = c.location.clone().filter(|_| c.import.is_some() || c.receiver.is_some());
             if c.kind.is_type() {
                 if c.owner.is_none() {
                     describe_type(c, package.as_deref());
@@ -293,7 +393,12 @@ fn visible_containers(symbols: &[symbols::Symbol], text: &str, line: u32) -> Vec
 /// ` for Receiver in Container`; a top-level declaration's ` (package)`.
 /// The type text is empty when the declaration leaves it to inference.
 fn describe(c: &mut Candidate, text: &presentation::CompletionText, package: Option<&str>) {
-    let mut tail = text.params.clone().unwrap_or_default();
+    let (mut params, mut trailing, mut ty) = (text.params.clone(), text.trailing.clone(), text.ty.clone());
+    if let (Some(receiver), Some(actual)) = (&text.receiver, &c.receiver) {
+        kotlin_types::instantiate(receiver, actual, &text.type_params, &mut [&mut params, &mut trailing, &mut ty]);
+    }
+    let params = params.unwrap_or_default();
+    let mut tail = String::new();
     match (&text.receiver, &c.owner) {
         (Some(receiver), owner) => {
             tail.push_str(&format!(" for {receiver}"));
@@ -309,8 +414,9 @@ fn describe(c: &mut Candidate, text: &presentation::CompletionText, package: Opt
         }
         (None, Some(_)) => {}
     }
-    c.tail = (!tail.is_empty()).then_some(tail);
-    c.type_text = Some(text.ty.clone().unwrap_or_default());
+    c.trailing = trailing.map(|t| t + &tail);
+    c.tail = Some(params + &tail).filter(|t| !t.is_empty());
+    c.type_text = Some(ty.unwrap_or_default());
 }
 
 /// A top-level type's tail: ` (package)`.
@@ -435,16 +541,19 @@ mod tests {
     use super::*;
     use crate::usecase::complete_code;
 
+    /// The files as a project's; one under `/`, a library's (an absolute
+    /// path, in the same directory).
     fn project(files: &[(&str, &str)]) -> (tempfile_dir::Dir, ProjectIndex) {
         let dir = tempfile_dir::Dir::new();
         let mut index = ProjectIndex::default();
         index.root = dir.path.clone();
         for (path, text) in files {
-            let full = dir.path.join(path);
+            let full = dir.path.join(path.trim_start_matches('/'));
             std::fs::create_dir_all(full.parent().unwrap()).unwrap();
             std::fs::write(&full, text).unwrap();
             let lang = Lang::from_path(path).unwrap();
-            index.insert_for_test(path, FileEntry { lang, mtime: 0, size: 0, symbols: symbols::extract(lang, text), bridges: Vec::new() });
+            let path = if path.starts_with('/') { full.to_string_lossy().into_owned() } else { path.to_string() };
+            index.insert_for_test(&path, FileEntry { lang, mtime: 0, size: 0, symbols: symbols::extract(lang, text), bridges: Vec::new() });
         }
         (dir, index)
     }
@@ -479,7 +588,7 @@ mod tests {
         let names = |text: &str| {
             let out = complete_code::complete(&model, text, text.len(), false, Some(ImportStyle::Kotlin));
             // What every value has aside.
-            let mut names: Vec<String> = out.items.into_iter().filter(|c| c.candidate.scope != Scope::AnyValue).map(|c| c.candidate.name).collect();
+            let mut names: Vec<String> = out.items.into_iter().filter(|c| !of_any(&c.candidate.name)).map(|c| c.candidate.name).collect();
             names.sort();
             names
         };
@@ -492,7 +601,7 @@ mod tests {
         // In Repo's own file they are offered.
         let own = IndexCodeModel::new(&index, Lang::Kotlin, "a/Repo.kt");
         let text = format!("{repo}fun g(r: Repo) = r.");
-        let mut names: Vec<String> = complete_code::complete(&own, &text, text.len(), false, Some(ImportStyle::Kotlin)).items.into_iter().filter(|c| c.candidate.scope != Scope::AnyValue).map(|c| c.candidate.name).collect();
+        let mut names: Vec<String> = complete_code::complete(&own, &text, text.len(), false, Some(ImportStyle::Kotlin)).items.into_iter().filter(|c| !of_any(&c.candidate.name)).map(|c| c.candidate.name).collect();
         names.sort();
         assert_eq!(names, ["cache", "dao", "id", "load", "reload"]);
     }
@@ -502,7 +611,7 @@ mod tests {
         let repo = "interface Repo {\n    val items: List<Int>\n    var count: Int\n    suspend fun sync(): Boolean\n    fun all(): List<Int>\n    fun Int.twice(): Int\n}\n";
         let (_dir, index) = project(&[("Repo.kt", repo)]);
         let model = IndexCodeModel::new(&index, Lang::Kotlin, "Main.kt");
-        let got: Vec<(String, Flavor)> = model.members(&["Repo".to_owned()], false).into_iter().map(|c| (c.name, c.flavor)).collect();
+        let got: Vec<(String, Flavor)> = model.members(&CodeContext { receivers: vec!["Repo".to_owned()], ..Default::default() }).into_iter().map(|c| (c.name, c.flavor)).collect();
         let f = |read_only, suspend, is_abstract, extension| Flavor { read_only, suspend, is_abstract, extension };
         assert_eq!(
             got,
@@ -511,7 +620,7 @@ mod tests {
                 ("count".to_owned(), f(Some(false), false, false, false)),
                 ("sync".to_owned(), f(None, true, true, false)),
                 ("all".to_owned(), f(None, false, true, false)),
-                ("twice".to_owned(), f(None, false, true, true)),
+                // `twice` is an Int's.
             ]
         );
     }
@@ -521,7 +630,7 @@ mod tests {
         let vm = "class Vm {\n    val feed: Flow<Feed> = flow\n    val inferred = 1\n    fun update(topicId: String, isChecked: Boolean) {}\n}\n";
         let (_dir, index) = project(&[("Vm.kt", vm)]);
         let model = IndexCodeModel::new(&index, Lang::Kotlin, "Main.kt");
-        let got: Vec<(String, Option<String>, Option<String>)> = model.members(&["Vm".to_owned()], false).into_iter().map(|c| (c.name, c.tail, c.type_text)).collect();
+        let got: Vec<(String, Option<String>, Option<String>)> = model.members(&CodeContext { receivers: vec!["Vm".to_owned()], ..Default::default() }).into_iter().map(|c| (c.name, c.tail, c.type_text)).collect();
         assert_eq!(
             got,
             [
@@ -598,7 +707,7 @@ mod tests {
         // Through a value: kotlin.Enum's members, then any value's.
         let got = complete("package com.app\n\nfun f(brand: ThemeBrand) {\n    brand.\n}\n");
         let names: Vec<&str> = got.iter().map(|(n, _)| n.as_str()).collect();
-        assert_eq!(names[..4], ["compareTo", "name", "ordinal", "also"], "{names:?}");
+        assert_eq!(names[..7], ["compareTo", "equals", "hashCode", "name", "ordinal", "toString", "also"], "{names:?}");
         assert!(!names.contains(&"ANDROID"), "{names:?}");
         assert!(got.contains(&("ordinal".to_owned(), "Int".to_owned())));
         // Through its name: the entries, then `entries` / `valueOf` / `values`.
@@ -606,6 +715,84 @@ mod tests {
         let names: Vec<&str> = got.iter().map(|(n, _)| n.as_str()).collect();
         assert_eq!(names, ["ANDROID", "DEFAULT", "entries", "valueOf", "values"]);
         assert!(got.contains(&("entries".to_owned(), "EnumEntries<ThemeBrand>".to_owned())));
+    }
+
+    /// What `X` in `text` completes to: name, tail, type, import added.
+    fn completed(files: &[(&str, &str)], text: &str) -> Vec<String> {
+        let (_dir, index) = project(files);
+        let model = IndexCodeModel::new(&index, Lang::Kotlin, "Main.kt");
+        let at = text.find('X').unwrap();
+        let text = text.replacen('X', "", 1);
+        let out = complete_code::complete(&model, &text, at, false, Some(ImportStyle::Kotlin));
+        let line = |c: complete_code::Completion| {
+            let import = c.import.map_or(String::new(), |(_, line)| format!(" +{}", line.trim()));
+            format!("{}{}: {}{import}", c.candidate.name, c.candidate.tail.unwrap_or_default(), c.candidate.type_text.unwrap_or_default())
+        };
+        out.items.into_iter().filter(|c| !of_any(&c.candidate.name)).map(line).collect()
+    }
+
+    /// Whether every value has it.
+    fn of_any(name: &str) -> bool {
+        completion::kotlin_any_members(None).iter().any(|c| c.name == name)
+    }
+
+    const COLLECTIONS: &str = "package kotlin.collections\n\npublic inline fun <T, R> Iterable<T>.map(transform: (T) -> R): List<R> = x\npublic fun <T> List<T>.last(): T = x\npublic inline fun <T> Iterable<T>.last(predicate: (T) -> Boolean): T = x\npublic fun <T : Comparable<T>> Iterable<T>.sorted(): List<T> = x\npublic fun <T> Iterable<T>.joinToString(separator: CharSequence = \", \", transform: ((T) -> CharSequence)? = null): String = x\npublic val <T> List<T>.lastIndex: Int get() = 0\ninternal fun <T> List<T>.hidden() {}\nprivate fun <T> List<T>.own() {}\npublic inline fun <T> T.let(block: (T) -> Int) {}\n";
+
+    #[test]
+    fn a_kotlin_value_has_the_extensions_of_its_type() {
+        let files = [
+            ("/lib/kotlin/Collections.kt", COLLECTIONS),
+            ("Topic.kt", "package com.app\n\nclass Topic(val id: Int)\n"),
+            ("Map.kt", "package com.app.data\n\nfun List<Topic>.entities(): List<Int> = x\nprivate fun List<Topic>.secret() {}\nfun Topic.entity(): Int = 1\n"),
+        ];
+        let got = completed(&files, "package com.app\n\nfun f(topics: List<Topic>) {\n    topics.X\n}\n");
+        assert_eq!(
+            got,
+            [
+                // On the list itself, on the types above it, to be imported.
+                "last() for List<T> in kotlin.collections: Topic",
+                "lastIndex for List<T> in kotlin.collections: Int",
+                "joinToString { transform: ((Topic) -> CharSequence)? } for Iterable<T> in kotlin.collections: String",
+                "joinToString(separator: CharSequence = ..., transform: ((Topic) -> CharSequence)? = ...) for Iterable<T> in kotlin.collections: String",
+                "last { predicate: (Topic) -> Boolean } for Iterable<T> in kotlin.collections: Topic",
+                "last(predicate: (Topic) -> Boolean) for Iterable<T> in kotlin.collections: Topic",
+                "map { transform: (Topic) -> R } for Iterable<T> in kotlin.collections: List<R>",
+                "map(transform: (Topic) -> R) for Iterable<T> in kotlin.collections: List<R>",
+                "entities() for List<Topic> in com.app.data: List<Int> +import com.app.data.entities",
+            ]
+        );
+        // After the type's own members, through a safe call too; imported.
+        let got = completed(&files, "package com.app\n\nimport com.app.data.entity\n\nfun f(topic: Topic?) {\n    topic?.X\n}\n");
+        assert_eq!(got, ["id: Int", "entity() for Topic in com.app.data: Int"]);
+        let got = completed(&files, "package com.app\n\nfun f(ids: List<Int>) {\n    ids.soX\n}\n");
+        assert_eq!(got, ["sorted() for Iterable<T> in kotlin.collections: List<Int>"]);
+        // Members with the class's type parameters put in; an extension a
+        // member has the parameters of, or a nearer one, isn't offered.
+        let bag = "package com.app\n\ninterface Bag<E> : Iterable<E> {\n    val first: E\n    fun put(item: E, at: Int): Bag<E>\n    fun Int.inside() {}\n}\nfun Bag<Topic>.put(topic: Topic, index: Int) {}\nfun Bag<Topic>.put(topic: Topic) {}\nfun <T> Iterable<T>.own() {}\nfun <T> Bag<T>.own() {}\n@Deprecated(\"\") fun <T> Bag<T>.old() {}\n";
+        let got = completed(&[("Bag.kt", bag)], "package com.app\n\nfun f(bag: Bag<Topic>) {\n    bag.X\n}\n");
+        assert_eq!(got, ["first: Topic", "put(item: Topic, at: Int): Bag<Topic>", "own() for Bag<T> in com.app: Unit", "put(topic: Topic) for Bag<Topic> in com.app: Unit", "old() for Bag<T> in com.app: Unit"]);
+        let got = completed(&[("S.kt", "package a\nfun String.shout() {}\n")], "package a\nfun f(s: String?) {\n    \"a\".shX\n}\n");
+        assert_eq!(got, ["shout() for String in a: Unit"]);
+        let got = completed(&[("S.kt", "package a\nfun String.shout() {}\n")], "package a\nfun f(s: String?) {\n    (s ?: \"\").shX\n}\n");
+        assert_eq!(got, ["shout() for String in a: Unit"]);
+    }
+
+    #[test]
+    fn a_member_extension_needs_its_class() {
+        let files = [
+            ("Modifier.kt", "package ui\n\ninterface Modifier {\n    companion object : Modifier\n}\nfun Modifier.padding(all: Int): Modifier = this\n"),
+            ("Row.kt", "package ui\n\ninterface RowScope {\n    fun Modifier.weight(weight: Float): Modifier\n}\ninline fun Row(modifier: Modifier = Modifier, content: @Composable RowScope.() -> Unit) {}\nfun Box(content: @Composable () -> Unit) {}\n"),
+            ("Dates.kt", "package util\n\nobject Dates {\n    fun Int.days(): Int = 1\n}\nclass Duration {\n    companion object {\n        val Int.seconds: Duration get() = x\n    }\n}\nclass Repo {\n    fun Int.own() {}\n    fun f() {}\n}\n"),
+        ];
+        let got = completed(&files, "package ui\n\nfun f() {\n    Row {\n        Box { Modifier.X }\n    }\n}\n");
+        assert_eq!(got, ["padding(all: Int) for Modifier in ui: Modifier", "weight(weight: Float) for Modifier in RowScope: Modifier"]);
+        let got = completed(&files, "package ui\n\nfun f() {\n    Box { Modifier.X }\n}\n");
+        assert_eq!(got, ["padding(all: Int) for Modifier in ui: Modifier"]);
+        // An object's and a companion's can be imported, a class's can't.
+        let got = completed(&files, "package ui\n\nfun f(n: Int) {\n    n.X\n}\n");
+        assert_eq!(got, ["days() for Int in Dates: Int +import util.Dates.days", "seconds for Int in Duration: Duration +import util.Duration.Companion.seconds"]);
+        let got = completed(&files, "package ui\n\nclass Local : Repo() {\n    fun f(n: Int) {\n        n.owX\n    }\n}\n");
+        assert_eq!(got, ["own() for Int in Repo: Unit"]);
     }
 
     #[test]
@@ -699,7 +886,7 @@ mod tests {
         };
         // Its own members, then what every Kotlin value has.
         let members = complete("badge.");
-        assert_eq!(members[..3], ["count", "show", "also"], "{members:?}");
+        assert_eq!(members[..3], ["count", "show", "equals"], "{members:?}");
         assert!(members.contains(&"let".to_owned()));
         let locals = complete("t");
         assert_eq!(locals[0], "total", "{locals:?}");

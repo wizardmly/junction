@@ -434,7 +434,11 @@ pub fn effectively_internal(symbols: &[super::symbols::Symbol], lines: &[&str], 
 /// member is being accessed, otherwise the receiver's type and its
 /// supertypes, nearest first (empty when unknown).
 pub fn member_receivers(index: &ProjectIndex, lang: Lang, text: &str, start: usize) -> Option<Vec<String>> {
-    let (q, at) = qualifier(text, start)?;
+    let Some((q, at)) = qualifier(text, start) else {
+        // `"text".`, `(a ?: b).`: no name before the dot.
+        let ty = (lang == Lang::Kotlin && text[..start].trim_end().ends_with('.')).then(|| super::kotlin_types::receiver_type(index, text, start))??;
+        return Some(with_supers(index, super::kotlin_types::class_name(&ty)));
+    };
     if let Some(receiver) = receiver_type(index, lang, text, start, 0) {
         return Some(with_supers(index, receiver));
     }
@@ -463,7 +467,7 @@ pub(crate) fn names_type(s: &super::symbols::Symbol, ty: &str) -> bool {
 }
 
 /// A type and its supertypes, nearest first.
-pub(super) fn with_supers(index: &ProjectIndex, ty: String) -> Vec<String> {
+pub(crate) fn with_supers(index: &ProjectIndex, ty: String) -> Vec<String> {
     let simple = ty.rsplit('.').next().unwrap_or_default();
     let supers: Vec<String> = index.symbols_named(simple).filter(|(_, _, s)| s.kind.is_type() && names_type(s, &ty)).flat_map(|(_, _, s)| s.supers.clone()).collect();
     std::iter::once(ty).chain(super::special::super_chain(index, &supers)).collect()
@@ -848,9 +852,27 @@ fn lambda_param_type(index: &ProjectIndex, lang: Lang, text: &str, at: usize, na
     None
 }
 
+/// The functions whose trailing lambdas are around `at`, innermost first,
+/// up to the declaration it is in.
+pub(crate) fn lambda_calls(text: &str, at: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut end = at;
+    while out.len() < 16
+        && let Some(brace) = unmatched_before(text, end, '{', '}')
+    {
+        match brace_kind(text, brace) {
+            Brace::Declaration => break,
+            Brace::Lambda(call) => out.push(call.name),
+            Brace::Other => {}
+        }
+        end = brace;
+    }
+    out
+}
+
 /// Inside `with(x) { … }`, `x.apply { … }` or `x.run { … }` around `at`:
 /// the type of `x`, the lambda's implicit `this`.
-pub(super) fn scope_receiver(index: &ProjectIndex, lang: Lang, text: &str, at: usize) -> Option<String> {
+pub(crate) fn scope_receiver(index: &ProjectIndex, lang: Lang, text: &str, at: usize) -> Option<String> {
     if lang != Lang::Kotlin {
         return None;
     }

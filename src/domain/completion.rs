@@ -45,9 +45,15 @@ pub enum Scope {
     File,
     Project,
     Library,
+    /// A Kotlin extension on the value's own type, then one on a type above
+    /// it (`CallableWeigher`).
+    Extension,
+    BaseExtension,
     /// What every value has (Kotlin's `Any` members and the standard
     /// library's extensions on any type): after the type's own members.
     AnyValue,
+    /// An extension the file has yet to import (`NotImportedWeigher`).
+    UnimportedExtension,
     Keyword,
 }
 
@@ -74,9 +80,17 @@ pub struct Candidate {
     /// Where the code model found its declaration (file, line), for
     /// [CodeModel::describe].
     pub source: Option<(String, u32)>,
-    /// Its one parameter is a function: picked, it's called with a lambda
-    /// (`let { | }`), as IntelliJ's `KotlinFunctionInsertHandler`.
+    /// The call with a lambda alone: picked, it's `let { | }`.
     pub lambda: bool,
+    /// The tail for a call with a lambda alone (` { block: (T) -> R } for
+    /// T in kotlin`), when the function can be called so: it is listed
+    /// for that besides (`createLookupWithTrailingLambda`).
+    pub trailing: Option<String>,
+    /// For an extension, the type it takes the value as (`Iterable<Topic>`):
+    /// its signature is shown for that.
+    pub receiver: Option<String>,
+    /// `@Deprecated`: struck through, after the rest.
+    pub deprecated: bool,
 }
 
 /// What a Kotlin declaration's icon tells apart beyond its kind, as
@@ -92,38 +106,44 @@ pub struct Flavor {
 
 impl Candidate {
     pub fn new(name: impl Into<String>, kind: CandidateKind, scope: Scope) -> Self {
-        Self { name: name.into(), kind, scope, owner: None, location: None, import: None, flavor: Flavor::default(), tail: None, type_text: None, source: None, lambda: false }
+        Self { name: name.into(), kind, scope, owner: None, location: None, import: None, flavor: Flavor::default(), tail: None, type_text: None, source: None, lambda: false, trailing: None, receiver: None, deprecated: false }
     }
 }
 
-/// The members every Kotlin value has, whatever its type: `Any`'s and the
-/// standard library's extensions on any `T` (`let`, `apply`, `also`…), as
+/// The members every Kotlin value has, whatever its type: `Any`'s, among
+/// those of the types above it, and the standard library's extensions on any `T` (`let`, `apply`, `also`…), as
 /// IntelliJ lists them after the type's own members. The tail and type as
-/// IntelliJ's lookup shows them (`let {...} (block: (T) -> R) for T in
-/// kotlin`, `R`).
-pub fn kotlin_any_members() -> Vec<Candidate> {
-    // (name, kind, tail, type, a lambda call, an extension)
-    const MEMBERS: &[(&str, CandidateKind, &str, &str, bool, bool)] = &[
-        ("equals", CandidateKind::Method, "(other: Any?)", "Boolean", false, false),
-        ("hashCode", CandidateKind::Method, "()", "Int", false, false),
-        ("toString", CandidateKind::Method, "()", "String", false, false),
-        ("also", CandidateKind::Function, " {...} (block: (T) -> Unit) for T in kotlin", "T", true, true),
-        ("apply", CandidateKind::Function, " {...} (block: T.() -> Unit) for T in kotlin", "T", true, true),
-        ("let", CandidateKind::Function, " {...} (block: (T) -> R) for T in kotlin", "R", true, true),
-        ("run", CandidateKind::Function, " {...} (block: T.() -> R) for T in kotlin", "R", true, true),
-        ("runCatching", CandidateKind::Function, " {...} (block: T.() -> R) for T in kotlin", "Result<R>", true, true),
-        ("takeIf", CandidateKind::Function, " {...} (predicate: (T) -> Boolean) for T in kotlin", "T?", true, true),
-        ("takeUnless", CandidateKind::Function, " {...} (predicate: (T) -> Boolean) for T in kotlin", "T?", true, true),
-        ("to", CandidateKind::Function, "(that: B) for A in kotlin", "Pair<A, B>", false, true),
-        ("javaClass", CandidateKind::Property, " for T in kotlin.jvm", "Class<T>", false, true),
+/// IntelliJ's lookup shows them (`let(block: (Topic) -> R) for T in
+/// kotlin`, `R`), for a value of the type `ty` when it is known.
+pub fn kotlin_any_members(ty: Option<&str>) -> Vec<Candidate> {
+    // (name, kind, its parameter or parameters, type, a lambda, where)
+    const MEMBERS: &[(&str, CandidateKind, &str, &str, bool, &str)] = &[
+        ("equals", CandidateKind::Method, "other: Any?", "Boolean", false, ""),
+        ("hashCode", CandidateKind::Method, "", "Int", false, ""),
+        ("toString", CandidateKind::Method, "", "String", false, ""),
+        ("also", CandidateKind::Function, "block: (T) -> Unit", "T", true, " for T in kotlin"),
+        ("apply", CandidateKind::Function, "block: T.() -> Unit", "T", true, " for T in kotlin"),
+        ("let", CandidateKind::Function, "block: (T) -> R", "R", true, " for T in kotlin"),
+        ("run", CandidateKind::Function, "block: T.() -> R", "R", true, " for T in kotlin"),
+        ("runCatching", CandidateKind::Function, "block: T.() -> R", "Result<R>", true, " for T in kotlin"),
+        ("takeIf", CandidateKind::Function, "predicate: (T) -> Boolean", "T?", true, " for T in kotlin"),
+        ("takeUnless", CandidateKind::Function, "predicate: (T) -> Boolean", "T?", true, " for T in kotlin"),
+        ("to", CandidateKind::Function, "that: B", "Pair<T, B>", false, " for A in kotlin"),
+        ("javaClass", CandidateKind::Property, "", "Class<T>", false, " for T in kotlin.jvm"),
     ];
+    let of = |text: &str| match ty {
+        Some(ty) => text.split_inclusive(|c: char| !c.is_alphanumeric()).map(|word| word.strip_prefix('T').filter(|rest| rest.chars().count() < 2).map_or(word.to_owned(), |rest| format!("{ty}{rest}"))).collect(),
+        None => text.replace("Pair<T,", "Pair<A,"),
+    };
     MEMBERS
         .iter()
-        .map(|&(name, kind, tail, ty, lambda, extension)| {
-            let mut c = Candidate::new(name, kind, Scope::AnyValue);
-            c.tail = Some(tail.to_owned());
-            c.type_text = Some(ty.to_owned());
-            c.lambda = lambda;
+        .map(|&(name, kind, params, ty, lambda, place)| {
+            let extension = !place.is_empty();
+            let params = of(params);
+            let mut c = Candidate::new(name, kind, if extension { Scope::AnyValue } else { Scope::Library });
+            c.tail = Some(if kind == CandidateKind::Property { place.to_owned() } else { format!("({params}){place}") });
+            c.trailing = lambda.then(|| format!(" {{ {params} }}{place}"));
+            c.type_text = Some(of(ty));
             c.flavor.extension = extension;
             c.flavor.read_only = (kind == CandidateKind::Property).then_some(true);
             c
@@ -172,6 +192,10 @@ pub struct CodeContext {
     /// type and its supertypes, nearest first, when known.
     pub member_access: bool,
     pub receivers: Vec<String>,
+    /// For a Kotlin value, those with their type arguments where they are
+    /// known (`List<Topic>`, `Collection<Topic>`…); a class's name is one
+    /// when it is an object or has a companion object. Empty for others.
+    pub value_types: Vec<String>,
     /// `Type.|`: the receiver is a type's name, not a value, so its
     /// class-level members are the ones offered (Kotlin's companion,
     /// Java's static).
@@ -195,12 +219,19 @@ pub trait CodeModel {
     fn locals(&self, text: &str, offset: usize) -> Vec<Candidate>;
     /// Declarations of the file being edited (its own members first).
     fn file_symbols(&self, text: &str, offset: usize) -> Vec<Candidate>;
-    /// The members of these types, nearest type first: through the type's
-    /// name when `type_access` (`Repo.`), else through a value (`repo.`).
-    fn members(&self, types: &[String], type_access: bool) -> Vec<Candidate>;
+    /// The members of the context's receivers, nearest type first: through
+    /// the type's name when `type_access` (`Repo.`), else through a value
+    /// (`repo.`).
+    fn members(&self, ctx: &CodeContext) -> Vec<Candidate>;
     /// Project and library declarations whose names match `prefix`, at
     /// most `limit`; types, top-level functions and constants.
     fn declarations(&self, prefix: &str, limit: usize) -> Vec<Candidate>;
+    /// The Kotlin extensions that apply to the context's value and whose
+    /// names match what is typed; each one's `import` is what the file must
+    /// import unless it sees that already.
+    fn extensions(&self, _text: &str, _ctx: &CodeContext) -> Vec<Candidate> {
+        Vec::new()
+    }
     /// The language's keywords.
     fn keywords(&self) -> &'static [&'static str];
     /// Fills the tail and type text of the candidates the list shows, the
@@ -263,6 +294,7 @@ pub fn rank(prefix: &str, candidates: Vec<Candidate>, limit: usize) -> Vec<Candi
     scored.sort_by(|a, b| {
         band(b.0)
             .cmp(&band(a.0))
+            .then(a.1.deprecated.cmp(&b.1.deprecated))
             .then(a.1.scope.cmp(&b.1.scope))
             .then(b.0.cmp(&a.0))
             .then(if prefix.is_empty() { std::cmp::Ordering::Equal } else { a.1.name.len().cmp(&b.1.name.len()) })
@@ -272,9 +304,91 @@ pub fn rank(prefix: &str, candidates: Vec<Candidate>, limit: usize) -> Vec<Candi
     scored
         .into_iter()
         .map(|(_, c)| c)
-        .filter(|c| seen.insert((c.name.clone(), c.kind.is_callable(), c.kind.is_type(), c.owner.clone(), c.location.clone())))
+        // An extension's overloads are told apart once described.
+        .filter(|c| seen.insert((c.name.clone(), c.kind.is_callable(), c.kind.is_type(), c.owner.clone(), c.location.clone(), c.tail.clone(), c.source.clone().filter(|_| c.receiver.is_some()))))
         .take(limit)
         .collect()
+}
+
+/// The described candidates as the list shows them: one that can be called
+/// with a lambda alone twice; one that a nearer one of the same name and
+/// parameter types hides not at all (`ShadowedCallablesFilter`): an
+/// overridden member, `Iterable<T>.last()` on a list, which `List<T>.last()`
+/// goes before. The overloads of a name by how many parameters they have,
+/// the lambda call first (`PreferFewerParametersWeigher`,
+/// `TrailingLambdaWeigher`).
+pub fn overloads(ranked: Vec<Candidate>) -> Vec<Candidate> {
+    // By name and parameter types: whether a member has them.
+    let mut seen: std::collections::HashMap<(String, Option<Vec<String>>), bool> = Default::default();
+    let mut imported = std::collections::HashSet::new();
+    // Each with how many parameters it has.
+    let mut out: Vec<(usize, Candidate)> = Vec::with_capacity(ranked.len());
+    for c in ranked {
+        let types = c.kind.is_callable().then(|| c.tail.as_deref().map(parameter_types)).flatten();
+        let arity = types.as_ref().map_or(0, Vec::len);
+        // A callable whose declaration wasn't read may be any overload.
+        if !c.kind.is_type() && (types.is_some() || !c.kind.is_callable()) && !matches!(c.scope, Scope::Local | Scope::Keyword) {
+            let place = c.receiver.as_ref().and(c.location.clone().or(c.owner.clone())).or(c.import.clone());
+            let key = (c.name.clone(), types);
+            // One yet to be imported goes before the package's other names
+            // once it is; not before a member.
+            let hidden = match c.scope {
+                Scope::UnimportedExtension => seen.get(&key) == Some(&true) || !imported.insert((key, place)),
+                _ if c.receiver.is_none() && c.import.is_some() => !imported.insert((key, place)),
+                _ => match seen.entry(key) {
+                    std::collections::hash_map::Entry::Occupied(_) => true,
+                    std::collections::hash_map::Entry::Vacant(slot) => {
+                        slot.insert(c.receiver.is_none());
+                        false
+                    }
+                },
+            };
+            if hidden {
+                continue;
+            }
+        }
+        if let Some(tail) = c.trailing.clone() {
+            out.push((arity, Candidate { tail: Some(tail), lambda: true, ..c.clone() }));
+        }
+        out.push((arity, c));
+    }
+    let same = |(_, a): &(usize, Candidate), (_, b): &(usize, Candidate)| a.name == b.name && a.scope == b.scope && a.kind == b.kind;
+    for run in out.chunk_by_mut(same) {
+        run.sort_by_key(|(arity, c)| (*arity, !c.lambda));
+    }
+    out.into_iter().map(|(_, c)| c).collect()
+}
+
+/// The types of the parameters a tail, `(a: Int, f: (A, B) -> C) for T in
+/// p`, lists.
+fn parameter_types(tail: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let Some(list) = tail.strip_prefix('(') else { return out };
+    let mut depth = 0;
+    let mut from = 0;
+    let mut before = ' ';
+    for (i, c) in list.char_indices() {
+        let end = depth == 0 && c == ')';
+        if end || depth == 0 && c == ',' {
+            let parameter = list[from..i].trim();
+            let ty = parameter.split_once(": ").map_or(parameter, |(_, ty)| ty).trim_end_matches(" = ...");
+            if !parameter.is_empty() {
+                out.push(format!("{}{ty}", if parameter.starts_with("vararg ") { "vararg " } else { "" }));
+            }
+            from = i + 1;
+        }
+        if end {
+            break;
+        }
+        match c {
+            '(' | '<' | '[' => depth += 1,
+            '>' if before == '-' => {}
+            ')' | '>' | ']' => depth -= 1,
+            _ => {}
+        }
+        before = c;
+    }
+    out
 }
 
 /// A language server's completions in the popup's order, as indices into
@@ -404,6 +518,17 @@ mod tests {
         // Exact case beats any case, which beats humps.
         assert!(match_score("Str", "String") > match_score("str", "String"));
         assert!(match_score("str", "String") > match_score("SB", "StringBuilder"));
+    }
+
+    #[test]
+    fn overloads_by_their_parameters() {
+        assert!(parameter_types("() for List<T> in kotlin").is_empty());
+        assert!(parameter_types(" for List<T> in kotlin").is_empty());
+        assert_eq!(parameter_types("(f: (A, B) -> C) for List<T> in kotlin"), ["(A, B) -> C"]);
+        assert_eq!(parameter_types("(a: Map<K, V>, f: (A) -> C, vararg c: Int = ...) (kotlin)"), ["Map<K, V>", "(A) -> C", "vararg Int"]);
+        let c = |tail: &str, trailing: Option<&str>| Candidate { tail: Some(tail.to_owned()), trailing: trailing.map(str::to_owned), ..Candidate::new("first", CandidateKind::Function, Scope::Library) };
+        let shown: Vec<String> = overloads(vec![c("(p: () -> Int)", Some(" { p: () -> Int }")), c("()", None), c("()", None)]).into_iter().filter_map(|c| c.tail).collect();
+        assert_eq!(shown, ["()", " { p: () -> Int }", "(p: () -> Int)"]);
     }
 
     #[test]
