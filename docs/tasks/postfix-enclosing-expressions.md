@@ -5,7 +5,7 @@ features: [Live Templates]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/postfix-enclosing-expressions
-pr:
+pr: 726
 claimed: 2026-12-23
 files: [src/domain/postfix_templates.rs, src/index/postfix.rs, src/index/kotlin_types.rs, src/index/types.rs, src/ui/file_editor/postfix.rs, src/ui/file_editor/fixes.rs]
 ---
