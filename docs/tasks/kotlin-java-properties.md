@@ -5,7 +5,7 @@ features: 编辑器 / 补全、导航（Go to Declaration）、类型推断
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/kotlin-java-properties
-pr:
+pr: 739
 claimed: 2026-12-23
 files: src/domain/java_in_kotlin.rs, src/index/java_properties.rs, src/index/kotlin_types.rs, src/index/nav.rs, src/infra/index_code_model.rs, src/domain/completion.rs
 ---
