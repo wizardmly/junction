@@ -6,7 +6,7 @@ use std::ops::Range;
 
 use tree_sitter::{Node, Tree};
 
-use super::kotlin_types;
+use super::{java_types, kotlin_types};
 use super::lang::Lang;
 use super::store::ProjectIndex;
 use super::symbols;
@@ -32,7 +32,10 @@ pub fn templates(index: &ProjectIndex, lang: Lang, text: &str, cursor: usize, ma
     let tree = std::cell::OnceCell::new();
     let tree = || tree.get_or_init(|| symbols::parse(lang, &code)).as_ref();
     let type_of = |range: Range<usize>| -> Option<String> {
-        let inferred = if lang == Lang::Kotlin { kotlin_types::expression_type(index, &code, range.clone()) } else { None };
+        let inferred = match lang {
+            Lang::Kotlin => kotlin_types::expression_type(index, &code, range.clone()),
+            _ => java_types::expression_type(index, &code, range.clone()),
+        };
         inferred.or_else(|| types::type_of(lang, &code, range, &classes).map(|t| t.ty))
     };
     let asked = Code {

@@ -20,6 +20,7 @@ use super::smart_cast;
 use super::store::ProjectIndex;
 use super::symbols::{self, Symbol, SymbolKind};
 use super::types::Typed;
+use crate::domain::imports::ImportStyle;
 
 /// How far receivers, initializers and callees are followed.
 pub(super) const DEPTH: usize = 24;
@@ -199,7 +200,7 @@ pub fn type_ending(index: &ProjectIndex, text: &str, end: usize) -> Option<Strin
 /// that the file must import.
 pub fn type_of(index: &ProjectIndex, text: &str, range: Range<usize>) -> Option<Typed> {
     let ty = Infer::new(index).expression(text, range, 0).filter(|t| is_writable(index, t))?;
-    let imports = imports(index, text, &ty);
+    let imports = imports(index, ImportStyle::Kotlin, text, &ty);
     Some(Typed { ty, imports })
 }
 
@@ -283,16 +284,16 @@ fn is_writable(index: &ProjectIndex, ty: &str) -> bool {
 
 /// The classes `ty` names that aren't visible in `text`, qualified: the
 /// project's class of the name before a library's.
-pub fn imports(index: &ProjectIndex, text: &str, ty: &str) -> Vec<String> {
-    use crate::domain::imports::{ImportStyle, header, implicit_packages, is_implicit_type, is_visible};
+pub fn imports(index: &ProjectIndex, style: ImportStyle, text: &str, ty: &str) -> Vec<String> {
+    use crate::domain::imports::{header, implicit_packages, is_implicit_type, is_visible};
     let h = header(text);
     let imported: Vec<String> = h.imports.iter().map(|(_, q)| q.clone()).chain(h.wildcards.iter().map(|w| format!("{w}.*"))).collect();
-    let implicit = implicit_packages(ImportStyle::Kotlin);
+    let implicit = implicit_packages(style);
     let mut out: Vec<String> = Vec::new();
     for word in ty.split(|c: char| !is_word_char(c) && c != '.').filter(|w| w.starts_with(char::is_uppercase)) {
         // `FeedState.Shown`: the outer class.
         let name = word.split('.').next().unwrap_or(word);
-        if is_implicit_type(ImportStyle::Kotlin, name) {
+        if is_implicit_type(style, name) {
             continue;
         }
         let qualified: Vec<String> = index
@@ -1825,8 +1826,8 @@ fun <T> choose(from: List<T>, onPick: (T) -> Unit, title: () -> String) {}
         assert_eq!(typed(text, "sampleTopics.first()"), Some(("Topic".into(), vec!["data.Topic".into()])));
         assert_eq!(typed(text, "Box(1)"), None, "its type argument isn't known");
         assert_eq!(typed(text, "e.asTopic().tags.size"), Some(("Int".into(), vec![])));
-        assert_eq!(imports(&index, "package ui\nimport data.*\n", "Map<Topic, State.Shown>"), Vec::<String>::new());
-        assert_eq!(imports(&index, "package app\n", "Map<Topic, State.Shown>"), ["data.Topic", "ui.State"]);
+        assert_eq!(imports(&index, ImportStyle::Kotlin, "package ui\nimport data.*\n", "Map<Topic, State.Shown>"), Vec::<String>::new());
+        assert_eq!(imports(&index, ImportStyle::Kotlin, "package app\n", "Map<Topic, State.Shown>"), ["data.Topic", "ui.State"]);
         std::fs::remove_dir_all(&dir).ok();
     }
 

@@ -110,6 +110,11 @@ pub fn classes(index: &ProjectIndex, lang: Lang, text: &str, at: usize) -> Vec<S
             }
         }
     };
+    // Java finds a class's static members from its static methods too.
+    let around = if lang == Lang::Java { super::java_types::around(index, text, at) } else { Vec::new() };
+    for ty in around {
+        add(chain(index, &ty));
+    }
     for receiver in self::at(index, lang, text, at) {
         add(chain(index, &receiver.ty));
     }

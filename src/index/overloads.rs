@@ -58,8 +58,8 @@ struct Call {
 pub(super) struct Parameter {
     pub(super) name: String,
     pub(super) ty: String,
-    default: bool,
-    vararg: bool,
+    pub(super) default: bool,
+    pub(super) vararg: bool,
 }
 
 /// Costs of an argument's type against a parameter's, from the same class.
@@ -160,7 +160,8 @@ pub fn choose(at: &Use, found: &[Found]) -> Option<Chosen> {
     }
     let fit = |i: usize| fits.get(&i).is_none_or(|f| f.is_some());
     // A member goes before an extension, if it takes the call.
-    if keep.iter().any(|i| found[*i].member && fit(*i)) {
+    // Java looks no further than the class that has one of the name.
+    if keep.iter().any(|i| found[*i].member && (fit(*i) || at.lang == Lang::Java)) {
         keep.retain(|i| found[*i].member);
     } else if keep.iter().any(|i| !found[*i].member && fit(*i) && distances.contains_key(i)) {
         keep.retain(|i| !found[*i].member);
@@ -175,7 +176,7 @@ pub fn choose(at: &Use, found: &[Found]) -> Option<Chosen> {
     if unknown && call.as_ref().is_some_and(|c| c.trailing) && !keep.iter().any(|i| found[*i].member) {
         narrow(&mut keep, &|i| fit(i) && symbols[i].is_some_and(|(s, _)| s.detail.as_deref().is_some_and(|d| d.split(' ').any(|w| w == "on:*" || w == "on:*?"))));
     }
-    let mut visible = keep.iter().all(|i| found[*i].member);
+    let mut visible = keep.iter().all(|i| found[*i].member) || at.lang == Lang::Java && keep.iter().all(|i| kind(*i) == Some(SymbolKind::Constructor));
     if at.lang == Lang::Kotlin && !keep.iter().any(|i| found[*i].member) {
         let scope = Scope::of(at);
         let levels: HashMap<usize, u8> = keep.iter().filter_map(|i| Some((*i, scope.level(at.word, symbols[*i]?.0, source(*i)?)))).collect();
@@ -202,6 +203,19 @@ pub fn choose(at: &Use, found: &[Found]) -> Option<Chosen> {
         narrow(&mut keep, &|i| fits.get(&i).is_none_or(|f| *f == Some(best)));
     }
     Some(Chosen { keep, visible })
+}
+
+/// `target` among the overloads declared with it, in the order of the
+/// source: those of its class, or of its file with the same receiver.
+/// What a call may still become while its arguments are written.
+pub fn declared_with(index: &ProjectIndex, target: &Target) -> Vec<Target> {
+    let only = || vec![target.clone()];
+    let Some(entry) = index.file(&target.path) else { return only() };
+    let Some(own) = entry.symbols.iter().find(|s| s.line == target.line && s.col == target.col && s.name == target.name && s.kind.is_callable()) else { return only() };
+    let receiver = |s: &Symbol| s.detail.as_deref().and_then(|d| d.split(' ').find(|w| w.starts_with("on:")).map(str::to_owned));
+    let holder = |s: &Symbol| entry.holding_member(s).map(|m| m.line);
+    let same = |s: &&Symbol| s.name == own.name && s.kind == own.kind && s.container == own.container && receiver(s) == receiver(own) && holder(s) == holder(own);
+    entry.symbols.iter().filter(same).map(|s| super::nav::symbol_target(&target.path, entry.lang, s)).collect()
 }
 
 /// Whether the file imports `word` by name from somewhere else than where
@@ -350,7 +364,9 @@ impl Call {
                     return None;
                 }
                 given[i] = true;
-                cost += arg.cost(index, lang, &params[i].ty)?;
+                // Java passes an array for all of them: `of(names)`.
+                let array = Some(&params[i]).filter(|p| p.vararg && lang == Lang::Java && arg.ty.as_deref().is_some_and(|t| t.ends_with("[]")));
+                cost += array.and_then(|p| arg.cost(index, lang, &format!("{}[]", p.ty))).or_else(|| arg.cost(index, lang, &params[i].ty))?;
             }
             let left = params.iter().zip(&given).filter(|(_, given)| !**given);
             let mut loosely = params.iter().any(|p| p.vararg);
@@ -375,7 +391,7 @@ impl Argument {
         let ty = match at.lang {
             _ if lambda || reference || text == "null" => None,
             Lang::Kotlin => kotlin_types::expression_type(at.index, at.text, range),
-            _ => java_type(at.text, text),
+            _ => super::java_types::expression_type(at.index, at.text, range).or_else(|| java_type(at.text, text)),
         };
         Argument { name, ty, lambda: lambda || reference, null: text == "null", integer }
     }
@@ -407,7 +423,7 @@ impl Argument {
             return if function { Some(0) } else if generic { Some(GENERIC) } else if class == "Any" { Some(ANY) } else { None };
         }
         if lang == Lang::Java {
-            return java_cost(index, param, ty);
+            return java_cost(index, &java_name(param), ty);
         }
         let maybe_null = ty.ends_with('?');
         if generic {
@@ -543,9 +559,36 @@ fn java_type(file: &str, arg: &str) -> Option<String> {
     None
 }
 
+/// A Kotlin parameter's type as Java passes it: `Any` is `Object`.
+fn java_name(ty: &str) -> String {
+    let (class, args) = parts(ty);
+    let simple = match class {
+        "Any" => "Object",
+        "Int" => "int",
+        "Long" => "long",
+        "Short" => "short",
+        "Byte" => "byte",
+        "Char" => "char",
+        "Float" => "float",
+        "Double" => "double",
+        "Boolean" => "boolean",
+        "MutableList" => "List",
+        "MutableSet" => "Set",
+        "MutableMap" => "Map",
+        "MutableCollection" => "Collection",
+        "MutableIterable" => "Iterable",
+        "Array" if args.len() == 1 => return format!("{}[]", args[0]),
+        _ => match class.strip_suffix("Array") {
+            Some(of @ ("Int" | "Long" | "Short" | "Byte" | "Char" | "Float" | "Double" | "Boolean")) => return format!("{}[]", of.to_lowercase()),
+            _ => return ty.trim_end_matches('?').to_owned(),
+        },
+    };
+    simple.to_owned()
+}
+
 /// A Java argument's type against a parameter's: the same, widened, boxed
 /// or a class above it.
-fn java_cost(index: &ProjectIndex, param: &str, ty: &str) -> Option<u32> {
+pub(super) fn java_cost(index: &ProjectIndex, param: &str, ty: &str) -> Option<u32> {
     let (param, ty) = (param.trim(), ty.trim());
     if param.ends_with("[]") || ty.ends_with("[]") {
         let array = |t: &str| t.strip_suffix("[]").map(|e| parts(e).0.to_owned());
@@ -590,7 +633,10 @@ fn java_cost(index: &ProjectIndex, param: &str, ty: &str) -> Option<u32> {
     }
     match extensions::above(index, ty).iter().position(|t| parts(t).0 == want) {
         Some(i) => Some(i as u32),
-        None => extensions::direct_supers(index, ty).is_none().then_some(UNSURE),
+        // Neither class is known to be another: a type parameter with a
+        // longer name, `KeyT`.
+        None if extensions::direct_supers(index, ty).is_none() => Some(UNSURE),
+        None => extensions::direct_supers(index, want).is_none().then_some(UNLIKELY),
     }
 }
 
@@ -658,7 +704,10 @@ fn java_parameter(text: &str) -> Option<Parameter> {
         }
     }
     let vararg = ty.ends_with("...");
-    Some(Parameter { name: name.to_owned(), ty: ty.trim_end_matches("...").trim().to_owned(), default: false, vararg })
+    let ty = ty.trim_end_matches("...").trim();
+    // `Object @NotNull ... args`.
+    let ty = super::java_types::clean(ty).unwrap_or_else(|| ty.to_owned());
+    Some(Parameter { name: name.to_owned(), ty, default: false, vararg })
 }
 
 /// Where the file finds a top-level name.
@@ -835,5 +884,23 @@ mod tests {
         assert_eq!(buy("shop.|buy(() -> { }, 1);"), ["void buy(Runnable done, int id) {}"]);
         assert_eq!(buy("shop.|buy(all);"), ["void buy(Object any) {}"]);
         assert_eq!(buy("shop.|buy(new Shop());"), ["void buy(Object any) {}"]);
+    }
+
+    #[test]
+    fn the_overloads_declared_with_one() {
+        let java = "package app;\n\nclass Shop {\n    void buy(int id) {}\n    Runnable later = new Runnable() {\n        void buy(char c) {}\n    };\n    void buy(String name) {}\n    void sell() {}\n    static class Inner {\n        void buy(long id) {}\n    }\n}\n";
+        let kotlin = "package app\n\nfun String.cut(n: Int) {}\nfun List<Int>.cut(n: Int) {}\nfun cut() {}\nfun String.cut() {}\n";
+        let (dir, index) = super::super::nav::tests::project(&[("app/Shop.java", java), ("app/Cut.kt", kotlin)]);
+        let lines = |name: &str, line: u32| {
+            let (path, entry, s) = index.symbols_named(name).find(|(_, _, s)| s.line == line).unwrap();
+            let target = super::super::nav::symbol_target(path, entry.lang, s);
+            super::declared_with(&index, &target).iter().map(|t| t.line).collect::<Vec<_>>()
+        };
+        assert_eq!(lines("buy", 7), [3, 7]);
+        assert_eq!(lines("buy", 10), [10]);
+        assert_eq!(lines("cut", 2), [2, 5]);
+        assert_eq!(lines("cut", 4), [4]);
+        assert_eq!(lines("Shop", 2), [2], "a class");
+        std::fs::remove_dir_all(dir).ok();
     }
 }

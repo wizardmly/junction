@@ -11,6 +11,7 @@ use crate::domain::imports::ImportStyle;
 use crate::index::data_class;
 use crate::index::extensions;
 use crate::index::implicit_receivers;
+use crate::index::java_types;
 use crate::index::kotlin_types;
 use crate::index::lang::Lang;
 use crate::index::nav;
@@ -156,7 +157,11 @@ impl CodeModel for IndexCodeModel<'_> {
         let (package, imports) = if self.jvm() { (package_line(text), import_lines(text)) } else { (None, Vec::new()) };
         let implicit_packages = Self::import_style(self.lang).map(crate::domain::imports::implicit_packages).unwrap_or_default();
         let type_access = receivers.as_ref().and_then(|r| r.first()).is_some_and(|ty| nav::type_qualified(self.lang, text, start, ty));
-        let value_types = receivers.as_ref().filter(|_| self.lang == Lang::Kotlin).map(|r| self.value_types(text, start, r, type_access)).unwrap_or_default();
+        let value_types = match &receivers {
+            Some(receivers) if self.lang == Lang::Kotlin => self.value_types(text, start, receivers, type_access),
+            Some(_) if self.lang == Lang::Java && !type_access => java_types::value_types(self.index, text, start),
+            _ => Vec::new(),
+        };
         CodeContext { prefix: start..offset, member_access: receivers.is_some(), receivers: receivers.unwrap_or_default(), value_types, type_access, in_comment_or_string, package, imports, implicit_packages }
     }
 
@@ -227,6 +232,10 @@ impl CodeModel for IndexCodeModel<'_> {
                     // A named companion's members, `companion object Named`.
                     let in_named_companion = kotlin && m.container.as_deref().and_then(|c| c.rsplit_once('.')).is_some_and(|(outer, _)| outer == type_path);
                     if !own && !in_named_companion {
+                        continue;
+                    }
+                    // An anonymous class's, in a member's initializer.
+                    if self.jvm() && entry.holding_member(m).is_some() {
                         continue;
                     }
                     let texts = texts.get_or_insert_with(|| self.completion_texts(path, entry));
@@ -1020,6 +1029,25 @@ mod tests {
         };
         assert_eq!(listed("void f()"), ["count", "counted", "COUNT", "Counting"]);
         assert_eq!(listed("static void f()"), ["Counting"]);
+    }
+
+    #[test]
+    fn a_java_value_is_what_its_expression_gives() {
+        let repo = "package b;\n\npublic class Shelf<T> {\n    public T load(String id) { return null; }\n    public Shelf<T> next() { return this; }\n    public static final Shelf<Book> EMPTY = new Shelf<>() {\n        public void hidden() {}\n    };\n}\n";
+        let book = "package b;\n\npublic class Book {\n    public String title() { return null; }\n}\n";
+        let (_dir, index) = project(&[("b/Shelf.java", repo), ("b/Book.java", book)]);
+        let model = IndexCodeModel::new(&index, Lang::Java, "b/A.java");
+        let listed = |body: &str| -> Vec<String> {
+            let text = format!("package b;\n\nclass A {{\n    private Shelf<Book> shelf;\n    void f(Object o) {{\n        {body}\n        f(o);\n    }}\n}}\n");
+            let at = text.find('|').unwrap();
+            let text = text.replacen('|', "", 1);
+            let shown = |c: Candidate| format!("{}{}  {}", c.name, c.tail.unwrap_or_default(), c.type_text.unwrap_or_default());
+            complete_code::complete(&model, &text, at, false, Some(ImportStyle::Java)).items.into_iter().map(|c| shown(c.candidate)).collect()
+        };
+        assert_eq!(listed("shelf.next().|"), ["load(String id)  Book", "next()  Shelf<Book>"]);
+        assert_eq!(listed("shelf.next().load(\"a\").|"), ["title()  String"]);
+        assert_eq!(listed("((Book) o).ti|"), ["title()  String"]);
+        assert_eq!(listed("var b = shelf.load(\"a\"); b.|"), ["title()  String"]);
     }
 
     #[test]

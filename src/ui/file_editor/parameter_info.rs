@@ -45,6 +45,7 @@ impl FileEditor {
         // included: the targets' lines are those of the index, which
         // follows them.
         let (reader, own, own_text) = (index.read(cx).reader(), self.path.clone(), text.clone());
+        let store = index.read(cx).index.clone();
         // `this(`: this class's constructors; `super(`: its superclass's.
         let class = matches!(call.name.as_str(), "this" | "super").then(|| pi::enclosing_class(&text, call.name_at)).flatten();
         let local = (call.name == "this").then(|| class.map(|at| pi::declarations(&text, at))).flatten();
@@ -65,6 +66,11 @@ impl FileEditor {
             // Each declaration's parameters and doc, from its source.
             let (overloads, docs): (Vec<_>, Vec<_>) = cx
                 .background_spawn(async move {
+                    // Every overload, not only the one the arguments fit.
+                    let targets: Vec<_> = match store.read() {
+                        Ok(store) => targets.iter().flat_map(|t| crate::index::overloads::declared_with(&store, t)).collect(),
+                        Err(_) => targets,
+                    };
                     let mut out: Vec<(Vec<String>, Option<pi::Doc>)> = Vec::new();
                     let mut add = |found: Vec<(Vec<String>, Option<pi::Doc>)>| {
                         for (params, doc) in found {
@@ -137,7 +143,7 @@ impl FileEditor {
                 Some(ty) => ty.to_owned(),
                 // Literals and lambdas speak for themselves.
                 None if !arg.starts_with(|c: char| c.is_alphabetic() || c == '_' || c == '(') || matches!(arg.as_str(), "true" | "false" | "null") => continue,
-                None => match crate::index::types::type_of(lang, text, range, &classes) {
+                None => match self.type_at(lang, text, range, cx) {
                     Some(found) => found.ty,
                     None => continue,
                 },

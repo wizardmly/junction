@@ -35,6 +35,19 @@ impl FileEntry {
     pub fn is_local(&self, symbol: &Symbol) -> bool {
         self.symbols.iter().any(|o| o.line < symbol.line && symbol.end_line <= o.end_line)
     }
+
+    /// [`holding_member`], in this file.
+    pub fn holding_member(&self, symbol: &Symbol) -> Option<&Symbol> {
+        holding_member(&self.symbols, symbol)
+    }
+}
+
+/// The member of its class that `symbol` is written inside, so that it
+/// isn't one of the class's members: `EMPTY` for the `isValid` of `Result
+/// EMPTY = new Result() { boolean isValid() … }`.
+pub fn holding_member<'a>(symbols: &'a [Symbol], symbol: &Symbol) -> Option<&'a Symbol> {
+    symbol.container.as_ref()?;
+    symbols.iter().find(|o| !o.kind.is_type() && o.line < symbol.line && symbol.end_line <= o.end_line && o.container == symbol.container)
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]

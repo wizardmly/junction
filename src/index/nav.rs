@@ -151,6 +151,9 @@ pub fn definitions(index: &ProjectIndex, path: &str, lang: Lang, text: &str, off
         },
     };
     let jvm = matches!(lang, Lang::Java | Lang::Kotlin);
+    // `load()`, `this.load()`: what the class around it, anonymous too, has.
+    let accessed = text[..range.start].trim_end().ends_with(['.', ':']);
+    let implied = !accessed || qualifier(text, range.start).is_some_and(|(q, at)| q == "this" && !text[..at].trim_end().ends_with('.'));
     // `topic.copy(…)`, which the compiler writes: the data class.
     if lang == Lang::Kotlin
         && word == "copy"
@@ -182,7 +185,14 @@ pub fn definitions(index: &ProjectIndex, path: &str, lang: Lang, text: &str, off
                 score += 25;
             }
         }
-        if let Some(depth) = receivers.iter().position(|r| owned_by(s.container.as_deref(), r)) {
+        // Java reaches a companion's `@JvmStatic` members by the class's name.
+        let companion = |r: &str| lang == Lang::Java && e.lang == Lang::Kotlin && s.container.as_deref().and_then(|c| c.strip_suffix(".Companion")).is_some_and(|c| owned_by(Some(c), r));
+        // A member of an anonymous class is one inside that class only.
+        let holder = if jvm { e.holding_member(s) } else { None };
+        let here = holder.is_some_and(|m| implied && p == path && m.line <= line && line <= m.end_line);
+        if here && !receivers.is_empty() {
+            score += RECEIVER * 201;
+        } else if let Some(depth) = receivers.iter().position(|r| owned_by(s.container.as_deref(), r) || companion(r)).filter(|_| holder.is_none()) {
             score += RECEIVER * (200 - depth.min(199) as i32);
         }
         if as_type && s.kind.is_type() {
@@ -197,6 +207,20 @@ pub fn definitions(index: &ProjectIndex, path: &str, lang: Lang, text: &str, off
         score += shared_prefix(p, path) as i32;
         kinds.push((s.kind.is_type(), s.kind == super::symbols::SymbolKind::Constructor));
         candidates.push((score, symbol_target(p, e.lang, s)));
+    }
+    // `list.add(…)` is a member of that type only: none of another class's,
+    // also when the type's own class isn't on this machine.
+    if lang == Lang::Java && !receivers.is_empty() && accessed && !candidates.iter().any(|(score, _)| *score >= RECEIVER) {
+        // `UtilsKt.format(…)`: a Kotlin file's functions.
+        let class = receivers[0].rsplit('.').next().unwrap_or_default();
+        let keep: Vec<bool> = candidates.iter().zip(&kinds).map(|((_, t), kind)| kind.0 || t.container.is_none() && is_facade(index, &t.path, class)).collect();
+        let mut kept = keep.iter();
+        candidates.retain(|_| *kept.next().unwrap_or(&true));
+        let mut kept = keep.iter();
+        kinds.retain(|_| *kept.next().unwrap_or(&true));
+        if candidates.is_empty() {
+            return super::java_types::accessed(index, path, text, range.start, &word);
+        }
     }
     // On a definition, IntelliJ shows its other declarations (header ↔
     // source); a C definition with a counterpart elsewhere goes there.
@@ -509,6 +533,12 @@ pub(crate) fn with_supers(index: &ProjectIndex, ty: String) -> Vec<String> {
 /// file's own declarations or a member's declaration line. A best effort:
 /// the index has no types.
 pub(super) fn receiver_type(index: &ProjectIndex, lang: Lang, text: &str, start: usize, depth: usize) -> Option<String> {
+    if lang == Lang::Java
+        && depth == 0
+        && let Some(ty) = super::java_types::receiver_type(index, text, start)
+    {
+        return Some(super::kotlin_types::class_name(&ty));
+    }
     let (name, at) = qualifier(text, start)?;
     // `self()` is an ordinary method in Kotlin and Java.
     if matches!(name.as_str(), "this" | "super") || matches!(name.as_str(), "self" | "Self") && !matches!(lang, Lang::Kotlin | Lang::Java) || depth > 6 {
@@ -1160,6 +1190,30 @@ fn jvm_type_scopes(text: &str, start: usize, word: &str) -> Vec<Vec<String>> {
     out.push(star);
     out.retain(|p| !p.is_empty());
     out
+}
+
+/// Whether Java sees what the Kotlin file at `path` declares at its top
+/// level as members of `class`: `Utils.kt`'s of `UtilsKt`, or of the class
+/// it names with `@file:JvmName`.
+fn is_facade(index: &ProjectIndex, path: &str, class: &str) -> bool {
+    let stem = path.rsplit(['/', '\\']).next().unwrap_or(path).trim_end_matches(".kt");
+    path.ends_with(".kt")
+        && (class.strip_suffix("Kt").is_some_and(|c| c.eq_ignore_ascii_case(stem)) || index.read_text(path).is_some_and(|text| text.contains("@file:") && text.contains(&format!("JvmName(\"{class}\")"))))
+}
+
+/// Keeps, of what declares or belongs to a class named `class`, that of
+/// the package where the JVM file `text` finds it, if any is there.
+pub(super) fn of_scope<T>(text: &str, class: &str, found: &mut Vec<T>, path: impl Fn(&T) -> &str) {
+    if found.len() < 2 {
+        return;
+    }
+    for packages in jvm_type_scopes(text, 0, class) {
+        let inside = |f: &T| packages.iter().any(|p| in_jvm_package(path(f), p));
+        if found.iter().any(inside) {
+            found.retain(inside);
+            return;
+        }
+    }
 }
 
 /// Whether the file at `path` declares into `package` (`a/b`), by its

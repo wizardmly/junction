@@ -1914,7 +1914,7 @@ impl FileEditor {
                 let imports: Vec<String> = match index.as_ref().and_then(|i| i.read().ok()).filter(|_| style == ImportStyle::Kotlin) {
                     Some(index) => {
                         let types = request.parameters.iter().map(|(_, ty)| ty.as_str()).chain(plan.output.as_ref().map(|o| o.ty()));
-                        crate::index::kotlin_types::imports(&index, &text, &types.collect::<Vec<_>>().join(", "))
+                        crate::index::kotlin_types::imports(&index, ImportStyle::Kotlin, &text, &types.collect::<Vec<_>>().join(", "))
                     }
                     None => Vec::new(),
                 };
@@ -2651,8 +2651,7 @@ impl FileEditor {
                 Ok((mut extraction, taken)) => {
                     // A call's or member's type, from its declaration.
                     if extraction.java_type.is_none() && extraction.kotlin_type.is_none() {
-                        let declared = crate::index::types::type_of(lang, &text, range.clone(), &|n| self.class_texts(n, false, cx));
-                        if let Some(found) = declared.or_else(|| self.kotlin_type(&text, range.clone(), cx)) {
+                        if let Some(found) = self.type_at(lang, &text, range.clone(), cx) {
                             if style == ImportStyle::Java {
                                 extraction.java_type = Some(found.ty);
                             } else {
@@ -2952,7 +2951,7 @@ impl FileEditor {
         if lang != crate::index::lang::Lang::Java {
             return Vec::new();
         }
-        let Some(found) = crate::index::types::type_of(lang, text, range, &|n| self.class_texts(n, false, cx)) else { return Vec::new() };
+        let Some(found) = self.type_at(lang, text, range, cx) else { return Vec::new() };
         self.derived_names(&found.ty, LIMIT, cx).unwrap_or_default()
     }
 
@@ -2969,6 +2968,18 @@ impl FileEditor {
         let index = self.code_index.as_ref()?.read(cx).index.clone();
         let index = index.read().ok()?;
         crate::index::kotlin_types::type_of(&index, text, range)
+    }
+
+    /// The type of the Java or Kotlin expression at `range`: what its
+    /// declarations write or the index infers.
+    fn type_at(&self, lang: crate::index::lang::Lang, text: &str, range: Range<usize>, cx: &gpui_kit::App) -> Option<crate::index::types::Typed> {
+        let declared = |range| crate::index::types::type_of(lang, text, range, &|n| self.class_texts(n, false, cx));
+        if lang != crate::index::lang::Lang::Java {
+            return declared(range.clone()).or_else(|| self.kotlin_type(text, range, cx));
+        }
+        // Inferred first: with what the type parameters stand for.
+        let inferred = self.code_index.as_ref().and_then(|index| crate::index::java_types::type_of(&*index.read(cx).index.clone().read().ok()?, text, range.clone()));
+        inferred.or_else(|| declared(range))
     }
 
     /// The texts of the Java / Kotlin files (project's, then libraries')
