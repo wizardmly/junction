@@ -178,6 +178,37 @@ pub fn type_names(ty: &str) -> Vec<String> {
     if names.is_empty() { vec!["value".to_owned()] } else { names }
 }
 
+/// The name of a Java parameter whose own the class file doesn't keep
+/// (`suggestCompiledParameterName`): `i` for an `int`, `s` for a `String`,
+/// `collection` for a `Collection<E>`, `strings` for a `String[]`.
+pub fn compiled_parameter(ty: &str) -> String {
+    let element = ty.trim_end_matches("[]");
+    let array = element.len() < ty.len();
+    let class = split_type(element).0;
+    let name = match class {
+        "int" | "boolean" | "byte" | "char" | "long" if !array => class[..1].to_owned(),
+        "double" | "float" if !array => "v".to_owned(),
+        "short" if !array => "i".to_owned(),
+        "Object" if !array => "o".to_owned(),
+        "String" if !array => "s".to_owned(),
+        "Void" if !array => "unused".to_owned(),
+        _ => {
+            let class = class.rsplit('.').next().unwrap_or(class);
+            let class = class.strip_suffix("Impl").filter(|c| !c.is_empty()).unwrap_or(class);
+            match array {
+                true => decapitalize(&pluralize(class)),
+                false if class.ends_with("Exception") => "e".to_owned(),
+                false => decapitalize(class),
+            }
+        }
+    };
+    if super::rename::check_name("java", &name).is_ok() {
+        return name;
+    }
+    let article = if name.starts_with(['a', 'e', 'i', 'o', 'u']) { "an" } else { "a" };
+    format!("{article}{}", capitalize(&name))
+}
+
 /// The names to pick from when renaming `name` (a function, property,
 /// variable or parameter) declared with type `ty`, best first.
 pub fn suggest(name: &str, ty: Option<&str>, kotlin: bool) -> Vec<String> {
@@ -209,5 +240,28 @@ mod tests {
         assert_eq!(suggest("url", Some("URLConnection"), true), ["url", "connection", "urlConnection"]);
         assert_eq!(suggest("getName", None, false), ["name"]);
         assert_eq!(suggest("Point", None, true), ["Point"]);
+    }
+
+    #[test]
+    fn names_the_parameters_of_compiled_methods() {
+        for (ty, name) in [
+            ("int", "i"),
+            ("float", "v"),
+            ("Object", "o"),
+            ("String", "s"),
+            ("E", "e"),
+            ("Collection<? extends E>", "collection"),
+            ("Map.Entry<K, V>", "entry"),
+            ("String[]", "strings"),
+            ("byte[][]", "bytes"),
+            ("T[]", "ts"),
+            ("IOException", "e"),
+            ("Class<?>", "aClass"),
+            ("Enum<?>", "anEnum"),
+            ("URLConnection", "urlConnection"),
+            ("ListImpl", "list"),
+        ] {
+            assert_eq!(compiled_parameter(ty), name, "{ty}");
+        }
     }
 }

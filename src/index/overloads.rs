@@ -178,7 +178,7 @@ pub fn choose(at: &Use, found: &[Found]) -> Option<Chosen> {
     }
     let mut visible = keep.iter().all(|i| found[*i].member) || at.lang == Lang::Java && keep.iter().all(|i| kind(*i) == Some(SymbolKind::Constructor));
     if at.lang == Lang::Kotlin && !keep.iter().any(|i| found[*i].member) {
-        let scope = Scope::of(at);
+        let scope = Scope::of(at.text);
         let levels: HashMap<usize, u8> = keep.iter().filter_map(|i| Some((*i, scope.level(at.word, symbols[*i]?.0, source(*i)?)))).collect();
         let level = |i: usize| levels.get(&i).copied().unwrap_or(Scope::UNKNOWN);
         // An unrelated class's member of the name isn't what a visible
@@ -260,7 +260,7 @@ fn receiver_types(at: &Use) -> Vec<String> {
 
 /// `left name right`, Kotlin's infix call: where the left operand ends, and
 /// the right one when it is simple enough to see its end.
-fn infix(text: &str, name: &Range<usize>) -> Option<(usize, Range<usize>)> {
+pub(super) fn infix(text: &str, name: &Range<usize>) -> Option<(usize, Range<usize>)> {
     let before = &text[..name.start];
     let left = before.trim_end_matches([' ', '\t']);
     let after = text[name.end..].trim_start_matches([' ', '\t']);
@@ -711,22 +711,22 @@ fn java_parameter(text: &str) -> Option<Parameter> {
 }
 
 /// Where the file finds a top-level name.
-struct Scope {
+pub(super) struct Scope {
     header: imports::Header,
     implicit: Vec<String>,
 }
 
 impl Scope {
     /// Not visible by its name alone, or a member.
-    const UNKNOWN: u8 = 4;
+    pub(super) const UNKNOWN: u8 = 4;
 
-    fn of(at: &Use) -> Scope {
-        Scope { header: imports::header(at.text), implicit: imports::implicit_packages(imports::ImportStyle::Kotlin) }
+    pub(super) fn of(text: &str) -> Scope {
+        Scope { header: imports::header(text), implicit: imports::implicit_packages(imports::ImportStyle::Kotlin) }
     }
 
     /// The order the compiler looks in: imported by name, of the file's
     /// package, imported with `.*`, imported by default.
-    fn level(&self, word: &str, symbol: &Symbol, source: &str) -> u8 {
+    pub(super) fn level(&self, word: &str, symbol: &Symbol, source: &str) -> u8 {
         let package = sources::package(source).unwrap_or_default();
         let qualified = |container: &str| if package.is_empty() { container.to_owned() } else { format!("{package}.{container}") };
         let holder = match &symbol.container {
