@@ -5,7 +5,7 @@ features: [反编译存根]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/kotlin-download-sources-multiplatform
-pr:
+pr: 732
 claimed: 2026-12-23
 files: [src/index/sources.rs, src/index/symbols.rs, src/index/libraries.rs, src/domain/class_stub.rs, src/domain/kotlin_metadata.rs, src/ui/file_editor.rs]
 ---
