@@ -138,19 +138,15 @@ pub fn definitions(index: &ProjectIndex, path: &str, lang: Lang, text: &str, off
         Some(receiver) => with_supers(index, receiver),
         None => match qualifier(text, range.start) {
             // `this.x`, `super.x`, `self.x`; `this` in `x.apply { … }` is `x`.
-            Some((q, at)) if q.chars().all(is_word_char) && range.start - at <= q.len() + 3 => match (q == "this").then(|| scope_receiver(index, lang, text, at)).flatten() {
-                Some(scope) => with_supers(index, scope),
+            Some((q, at)) if q.chars().all(is_word_char) && range.start - at <= q.len() + 3 => match (q == "this" && lang == Lang::Kotlin).then(|| super::implicit_receivers::at(index, lang, text, at).into_iter().next()).flatten().filter(|r| !r.class) {
+                Some(receiver) => super::implicit_receivers::chain(index, &receiver.ty),
                 None => super::special::receivers(index, lang, text, &q, at),
             },
             Some(_) => Vec::new(),
             // An unqualified member call or property: `this` is implied
             // (a member shadows a top-level declaration of its name), the
-            // receiver of an enclosing `with` / `apply` / `run` first.
-            None if !as_type && word.starts_with(|c: char| c.is_lowercase()) => {
-                let mut out = scope_receiver(index, lang, text, range.start).map(|scope| with_supers(index, scope)).unwrap_or_default();
-                out.extend(super::special::receivers(index, lang, text, "", range.start));
-                out
-            }
+            // receiver of the innermost lambda first.
+            None if !as_type && word.starts_with(|c: char| c.is_lowercase()) => super::implicit_receivers::classes(index, lang, text, range.start),
             None => Vec::new(),
         },
     };
@@ -179,7 +175,7 @@ pub fn definitions(index: &ProjectIndex, path: &str, lang: Lang, text: &str, off
             }
         }
         if let Some(depth) = receivers.iter().position(|r| owned_by(s.container.as_deref(), r)) {
-            score += RECEIVER * (10 - depth.min(9) as i32);
+            score += RECEIVER * (200 - depth.min(199) as i32);
         }
         if as_type && s.kind.is_type() {
             score += 15;
@@ -362,7 +358,11 @@ fn mentions(text: &str, word: &str) -> bool {
 /// `start..end` names a type.
 fn used_as_type(text: &str, start: usize, end: usize) -> bool {
     let before = text[..start].trim_end_matches([' ', '\t']);
-    if (before.ends_with(':') && !before.ends_with("::") && !before.ends_with("?:")) || before.ends_with("->") || before.ends_with('<') {
+    if (before.ends_with(':') && !before.ends_with("::") && !before.ends_with("?:")) || before.ends_with('<') {
+        return true;
+    }
+    // `(Int) -> Unit`; `1 -> f()` and `{ x -> f(x) }` go on with a value.
+    if before.strip_suffix("->").is_some_and(|b| b.trim_end().ends_with(')')) && text[start..].starts_with(|c: char| c.is_uppercase()) {
         return true;
     }
     if [" is", " as", " as?", "extends", "implements"].iter().any(|k| before.ends_with(k)) && before.len() < start {
@@ -687,8 +687,6 @@ fn loop_element_type(index: &ProjectIndex, lang: Lang, text: &str, at: usize, na
 
 /// Kotlin scope functions passing their receiver to the lambda as `it`.
 pub(super) const IT_SCOPE: &[&str] = &["let", "also", "takeIf", "takeUnless"];
-/// Kotlin scope functions making their receiver the lambda's `this`.
-const THIS_SCOPE: &[&str] = &["apply", "run", "with"];
 /// Collection functions passing each element to their lambda (the
 /// `…Indexed` ones pass its index first).
 pub(super) const EACH: &[&str] = &[
@@ -750,13 +748,11 @@ pub(super) fn unmatched_before(text: &str, end: usize, open: char, close: char) 
     }
 }
 
-/// The call a Kotlin lambda is passed to: `name(args) { … }` or `name { … }`.
+/// The call a Kotlin lambda is passed to: `name(…) { … }` or `name { … }`.
 pub(super) struct LambdaCall {
     pub(super) name: String,
     /// Where the name starts.
     pub(super) start: usize,
-    /// The arguments in parentheses, if any.
-    args: Option<std::ops::Range<usize>>,
 }
 
 /// What a `{` opens.
@@ -772,14 +768,16 @@ pub(super) enum Brace {
 
 pub(super) fn brace_kind(text: &str, brace: usize) -> Brace {
     let mut pre = text[..brace].trim_end();
-    let mut args = None;
     if let Some(inner) = pre.strip_suffix(')') {
         let Some(open) = unmatched_before(inner, inner.len(), '(', ')') else { return Brace::Other };
-        args = Some(open + 1..inner.len());
         pre = inner[..open].trim_end();
     }
     if pre.ends_with(':') {
         return Brace::Declaration;
+    }
+    // `source<Int> {`.
+    if pre.ends_with('>') && !pre.ends_with("->") {
+        pre = unmatched_before(pre, pre.len() - 1, '<', '>').map_or(pre, |open| pre[..open].trim_end());
     }
     let begin = pre.rfind(|c: char| !is_word_char(c)).map_or(0, |i| i + pre[i..].chars().next().unwrap().len_utf8());
     let name = &pre[begin..];
@@ -805,7 +803,7 @@ pub(super) fn brace_kind(text: &str, brace: usize) -> Brace {
     if matches!(name, "if" | "else" | "when" | "for" | "while" | "do" | "try" | "catch" | "finally") {
         return Brace::Other;
     }
-    Brace::Lambda(LambdaCall { name: name.to_owned(), start: begin, args })
+    Brace::Lambda(LambdaCall { name: name.to_owned(), start: begin })
 }
 
 /// A lambda's declared parameters (`{ a, b: T -> … }`), with their written
@@ -868,55 +866,6 @@ fn lambda_param_type(index: &ProjectIndex, lang: Lang, text: &str, at: usize, na
                     return None;
                 }
             }
-        }
-        end = brace;
-    }
-    None
-}
-
-/// The functions whose trailing lambdas are around `at`, innermost first,
-/// up to the declaration it is in.
-pub(crate) fn lambda_calls(text: &str, at: usize) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut end = at;
-    while out.len() < 16
-        && let Some(brace) = unmatched_before(text, end, '{', '}')
-    {
-        match brace_kind(text, brace) {
-            Brace::Declaration => break,
-            Brace::Lambda(call) => out.push(call.name),
-            Brace::Other => {}
-        }
-        end = brace;
-    }
-    out
-}
-
-/// Inside `with(x) { … }`, `x.apply { … }` or `x.run { … }` around `at`:
-/// the type of `x`, the lambda's implicit `this`.
-pub(crate) fn scope_receiver(index: &ProjectIndex, lang: Lang, text: &str, at: usize) -> Option<String> {
-    if lang != Lang::Kotlin {
-        return None;
-    }
-    let mut end = at;
-    for _ in 0..16 {
-        let brace = unmatched_before(text, end, '{', '}')?;
-        match brace_kind(text, brace) {
-            Brace::Declaration => return None,
-            Brace::Lambda(call) if THIS_SCOPE.contains(&call.name.as_str()) => {
-                let ty = match call.args {
-                    // The argument's type, as the receiver of a member after it.
-                    Some(args) if call.name == "with" => {
-                        let probe = format!("{}.x", &text[..args.end]);
-                        receiver_type(index, lang, &probe, args.end + 1, 0)
-                    }
-                    _ => receiver_type(index, lang, text, call.start, 0),
-                };
-                if ty.is_some() {
-                    return ty;
-                }
-            }
-            _ => {}
         }
         end = brace;
     }
