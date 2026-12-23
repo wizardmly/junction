@@ -5,7 +5,7 @@ features: []
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: claude/project-thread-rrzilk
-pr:
+pr: 727
 claimed: 2026-12-23
 files: [.github/workflows/release.yml]
 ---
