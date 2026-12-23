@@ -382,12 +382,14 @@ pub struct Inference<'a> {
     pub ty: &'a dyn Fn(usize) -> Option<String>,
     /// The brace of the lambda whose parameter the `it` at a byte is.
     pub it: &'a dyn Fn(usize) -> Option<usize>,
+    /// The type the name at a range is smart cast to, if it is.
+    pub cast: &'a dyn Fn(Range<usize>) -> Option<String>,
 }
 
 /// Extract Method for the selection, by the text alone.
 #[cfg(test)]
 pub fn plan(lang: Lang, text: &str, selection: Range<usize>) -> Result<MethodPlan, String> {
-    plan_with(lang, text, selection, &Inference { ty: &|_| None, it: &|_| None })
+    plan_with(lang, text, selection, &Inference { ty: &|_| None, it: &|_| None, cast: &|_| None })
 }
 
 /// Extract Method for the selection; the types nothing in the method
@@ -457,6 +459,12 @@ pub fn plan_with(lang: Lang, text: &str, selection: Range<usize>, infer: &Infere
                 p.assigned |= *assigned;
             }
             None => parameters.push((*decl, Parameter { name: d.name.clone(), ty: type_of(*decl, &|r| inside(r, &range)), uses: vec![rel], assigned: *assigned })),
+        }
+    }
+    // What was checked before the selection stays so in the new function.
+    for (_, p) in parameters.iter_mut().filter(|(i, p)| lang == Lang::Kotlin && !p.assigned && !decls[*i].ty.is_empty()) {
+        if let Some(ty) = p.uses.first().and_then(|r| (infer.cast)(range.start + r.start..range.start + r.end)) {
+            p.ty = ty;
         }
     }
     // The result: what the code after the selection reads of it.
@@ -914,7 +922,7 @@ mod tests {
         let model = "package data\nclass Topic(val name: String)\ninterface Repo { fun load(): Flow<List<Topic>> }\n";
         let (dir, index) = crate::index::nav::tests::project(&[("data/Topic.kt", model)]);
         let run = |text: &str, from: &str, to: &str| {
-            let infer = Inference { ty: &|end| kotlin_types::type_ending(&index, text, end), it: &|at| kotlin_types::it_lambda(&index, text, at) };
+            let infer = Inference { ty: &|end| kotlin_types::type_ending(&index, text, end), it: &|at| kotlin_types::it_lambda(&index, text, at), cast: &|r| kotlin_types::smart_cast_at(&index, text, r).map(|c| c.0) };
             let plan = plan_with(Lang::Kotlin, text, span(text, from, to), &infer).unwrap();
             let parameters: Vec<String> = plan.parameters.iter().map(|p| format!("{}: {}", p.name, p.ty)).collect();
             (parameters.join(", "), plan.output.map(|o| format!("{}: {}", o.name(), o.ty())))
@@ -932,6 +940,13 @@ mod tests {
         // An inner lambda without a parameter leaves `it` to the outer one.
         let text = "fun f(topics: List<Topic>) {\n    topics.map { run { println(it.name) } }\n}\n";
         assert_eq!(run(text, "println(", "name)").0, "it: Topic");
+        // As the checks before the selection leave it, not those in it.
+        let text = "fun f(topic: Topic?, all: List<Topic>, any: Any) {\n    use(topic)\n    if (topic == null) return\n    println(topic.name)\n    val first = all.firstOrNull()\n    if (first != null) log(first)\n    any as Topic\n    println(any.name + \"$topic\")\n}\n";
+        assert_eq!(run(text, "use(topic", ")").0, "topic: Topic?");
+        assert_eq!(run(text, "println(topic", "name)").0, "topic: Topic");
+        assert_eq!(run(text, "log(first", ")").0, "first: Topic");
+        assert_eq!(run(text, "if (first", "log(first)").0, "first: Topic?");
+        assert_eq!(run(text, "println(any", "\")").0, "any: Topic, topic: Topic");
         std::fs::remove_dir_all(&dir).ok();
     }
 

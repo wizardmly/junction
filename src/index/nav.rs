@@ -2826,7 +2826,7 @@ pub(super) mod tests {
         // The right of `&&`; after an early exit.
         assert_eq!(first(&f("    if (state is FeedState.Success && state. ) {}")).as_deref(), Some("FeedState.Success"));
         assert_eq!(first(&f("    if (state is FeedState.Success || state. ) {}")).as_deref(), Some("FeedState"));
-        assert_eq!(first(&f("    val ok = (state is FeedState.Success) && state. ")).as_deref(), Some("FeedState"), "the test is in its own parentheses");
+        assert_eq!(first(&f("    val ok = (state is FeedState.Success) && state. ")).as_deref(), Some("FeedState.Success"), "the test is in its own parentheses");
         assert_eq!(first(&f("    if (state !is FeedState.Success) return\n    listOf(1).map { state. }")).as_deref(), Some("FeedState.Success"));
         assert_eq!(first(&f("    if (state !is FeedState.Success) {\n        return\n    }\n    state.")).as_deref(), Some("FeedState.Success"), "a block that returns");
         assert_eq!(first(&f("    if (state !is FeedState.Success) {\n        log()\n    }\n    state.")).as_deref(), Some("FeedState"), "a block that goes on");
