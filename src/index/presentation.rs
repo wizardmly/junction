@@ -120,8 +120,8 @@ pub fn completion_texts(lang: Lang, text: &str) -> HashMap<(u32, String), Comple
             Lang::Kotlin => in_companion(name),
             _ => java_static(name),
         };
-        let Reach { private, protected, internal, hidden, deprecated } = reach(name, text);
-        out.insert((name.start_position().row as u32, text[name.byte_range()].to_owned()), CompletionText { params, ty, receiver, class_level, private, protected, internal, hidden, deprecated, class_params, ..more });
+        let Reach { private, protected, package, internal, hidden, deprecated } = reach(name, text);
+        out.insert((name.start_position().row as u32, text[name.byte_range()].to_owned()), CompletionText { params, ty, receiver, class_level, private, protected, package, internal, hidden, deprecated, class_params, ..more });
     };
     for node in descendants(tree.root_node()) {
         match (lang, node.kind()) {
@@ -228,6 +228,8 @@ pub struct CompletionText {
     /// Declared `protected`: for the classes below its own, and Java's
     /// package.
     pub protected: bool,
+    /// A Java one declared nothing of the kind: for its package.
+    pub package: bool,
     /// Declared Kotlin's `internal`: out of reach outside its module.
     pub internal: bool,
     /// `@Deprecated` at the level that leaves it to binaries only.
@@ -366,6 +368,7 @@ fn in_companion(name: Node) -> bool {
 struct Reach {
     private: bool,
     protected: bool,
+    package: bool,
     internal: bool,
     hidden: bool,
     deprecated: bool,
@@ -388,12 +391,17 @@ fn reach(name: Node, text: &str) -> Reach {
         decl = d.parent();
     }
     let modifiers = decl.map(children).unwrap_or_default().into_iter().filter(|c| c.kind() == "modifiers");
+    // An interface's members are public.
+    out.package = decl.is_some_and(|d| {
+        matches!(d.kind(), "method_declaration" | "field_declaration" | "interface_declaration" | "enum_declaration" | "record_declaration" | "annotation_type_declaration") || d.kind() == "class_declaration" && d.child_by_field_name("name").is_some()
+    }) && !decl.and_then(|d| d.parent()).is_some_and(|b| matches!(b.kind(), "interface_body" | "annotation_type_body"));
     // Java's `private` is a bare token.
     for modifier in modifiers.flat_map(|m| (0..m.child_count()).filter_map(move |i| m.child(i as _))) {
         let word = &text[modifier.byte_range()];
         match word {
-            "private" => out.private = true,
-            "protected" => out.protected = true,
+            "private" => (out.private, out.package) = (true, false),
+            "protected" => (out.protected, out.package) = (true, false),
+            "public" => out.package = false,
             "internal" => out.internal = true,
             _ if modifier.kind().ends_with("annotation") => match symbols::deprecation(word) {
                 Some(true) => out.hidden = true,
@@ -519,8 +527,8 @@ mod tests {
         assert_eq!(ty(6, "make"), some("Repo"));
         let java = "class A {\n    int count;\n    String get(int index, String... rest) { return null; }\n}\n";
         let texts = completion_texts(Lang::Java, java);
-        assert_eq!(texts[&(1, "count".to_owned())], CompletionText { ty: some("int"), in_kotlin: Some((None, "Int".to_owned())), ..Default::default() });
-        assert_eq!(texts[&(2, "get".to_owned())], CompletionText { params: some("(int index, String... rest)"), ty: some("String"), in_kotlin: Some((some("(index: Int, vararg rest: String!)"), "String!".to_owned())), ..Default::default() });
+        assert_eq!(texts[&(1, "count".to_owned())], CompletionText { ty: some("int"), package: true, in_kotlin: Some((None, "Int".to_owned())), ..Default::default() });
+        assert_eq!(texts[&(2, "get".to_owned())], CompletionText { params: some("(int index, String... rest)"), ty: some("String"), package: true, in_kotlin: Some((some("(index: Int, vararg rest: String!)"), "String!".to_owned())), ..Default::default() });
     }
 
     #[test]

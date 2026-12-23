@@ -63,28 +63,9 @@ impl<'a> IndexCodeModel<'a> {
         package
     }
 
-    /// A declaring file's members as completion writes them, read again
-    /// only when the file changed.
+    /// A declaring file's members as completion writes them.
     fn completion_texts(&self, path: &str, entry: &FileEntry) -> std::sync::Arc<CompletionTexts> {
-        type Cache = std::collections::HashMap<String, (u64, std::sync::Arc<CompletionTexts>)>;
-        static CACHE: std::sync::OnceLock<std::sync::Mutex<Cache>> = std::sync::OnceLock::new();
-        // A receiver's extensions are in many files (Compose's modifiers).
-        const KEEP: usize = 256;
-        let cache = CACHE.get_or_init(Default::default);
-        // An open file's unsaved text, whose lines the entry has, is keyed
-        // by its hash (its entry's mtime is 0 for every edit).
-        let key = self.index.edited_hash(path).unwrap_or(entry.mtime);
-        if let Some((_, texts)) = cache.lock().ok().and_then(|c| c.get(path).filter(|(k, _)| *k == key).cloned()) {
-            return texts;
-        }
-        let texts = std::sync::Arc::new(self.index.read_text(path).map(|text| presentation::completion_texts(entry.lang, &text)).unwrap_or_default());
-        if let Ok(mut cache) = cache.lock() {
-            if cache.len() >= KEEP {
-                cache.clear();
-            }
-            cache.insert(path.to_owned(), (key, texts.clone()));
-        }
-        texts
+        texts_of(self.index, path, entry)
     }
 
     /// The types of the value before the member at `start`, nearest first;
@@ -141,11 +122,11 @@ impl<'a> IndexCodeModel<'a> {
         Some(c)
     }
 
-    /// Not to be used from the file: another file's private one, a
-    /// library's internal one, one deprecated as hidden (IntelliJ's first
+    /// Not to be used from the file: another file's private one, another
+    /// Java package's own, a library's internal one, one deprecated as hidden (IntelliJ's first
     /// completion leaves out what isn't accessible).
     fn out_of_reach(&self, path: &str, text: &presentation::CompletionText) -> bool {
-        text.hidden || text.private && path != self.path || text.internal && ProjectIndex::is_external(path)
+        text.hidden || text.private && path != self.path || text.internal && ProjectIndex::is_external(path) || text.package && path != self.path && self.package_of(path) != self.package_of(self.path)
     }
 
     fn candidate(&self, path: &str, lang: Lang, s: &symbols::Symbol, scope: Scope) -> Candidate {
@@ -166,12 +147,103 @@ impl<'a> IndexCodeModel<'a> {
     }
 }
 
+/// The files read last, by path.
+#[derive(Default)]
+struct TextsCache {
+    files: HashMap<String, CachedTexts>,
+    uses: u64,
+}
+
+struct CachedTexts {
+    version: u64,
+    texts: std::sync::Arc<CompletionTexts>,
+    /// When it was last asked for, counted in uses.
+    used: u64,
+}
+
+impl TextsCache {
+    /// A receiver's extensions are in many files (Compose's modifiers).
+    const KEEP: usize = 512;
+
+    fn get(&mut self, path: &str, version: u64) -> Option<std::sync::Arc<CompletionTexts>> {
+        self.uses += 1;
+        let found = self.files.get_mut(path).filter(|f| f.version == version)?;
+        found.used = self.uses;
+        Some(found.texts.clone())
+    }
+
+    /// The half not asked for the longest gives way: the standard
+    /// library's large files, which most completions need, stay.
+    fn put(&mut self, path: &str, version: u64, texts: std::sync::Arc<CompletionTexts>) {
+        if self.files.len() >= Self::KEEP {
+            let mut used: Vec<u64> = self.files.values().map(|f| f.used).collect();
+            used.sort_unstable();
+            let since = used[used.len() / 2];
+            self.files.retain(|_, f| f.used > since);
+        }
+        self.uses += 1;
+        self.files.insert(path.to_owned(), CachedTexts { version, texts, used: self.uses });
+    }
+}
+
+fn texts_cache() -> &'static std::sync::Mutex<TextsCache> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<TextsCache>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+/// What the version of `path` that `entry` was read from is known by: an
+/// open file's unsaved text, whose lines the entry has, by its hash (its
+/// entry's mtime is 0 for every edit).
+fn version_of(index: &ProjectIndex, path: &str, entry: &FileEntry) -> u64 {
+    index.edited_hash(path).unwrap_or(entry.mtime)
+}
+
+/// [presentation::completion_texts] of `path`, read again only when the
+/// file changed.
+fn texts_of(index: &ProjectIndex, path: &str, entry: &FileEntry) -> std::sync::Arc<CompletionTexts> {
+    let version = version_of(index, path, entry);
+    if let Some(texts) = texts_cache().lock().ok().and_then(|mut c| c.get(path, version)) {
+        return texts;
+    }
+    let texts = std::sync::Arc::new(index.read_text(path).map(|text| presentation::completion_texts(entry.lang, &text)).unwrap_or_default());
+    if let Ok(mut cache) = texts_cache().lock() {
+        cache.put(path, version, texts.clone());
+    }
+    texts
+}
+
+/// Reads those of `files` that weren't yet, several at a time: the first
+/// completion among a library's names needs dozens.
+fn read_ahead(index: &ProjectIndex, mut files: Vec<(&str, &FileEntry)>) {
+    files.sort_by_key(|f| f.0);
+    files.dedup_by_key(|f| f.0);
+    if let Ok(mut cache) = texts_cache().lock() {
+        files.retain(|(path, entry)| matches!(entry.lang, Lang::Java | Lang::Kotlin) && cache.get(path, version_of(index, path, entry)).is_none());
+    }
+    if files.len() < 2 {
+        return;
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(8).min(files.len());
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| {
+                while let Some((path, entry)) = files.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                    texts_of(index, path, entry);
+                }
+            });
+        }
+    });
+}
+
 impl CodeModel for IndexCodeModel<'_> {
     fn context(&self, text: &str, offset: usize) -> CodeContext {
         let start = text[..offset].char_indices().rev().take_while(|(_, c)| nav::is_word_char(*c)).last().map_or(offset, |(i, _)| i);
         let in_comment_or_string = nav::comments_and_strings(text, self.lang).iter().any(|r| r.start < offset && offset <= r.end);
         let receivers = nav::member_receivers(self.index, self.lang, text, start);
         let (package, imports) = if self.jvm() { (package_line(text), import_lines(text)) } else { (None, Vec::new()) };
+        // As it is written now.
+        self.packages.borrow_mut().insert(self.path.to_owned(), package.clone());
         let implicit_packages = Self::import_style(self.lang).map(crate::domain::imports::implicit_packages).unwrap_or_default();
         let type_access = receivers.as_ref().and_then(|r| r.first()).is_some_and(|ty| nav::type_qualified(self.lang, text, start, ty));
         let value_types = match &receivers {
@@ -322,7 +394,7 @@ impl CodeModel for IndexCodeModel<'_> {
         out
     }
 
-    fn declarations(&self, prefix: &str, limit: usize) -> Vec<Candidate> {
+    fn declarations(&self, prefix: &str, limit: usize, wanted: &dyn Fn(&Candidate) -> bool) -> Vec<Candidate> {
         let family = self.lang.family();
         let first = prefix.chars().next();
         // Best-matching names first, then their declarations.
@@ -333,9 +405,12 @@ impl CodeModel for IndexCodeModel<'_> {
             .filter(|n| n.chars().next().zip(first).is_some_and(|(a, b)| a.eq_ignore_ascii_case(&b)))
             .filter_map(|n| completion::match_score(prefix, n).map(|s| (s, n)))
             .collect();
-        names.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.len().cmp(&b.1.len())));
+        // The same order each time, whatever the index's.
+        names.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.len().cmp(&b.1.len())).then_with(|| a.1.cmp(b.1)));
+        names.dedup();
         let mut out = Vec::new();
         for (_, name) in names {
+            let from = out.len();
             for (path, entry, s) in self.index.symbols_named(name) {
                 // What the file's module and source set can't see isn't offered.
                 if path == self.path || !family.contains(&entry.lang) || matches!(s.kind, SymbolKind::Variable | SymbolKind::Constructor | SymbolKind::Module) || !self.index.modules.visible(self.path, path) {
@@ -346,8 +421,12 @@ impl CodeModel for IndexCodeModel<'_> {
                     continue;
                 }
                 let scope = if ProjectIndex::is_external(path) { Scope::Library } else { Scope::Project };
-                out.push(self.candidate(path, entry.lang, s, scope));
+                let c = self.candidate(path, entry.lang, s, scope);
+                if wanted(&c) {
+                    out.push(c);
+                }
             }
+            out[from..].sort_by(|a, b| a.source.cmp(&b.source));
             if out.len() >= limit {
                 break;
             }
@@ -474,6 +553,7 @@ impl CodeModel for IndexCodeModel<'_> {
     }
 
     fn describe(&self, candidates: &mut Vec<Candidate>) {
+        read_ahead(self.index, candidates.iter().filter_map(|c| c.source.as_ref()).filter_map(|(path, _)| Some((path.as_str(), self.index.file(path)?))).collect());
         candidates.retain_mut(|c| {
             let Some((path, line)) = c.source.clone() else { return true };
             // A JVM top-level declaration's location is its package.
@@ -1110,6 +1190,52 @@ mod tests {
         listed.sort();
         // The project's internal ones may be of the same module.
         assert_eq!(listed, ["import lib.HidD", "import lib.hidE", "import lib.hideOut", "import other.hidiOut"]);
+    }
+
+    #[test]
+    fn a_java_packages_own_are_for_it() {
+        let shelf = "package lib;\n\npublic class Shelf {\n    void shutOwn() {}\n    public void shut() {}\n    static class ShutHelper {}\n    public interface Shutter {\n        void shutAll();\n    }\n}\nclass ShutterImpl {}\n";
+        let (_dir, index) = project(&[("lib/PackageShelf.java", shelf)]);
+        let listed = |package: &str, body: &str| {
+            let text = format!("package {package}\n\nimport lib.Shelf\n\nfun f(shelf: Shelf, shutter: Shelf.Shutter) {{\n    {body}\n}}\n");
+            let at = text.find(&format!("{body}\n")).unwrap() + body.len();
+            let model = IndexCodeModel::new(&index, Lang::Kotlin, "PackageMain.kt");
+            let mut names: Vec<String> = complete_code::complete(&model, &text, at, false, Some(ImportStyle::Kotlin)).items.into_iter().map(|c| c.candidate.name).collect();
+            names.sort();
+            names
+        };
+        assert_eq!(listed("app", "shelf.shut"), ["shut"]);
+        assert_eq!(listed("lib", "shelf.shut"), ["shut", "shutOwn"]);
+        assert_eq!(listed("app", "shutter.shut"), ["shutAll"]);
+        assert_eq!(listed("app", "Shut"), ["Shutter", "shutter"]);
+        assert_eq!(listed("lib", "Shut"), ["ShutHelper", "Shutter", "ShutterImpl", "shutter"]);
+    }
+
+    #[test]
+    fn what_cannot_be_used_takes_no_place() {
+        // More than are listed: private ones, and members needing a receiver.
+        let hidden: String = (0..150).map(|i| format!("private fun rep{i:03}() {{}}\n")).collect();
+        let members: String = (0..500).map(|i| format!("    fun rek{i:03}() {{}}\n")).collect();
+        let (_dir, index) = project(&[("Crowd.kt", &format!("package lib\n\n{hidden}class Crowd {{\n{members}}}\n")), ("Late.kt", "package lib\n\nfun repeatedly() {}\nfun rekindled() {}\n")]);
+        let model = IndexCodeModel::new(&index, Lang::Kotlin, "CrowdMain.kt");
+        let text = "package lib\n\nfun f() {\n    re\n}\n";
+        let mut names: Vec<String> = complete_code::complete(&model, text, text.find("re\n").unwrap() + 2, false, Some(ImportStyle::Kotlin)).items.into_iter().map(|c| c.candidate.name).collect();
+        names.sort();
+        assert_eq!(names, ["reified", "rekindled", "repeatedly", "return"]);
+    }
+
+    #[test]
+    fn the_cache_keeps_what_was_used_last() {
+        let mut cache = TextsCache::default();
+        for i in 0..TextsCache::KEEP {
+            cache.put(&i.to_string(), 1, Default::default());
+        }
+        assert!(cache.get("0", 1).is_some());
+        assert!(cache.get("1", 2).is_none(), "another version");
+        cache.put("new", 1, Default::default());
+        assert!(cache.get("0", 1).is_some() && cache.get("new", 1).is_some());
+        assert!(cache.get("2", 1).is_none());
+        assert_eq!(cache.files.len(), TextsCache::KEEP / 2);
     }
 
     #[test]

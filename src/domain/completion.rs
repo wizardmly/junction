@@ -241,9 +241,9 @@ pub trait CodeModel {
     /// the type's name when `type_access` (`Repo.`), else through a value
     /// (`repo.`).
     fn members(&self, ctx: &CodeContext) -> Vec<Candidate>;
-    /// Project and library declarations whose names match `prefix`, at
-    /// most `limit`; types, top-level functions and constants.
-    fn declarations(&self, prefix: &str, limit: usize) -> Vec<Candidate>;
+    /// The `wanted` project and library declarations whose names match
+    /// `prefix`, some `limit` of them.
+    fn declarations(&self, prefix: &str, limit: usize, wanted: &dyn Fn(&Candidate) -> bool) -> Vec<Candidate>;
     /// The Kotlin extensions that apply to the context's value and whose
     /// names match what is typed; each one's `import` is what the file must
     /// import unless it sees that already.

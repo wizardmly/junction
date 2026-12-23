@@ -53,7 +53,7 @@ pub fn complete(model: &dyn CodeModel, text: &str, offset: usize, explicit: bool
             if prefix.is_empty() {
                 return empty;
             }
-            model.declarations(prefix, LIMIT * 4).into_iter().filter(|c| c.owner.is_some()).collect()
+            model.declarations(prefix, LIMIT * 4, &|c| c.owner.is_some())
         } else {
             model.members(&ctx)
         };
@@ -76,12 +76,21 @@ pub fn complete(model: &dyn CodeModel, text: &str, offset: usize, explicit: bool
         if !prefix.is_empty() {
             // Members of other types need a receiver, and extensions of
             // them do; other top-level ones don't.
-            all.extend(model.declarations(prefix, LIMIT * 4).into_iter().filter(|c| c.owner.is_none() || c.kind.is_type()).filter(|c| !(kotlin && implicit.known && c.flavor.extension)));
+            all.extend(model.declarations(prefix, LIMIT * 4, &|c| (c.owner.is_none() || c.kind.is_type()) && !(kotlin && implicit.known && c.flavor.extension)));
         }
         all
     };
-    let mut ranked = completion::rank(prefix, candidates, if ctx.member_access || prefix.is_empty() { MEMBER_LIMIT } else { LIMIT });
-    model.describe(&mut ranked);
+    let limit = if ctx.member_access || prefix.is_empty() { MEMBER_LIMIT } else { LIMIT };
+    // Describing leaves out what the file can't use (a library's private
+    // declarations): until there are enough others.
+    let mut rest = completion::rank(prefix, candidates, usize::MAX);
+    let mut ranked = Vec::new();
+    while ranked.len() < limit && !rest.is_empty() {
+        let after = rest.split_off(rest.len().min((limit - ranked.len()).max(32)));
+        model.describe(&mut rest);
+        ranked.extend(std::mem::replace(&mut rest, after));
+    }
+    ranked.truncate(limit);
     let ranked = completion::overloads(ranked);
     let items = ranked
         .into_iter()
@@ -122,7 +131,7 @@ mod tests {
             assert_eq!(ctx.receivers, ["TextView"]);
             vec![Candidate::new("setText", CandidateKind::Method, Scope::Library), Candidate::new("getText", CandidateKind::Method, Scope::Library)]
         }
-        fn declarations(&self, _: &str, _: usize) -> Vec<Candidate> {
+        fn declarations(&self, _: &str, _: usize, _: &dyn Fn(&Candidate) -> bool) -> Vec<Candidate> {
             let mut view = Candidate::new("TextView", CandidateKind::Class, Scope::Library);
             view.import = Some("android.widget.TextView".to_owned());
             vec![view]

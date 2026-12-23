@@ -778,8 +778,10 @@ fn render_java(class: &ClassInfo, all: &BTreeMap<String, ClassInfo>, indent: &st
         "class"
     };
     let mods = format!(
-        "{}public {}{}",
+        "{}{}{}{}",
         deprecated(class.deprecated),
+        // A private nested class's file says no more than a package's own.
+        if class.access & ACC_PUBLIC != 0 { "public " } else { "" },
         if class.access & ACC_ABSTRACT != 0 && class.access & ACC_INTERFACE == 0 { "abstract " } else { "" },
         if class.access & ACC_FINAL != 0 && class.access & ACC_ENUM == 0 { "final " } else { "" }
     );

@@ -361,7 +361,7 @@ fn bench_completion() {
     time("context", || model.context(&text, offset));
     time("locals", || model.locals(&text, offset).len());
     time("file symbols", || model.file_symbols(&text, offset).len());
-    time("declarations", || model.declarations(&needle, 200).len());
+    time("declarations", || model.declarations(&needle, 200, &|_| true).len());
     // As typing: each completion on the text with one more character.
     let mut text = text;
     let mut offset = offset;
