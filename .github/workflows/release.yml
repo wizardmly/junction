@@ -146,16 +146,40 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: gh release upload "${{ needs.prepare.outputs.tag }}" junction-macos-universal.dmg junction-macos-universal.app.zip --clobber
 
+  # Publishes even when the macOS job didn't finish: GitHub's macOS runners
+  # are often out of capacity, and the job is then cancelled after waiting 15
+  # minutes for one ("The job was not acquired by Runner"). Without macOS the
+  # previous release's macOS files are carried over, and the notes say so.
   release:
     needs: [prepare, windows, linux, macos]
+    if: >-
+      always() && needs.prepare.result == 'success' &&
+      needs.windows.result == 'success' && needs.linux.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - name: Publish the draft as the "latest" release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          MACOS_RESULT: ${{ needs.macos.result }}
         run: |
           tag="${{ needs.prepare.outputs.tag }}"
+          mac_note=""
+          if [ "$MACOS_RESULT" != success ]; then
+            # The build the previous release's macOS files came from: its own
+            # commit, or the one its notes name if it carried them over too.
+            old_sha=$(gh release view latest --json body --jq .body 2>/dev/null |
+              sed -n 's/.*macOS files are from the earlier build \([0-9a-f]*\).*/\1/p' | head -1)
+            [ -n "$old_sha" ] || old_sha=$(gh release view latest --json targetCommitish --jq .targetCommitish 2>/dev/null || true)
+            mkdir mac-old
+            if gh release download latest --pattern 'junction-macos-*' --dir mac-old; then
+              gh release upload "$tag" mac-old/* --clobber
+              mac_note="The macOS build didn't run this time (no macOS runner was available), so the macOS files are from the earlier build ${old_sha::7}."
+            else
+              mac_note="The macOS build didn't run this time (no macOS runner was available), so there are no macOS files."
+            fi
+            echo "::warning title=macOS::$mac_note"
+          fi
           mkdir out && cd out
           gh release download "$tag"
           sha256sum * > SHA256SUMS.txt
@@ -169,5 +193,6 @@ jobs:
 
           Checksums are in SHA256SUMS.txt.
           NOTES
+          if [ -n "$mac_note" ]; then printf '\n%s\n' "$mac_note" >> ../notes.md; fi
           gh release delete latest --yes --cleanup-tag || true
           gh release edit "$tag" --tag latest --target "$GITHUB_SHA" --notes-file ../notes.md --draft=false
