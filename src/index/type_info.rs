@@ -126,6 +126,10 @@ pub fn type_of(lang: Lang, text: &str, target: &Target, classes: Classes, receiv
     }
     let tree = symbols::parse(lang, text)?;
     let node = super::introduce::expression_node(lang, tree.root_node(), text, target.typed.clone());
+    // The end of an `if` is its last branch's.
+    if node.is_some_and(|n| matches!(n.kind(), "if_expression" | "when_expression" | "try_expression")) {
+        return None;
+    }
     let callee = node.filter(|n| matches!(n.kind(), "call_expression" | "method_invocation")).and_then(|n| match lang {
         Lang::Kotlin => n.named_child(0).filter(|c| c.kind() == "simple_identifier"),
         _ => n.child_by_field_name("name").filter(|_| n.child_by_field_name("object").is_none()),

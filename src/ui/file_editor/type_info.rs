@@ -59,12 +59,13 @@ impl FileEditor {
             let receiver = |at: usize, name: &str| index.as_deref().and_then(|index| type_info::receiver_type(index, lang, &text, at, name));
             let function = |name: &str| index.as_deref().and_then(|index| type_info::function(index, name));
             let cast = |t: &Target| index.as_deref().filter(|_| lang == Lang::Kotlin && !t.parameter).and_then(|index| kotlin_types::smart_cast_at(index, &text, t.typed.clone()));
+            let branches = |t: &Target| index.as_deref().filter(|_| lang == Lang::Kotlin && !t.parameter).and_then(|index| kotlin_types::branches_type(index, &text, t.typed.clone()));
             targets
                 .into_iter()
                 .filter_map(|t| {
                     let (ty, declared) = match cast(&t) {
                         Some((ty, declared)) => (ty, Some(declared)),
-                        None => (type_info::type_of(lang, &text, &t, &classes, &receiver, &function)?, None),
+                        None => (branches(&t).or_else(|| type_info::type_of(lang, &text, &t, &classes, &receiver, &function))?, None),
                     };
                     Some((t, Type { ty, declared }))
                 })

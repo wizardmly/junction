@@ -37,6 +37,21 @@ fn literal(lang: Lang, node: Node, text: &str) -> Option<Literal> {
 
 /// A value expression the variable can stand for (not a callee, a
 /// declared name, an assignment's target or a type).
+/// Whether a Kotlin `if`, `when` or `try` is used for its value: it is
+/// initialized with, passed, returned or part of an expression, itself
+/// or through the branch of one that is.
+fn is_value(node: Node) -> bool {
+    let Some(parent) = node.parent() else { return false };
+    match parent.kind() {
+        "control_structure_body" => {
+            let around = parent.parent().and_then(|p| if p.kind() == "when_entry" { p.parent() } else { Some(p) });
+            around.is_some_and(|p| matches!(p.kind(), "if_expression" | "when_expression") && is_value(p))
+        }
+        "property_declaration" | "value_argument" | "function_body" | "jump_expression" | "assignment" => true,
+        kind => kind.ends_with("_expression"),
+    }
+}
+
 fn is_expression(lang: Lang, node: Node, text: &str) -> bool {
     let Some(parent) = node.parent() else { return false };
     let kind = node.kind();
@@ -60,6 +75,7 @@ fn is_expression(lang: Lang, node: Node, text: &str) -> bool {
                 | "equality_expression" | "conjunction_expression" | "disjunction_expression" | "elvis_expression" | "infix_expression"
                 | "range_expression" | "prefix_expression" | "postfix_expression" | "as_expression" | "check_expression"
                 | "parenthesized_expression" | "indexing_expression" | "lambda_literal" | "object_literal" | "this_expression" => true,
+                "if_expression" | "when_expression" | "try_expression" => is_value(node),
                 _ => false,
             }
         }
@@ -1219,5 +1235,17 @@ mod tests {
         assert!(extraction(Lang::Kotlin, kt, at(kt, "1 + 2")).unwrap().0.body.is_none());
         // The return type isn't known.
         assert_eq!(extraction(Lang::Kotlin, kt, at(kt, "x.y")).unwrap_err(), NO_RETURN_TYPE);
+    }
+
+    #[test]
+    fn a_kotlin_branch_expression_is_one_where_its_value_is_used() {
+        let at_name = |text: &str| -> Vec<String> {
+            let at = text.find("name").unwrap();
+            expressions_at(Lang::Kotlin, text, at..at).unwrap().into_iter().map(|r| text[r].to_owned()).collect()
+        };
+        assert_eq!(at_name("fun f() {\n    val a = if (x) name else b\n}\n"), ["name", "if (x) name else b"]);
+        assert_eq!(at_name("fun f() {\n    use(if (x) a else if (y) name else c)\n}\n"), ["name", "if (y) name else c", "if (x) a else if (y) name else c", "use(if (x) a else if (y) name else c)"]);
+        assert_eq!(at_name("fun f() {\n    if (x) name else b\n    done()\n}\n"), ["name"], "a statement");
+        assert_eq!(at_name("fun f() {\n    return when (x) {\n        1 -> name\n        else -> b\n    }\n}\n").len(), 2);
     }
 }
