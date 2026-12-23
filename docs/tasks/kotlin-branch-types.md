@@ -5,7 +5,7 @@ features: [编辑器, Type Info, 补全, Introduce Variable]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/kotlin-branch-types
-pr:
+pr: 729
 claimed: 2026-12-23
 files: [src/index/kotlin_types.rs, src/index/branches.rs, src/index/introduce.rs, src/index/type_info.rs, src/ui/file_editor/type_info.rs]
 ---
