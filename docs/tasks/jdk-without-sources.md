@@ -5,7 +5,7 @@ features: 编辑器 / 导航（Go to Declaration）、External Libraries、反�
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/jdk-without-sources
-pr:
+pr: 738
 claimed: 2026-12-23
 files: src/domain/jimage.rs, src/domain/class_stub.rs, src/domain/name_suggestions.rs, src/index/libraries.rs, src/index/java_interop.rs, src/index/nav.rs, src/infra/index_code_model.rs, src/domain/completion.rs
 ---
