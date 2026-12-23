@@ -33,6 +33,75 @@ pub struct Member {
     pub access: u16,
     /// The generic signature (`Signature` attribute), when it has one.
     pub signature: Option<String>,
+    /// A Kotlin class's method's, without the compiler's own.
+    pub annotations: Vec<Annotation>,
+}
+
+/// An annotation as a class file or a `.kotlin_builtins` keeps it, written
+/// `@Deprecated(message = "…", level = DeprecationLevel.HIDDEN)`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Annotation {
+    /// `kotlin/Deprecated`.
+    pub class: String,
+    pub args: Vec<(String, Value)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Value {
+    Text(String),
+    Number(String),
+    Bool(bool),
+    Char(char),
+    /// The enum's class, its entry.
+    Enum(String, String),
+    Class(String),
+    Annotation(Annotation),
+    Array(Vec<Value>),
+}
+
+/// `kotlin/collections/Map$Entry` → `Map.Entry`.
+fn written_class(name: &str) -> String {
+    name.rsplit('/').next().unwrap_or(name).replace('$', ".")
+}
+
+impl std::fmt::Display for Annotation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "@{}", written_class(&self.class))?;
+        if self.args.is_empty() { Ok(()) } else { write_args(f, &self.args) }
+    }
+}
+
+fn write_args(f: &mut std::fmt::Formatter<'_>, args: &[(String, Value)]) -> std::fmt::Result {
+    f.write_str("(")?;
+    for (i, (name, value)) in args.iter().enumerate() {
+        write!(f, "{}{name} = {value}", if i > 0 { ", " } else { "" })?;
+    }
+    f.write_str(")")
+}
+
+impl std::fmt::Display for Value {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Value::Text(text) => write!(f, "\"{}\"", text.escape_debug().to_string().replace("\\'", "'").replace('$', "\\$")),
+            Value::Number(n) => f.write_str(n),
+            Value::Bool(b) => write!(f, "{b}"),
+            Value::Char(c) => write!(f, "'{}'", c.escape_debug()),
+            Value::Enum(class, entry) => write!(f, "{}.{entry}", written_class(class)),
+            Value::Class(class) => write!(f, "{}::class", written_class(class)),
+            // Inside another, an annotation has no `@`.
+            Value::Annotation(a) => {
+                f.write_str(&written_class(&a.class))?;
+                write_args(f, &a.args)
+            }
+            Value::Array(items) => {
+                f.write_str("[")?;
+                for (i, item) in items.iter().enumerate() {
+                    write!(f, "{}{item}", if i > 0 { ", " } else { "" })?;
+                }
+                f.write_str("]")
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -48,6 +117,8 @@ pub struct ClassInfo {
     pub kotlin: bool,
     /// Its `kotlin.Metadata`.
     pub metadata: Option<Metadata>,
+    /// A Kotlin class's others, without the compiler's own.
+    pub annotations: Vec<Annotation>,
     /// The generic signature: `<T:Ljava/lang/Object;>Ljava/util/AbstractList<TT;>;`.
     pub signature: Option<String>,
 }
@@ -84,7 +155,7 @@ pub fn parse(data: &[u8]) -> Option<ClassInfo> {
     // The constant pool: its UTF-8 entries and class references.
     let count = r.u16()? as usize;
     let mut utf8: Vec<Option<String>> = vec![None; count];
-    let mut ints: Vec<Option<i32>> = vec![None; count];
+    let mut numbers: Vec<Option<String>> = vec![None; count];
     let mut class_name: Vec<Option<u16>> = vec![None; count];
     let mut i = 1;
     while i < count {
@@ -100,12 +171,14 @@ pub fn parse(data: &[u8]) -> Option<ClassInfo> {
             15 => {
                 r.bytes(3)?;
             }
-            3 => ints[i] = Some(r.u32()? as i32),
-            4 | 9 | 10 | 11 | 12 | 17 | 18 => {
+            3 => numbers[i] = Some((r.u32()? as i32).to_string()),
+            4 => numbers[i] = Some(format!("{:?}f", f32::from_bits(r.u32()?))),
+            9 | 10 | 11 | 12 | 17 | 18 => {
                 r.bytes(4)?;
             }
-            5 | 6 => {
-                r.bytes(8)?;
+            wide @ (5 | 6) => {
+                let bits = u64::from(r.u32()?) << 32 | u64::from(r.u32()?);
+                numbers[i] = Some(if wide == 5 { (bits as i64).to_string() } else { format!("{:?}", f64::from_bits(bits)) });
                 i += 1;
             }
             _ => return None,
@@ -114,6 +187,8 @@ pub fn parse(data: &[u8]) -> Option<ClassInfo> {
     }
     let text = |ix: u16| utf8.get(ix as usize).cloned().flatten();
     let class = |ix: u16| class_name.get(ix as usize).copied().flatten().and_then(text);
+    let number = |ix: u16| numbers.get(ix as usize).cloned().flatten();
+    let kotlin = utf8.iter().flatten().any(|s| s == "Lkotlin/Metadata;");
     let access = r.u16()?;
     let name = class(r.u16()?)?;
     let super_name = class(r.u16()?);
@@ -126,35 +201,46 @@ pub fn parse(data: &[u8]) -> Option<ClassInfo> {
             let name = text(r.u16()?)?;
             let descriptor = text(r.u16()?)?;
             let mut signature = None;
+            let mut annotated = Vec::new();
             for _ in 0..r.u16()? {
                 let attr = r.u16()?;
                 let len = r.u32()? as usize;
                 let body = r.bytes(len)?;
-                if len == 2 && text(attr).as_deref() == Some("Signature") {
-                    signature = text(u16::from_be_bytes([body[0], body[1]]));
+                match text(attr).as_deref() {
+                    Some("Signature") if len == 2 => signature = text(u16::from_be_bytes([body[0], body[1]])),
+                    Some("RuntimeVisibleAnnotations" | "RuntimeInvisibleAnnotations") if kotlin => {
+                        annotated.extend(annotations(&mut Reader { data: body, at: 0 }, &text, &number).unwrap_or_default());
+                    }
+                    _ => {}
                 }
             }
-            out.push(Member { name, descriptor, access, signature });
+            annotated.retain(shown_annotation);
+            out.push(Member { name, descriptor, access, signature, annotations: annotated });
         }
         Some(out)
     };
     let fields = members(&mut r)?;
     let methods = members(&mut r)?;
-    let kotlin = utf8.iter().flatten().any(|s| s == "Lkotlin/Metadata;");
-    // The class's annotations: `kotlin.Metadata`.
-    let (mut metadata, mut signature) = (None, None);
+    // The class's annotations: `kotlin.Metadata` and its own.
+    let (mut metadata, mut signature, mut annotated) = (None, None, Vec::new());
     for _ in 0..r.u16().unwrap_or(0) {
         let (Some(attr), Some(len)) = (r.u16(), r.u32()) else { break };
         let Some(body) = r.bytes(len as usize) else { break };
         match text(attr).as_deref() {
-            Some("RuntimeVisibleAnnotations") if kotlin => {
-                metadata = kotlin_annotation(&mut Reader { data: body, at: 0 }, &text, &|ix| ints.get(ix as usize).copied().flatten());
+            Some("RuntimeVisibleAnnotations" | "RuntimeInvisibleAnnotations") if kotlin => {
+                for a in annotations(&mut Reader { data: body, at: 0 }, &text, &number).unwrap_or_default() {
+                    if a.class == "kotlin/Metadata" {
+                        metadata = Some(kotlin_metadata_of(a));
+                    } else if shown_annotation(&a) {
+                        annotated.push(a);
+                    }
+                }
             }
             Some("Signature") if body.len() == 2 => signature = text(u16::from_be_bytes([body[0], body[1]])),
             _ => {}
         }
     }
-    Some(ClassInfo { name, access, super_name, interfaces, fields, methods, kotlin, metadata, signature })
+    Some(ClassInfo { name, access, super_name, interfaces, fields, methods, kotlin, metadata, annotations: annotated, signature })
 }
 
 /// The class file's "modified UTF-8": `\0` as two bytes, supplementary
@@ -179,54 +265,67 @@ fn modified_utf8(bytes: &[u8]) -> String {
     String::from_utf16_lossy(&units)
 }
 
-/// `@kotlin.Metadata(k = …, d1 = […], d2 = […])` among the annotations.
-fn kotlin_annotation(r: &mut Reader, text: &dyn Fn(u16) -> Option<String>, int: &dyn Fn(u16) -> Option<i32>) -> Option<Metadata> {
-    // Skips an element value, or reads the strings / int it holds.
-    fn value(r: &mut Reader, text: &dyn Fn(u16) -> Option<String>, int: &dyn Fn(u16) -> Option<i32>, strings: &mut Vec<String>, number: &mut Option<i32>) -> Option<()> {
-        match r.u8()? {
-            b's' => strings.extend(text(r.u16()?)),
-            b'I' => *number = int(r.u16()?),
-            b'B' | b'C' | b'D' | b'F' | b'J' | b'S' | b'Z' | b'c' => {
-                r.u16()?;
-            }
-            b'e' => {
-                r.bytes(4)?;
-            }
-            b'@' => {
-                r.u16()?;
-                for _ in 0..r.u16()? {
-                    r.u16()?;
-                    value(r, text, int, &mut Vec::new(), &mut None)?;
-                }
-            }
-            b'[' => {
-                for _ in 0..r.u16()? {
-                    value(r, text, int, strings, number)?;
-                }
-            }
-            _ => return None,
-        }
-        Some(())
-    }
+/// Whether a Kotlin class's annotation was in its source: the compiler adds
+/// the nullability ones, and Java's for an annotation class
+/// (`SpecialJvmAnnotations`).
+fn shown_annotation(a: &Annotation) -> bool {
+    !matches!(a.class.as_str(), "org/jetbrains/annotations/NotNull" | "org/jetbrains/annotations/Nullable" | "java/lang/Deprecated" | "kotlin/jvm/internal/SourceDebugExtension" | "kotlin/coroutines/jvm/internal/DebugMetadata")
+        && !a.class.starts_with("java/lang/annotation/")
+}
+
+/// A `Runtime(In)visibleAnnotations` attribute's.
+fn annotations(r: &mut Reader, text: &dyn Fn(u16) -> Option<String>, number: &dyn Fn(u16) -> Option<String>) -> Option<Vec<Annotation>> {
+    (0..r.u16()?).map(|_| annotation(r, text, number, 0)).collect()
+}
+
+fn annotation(r: &mut Reader, text: &dyn Fn(u16) -> Option<String>, number: &dyn Fn(u16) -> Option<String>, depth: usize) -> Option<Annotation> {
+    let class = class_of(&text(r.u16()?)?);
+    let mut args = Vec::new();
     for _ in 0..r.u16()? {
-        let ty = text(r.u16()?)?;
-        let mut meta = Metadata::default();
-        for _ in 0..r.u16()? {
-            let name = text(r.u16()?)?;
-            let (mut strings, mut number) = (Vec::new(), None);
-            value(r, text, int, &mut strings, &mut number)?;
-            match name.as_str() {
-                "k" => meta.kind = number.unwrap_or(0),
-                "d1" => meta.d1 = strings,
-                "d2" => meta.d2 = strings,
-                _ => {}
-            }
-        }
-        if ty == "Lkotlin/Metadata;" {
-            return Some(meta);
+        let name = text(r.u16()?)?;
+        args.push((name, value(r, text, number, depth)?));
+    }
+    Some(Annotation { class, args })
+}
+
+fn value(r: &mut Reader, text: &dyn Fn(u16) -> Option<String>, number: &dyn Fn(u16) -> Option<String>, depth: usize) -> Option<Value> {
+    if depth > 8 {
+        return None;
+    }
+    Some(match r.u8()? {
+        b's' => Value::Text(text(r.u16()?)?),
+        b'Z' => Value::Bool(number(r.u16()?)? != "0"),
+        b'C' => Value::Char(number(r.u16()?)?.parse().ok().and_then(char::from_u32).unwrap_or('\u{FFFD}')),
+        b'B' | b'D' | b'F' | b'I' | b'J' | b'S' => Value::Number(number(r.u16()?)?),
+        b'c' => Value::Class(class_of(&text(r.u16()?)?)),
+        b'e' => Value::Enum(class_of(&text(r.u16()?)?), text(r.u16()?)?),
+        b'@' => Value::Annotation(annotation(r, text, number, depth + 1)?),
+        b'[' => Value::Array((0..r.u16()?).map(|_| value(r, text, number, depth + 1)).collect::<Option<_>>()?),
+        _ => return None,
+    })
+}
+
+/// `Lkotlin/Deprecated;` → `kotlin/Deprecated`.
+fn class_of(descriptor: &str) -> String {
+    descriptor.strip_prefix('L').and_then(|d| d.strip_suffix(';')).unwrap_or(descriptor).to_owned()
+}
+
+/// `@kotlin.Metadata(k = …, d1 = […], d2 = […])`.
+fn kotlin_metadata_of(a: Annotation) -> Metadata {
+    let mut meta = Metadata::default();
+    let strings = |value: Value| match value {
+        Value::Array(items) => items.into_iter().filter_map(|v| if let Value::Text(s) = v { Some(s) } else { None }).collect(),
+        _ => Vec::new(),
+    };
+    for (name, value) in a.args {
+        match (name.as_str(), value) {
+            ("k", Value::Number(n)) => meta.kind = n.parse().unwrap_or(0),
+            ("d1", value) => meta.d1 = strings(value),
+            ("d2", value) => meta.d2 = strings(value),
+            _ => {}
         }
     }
-    None
+    meta
 }
 
 // --- Types -----------------------------------------------------------------
@@ -663,10 +762,17 @@ fn render_java(class: &ClassInfo, all: &BTreeMap<String, ClassInfo>, indent: &st
 fn render_metadata(class: &ClassInfo, all: &BTreeMap<String, ClassInfo>, indent: &str, out: &mut String) -> bool {
     let Some(meta) = &class.metadata else { return false };
     let package = class.name.rsplit_once('/').map_or("", |(p, _)| p);
-    let lines = |meta: &Metadata, indent: &str, out: &mut String| -> bool {
+    // A function's or property's annotations are on its method; an
+    // interface's property has them in `DefaultImpls`.
+    let annotated = |class: &ClassInfo, name: &str, desc: &str| {
+        let of = |c: &ClassInfo| c.methods.iter().find(|m| m.name == name && m.descriptor == desc).map(|m| m.annotations.clone());
+        let defaults = || (class.access & ACC_INTERFACE != 0 && name.ends_with("$annotations")).then(|| all.get(&format!("{}$DefaultImpls", class.name))).flatten();
+        of(class).or_else(|| of(defaults()?)).unwrap_or_default()
+    };
+    let lines = |class: &ClassInfo, meta: &Metadata, indent: &str, out: &mut String| -> bool {
         let bytes = kotlin_metadata::bytes(meta);
         let Some(decoded) = kotlin_metadata::decode(meta, &bytes) else { return false };
-        for line in decoded.members() {
+        for line in decoded.members(&|name, desc| annotated(class, name, desc)) {
             out.push_str(&format!("{indent}{line}\n"));
         }
         true
@@ -676,20 +782,23 @@ fn render_metadata(class: &ClassInfo, all: &BTreeMap<String, ClassInfo>, indent:
         4 => {
             let mut any = false;
             for part in kotlin_metadata::parts(meta, package) {
-                if let Some(meta) = all.get(&part).and_then(|c| c.metadata.as_ref()) {
-                    any |= lines(meta, indent, out);
+                if let Some((part, meta)) = all.get(&part).and_then(|c| Some((c, c.metadata.as_ref()?))) {
+                    any |= lines(part, meta, indent, out);
                 }
             }
             any
         }
-        2 | 5 => lines(meta, indent, out),
+        2 | 5 => lines(class, meta, indent, out),
         1 => {
             let bytes = kotlin_metadata::bytes(meta);
             let Some(decoded) = kotlin_metadata::decode(meta, &bytes) else { return false };
             let simple_name = class.name.rsplit(['/', '$']).next().unwrap_or(&class.name);
+            for a in &class.annotations {
+                out.push_str(&format!("{indent}{a}\n"));
+            }
             out.push_str(&format!("{indent}{} {{\n", decoded.header(simple_name, class.super_name.as_deref())));
             let inner = format!("{indent}    ");
-            for line in decoded.members() {
+            for line in decoded.members(&|name, desc| annotated(class, name, desc)) {
                 out.push_str(&format!("{inner}{line}\n"));
             }
             // Compiler-made nested classes (`DefaultImpls`, `WhenMappings`) aren't shown.
@@ -703,6 +812,41 @@ fn render_metadata(class: &ClassInfo, all: &BTreeMap<String, ClassInfo>, indent:
         }
         _ => false,
     }
+}
+
+/// A `.kotlin_builtins` as a stub: `List`, `Int`, `String` and the others
+/// that have no class file, and the package's functions (`arrayOf`). `path`
+/// is its own in the library, `kotlin/collections/collections.kotlin_builtins`;
+/// `known` tells the classes that do have a class file, which are left out.
+pub fn builtins_stub(path: &str, data: &[u8], known: &dyn Fn(&str) -> bool) -> Option<(String, String)> {
+    fn render(name: &str, all: &[(String, kotlin_metadata::Decoded)], indent: &str, out: &mut String) {
+        let Some((_, decoded)) = all.iter().find(|(n, _)| n == name) else { return };
+        for a in decoded.class_annotations() {
+            out.push_str(&format!("{indent}{a}\n"));
+        }
+        out.push_str(&format!("{indent}{} {{\n", decoded.header(name.rsplit(['/', '.']).next().unwrap_or(name), None)));
+        let inner = format!("{indent}    ");
+        for line in decoded.members(&|_, _| Vec::new()) {
+            out.push_str(&format!("{inner}{line}\n"));
+        }
+        let prefix = format!("{name}.");
+        for (nested, _) in all.iter().filter(|(n, _)| n.strip_prefix(&prefix).is_some_and(|rest| !rest.contains('.'))) {
+            render(nested, all, &inner, out);
+        }
+        out.push_str(&format!("{indent}}}\n"));
+    }
+    let (package, classes) = kotlin_metadata::builtins(data)?;
+    let folder = path.rsplit_once('/').map_or("", |(p, _)| p);
+    let mut text = format!("// Decompiled .kotlin_builtins file: no sources were found for this library.\npackage {}\n\n", folder.replace('/', "."));
+    for line in package.iter().flat_map(|p| p.members(&|_, _| Vec::new())) {
+        text.push_str(&format!("{line}\n"));
+    }
+    // Another package's class (`kotlin.Cloneable` in `kotlin.collections`)
+    // is in that package's file too.
+    for (name, _) in classes.iter().filter(|(n, _)| n.rsplit_once('/').is_some_and(|(p, c)| p == folder && !c.contains('.')) && !known(n)) {
+        render(name, &classes, "", &mut text);
+    }
+    Some((format!("{path}.kt"), text))
 }
 
 /// A class's named nested classes (`Outer$Inner`, not `Outer$1`).
@@ -767,8 +911,8 @@ mod tests {
         assert_eq!(path, "kotlin/io/ConsoleKt.kt");
         assert!(text.contains("package kotlin.io\n"), "{text}");
         // From the metadata: `println` (`@InlineOnly`, private in the class file), names, nullability.
-        assert!(text.contains("\ninline fun println(message: Any?) { /* compiled code */ }"), "{text}");
-        assert!(text.contains("\nfun readln(): String { /* compiled code */ }"), "{text}");
+        assert!(text.contains("\n@InlineOnly inline fun println(message: Any?) { /* compiled code */ }"), "{text}");
+        assert!(text.contains("\n@SinceKotlin(version = \"1.6\") fun readln(): String { /* compiled code */ }"), "{text}");
         assert!(text.contains("fun readLine(): String? { /* compiled code */ }"), "{text}");
         assert!(!text.contains("class ConsoleKt"), "{text}");
     }
@@ -782,7 +926,7 @@ mod tests {
         assert!(pair.contains("    fun copy(first: A = COMPILED_CODE, second: B = COMPILED_CODE): Pair<A, B> { /* compiled code */ }"), "{pair}");
         let (_, unit) = one(load("Unit.class"), vec![]);
         assert!(unit.contains("object Unit {"), "{unit}");
-        let regex = ClassInfo { name: "kotlin/text/Regex".into(), access: ACC_PUBLIC | ACC_FINAL, super_name: Some("java/lang/Object".into()), interfaces: vec![], fields: vec![], methods: vec![], kotlin: true, metadata: None, signature: None };
+        let regex = ClassInfo { name: "kotlin/text/Regex".into(), access: ACC_PUBLIC | ACC_FINAL, super_name: Some("java/lang/Object".into()), interfaces: vec![], fields: vec![], methods: vec![], kotlin: true, metadata: None, annotations: vec![], signature: None };
         let (_, text) = one(regex, vec![load("Regex$Companion.class")]);
         assert!(text.contains("class Regex {\n    companion object {\n") && text.contains("        fun escape(literal: String): String { /* compiled code */ }"), "{text}");
     }
@@ -796,6 +940,60 @@ mod tests {
         assert!(text.contains("\nfun CoroutineScope.launch(context: CoroutineContext = COMPILED_CODE, start: CoroutineStart = COMPILED_CODE, block: suspend CoroutineScope.() -> Unit): Job { /* compiled code */ }"), "{text}");
         assert!(text.contains("\nsuspend fun <T> withContext(context: CoroutineContext, block: suspend CoroutineScope.() -> T): T { /* compiled code */ }"), "{text}");
         assert!(text.contains("fun <T> runBlocking("), "{text}");
+    }
+
+    #[test]
+    fn kotlin_constraints_annotations_and_type_aliases() {
+        let facade = |name: &str, part: &str| {
+            let mut class = load("Unit.class");
+            class.name = name.to_owned();
+            class.annotations = vec![];
+            class.metadata = Some(Metadata { kind: 4, d1: vec![format!("{name}__{part}")], d2: vec![] });
+            one(class, vec![load(&format!("{}__{part}.class", name.rsplit('/').next().unwrap()))]).1
+        };
+        let ranges = facade("kotlin/ranges/RangesKt", "RangesKt");
+        assert!(ranges.contains("inline operator fun <T : Any, R> R.contains(element: T?): Boolean where R : ClosedRange<T>, R : Iterable<T> { /* compiled code */ }"), "{ranges}");
+        assert!(ranges.contains("fun <T : Comparable<T>> T.rangeTo(that: T): ClosedRange<T>"), "{ranges}");
+        // On the method the metadata's function compiles to.
+        let chars = facade("kotlin/text/CharsKt", "CharJVMKt");
+        let line = |what: &str| chars.lines().find(|l| l.contains(what)).unwrap_or_else(|| panic!("{chars}")).to_owned();
+        assert_eq!(
+            line("Char.toLowerCase()"),
+            "@Deprecated(message = \"Use lowercaseChar() instead.\", replaceWith = ReplaceWith(expression = \"lowercaseChar()\", imports = [])) @DeprecatedSinceKotlin(warningSince = \"1.5\") @InlineOnly inline fun Char.toLowerCase(): Char { /* compiled code */ }"
+        );
+        assert!(!line("Char.isDigit()").contains("Deprecated"), "{chars}");
+        let (_, aliases) = one(load("TypeAliasesKt.class"), vec![]);
+        assert!(aliases.contains(" typealias HashMap<K, V> = java.util.HashMap<K, V>\n"), "{aliases}");
+    }
+
+    #[test]
+    fn annotation_values_are_written_as_source() {
+        let a = Annotation {
+            class: "a/Outer$Mark".into(),
+            args: vec![
+                ("text".into(), Value::Text("a \"$b\"\n it's".into())),
+                ("on".into(), Value::Bool(true)),
+                ("sign".into(), Value::Char('x')),
+                ("types".into(), Value::Array(vec![Value::Class("b/C$D".into()), Value::Enum("b/E".into(), "ONE".into())])),
+            ],
+        };
+        assert_eq!(a.to_string(), r#"@Outer.Mark(text = "a \"\$b\"\n it's", on = true, sign = 'x', types = [C.D::class, E.ONE])"#);
+    }
+
+    #[test]
+    fn built_in_types_from_their_own_file() {
+        let data = std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/domain/testdata/class_file/collections.kotlin_builtins")).unwrap();
+        let (path, text) = builtins_stub("kotlin/collections/collections.kotlin_builtins", &data, &|name| name == "kotlin/collections/IntIterator").unwrap();
+        assert_eq!(path, "kotlin/collections/collections.kotlin_builtins.kt");
+        assert!(text.contains("\npackage kotlin.collections\n"), "{text}");
+        assert!(text.contains("interface List<out E> : Collection<E> {\n    val size: Int\n") && text.contains("    operator fun get(index: Int): E\n"), "{text}");
+        assert!(text.contains("interface MutableMap<K, V> : Map<K, V> {") && text.contains("    interface MutableEntry<K, V> : Map.Entry<K, V> {\n"), "{text}");
+        // It has a class file; and this one is `kotlin.Cloneable`.
+        assert!(!text.contains("class IntIterator") && text.contains("class CharIterator") && !text.contains("Cloneable"), "{text}");
+        // Cut short anywhere, it is read as far as it goes or not at all.
+        for end in 0..data.len() {
+            let _ = builtins_stub("kotlin/collections/collections.kotlin_builtins", &data[..end], &|_| false);
+        }
     }
 
     #[test]
@@ -823,10 +1021,11 @@ mod tests {
             access: ACC_PUBLIC,
             super_name: Some("java/lang/Object".into()),
             interfaces: vec![],
-            fields: vec![Member { name: "items".into(), descriptor: "Ljava/util/List;".into(), access: ACC_PUBLIC, signature: Some("Ljava/util/List<TT;>;".into()) }],
-            methods: vec![Member { name: "of".into(), descriptor: "([Ljava/lang/Object;)Lp/Box;".into(), access: ACC_PUBLIC | ACC_STATIC | ACC_VARARGS, signature: Some("<T:Ljava/lang/Object;>([TT;)Lp/Box<TT;>;".into()) }],
+            fields: vec![Member { name: "items".into(), descriptor: "Ljava/util/List;".into(), access: ACC_PUBLIC, signature: Some("Ljava/util/List<TT;>;".into()), annotations: vec![] }],
+            methods: vec![Member { name: "of".into(), descriptor: "([Ljava/lang/Object;)Lp/Box;".into(), access: ACC_PUBLIC | ACC_STATIC | ACC_VARARGS, signature: Some("<T:Ljava/lang/Object;>([TT;)Lp/Box<TT;>;".into()), annotations: vec![] }],
             kotlin: false,
             metadata: None,
+            annotations: vec![],
             signature: Some("<T:Ljava/lang/Object;>Ljava/lang/Object;".into()),
         };
         let (_, text) = one(class, vec![]);

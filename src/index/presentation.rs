@@ -119,8 +119,8 @@ pub fn completion_texts(lang: Lang, text: &str) -> HashMap<(u32, String), Comple
             Lang::Kotlin => in_companion(name),
             _ => java_static(name),
         };
-        let private = declared_private(name, text);
-        out.insert((name.start_position().row as u32, text[name.byte_range()].to_owned()), CompletionText { params, ty, receiver, class_level, private, class_params, ..more });
+        let Reach { private, internal, hidden, deprecated } = reach(name, text);
+        out.insert((name.start_position().row as u32, text[name.byte_range()].to_owned()), CompletionText { params, ty, receiver, class_level, private, internal, hidden, deprecated, class_params, ..more });
     };
     for node in descendants(tree.root_node()) {
         match (lang, node.kind()) {
@@ -209,6 +209,12 @@ pub struct CompletionText {
     pub class_level: bool,
     /// Declared `private`: out of reach outside its class.
     pub private: bool,
+    /// Declared Kotlin's `internal`: out of reach outside its module.
+    pub internal: bool,
+    /// `@Deprecated` at the level that leaves it to binaries only.
+    pub hidden: bool,
+    /// `@Deprecated`, shown crossed out.
+    pub deprecated: bool,
     /// A Kotlin declaration's type parameters, by name, and those of the
     /// class it is in.
     pub type_params: Vec<String>,
@@ -295,24 +301,48 @@ fn in_companion(name: Node) -> bool {
     false
 }
 
-/// Whether the Java member whose name this is is static: declared so, or
-/// a field of an interface or annotation (implicitly static).
-/// Whether the declaration naming `name` (a function, property, class
-/// parameter, method or field) has the `private` modifier.
-fn declared_private(name: Node, text: &str) -> bool {
+/// What a declaration's modifiers say of who can use it.
+#[derive(Default)]
+struct Reach {
+    private: bool,
+    internal: bool,
+    hidden: bool,
+    deprecated: bool,
+}
+
+/// The modifiers of the declaration naming `name` (a function, property,
+/// class parameter, method or field).
+fn reach(name: Node, text: &str) -> Reach {
+    let mut out = Reach::default();
     let mut decl = name.parent();
     while let Some(d) = decl.filter(|d| {
         !matches!(d.kind(), "function_declaration" | "property_declaration" | "class_parameter" | "method_declaration" | "field_declaration" | "constant_declaration")
     }) {
         if matches!(d.kind(), "class_body" | "source_file" | "program") {
-            return false;
+            return out;
         }
         decl = d.parent();
     }
-    let Some(decl) = decl else { return false };
-    children(decl).iter().any(|c| c.kind() == "modifiers" && text[c.byte_range()].split(|ch: char| !ch.is_alphanumeric()).any(|w| w == "private"))
+    let modifiers = decl.map(children).unwrap_or_default().into_iter().filter(|c| c.kind() == "modifiers");
+    // Java's `private` is a bare token.
+    for modifier in modifiers.flat_map(|m| (0..m.child_count()).filter_map(move |i| m.child(i as _))) {
+        let word = &text[modifier.byte_range()];
+        match word {
+            "private" => out.private = true,
+            "internal" => out.internal = true,
+            _ if modifier.kind().ends_with("annotation") => match symbols::deprecation(word) {
+                Some(true) => out.hidden = true,
+                Some(false) => out.deprecated = true,
+                None => {}
+            },
+            _ => {}
+        }
+    }
+    out
 }
 
+/// Whether the Java member whose name this is is static: declared so, or
+/// a field of an interface or annotation (implicitly static).
 fn java_static(name: Node) -> bool {
     let mut decl = name.parent();
     while let Some(d) = decl.filter(|d| !matches!(d.kind(), "method_declaration" | "field_declaration" | "constant_declaration")) {
