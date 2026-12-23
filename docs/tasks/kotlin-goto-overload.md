@@ -5,7 +5,7 @@ features: [代码导航]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/kotlin-goto-overload
-pr:
+pr: 733
 claimed: 2026-12-23
 files: [src/index/overloads.rs, src/index/nav.rs, src/index/kotlin_types.rs, src/index/quick_doc.rs, src/index/libraries.rs, src/index/store.rs]
 ---
