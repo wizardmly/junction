@@ -763,7 +763,7 @@ impl CodeIndex {
         let lang = Self::lang_of(&path, &text);
         let (index, lsp, documents) = (self.index.clone(), self.lsp.clone(), self.documents.clone());
         cx.background_spawn(async move {
-            let Some((word, _)) = nav::word_at(&text, offset) else { return (String::new(), Vec::new()) };
+            let Some((mut word, _)) = nav::word_at(&text, offset) else { return (String::new(), Vec::new()) };
             sync_editor_text(&index, &path, &text);
             // A named argument: its parameter's usages.
             if let Some(lang) = lang {
@@ -792,13 +792,26 @@ impl CodeIndex {
                 classify_usages(&index, &mut found, super::usage_types::Target::Variable, |_| Some(text.clone()));
                 return (word, found);
             }
+            // The open files as the editors have them, unsaved changes and all.
+            let mut open = documents.read().map(|d| d.clone()).unwrap_or_default();
+            if !ProjectIndex::is_external(&path) {
+                open.insert(path.clone(), text.clone());
+            }
+            // Kotlin's `label.text`: Java's `getText()`.
+            let mut accessor = None;
+            if lang == Some(Lang::Kotlin) {
+                let index = index.read().unwrap();
+                if let [only] = &nav::definitions(&index, &path, Lang::Kotlin, &text, offset)[..]
+                    && only.name != word
+                    && index.file(&only.path).is_some_and(|e| e.lang == Lang::Java)
+                    && !symbol_declared_at(&index, &path, &text, offset, true)
+                {
+                    word = only.name.clone();
+                    accessor = Some((only.path.clone(), only.line));
+                }
+            }
             let mut found = {
                 let index = index.read().unwrap();
-                // The open files as the editors have them, unsaved changes and all.
-                let mut open = documents.read().map(|d| d.clone()).unwrap_or_default();
-                if !ProjectIndex::is_external(&path) {
-                    open.insert(path.clone(), text.clone());
-                }
                 let mut found = nav::usages_with(&index, &root, &word, lang, &open);
                 // From a library's source: that library's usages too.
                 if let Some(library) = ProjectIndex::is_external(&path).then(|| index.external.library_of(&path)).flatten() {
@@ -811,7 +824,9 @@ impl CodeIndex {
             let mut target = super::usage_types::Target::Unknown;
             if let Some(lang) = lang {
                 let index = index.read().unwrap();
-                let declaration = if symbol_declared_at(&index, &path, &text, offset, true) {
+                let declaration = if accessor.is_some() {
+                    accessor.clone().filter(|(p, _)| !ProjectIndex::is_external(p))
+                } else if symbol_declared_at(&index, &path, &text, offset, true) {
                     Some((path.clone(), nav::position(&text, nav::word_at(&text, offset).map_or(offset, |(_, r)| r.start)).0))
                 } else {
                     let targets = nav::definitions(&index, &path, lang, &text, offset);
@@ -840,13 +855,19 @@ impl CodeIndex {
                         Some(if object { super::usage_types::Target::Object } else { super::usage_types::Target::of(symbol.kind) })
                     })
                     .unwrap_or(super::usage_types::Target::Unknown);
-                if let Some(mut same) = declaration.and_then(|(p, l)| nav::SameSymbol::new(&index, &p, l, &word)) {
+                if let Some(mut same) = declaration.as_ref().and_then(|(p, l)| nav::SameSymbol::new(&index, p, *l, &word)) {
                     let mut texts: std::collections::HashMap<String, Option<String>> = std::collections::HashMap::new();
                     found.retain(|u| {
                         let file = texts.entry(u.path.clone()).or_insert_with(|| if u.path == path { Some(text.clone()) } else { Self::read_file(Some(&root), &documents, &u.path) });
                         let at = file.as_deref().and_then(|t| crate::domain::rename::offset_of(t, u.line, u.col).map(|o| (t, o)));
                         at.is_none_or(|(t, o)| same.other_at(&u.path, t, o).is_none())
                     });
+                }
+                if let Some((p, l)) = accessor.as_ref().or(declaration.as_ref()) {
+                    // Kotlin reads or writes a property there.
+                    let mut uses = super::java_properties::usages(&index, &root, p, *l, &word, &open);
+                    classify_usages(&index, &mut uses, super::usage_types::Target::Variable, |p| Self::read_file(Some(&root), &documents, p));
+                    found.extend(uses);
                 }
             }
             // IntelliJ's Group by Usage Type: Kotlin / Java uses grouped by

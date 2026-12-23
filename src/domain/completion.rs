@@ -96,6 +96,8 @@ pub struct Candidate {
     pub receiver: Option<String>,
     /// `@Deprecated`: struck through, after the rest.
     pub deprecated: bool,
+    /// Other names it is found by: a property's getter and setter.
+    pub aliases: Vec<String>,
 }
 
 /// What a Kotlin declaration's icon tells apart beyond its kind, as
@@ -111,7 +113,7 @@ pub struct Flavor {
 
 impl Candidate {
     pub fn new(name: impl Into<String>, kind: CandidateKind, scope: Scope) -> Self {
-        Self { name: name.into(), kind, scope, owner: None, location: None, import: None, flavor: Flavor::default(), tail: None, type_text: None, source: None, lambda: false, trailing: None, receiver: None, deprecated: false }
+        Self { name: name.into(), kind, scope, owner: None, location: None, import: None, flavor: Flavor::default(), tail: None, type_text: None, source: None, lambda: false, trailing: None, receiver: None, deprecated: false, aliases: Vec::new() }
     }
 }
 
@@ -205,6 +207,9 @@ pub struct CodeContext {
     /// class-level members are the ones offered (Kotlin's companion,
     /// Java's static).
     pub type_access: bool,
+    /// The classes around the caret and those above them: whose `protected`
+    /// members a value has there. None when it has all.
+    pub inherited: Option<Vec<String>>,
     /// In a comment or a string: no popup.
     pub in_comment_or_string: bool,
     /// The file's package (JVM) or module, for auto-import.
@@ -303,7 +308,7 @@ pub fn rank(prefix: &str, candidates: Vec<Candidate>, limit: usize) -> Vec<Candi
     let mut scored: Vec<(i32, Candidate)> = candidates
         .into_iter()
         .filter_map(|c| {
-            let score = match_score(prefix, &c.name)?;
+            let score = std::iter::once(&c.name).chain(&c.aliases).filter_map(|name| match_score(prefix, name)).max()?;
             // A keyword shows only once typed out far enough to mean it.
             (c.scope != Scope::Keyword || prefix.len() >= 1).then_some((score, c))
         })
@@ -381,7 +386,7 @@ pub fn overloads(ranked: Vec<Candidate>) -> Vec<Candidate> {
 
 /// The types of the parameters a tail, `(a: Int, f: (A, B) -> C) for T in
 /// p` or Java's `(int a, List<B> b)`, lists.
-fn parameter_types(tail: &str) -> Vec<String> {
+pub fn parameter_types(tail: &str) -> Vec<String> {
     let mut out = Vec::new();
     let Some(list) = tail.strip_prefix('(') else { return out };
     let mut depth = 0;

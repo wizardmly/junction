@@ -170,6 +170,25 @@ const ADDED: &[&str] = &[
 /// Those only the mutable collections have.
 const ADDED_MUTABLE: &[&str] = &["removeIf", "replaceAll", "merge", "compute", "computeIfAbsent", "computeIfPresent", "putIfAbsent", "replace", "addFirst", "addLast", "removeFirst", "removeLast"];
 
+/// Whether the member `symbol` of the Java file at `path` is `private`: no
+/// other file has it, the getter of its name is meant.
+pub fn is_private(index: &ProjectIndex, path: &str, symbol: &Symbol) -> bool {
+    index.read_text(path).is_some_and(|text| overloads::modified(&text, symbol, "private"))
+}
+
+/// Whether Kotlin has the method `name` of a Java class under another name,
+/// as a property mostly, a value of the first of `types` being one of its
+/// own collections: `map.keys`, not `keySet()`.
+pub fn is_renamed(name: &str, types: &[String]) -> bool {
+    let is = |ty: &str| types.iter().any(|t| t.rsplit('.').next() == Some(ty));
+    match name {
+        "size" => is("Collection") || is("Map"),
+        "keySet" | "entrySet" | "values" => is("Map"),
+        "length" | "charAt" => is("CharSequence"),
+        _ => false,
+    }
+}
+
 /// How much of a class a file of the other language's library sees.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Seen {

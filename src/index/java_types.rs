@@ -23,6 +23,7 @@ use super::super_types;
 use super::symbols::{self, Symbol, SymbolKind};
 use super::types::Typed;
 use crate::domain::imports::ImportStyle;
+use crate::domain::java_in_kotlin::{is_not_property, plain_type};
 
 /// How far receivers, initializers and callees are followed.
 const DEPTH: usize = 24;
@@ -316,6 +317,31 @@ fn head(text: &str, at: usize, parameter: bool) -> Head {
     }
     out.ty = clean(rest);
     out
+}
+
+/// What the Java member `symbol` declared in `text` says, as Kotlin code
+/// sees it.
+pub(super) fn in_kotlin(text: &str, symbol: &Symbol) -> Option<signature::Signature> {
+    let at = crate::domain::rename::offset_of(text, symbol.line, symbol.col)?;
+    let head = head(text, at, false);
+    let mut out = signature::Signature { type_params: head.params.into_iter().map(|p| p.name).collect(), returns: Some(plain_type(&head.ty?)), ..Default::default() };
+    if symbol.kind.is_callable() {
+        out.params = overloads::parameters(Lang::Java, text, symbol)?.into_iter().map(|p| (p.name, clean(&p.ty).map(|ty| plain_type(&ty)).unwrap_or_default())).collect();
+    }
+    Some(out)
+}
+
+/// The type parameters of the Java class `symbol` declared in `text`.
+pub(super) fn class_type_params(text: &str, symbol: &Symbol) -> Vec<String> {
+    class_params(Lang::Java, text, symbol).into_iter().map(|p| p.name).collect()
+}
+
+/// Whether the Java method `symbol` is a property's getter in Kotlin.
+pub(super) fn is_getter(index: &ProjectIndex, path: &str, symbol: &Symbol) -> bool {
+    let class = symbol.container.as_deref().and_then(|c| c.rsplit('.').next()).unwrap_or_default();
+    symbol.kind == SymbolKind::Method
+        && !is_not_property(class, &symbol.name)
+        && index.read_text(path).is_some_and(|text| !overloads::modified(&text, symbol, "static") && in_kotlin(&text, symbol).is_some_and(|s| s.params.is_empty() && s.type_params.is_empty() && s.returns.as_deref() != Some("Unit")))
 }
 
 /// A member's declaration: what it is read from and what it says.
