@@ -249,7 +249,7 @@ impl CompletionProvider for IndexCompletion {
                     };
                     // `x.let { … }` already: the name alone.
                     let brace_follows = text[offset..].trim_start().starts_with('{');
-                    let callable = callable && !(c.candidate.lambda && brace_follows);
+                    let callable = callable && !(c.candidate.trailing.is_some() && brace_follows);
                     let lambda = c.candidate.lambda && callable;
                     let parens = callable && c.candidate.tail.is_none();
                     CompletionItem {
@@ -271,6 +271,7 @@ impl CompletionProvider for IndexCompletion {
                             let at = rope.offset_to_position(at);
                             vec![TextEdit { range: lsp_types::Range { start: at, end: at }, new_text: text }]
                         }),
+                        deprecated: c.candidate.deprecated.then_some(true),
                         data: icon_data(flavor, &c.candidate),
                         ..Default::default()
                     }

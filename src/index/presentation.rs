@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use tree_sitter::Node;
 
 use super::extract_method::{children, descendants};
+use super::kotlin_signature;
 use super::lang::Lang;
 use super::symbols;
 
@@ -108,14 +109,18 @@ pub fn completion_texts(lang: Lang, text: &str) -> HashMap<(u32, String), Comple
         Some((text, tree)) => (text.as_str(), tree.clone()),
         None => (text, tree),
     };
-    let src = |n: Node| squash(&text[n.byte_range()]);
-    let mut put = |name: Node, params: Option<String>, ty: Option<String>, receiver: Option<String>| {
+    let src = |n: Node| match lang {
+        Lang::Kotlin => short_type(&squash(&text[n.byte_range()])),
+        _ => squash(&text[n.byte_range()]),
+    };
+    let mut put = |name: Node, params: Option<String>, ty: Option<String>, receiver: Option<String>, more: CompletionText| {
+        let class_params = if lang == Lang::Kotlin { class_params(name, text) } else { Vec::new() };
         let class_level = match lang {
             Lang::Kotlin => in_companion(name),
             _ => java_static(name),
         };
         let private = declared_private(name, text);
-        out.insert((name.start_position().row as u32, text[name.byte_range()].to_owned()), CompletionText { params, ty, receiver, class_level, private });
+        out.insert((name.start_position().row as u32, text[name.byte_range()].to_owned()), CompletionText { params, ty, receiver, class_level, private, class_params, ..more });
     };
     for node in descendants(tree.root_node()) {
         match (lang, node.kind()) {
@@ -132,7 +137,9 @@ pub fn completion_texts(lang: Lang, text: &str) -> HashMap<(u32, String), Comple
                     _ => Some("Unit".to_owned()),
                 };
                 let receiver = named[..at].iter().rev().find(|c| !matches!(c.kind(), "modifiers" | "type_parameters")).map(|r| src(*r));
-                put(named[at], Some(format!("({})", kotlin_named_params(named[params_at], text).join(", "))), returns, receiver);
+                let params = kotlin_named_params(named[params_at], text);
+                let more = CompletionText { type_params: type_params(node, text), ..trailing_lambda(&params) };
+                put(named[at], Some(format!("({})", params.join(", "))), returns, receiver, more);
             }
             (Lang::Kotlin, "property_declaration") => {
                 let Some(var) = children(node).into_iter().find(|c| c.kind() == "variable_declaration") else { continue };
@@ -149,12 +156,12 @@ pub fn completion_texts(lang: Lang, text: &str) -> HashMap<(u32, String), Comple
                     let eq = node.children(&mut cursor).find(|c| c.kind() == "=")?;
                     super::introduce::kotlin_type(eq.next_named_sibling()?, text)
                 };
-                put(name, None, written.or_else(inferred), receiver);
+                put(name, None, written.or_else(inferred), receiver, CompletionText { type_params: type_params(node, text), ..Default::default() });
             }
             (Lang::Kotlin, "class_parameter") => {
                 let named = children(node);
                 let Some(at) = named.iter().position(|c| c.kind() == "simple_identifier") else { continue };
-                put(named[at], None, named.get(at + 1).filter(|t| t.kind() != "expression" && !t.kind().ends_with("_literal")).map(|t| src(*t)), None);
+                put(named[at], None, named.get(at + 1).filter(|t| t.kind() != "expression" && !t.kind().ends_with("_literal")).map(|t| src(*t)), None, Default::default());
             }
             (Lang::Java, "method_declaration") => {
                 let (Some(name), Some(params)) = (node.child_by_field_name("name"), node.child_by_field_name("parameters")) else { continue };
@@ -171,13 +178,13 @@ pub fn completion_texts(lang: Lang, text: &str) -> HashMap<(u32, String), Comple
                         _ => None,
                     })
                     .collect();
-                put(name, Some(format!("({})", list.join(", "))), node.child_by_field_name("type").map(src), None);
+                put(name, Some(format!("({})", list.join(", "))), node.child_by_field_name("type").map(src), None, Default::default());
             }
             (Lang::Java, "field_declaration" | "constant_declaration") => {
                 let Some(ty) = node.child_by_field_name("type") else { continue };
                 for declarator in children(node).into_iter().filter(|c| c.kind() == "variable_declarator") {
                     if let Some(name) = declarator.child_by_field_name("name") {
-                        put(name, None, Some(src(ty)), None);
+                        put(name, None, Some(src(ty)), None, Default::default());
                     }
                 }
             }
@@ -202,6 +209,76 @@ pub struct CompletionText {
     pub class_level: bool,
     /// Declared `private`: out of reach outside its class.
     pub private: bool,
+    /// A Kotlin declaration's type parameters, by name, and those of the
+    /// class it is in.
+    pub type_params: Vec<String>,
+    pub class_params: Vec<String>,
+    /// A Kotlin function to call with a lambda alone, the parameters before
+    /// it having defaults: ` { predicate: (T) -> Boolean }`.
+    pub trailing: Option<String>,
+    /// The receiver its last parameter gives the lambda: `RowScope` for
+    /// `content: @Composable RowScope.() -> Unit`.
+    pub scope: Option<String>,
+}
+
+/// The names of a Kotlin function's or property's type parameters.
+fn type_params(node: Node, text: &str) -> Vec<String> {
+    let lists = children(node).into_iter().filter(|c| c.kind() == "type_parameters");
+    let params = lists.flat_map(children).filter_map(|p| children(p).into_iter().find(|c| c.kind() == "type_identifier"));
+    params.map(|n| text[n.byte_range()].to_owned()).collect()
+}
+
+/// The type parameters of the class a Kotlin member is in.
+fn class_params(name: Node, text: &str) -> Vec<String> {
+    let mut up = name.parent();
+    while let Some(n) = up {
+        match n.kind() {
+            "class_declaration" => return type_params(n, text),
+            "object_declaration" | "companion_object" | "object_literal" | "function_body" => break,
+            _ => up = n.parent(),
+        }
+    }
+    Vec::new()
+}
+
+/// A Kotlin type as completion writes it (`KaRenderer.withShortNames`,
+/// `withoutFunctionTypeParameterNames`): classes without their packages, a
+/// function type's parameters without their names.
+pub fn short_type(ty: &str) -> String {
+    let ty = ty.replace("@UnsafeVariance ", "").replace("@kotlin.internal.NoInfer ", "");
+    let mut out = String::with_capacity(ty.len());
+    let mut rest = ty.as_str();
+    while let Some(c) = rest.chars().next() {
+        let end = rest.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(rest.len());
+        if end == 0 {
+            out.push(c);
+            rest = &rest[c.len_utf8()..];
+            continue;
+        }
+        let (word, after) = rest.split_at(end);
+        rest = after;
+        if let Some(ty) = after.strip_prefix(": ") {
+            rest = ty;
+        } else if word.starts_with(char::is_lowercase) && after.strip_prefix('.').is_some_and(|a| a.starts_with(char::is_alphabetic)) {
+            // A package: up to its class.
+            rest = &after[1..];
+        } else {
+            out.push_str(word);
+        }
+    }
+    out
+}
+
+/// What a function's parameters, as [`kotlin_named_params`] writes them,
+/// say of a call with a trailing lambda (`getTrailingFunctionSignature`).
+fn trailing_lambda(params: &[String]) -> CompletionText {
+    let Some((last, before)) = params.split_last() else { return Default::default() };
+    let last = last.strip_suffix(" = ...").unwrap_or(last);
+    let Some((_, ty)) = last.split_once(": ").filter(|(name, ty)| !name.starts_with("vararg ") && kotlin_signature::function_type(ty).is_some()) else { return Default::default() };
+    // Past its annotations and `suspend`.
+    let ty = ty.trim_start_matches('(').split_once("->").map_or("", |(params, _)| params);
+    let scope = ty.rfind(".(").map(|dot| ty[..dot].rsplit([' ', '(']).next().unwrap_or_default().split('<').next().unwrap_or_default().to_owned());
+    CompletionText { trailing: before.iter().all(|p| p.ends_with(" = ...")).then(|| format!(" {{ {last} }}")), scope: scope.filter(|s| !s.is_empty()), ..Default::default() }
 }
 
 /// Whether a Kotlin declaration's nearest enclosing class-like declaration
@@ -266,7 +343,7 @@ fn kotlin_named_params(list: Node, text: &str) -> Vec<String> {
             "parameter" => {
                 let named = children(child);
                 let Some(at) = named.iter().position(|c| c.kind() == "simple_identifier") else { continue };
-                let ty = named[at + 1..].iter().find(|c| c.kind() != "type_modifiers").map(|t| squash(&text[t.byte_range()])).unwrap_or_default();
+                let ty = named[at + 1..].iter().find(|c| c.kind() != "type_modifiers").map(|t| short_type(&squash(&text[t.byte_range()]))).unwrap_or_default();
                 let name = &text[named[at].byte_range()];
                 // The default value follows the parameter node: `= expr`.
                 let default = child.next_sibling().is_some_and(|n| n.kind() == "=");

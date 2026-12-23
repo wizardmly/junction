@@ -11,6 +11,7 @@ pub mod nav;
 mod destructuring;
 mod kotlin_signature;
 pub mod kotlin_types;
+pub mod extensions;
 pub mod groovy_scripts;
 pub mod hierarchy;
 pub mod type_declaration;

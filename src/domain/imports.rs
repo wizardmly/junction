@@ -71,6 +71,13 @@ pub fn is_visible(qualified: &str, package: Option<&str>, imports: &[String], im
     })
 }
 
+/// Whether the function or property `qualified` is visible so; unlike a
+/// class, one of the same name from elsewhere doesn't take its place.
+pub fn is_callable_visible(qualified: &str, package: Option<&str>, imports: &[String], implicit: &[String]) -> bool {
+    let Some((pkg, _)) = qualified.rsplit_once('.') else { return true };
+    package == Some(pkg) || implicit.iter().any(|p| p == pkg) || imports.iter().any(|i| i == qualified || i.strip_suffix(".*") == Some(pkg))
+}
+
 /// The edit adding `import qualified` to `text`: (byte offset, text to
 /// insert). Imports stay sorted; without any, the import goes after the
 /// package line, separated by a blank line.
