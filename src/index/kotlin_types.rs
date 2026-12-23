@@ -11,6 +11,7 @@ use std::rc::Rc;
 
 use super::branches::{self, Branch};
 use super::destructuring;
+use super::functional;
 use super::java_interop::{self, Seen};
 use super::implicit_receivers::{self, Place, Receiver};
 use super::kotlin_signature::{self as signature, FunctionType, Segment, Signature, Tail, Value, arguments, closing, find_top, parts, tail, type_text};
@@ -1095,6 +1096,15 @@ impl<'a> Infer<'a> {
                     }
                 }
             }
+            // A lambda passed for a `View.OnClickListener`.
+            let lambda = segment.lambda.is_some() || segment.args.clone().is_some_and(|r| text[r.clone()].contains('{') || text[r].contains("::"));
+            if lambda {
+                for (_, ty) in &mut signature.params {
+                    if signature.type_params.iter().all(|t| t != ty) && let Some(function) = self.converted(functional::Place::File(path), ty) {
+                        *ty = function;
+                    }
+                }
+            }
             // The class's parameters are substituted like the function's.
             signature.type_params.extend(class_params);
             let given = segment.args.clone().map_or(0, |r| arguments(text, r).len()) + usize::from(segment.lambda.is_some());
@@ -1124,6 +1134,12 @@ impl<'a> Infer<'a> {
             }
         }
         Some(fitting.swap_remove(0))
+    }
+
+    /// The function type a lambda has where `from` writes the type `ty` of a
+    /// functional interface.
+    fn converted(&self, from: functional::Place, ty: &str) -> Option<String> {
+        functional::may_be(ty).then(|| functional::function(self.index, from, ty, &|p| self.read(p)))?
     }
 
     /// How far the arguments' types are from the parameters', as far as
@@ -1180,17 +1196,8 @@ impl<'a> Infer<'a> {
         if depth > DEPTH {
             return None;
         }
-        let (mut callee_end, passed) = passed_to(text, brace, brace_kind(text, brace))?;
-        // `source<Int> {`.
-        let mut type_args = None;
-        let head = text[..callee_end].trim_end();
-        if head.ends_with('>') {
-            let open = unmatched_before(text, head.len() - 1, '<', '>')?;
-            type_args = Some(text[open + 1..head.len() - 1].to_owned());
-            callee_end = open;
-        }
-        let (Tail::Name(mut segment), _) = tail(text, callee_end)? else { return None };
-        segment.type_args = segment.type_args.or(type_args);
+        let (callee_end, passed) = passed_to(text, brace, brace_kind(text, brace))?;
+        let (mut segment, callee_end) = callee_ending(text, callee_end)?;
         if matches!(passed, Passed::Trailing) {
             segment.lambda = Some(brace + 1..brace + 1);
         } else {
@@ -1267,8 +1274,10 @@ impl<'a> Infer<'a> {
             if let Some((_, ty)) = params.get(slot).and_then(|p| p.split_once(':')) {
                 return Some((brace, Some(ty.trim().to_owned())));
             }
-            let Some((Tail::Name(mut segment), _)) = tail(text, callee_end) else { return Some((brace, None)) };
-            if !matches!(passed, Passed::Trailing) {
+            let Some((mut segment, callee_end)) = callee_ending(text, callee_end) else { return Some((brace, None)) };
+            if matches!(passed, Passed::Trailing) {
+                segment.lambda = Some(brace + 1..brace + 1);
+            } else {
                 segment.args = Some(callee_end + 1..closing(text, callee_end).unwrap_or(brace));
             }
             match self.parameter_type(text, &segment, &passed, slot, depth) {
@@ -1331,6 +1340,15 @@ impl<'a> Infer<'a> {
             }
         }
         let Some(callee) = self.callee(text, segment, owner.as_ref().and_then(|o| o.as_deref()), depth) else {
+            // `Comparator<Topic> { a, b -> … }`, `View.OnClickListener { … }`.
+            let end = segment.at + name.len();
+            if name.starts_with(char::is_uppercase) && matches!(passed, Passed::Trailing)
+                && let Some(start) = chain_start(text, end)
+                && let ty = format!("{}{}", &text[start..end], segment.type_args.as_ref().map(|a| format!("<{a}>")).unwrap_or_default())
+                && let Some(f) = self.converted(functional::Place::Text(text), &ty).and_then(|f| signature::function_type(&f))
+            {
+                return f.params.get(slot).map_or(Slot::Missing, |ty| Slot::Type(known(Some(&ty.as_str()))));
+            }
             // A composable's content; the scope functions' `this`.
             let content = name.starts_with(char::is_uppercase) || matches!(name, "apply" | "run" | "with");
             return if content && slot == 0 && matches!(passed, Passed::Trailing) { Slot::Missing } else { Slot::Type(None) };
@@ -1343,7 +1361,7 @@ impl<'a> Infer<'a> {
         };
         let Some(FunctionType { params, .. }) = parameter.and_then(|(_, ty)| signature::function_type(ty)) else { return Slot::Type(None) };
         match params.get(slot) {
-            Some(ty) => Slot::Type(substitute(ty, &callee.signature.type_params, &callee.bound)),
+            Some(ty) => Slot::Type(substitute(ty, &callee.signature.type_params, &callee.bound).and_then(|ty| known(Some(&ty.as_str())))),
             None => Slot::Missing,
         }
     }
@@ -1534,6 +1552,21 @@ pub(super) fn is_class_body(text: &str, brace: usize) -> bool {
     let Some(re) = cached_regex(r"\b(fun|class|object|interface|init|get|set|constructor)\b") else { return false };
     let first = re.find_iter(&head[from..]).map(|m| m.as_str()).find(|k| *k != "constructor");
     matches!(first, Some("class" | "object" | "interface"))
+}
+
+/// The name called that ends at `end`, and where it does without its type
+/// arguments: `source<Int>`.
+fn callee_ending(text: &str, end: usize) -> Option<(Segment, usize)> {
+    let head = text[..end].trim_end();
+    let (end, type_args) = if head.ends_with('>') && !head.ends_with("->") {
+        let open = unmatched_before(text, head.len() - 1, '<', '>')?;
+        (open, Some(text[open + 1..head.len() - 1].to_owned()))
+    } else {
+        (end, None)
+    };
+    let (Tail::Name(mut segment), _) = tail(text, end)? else { return None };
+    segment.type_args = segment.type_args.or(type_args);
+    Some((segment, end))
 }
 
 /// What the lambda opened at `brace` is passed to: where the callee ends,
@@ -1789,6 +1822,33 @@ fun <T> choose(from: List<T>, onPick: (T) -> Unit, title: () -> String) {}
         assert_eq!(local("dao.edit { title| }").as_deref(), Some("String"));
         assert_eq!(local("dao.newest()|").as_deref(), Some("Row"));
         assert_eq!(of("class Main : Named<Row>() {\n    fun f() {\n        all()|\n    }\n}\n").as_deref(), Some("List<Row>"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_functional_interface_gives_its_lambdas_parameters() {
+        let view = "package a;\n\nimport java.util.function.*;\n\npublic class View {\n    public interface OnClickListener {\n        void onClick(View v);\n    }\n    public interface OnKeyListener {\n        boolean onKey(View v, int code, KeyEvent event);\n    }\n    public void setOnClickListener(OnClickListener l) {}\n    public void setOnKeyListener(OnKeyListener l) {}\n    public boolean post(Runnable action) { return true; }\n    public String getName() { return null; }\n}\n";
+        let future = "package f;\n\npublic class Future<T> {\n    public <U> Future<U> thenApply(Function<? super T, ? extends U> fn) { return null; }\n    public Future<T> later(long time, Consumer<T> done) { return this; }\n    public T get() { return null; }\n}\n";
+        let functions = "package f;\n\npublic interface Function<T, R> {\n    R apply(T t);\n}\n";
+        let consumer = "package f;\n\npublic interface Consumer<T> {\n    void accept(T t);\n    default void andThen(Consumer<? super T> after) {}\n}\n";
+        let task = "package k\n\nfun interface Task<T> {\n    fun run(value: T): Int\n}\nclass KeyEvent(val char: Char)\nclass Row(val title: String)\nfun <T> schedule(items: List<T>, task: Task<T>) {}\n";
+        let (dir, index) = nav::tests::project(&[("a/View.java", view), ("f/Future.java", future), ("f/Function.java", functions), ("f/Consumer.java", consumer), ("k/Task.kt", task), ("java/lang/Runnable.java", "package java.lang;\n\npublic interface Runnable {\n    void run();\n}\n")]);
+        let of = |expr: &str| {
+            let code = format!("package k\n\nfun f(view: View, future: Future<Row>, rows: List<Row>) {{\n    {expr}\n}}\n");
+            full_type(&index, &code.replacen('|', "", 1), code.find('|').unwrap(), 0)
+        };
+        assert_eq!(of("view.setOnClickListener { it| }").as_deref(), Some("View"));
+        assert_eq!(of("view.setOnClickListener { v -> v.name| }").as_deref(), Some("String"));
+        assert_eq!(of("view.setOnClickListener({ it| })").as_deref(), Some("View"));
+        assert_eq!(of("view.setOnKeyListener { v, code, event ->\n        event.char|\n    }").as_deref(), Some("Char"));
+        assert_eq!(of("view.setOnKeyListener { v, code, _ -> code| }").as_deref(), Some("Int"));
+        assert_eq!(of("view.setOnClickListener(View.OnClickListener { it| })").as_deref(), Some("View"));
+        assert_eq!(of("future.later(2) { it.title| }").as_deref(), Some("String"));
+        assert_eq!(of("future.thenApply { it.title }|").as_deref(), Some("Future<String>"));
+        assert_eq!(of("val c = Consumer<Row> { row -> row.title| }").as_deref(), Some("String"));
+        assert_eq!(of("schedule(rows) { it.title| }").as_deref(), Some("String"));
+        // No `it` in what takes nothing: the one around it.
+        assert_eq!(of("rows.forEach { view.post { it| } }").as_deref(), Some("Row"));
         std::fs::remove_dir_all(&dir).ok();
     }
 

@@ -11,6 +11,7 @@ use crate::domain::imports::ImportStyle;
 use crate::domain::java_in_kotlin;
 use crate::index::data_class;
 use crate::index::extensions;
+use crate::index::functional;
 use crate::index::implicit_receivers;
 use crate::index::java_interop::{self, Seen};
 use crate::index::java_types;
@@ -120,6 +121,44 @@ impl<'a> IndexCodeModel<'a> {
             kotlin_types::instantiate(&generic, actual, &class.type_params, &mut [&mut c.tail, &mut c.type_text]);
         }
         Some(c)
+    }
+
+    /// What `path` declares as this file's list shows it: to Kotlin, a
+    /// function taking a functional interface can be called with a lambda
+    /// alone (`createTrailingFunctionDescriptor`).
+    fn seen<'t>(&self, path: &str, text: &'t presentation::CompletionText) -> std::borrow::Cow<'t, presentation::CompletionText> {
+        let mut seen = text.seen_from(self.lang);
+        if self.lang == Lang::Kotlin && let Some((name, ty)) = &text.functional
+            && let Some((function, names)) = self.function(path, ty)
+        {
+            let seen = seen.to_mut();
+            seen.trailing = Some(format!(" {{ {name}: {function} }}"));
+            seen.lambda_names = names;
+        }
+        seen
+    }
+
+    /// The function type that the interface `ty`, written in `path`, stands
+    /// for, as the list shows it (`(View!) -> Unit`), and its parameters'
+    /// names.
+    fn function(&self, path: &str, ty: &str) -> Option<(String, Vec<Option<String>>)> {
+        let method = functional::method(self.index, functional::Place::File(path), ty)?;
+        let texts = self.completion_texts(method.path, method.entry);
+        let text = texts.get(&(method.symbol.line, method.symbol.name.clone()))?;
+        let shown = text.seen_from(Lang::Kotlin);
+        let (params, returns) = (shown.params.as_deref()?, shown.ty.as_deref()?);
+        let names = functional::parameter_names(params);
+        let mut function = Some(format!("{}{} -> {returns}", method.suspend(), presentation::short_type(params)));
+        if !text.class_params.is_empty() {
+            let pattern = format!("{}<{}>", method.class.name, text.class_params.join(", "));
+            // A Java file's types are shown as Kotlin's.
+            let java = self.index.file(path).is_some_and(|e| e.lang == Lang::Java);
+            let actual = if java { java_in_kotlin::shown_type(&method.ty, java_in_kotlin::Null::Never) } else { method.ty };
+            kotlin_types::instantiate(&pattern, &actual, &text.class_params, &mut [&mut function]);
+            // `String!` for the `T` of `T!`.
+            function = function.map(|f| f.replace("!!", "!"));
+        }
+        Some((function?, names))
     }
 
     /// Not to be used from the file: another file's private one, another
@@ -369,7 +408,7 @@ impl CodeModel for IndexCodeModel<'_> {
                         if self.lang == Lang::Kotlin && java && !type_access && m.kind.is_callable() && text.type_params.is_empty() {
                             accessors.extend(Accessor::of(out.len(), text));
                         }
-                        describe(&mut c, &text.seen_from(self.lang), None);
+                        describe(&mut c, &self.seen(path, text), None);
                         c.deprecated = text.deprecated;
                         // `get(index: Int): Topic` of a `List<Topic>`.
                         let params: Vec<String> = text.class_params.iter().filter(|p| !text.type_params.contains(p)).cloned().collect();
@@ -565,7 +604,7 @@ impl CodeModel for IndexCodeModel<'_> {
                     describe_type(c, package.as_deref());
                 }
             } else if let Some(text) = text {
-                describe(c, &text.seen_from(self.lang), package.as_deref());
+                describe(c, &self.seen(&path, text), package.as_deref());
             }
             text.is_none_or(|t| !self.out_of_reach(&path, t))
         });
@@ -680,6 +719,7 @@ fn describe(c: &mut Candidate, text: &presentation::CompletionText, package: Opt
         (None, Some(_)) => {}
     }
     c.trailing = trailing.map(|t| t + &tail);
+    c.lambda_names = text.lambda_names.clone();
     c.tail = Some(params + &tail).filter(|t| !t.is_empty());
     c.type_text = Some(ty.unwrap_or_default());
 }
@@ -1190,6 +1230,33 @@ mod tests {
         listed.sort();
         // The project's internal ones may be of the same module.
         assert_eq!(listed, ["import lib.HidD", "import lib.hidE", "import lib.hideOut", "import other.hidiOut"]);
+    }
+
+    #[test]
+    fn a_functional_interface_takes_a_lambda() {
+        let view = "package lib;\n\nimport lib.fun.Function;\n\npublic class LambdaView<T> {\n    public interface OnClick {\n        void onClick(LambdaView v);\n    }\n    public interface OnKey {\n        boolean onKey(LambdaView v, int code);\n    }\n    public void onClick(OnClick l) {}\n    public void onKey(OnKey l) {}\n    public <R> R onMap(Function<? super T, R> map) { return null; }\n    public void onPost(OnClick l, long delay) {}\n    public void onName(LambdaView other) {}\n}\n";
+        let function = "package lib.fun;\n\npublic interface Function<T, R> {\n    R apply(T t);\n}\n";
+        let kotlin = "package lib\n\nfun interface Task<T> {\n    fun run(value: T, times: Int)\n}\nfun <T> onTask(items: List<T> = emptyList(), task: Task<T>) {}\nfun onBoth(block: (first: String, Int) -> Unit) {}\n";
+        let (_dir, index) = project(&[("lib/LambdaView.java", view), ("lib/fun/Function.java", function), ("lib/LambdaTask.kt", kotlin)]);
+        let listed = |lang: Lang, body: &str| -> Vec<(String, Vec<Option<String>>)> {
+            let text = format!("package lib\n\nfun f(view: LambdaView<String>) {{\n    {body}\n}}\n");
+            let text = if lang == Lang::Java { format!("package lib;\n\nclass M {{\n    void f(LambdaView<String> view) {{\n        {body}\n    }}\n}}\n") } else { text };
+            let at = text.find(&format!("{body}\n")).unwrap() + body.len();
+            let path = if lang == Lang::Java { "lib/M.java" } else { "lib/LambdaMain.kt" };
+            let model = IndexCodeModel::new(&index, lang, path);
+            complete_code::complete(&model, &text, at, false, IndexCodeModel::import_style(lang)).items.into_iter().map(|c| c.candidate).map(|c| (format!("{}{}", c.name, c.tail.unwrap_or_default()), if c.lambda { c.lambda_names } else { Vec::new() })).collect()
+        };
+        let some = |names: &[&str]| names.iter().map(|n| Some((*n).to_owned())).collect::<Vec<_>>();
+        let got = listed(Lang::Kotlin, "view.on");
+        assert_eq!(
+            got.iter().map(|g| g.0.as_str()).collect::<Vec<_>>(),
+            ["onKey { l: (LambdaView!, Int) -> Boolean }", "onKey(l: OnKey!)", "onMap { map: (String!) -> R! }", "onMap(map: Function<in String!, R!>!)", "onName(other: LambdaView!)", "onPost(l: OnClick!, delay: Long)", "onClick { l: (LambdaView!) -> Unit }", "onClick(l: OnClick!)"]
+        );
+        assert_eq!(got[0].1, some(&["v", "code"]));
+        let got = listed(Lang::Kotlin, "onT");
+        assert_eq!(got[0], ("onTask { task: (T, Int) -> Unit } (lib)".to_owned(), some(&["value", "times"])));
+        assert_eq!(listed(Lang::Kotlin, "onB")[0], ("onBoth { block: (String, Int) -> Unit } (lib)".to_owned(), vec![Some("first".to_owned()), None]));
+        assert_eq!(listed(Lang::Java, "view.onK").iter().map(|g| g.0.as_str()).collect::<Vec<_>>(), ["onKey(OnKey l)"]);
     }
 
     #[test]

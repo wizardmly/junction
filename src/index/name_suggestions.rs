@@ -108,6 +108,38 @@ fn java_declared(leaf: Node, text: &str) -> Option<Option<String>> {
     Some(typed.child_by_field_name("type").map(|t| text[t.byte_range()].to_owned()).filter(|t| t != "var"))
 }
 
+/// What to call the parameters of the lambda that a call shown with the tail
+/// ` { operation: (R, Topic) -> R } for …` takes: as declared (`names`), else
+/// by their types (`TrailingLambdaInsertionHandler`). None are alike.
+pub fn lambda_parameters(tail: &str, names: &[Option<String>]) -> Vec<String> {
+    let ty = tail.trim_start().strip_prefix('{').and_then(|t| t.split(" }").next()).and_then(|t| t.split_once(": "));
+    let Some(function) = ty.and_then(|(_, ty)| super::kotlin_signature::function_type(ty)) else { return Vec::new() };
+    let mut out: Vec<String> = Vec::new();
+    for (i, ty) in function.params.iter().enumerate() {
+        let name = names.get(i).cloned().flatten().unwrap_or_else(|| parameter_name(ty));
+        let numbered = (1..).map(|n| format!("{name}{n}"));
+        out.extend(std::iter::once(name.clone()).chain(numbered).find(|n| !out.contains(n)));
+    }
+    out
+}
+
+/// The first of `KotlinNameSuggester.suggestTypeNames`.
+fn parameter_name(ty: &str) -> String {
+    let ty = ty.replace("(Mutable)", "").replace('!', "");
+    let ty = ty.trim_end_matches('?');
+    match ty {
+        "Boolean" => "bool".to_owned(),
+        "Char" => "ch".to_owned(),
+        "Byte" | "UByte" => "b".to_owned(),
+        "Short" | "UShort" => "sh".to_owned(),
+        "Int" | "UInt" => "i".to_owned(),
+        "Long" | "ULong" => "lng".to_owned(),
+        "Float" => "f".to_owned(),
+        "Double" => "d".to_owned(),
+        _ => crate::domain::name_suggestions::type_names(ty).into_iter().next().unwrap_or_else(|| "value".to_owned()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -115,6 +147,16 @@ mod tests {
     fn names(lang: Lang, text: &str, word: &str) -> Vec<String> {
         let places: Vec<Range<usize>> = text.match_indices(word).map(|(i, w)| i..i + w.len()).collect();
         suggestions(lang, text, &places, &|_| Vec::new())
+    }
+
+    #[test]
+    fn names_a_lambdas_parameters() {
+        let of = |tail: &str, names: &[Option<&str>]| lambda_parameters(tail, &names.iter().map(|n| n.map(str::to_owned)).collect::<Vec<_>>());
+        assert_eq!(of(" { operation: (R, Topic) -> R } for Iterable<T> in kotlin.collections", &[Some("acc"), None]), ["acc", "topic"]);
+        assert_eq!(of(" { l: (View!, Int, KeyEvent!) -> Boolean }", &[Some("v"), Some("keyCode"), Some("event")]), ["v", "keyCode", "event"]);
+        assert_eq!(of(" { comparator: (Topic, Topic) -> Int } for Iterable<T>", &[None, None]), ["topic", "topic1"]);
+        assert_eq!(of(" { transform: (Int, String, (Mutable)List<Topic!>!) -> R }", &[]), ["i", "string", "topics"]);
+        assert!(of("(block: () -> Unit)", &[]).is_empty());
     }
 
     #[test]

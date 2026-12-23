@@ -200,7 +200,8 @@ impl CompletionProvider for IndexCompletion {
         let path = self.path.clone();
         let rope = rope.clone();
         // `expr.nn`: postfix templates, where an editor can expand them.
-        let postfix = !self.index_only && matches!(lang, crate::index::lang::Lang::Kotlin | crate::index::lang::Lang::Java);
+        let templates_expand = !self.index_only;
+        let postfix = templates_expand && matches!(lang, crate::index::lang::Lang::Kotlin | crate::index::lang::Lang::Java);
         cx.background_spawn(async move {
             let named = match named {
                 Some((targets, root, site)) => named_argument_items(targets.await, root, &site, &text, offset, &rope),
@@ -251,6 +252,9 @@ impl CompletionProvider for IndexCompletion {
                     let brace_follows = text[offset..].trim_start().starts_with('{');
                     let callable = callable && !(c.candidate.trailing.is_some() && brace_follows);
                     let lambda = c.candidate.lambda && callable;
+                    // `fold { acc, topic -> }`: the names, to go through.
+                    let parameters = if lambda && templates_expand { crate::index::name_suggestions::lambda_parameters(c.candidate.tail.as_deref().unwrap_or_default(), &c.candidate.lambda_names) } else { Vec::new() };
+                    let parameters = (parameters.len() > 1).then(|| lambda_tail(&parameters));
                     let parens = callable && c.candidate.tail.is_none();
                     // Found by its getter's name: nothing of its own is typed.
                     let own = c.candidate.aliases.is_empty() || crate::domain::completion::match_score(&typed, &name).is_some();
@@ -260,10 +264,11 @@ impl CompletionProvider for IndexCompletion {
                         filter_text: Some(if own { typed.clone() } else { String::new() }),
                         kind: Some(kind_of(c.candidate.kind)),
                         detail,
-                        insert_text_format: callable.then_some(InsertTextFormat::SNIPPET),
+                        insert_text_format: (callable && parameters.is_none()).then_some(InsertTextFormat::SNIPPET),
                         text_edit: Some(CompletionTextEdit::Edit(TextEdit {
                             range,
                             new_text: match () {
+                                _ if parameters.is_some() => name,
                                 _ if lambda => format!("{name} {{ $0 }}"),
                                 _ if callable => format!("{name}($0)"),
                                 _ => name,
@@ -273,6 +278,7 @@ impl CompletionProvider for IndexCompletion {
                             let at = rope.offset_to_position(at);
                             vec![TextEdit { range: lsp_types::Range { start: at, end: at }, new_text: text }]
                         }),
+                        command: parameters,
                         deprecated: c.candidate.deprecated.then_some(true),
                         data: icon_data(flavor, &c.candidate),
                         ..Default::default()
@@ -480,6 +486,24 @@ fn template_items(lang: crate::index::lang::Lang, text: &str, start: usize, type
             (t.name == typed, item)
         })
         .collect()
+}
+
+/// Puts a lambda and its parameters' names after a picked call, the names
+/// to go through; its argument is the text and where they are in it.
+pub const LAMBDA_COMMAND: &str = "junction.trailingLambda";
+
+fn lambda_tail(parameters: &[String]) -> lsp_types::Command {
+    let mut text = " { ".to_owned();
+    let mut values = Vec::new();
+    for name in parameters {
+        if !values.is_empty() {
+            text.push_str(", ");
+        }
+        values.push([text.len(), text.len() + name.len()]);
+        text.push_str(name);
+    }
+    text.push_str(" ->  }");
+    lsp_types::Command { title: String::new(), command: LAMBDA_COMMAND.to_owned(), arguments: Some(vec![serde_json::Value::String(serde_json::json!({ "text": text, "values": values }).to_string())]) }
 }
 
 fn kind_of(kind: CandidateKind) -> CompletionItemKind {

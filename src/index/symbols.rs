@@ -904,6 +904,11 @@ impl Walker<'_> {
             _ if self.lang == Lang::Kotlin && node.kind() == "companion_object" => Some("companion".into()),
             _ if node.kind() == "annotation_type_declaration" => Some("annotation".into()),
             _ if self.lang == Lang::Kotlin && kind == K::Class && self.declared_with(node, "annotation") => Some("annotation".into()),
+            // `fun interface`: a lambda may be passed for it.
+            _ if self.lang == Lang::Kotlin && kind == K::Interface && {
+                let mut cursor = node.walk();
+                node.children(&mut cursor).any(|c| c.kind() == "fun")
+            } => Some("fun".into()),
             _ if self.declared_with(node, "abstract") && kind == K::Class => Some("abstract".into()),
             // A Kotlin function's `suspend`, abstract, extension: its icon.
             _ if self.lang == Lang::Kotlin && node.kind() == "function_declaration" => {
