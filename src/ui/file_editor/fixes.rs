@@ -82,7 +82,7 @@ pub(super) enum Choice {
     Postfix(String, &'static crate::domain::postfix_templates::Postfix, crate::domain::postfix_templates::Expression),
     /// Type Info's chooser: an expression (its text, one line) and its
     /// type.
-    TypeInfo(String, String),
+    TypeInfo(String, super::type_info::Type),
     /// Generate: what to generate.
     Generate(crate::domain::generate::Member),
     /// Surround With: the surrounder, numbered as in IntelliJ's popup;
@@ -309,7 +309,7 @@ impl FileEditor {
     }
 
     /// Type Info's "Expressions" popup at the caret, each with its type.
-    pub(super) fn choose_type_info_expression(&mut self, text: &str, typed: Vec<(crate::index::type_info::Target, String)>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn choose_type_info_expression(&mut self, text: &str, typed: Vec<(crate::index::type_info::Target, super::type_info::Type)>, window: &mut Window, cx: &mut Context<Self>) {
         let items = typed.into_iter().map(|(t, ty)| (t.range.clone(), Choice::TypeInfo(one_line_label(&text[t.range]), ty))).collect();
         self.show_expressions(items, window, cx);
     }
@@ -486,7 +486,7 @@ impl FileEditor {
             Choice::LiveTemplate(template, _) => self.surround_with_template(template, range, window, cx),
             Choice::Region(_) => self.go_to_custom_region(range.start, window, cx),
             Choice::Generate(member) => self.generate_member(member, window, cx),
-            Choice::TypeInfo(_, ty) => self.show_type_info(range, ty, true, cx),
+            Choice::TypeInfo(_, ty) => self.show_type(range, ty, cx),
             Choice::Expression(_, kind) => {
                 if let Some(caret) = popup.caret {
                     self.state.update(cx, |state, cx| state.set_selected_range(caret, cx));

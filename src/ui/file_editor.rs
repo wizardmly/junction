@@ -1889,11 +1889,12 @@ impl FileEditor {
         let selection = self.state.read(cx).selected_range();
         let index = self.code_index.as_ref().map(|i| i.read(cx).index.clone());
         let planned = {
-            use crate::index::kotlin_types::{it_lambda, type_ending};
+            use crate::index::kotlin_types::{it_lambda, smart_cast_at, type_ending};
             let index = index.as_ref().and_then(|i| i.read().ok());
             let infer = crate::index::extract_method::Inference {
                 ty: &|end| type_ending(index.as_deref()?, &text, end),
                 it: &|at| it_lambda(index.as_deref()?, &text, at),
+                cast: &|range| smart_cast_at(index.as_deref()?, &text, range).map(|c| c.0),
             };
             crate::index::extract_method::plan_with(lang, &text, selection, &infer)
         };

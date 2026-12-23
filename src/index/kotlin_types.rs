@@ -14,8 +14,9 @@ use super::kotlin_signature::{self as signature, FunctionType, Segment, Signatur
 use super::lang::Lang;
 use super::nav::{self, Brace, brace_kind, cached_regex, is_word_char, unmatched_before};
 use super::special;
+use super::smart_cast;
 use super::store::ProjectIndex;
-use super::symbols::{Symbol, SymbolKind};
+use super::symbols::{self, Symbol, SymbolKind};
 use super::types::Typed;
 
 /// How far receivers, initializers and callees are followed.
@@ -128,6 +129,12 @@ fn is_safe(text: &str, receiver: usize) -> bool {
     text[receiver..].trim_start().starts_with("?.")
 }
 
+/// Where the chain ending at `end` starts, past the `$` of a string
+/// template's name.
+fn chain_start(text: &str, end: usize) -> Option<usize> {
+    signature::chain_start(text, end).map(|at| at + usize::from(text[at..].starts_with('$')))
+}
+
 /// The class a type names, for its members: `List<Topic>?` → `List`.
 pub(super) fn class_name(ty: &str) -> String {
     let ty = ty.split('<').next().unwrap_or(ty);
@@ -170,6 +177,18 @@ pub fn type_of(index: &ProjectIndex, text: &str, range: Range<usize>) -> Option<
 /// argument that can't be told.
 pub fn expression_type(index: &ProjectIndex, text: &str, range: Range<usize>) -> Option<String> {
     Infer::new(index).expression(text, range, 0)
+}
+
+/// The type the name or member in `range` is smart cast to, and the one
+/// it is declared with; None when nothing casts it.
+pub fn smart_cast_at(index: &ProjectIndex, text: &str, range: Range<usize>) -> Option<(String, String)> {
+    if chain_start(text, range.end)? != range.start {
+        return None;
+    }
+    let shown = |t: &String| !t.is_empty() && is_complete(t);
+    let cast = Infer::new(index).full(text, range.end, 0).filter(shown)?;
+    let declared = Infer { uncast: Some(range.end), ..Infer::new(index) }.full(text, range.end, 0).filter(shown)?;
+    (cast != declared).then_some((cast, declared))
 }
 
 /// Whether a `for` goes over a value of the type `ty`; None when its
@@ -275,12 +294,16 @@ enum Passed {
 struct Infer<'a> {
     index: &'a ProjectIndex,
     texts: RefCell<HashMap<String, Option<Rc<str>>>>,
+    /// The trees of the texts looked for smart casts in, by their address.
+    trees: RefCell<Vec<(*const u8, usize, Option<tree_sitter::Tree>)>>,
+    /// Where the expression ends whose declared type is asked for.
+    uncast: Option<usize>,
     _question: Question,
 }
 
 impl<'a> Infer<'a> {
     fn new(index: &'a ProjectIndex) -> Self {
-        Infer { index, texts: RefCell::default(), _question: Question::new() }
+        Infer { index, texts: RefCell::default(), trees: RefCell::default(), uncast: None, _question: Question::new() }
     }
 
     fn read(&self, path: &str) -> Option<Rc<str>> {
@@ -304,12 +327,73 @@ impl<'a> Infer<'a> {
                     _ => element(&ty),
                 }
             }
-            Tail::Name(segment) => match segment.receiver {
-                Some(receiver) => self.member(text, &segment, receiver, depth).map(|t| if is_safe(text, receiver) { nullable(t) } else { t }),
-                None => self.name(text, &segment, depth),
-            },
+            Tail::Name(mut segment) => {
+                // `"$topic"`: the name in a string template.
+                if let Some(name) = segment.name.strip_prefix('$') {
+                    segment = Segment { name: name.to_owned(), at: segment.at + 1, ..segment };
+                }
+                let ty = match segment.receiver {
+                    Some(receiver) => self.member(text, &segment, receiver, depth).map(|t| if is_safe(text, receiver) { nullable(t) } else { t }),
+                    None => self.name(text, &segment, depth),
+                };
+                if segment.is_call() { ty } else { self.cast(text, end, &segment, ty, depth) }
+            }
         };
         if text[..end].trim_end().ends_with("!!") { ty.map(|t| t.trim_end_matches('?').to_owned()) } else { ty }
+    }
+
+    /// `ty` of the name or the member `segment` as the checks before it
+    /// leave it: not null in `if (user != null)`, `Success` after `as Success`.
+    fn cast(&self, text: &str, end: usize, segment: &Segment, ty: Option<String>, depth: usize) -> Option<String> {
+        let name = segment.name.as_str();
+        let end = segment.at + name.len().min(end - segment.at);
+        let checked = || [" is ", " !is ", " as ", " as? "].iter().any(|op| text.contains(&format!("{name}{op}"))) || text.contains(" is ") && text.contains(&format!("{name}) {{"));
+        if self.uncast == Some(end) || !ty.as_deref().is_some_and(|t| t.ends_with('?')) && !checked() || !smart_cast::has_checks(text) {
+            return ty;
+        }
+        let key = (text.as_ptr(), text.len());
+        let parsed = self.trees.borrow().iter().find(|t| (t.0, t.1) == key).map(|t| t.2.clone());
+        let tree = parsed.unwrap_or_else(|| {
+            let tree = symbols::parse(Lang::Kotlin, text);
+            self.trees.borrow_mut().push((key.0, key.1, tree.clone()));
+            tree
+        });
+        let (Some(tree), Some(start)) = (tree, chain_start(text, end)) else { return ty };
+        let cast = smart_cast::at(&tree, text, start..end, &|end| self.is_stable(text, end, depth).unwrap_or(false));
+        // By the text, for code that doesn't parse yet.
+        let class = cast.ty.or_else(|| nav::smart_cast(text, segment.at, name).filter(|_| segment.receiver.is_none()));
+        let ty = match (class, ty) {
+            // It says less than the declaration: `is Any`.
+            (Some(cast), Some(ty)) if class_name(&cast) == "Any" || nav::with_supers(self.index, class_name(&ty)).iter().any(|s| nav::owned_by(Some(s), &class_name(&cast))) => Some(ty),
+            (Some(cast), _) => Some(cast),
+            (None, ty) => ty,
+        };
+        if cast.not_null { ty.map(|t| t.trim_end_matches('?').to_owned()) } else { ty }
+    }
+
+    /// Whether the member whose name ends at `end` is a property that
+    /// always gives the same value, by what the file's module can see.
+    fn is_stable(&self, text: &str, end: usize, depth: usize) -> Option<bool> {
+        let Tail::Name(segment) = tail(text, end)?.0 else { return None };
+        let owner = self.full(text, segment.receiver?, depth + 1)?;
+        let (path, symbol) = nav::with_supers(self.index, class_name(&owner))
+            .iter()
+            .find_map(|o| self.index.symbols_named(&segment.name).find(|(_, _, s)| nav::owned_by(s.container.as_deref(), o)).map(|(p, _, s)| (p, s)))?;
+        if !path.ends_with(".kt") {
+            return None;
+        }
+        let source = self.read(path)?;
+        // Another module's could change without this one being compiled.
+        let package = crate::domain::debugger::package_of(text);
+        let same_module = || {
+            let module = &path[..path.find("/src/")? + 5];
+            let directory = format!("/{}", package.replace('.', "/"));
+            Some(self.index.files.keys().any(|p| p.starts_with(module) && p.rsplit_once('/').is_some_and(|(d, _)| d.ends_with(&directory))))
+        };
+        if ProjectIndex::is_external(path) || crate::domain::debugger::package_of(&source) != package && (package.is_empty() || !same_module().unwrap_or(false)) {
+            return None;
+        }
+        Some(smart_cast::is_stable(&source, offset(&source, symbol)?))
     }
 
     /// The type of the whole expression in `range`.
@@ -577,9 +661,6 @@ impl<'a> Infer<'a> {
             return None;
         }
         if !segment.is_call() {
-            if let Some(ty) = nav::smart_cast(text, at, name) {
-                return Some(ty);
-            }
             if let Some(ty) = destructuring::variable_type(self.index, text, at, name, depth + 1) {
                 return ty;
             }
@@ -1351,5 +1432,44 @@ fun <T> choose(from: List<T>, onPick: (T) -> Unit, title: () -> String) {}
     fn a_recursive_initializer_ends() {
         assert_eq!(typed("val a = b.x\nval b = a.y\nfun f() = a|\n"), None);
         assert_eq!(typed("fun f() = g()\nfun g() = f()|\n"), None);
+    }
+
+    #[test]
+    fn a_checked_value_is_smart_cast() {
+        let own = |body: &str| typed(&format!("class Shown(val found: Topic?) {{\n    fun f(topic: Topic?, topics: List<Topic>, state: Any) {{\n{body}\n    }}\n}}\n"));
+        assert_eq!(own("topic|").as_deref(), Some("Topic?"));
+        assert_eq!(own("if (topic != null) topic|").as_deref(), Some("Topic"));
+        assert_eq!(own("topic ?: return\ntopic|").as_deref(), Some("Topic"));
+        assert_eq!(own("if (found == null) return\nfound|").as_deref(), Some("Topic"));
+        assert_eq!(own("val first = topics.firstOrNull() ?: return\nfirst|").as_deref(), Some("Topic"));
+        assert_eq!(own("val first = topics.firstOrNull()\nfirst|").as_deref(), Some("Topic?"));
+        assert_eq!(own("val first = topics.firstOrNull()\nif (first != null) first|").as_deref(), Some("Topic"));
+        assert_eq!(own("state as Topic\nstate|").as_deref(), Some("Topic"));
+        assert_eq!(own("val made = state as? Topic ?: return\nstate|").as_deref(), Some("Topic"));
+        assert_eq!(own("if (topic is Any) topic|").as_deref(), Some("Topic"));
+    }
+
+    #[test]
+    fn a_member_is_smart_cast_in_its_module_only() {
+        let model = "package demo.model\n\nclass Holder(val topic: Topic?, var last: Topic?)\n\nclass Topic(val id: String?)\n";
+        let ui = "package demo.ui\n\nfun shown() {}\n";
+        let (dir, index) = nav::tests::project(&[("app/src/main/java/demo/model/Holder.kt", model), ("app/src/main/java/demo/ui/Shown.kt", ui), ("feed/src/main/java/demo/feed/Feed.kt", "package demo.feed\n")]);
+        let ask = |package: &str, body: &str| {
+            let text = format!("package {package}\n\nimport demo.model.Holder\n\nfun f(holder: Holder) {{\n{body}\n}}\n");
+            let at = text.find('|').unwrap();
+            full_type(&index, &text.replacen('|', "", 1), at, 0)
+        };
+        assert_eq!(ask("demo.ui", "holder.topic|").as_deref(), Some("Topic?"));
+        assert_eq!(ask("demo.model", "if (holder.topic != null) holder.topic|").as_deref(), Some("Topic"));
+        assert_eq!(ask("demo.ui", "if (holder.topic != null) holder.topic|").as_deref(), Some("Topic"));
+        assert_eq!(ask("demo.feed", "if (holder.topic != null) holder.topic|").as_deref(), Some("Topic?"), "another module's");
+        assert_eq!(ask("demo.ui", "if (holder.last != null) holder.last|").as_deref(), Some("Topic?"), "a var");
+        assert_eq!(ask("demo.ui", "if (holder.topic?.id != null) holder.topic|").as_deref(), Some("Topic"));
+        assert_eq!(ask("demo.ui", "if (holder.topic?.id != null) holder.topic.id|").as_deref(), Some("String"));
+        let text = "package demo.ui\n\nfun f(holder: Holder) {\n    val topic = holder.topic ?: return\n    holder.topic\n}\n";
+        let at = text.rfind("holder.topic").unwrap();
+        assert_eq!(smart_cast_at(&index, text, at..at + 12), Some(("Topic".to_owned(), "Topic?".to_owned())));
+        assert_eq!(smart_cast_at(&index, text, at..at + 6), None);
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
