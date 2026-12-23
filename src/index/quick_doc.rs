@@ -81,10 +81,19 @@ fn continues(line: &str, rest: &[&str]) -> bool {
     [":", "where ", "throws ", "extends ", "implements ", ",", "->"].iter().any(|p| next.starts_with(p))
 }
 
+/// Whether the line has only annotations (and modifiers) of what is below
+/// it: `@Test`, not `@Test fun a() {}`.
+pub(super) fn is_annotation(line: &str) -> bool {
+    const MODIFIERS: &[&str] = &["public", "protected", "private", "internal", "static", "final", "abstract", "open", "override", "inline", "suspend"];
+    let line = line.trim();
+    let rest = super::overloads::unmarked(line);
+    line.starts_with('@') && (rest.starts_with("//") || rest.starts_with("/*") || rest.split_whitespace().all(|w| MODIFIERS.contains(&w)))
+}
+
 /// The first line of the annotations right above `line`.
 fn annotations_start(lines: &[&str], line: usize) -> usize {
     let mut first = line;
-    while first > 0 && lines[first - 1].trim_start().starts_with('@') {
+    while first > 0 && is_annotation(lines[first - 1]) {
         first -= 1;
     }
     first
@@ -481,6 +490,9 @@ fun remember(
             doc_comment(src, 7).unwrap(),
             "Returns the `count` of `items`.\n\nSee `java.util.List`.\n\n**Throws:**\n- `IOException` – when it fails"
         );
+        // Another declaration with its annotation on its line isn't ours.
+        let src = "@JvmField val a = 1\n@A(\"x\") @B // c\nval b = 2\n";
+        assert_eq!(declaration(src, 2).unwrap(), "@A(\"x\") @B // c\nval b");
         let src = "    private final int x = 1;\n";
         assert_eq!(declaration(src, 0).unwrap(), "private final int x");
         let src = "/* not a doc */\nint y;\n";

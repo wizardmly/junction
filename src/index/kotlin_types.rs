@@ -56,6 +56,9 @@ impl Drop for Question {
     }
 }
 
+/// Final classes of the standard library: a value of one isn't another's.
+pub(super) const BASIC: &[&str] = &["Int", "Long", "Short", "Byte", "Float", "Double", "Boolean", "Char", "String", "UInt", "ULong", "UShort", "UByte"];
+
 fn is_flow(name: &str) -> bool {
     matches!(name, "Flow" | "StateFlow" | "MutableStateFlow" | "SharedFlow" | "MutableSharedFlow")
 }
@@ -923,7 +926,16 @@ impl<'a> Infer<'a> {
         // Most names are only declared elsewhere, or nowhere.
         self.index.symbols_named(name).next()?;
         let owners: Vec<String> = match owner {
-            Some(owner) => nav::with_supers(self.index, class_name(owner)),
+            Some(owner) => {
+                let mut owners = nav::with_supers(self.index, class_name(owner));
+                // A `List` is an `Iterable` without the library's sources too.
+                for class in super::extensions::above(self.index, owner.trim_end_matches('?')).iter().map(|t| class_name(t)) {
+                    if !owners.contains(&class) {
+                        owners.push(class);
+                    }
+                }
+                owners
+            }
             None => {
                 let mut owners = nav::scope_receiver(self.index, Lang::Kotlin, text, segment.at).map(|s| nav::with_supers(self.index, s)).unwrap_or_default();
                 owners.extend(special::receivers(self.index, Lang::Kotlin, text, "", segment.at));
@@ -931,7 +943,10 @@ impl<'a> Infer<'a> {
             }
         };
         let extension = |s: &Symbol| s.detail.as_deref().is_some_and(|d| d.split(' ').any(|w| w == "extension"));
-        let mut found: Vec<(usize, usize, &str, &Symbol)> = Vec::new();
+        // The class an extension is declared on, from its detail; `*` and
+        // `:Bound` are a type parameter's.
+        let receiver = |s: &Symbol| s.detail.as_deref().and_then(|d| d.split(' ').find_map(|w| w.strip_prefix("on:"))).map(|on| parts(on.trim_end_matches('?')).0.to_owned());
+        let mut found: Vec<(usize, usize, usize, &str, &Symbol)> = Vec::new();
         for (path, entry, s) in self.index.symbols_named(name) {
             if entry.lang != Lang::Kotlin || !(s.kind.is_callable() || matches!(s.kind, SymbolKind::Property | SymbolKind::Field | SymbolKind::Constant | SymbolKind::Variable)) || s.kind == SymbolKind::Constructor {
                 continue;
@@ -939,15 +954,33 @@ impl<'a> Infer<'a> {
             let far = usize::from(ProjectIndex::is_external(path));
             let rank = owners.iter().position(|o| nav::owned_by(s.container.as_deref(), o));
             match rank {
-                Some(rank) if !extension(s) => found.push((rank, far, path, s)),
+                Some(rank) if !extension(s) => found.push((rank, 0, far, path, s)),
                 // An extension, or a top-level declaration.
-                _ if s.container.is_none() || extension(s) => found.push((owners.len(), far, path, s)),
+                _ if s.container.is_none() || extension(s) => {
+                    // The nearest receiver first; other types' extensions
+                    // (each primitive array's `toSet`) aren't looked at.
+                    let distance = match receiver(s).filter(|_| extension(s)) {
+                        Some(on) if on.starts_with(['*', ':']) => owners.len(),
+                        Some(on) => match owners.iter().position(|o| o.rsplit('.').next() == Some(on.as_str())) {
+                            Some(distance) => distance,
+                            None => continue,
+                        },
+                        None => owners.len(),
+                    };
+                    found.push((owners.len(), distance, far, path, s));
+                }
                 _ => {}
             }
         }
-        found.sort_by_key(|(rank, far, ..)| (*rank, *far));
+        found.sort_by_key(|(rank, distance, far, ..)| (*rank, *distance, *far));
         let mut fallback = None;
-        for (rank, _, path, s) in found.into_iter().take(12) {
+        // Those that fit, as far from the receiver as the first that does.
+        let mut fitting: Vec<Callee> = Vec::new();
+        let mut nearest = None;
+        for (rank, distance, _, path, s) in found.into_iter().take(40) {
+            if nearest.is_some_and(|key| key != (rank, distance)) {
+                break;
+            }
             let member = rank < owners.len();
             let Some(source) = self.read(path) else { continue };
             let Some(at) = offset(&source, s) else { continue };
@@ -974,6 +1007,12 @@ impl<'a> Infer<'a> {
                             continue;
                         }
                         if let Some(owner) = owner {
+                            // `Iterable<Long>.sum()` isn't a `List<Int>`'s.
+                            let (on, has) = (parts(receiver).1, parts(owner).1);
+                            let basic = |t: &str| BASIC.contains(&t);
+                            if on.len() == has.len() && on.iter().zip(&has).any(|(on, has)| on != has && basic(on) && basic(has)) {
+                                continue;
+                            }
                             unify(receiver, owner, &signature.type_params, &mut bound);
                         }
                     }
@@ -1000,11 +1039,54 @@ impl<'a> Infer<'a> {
             let fits = !segment.is_call() || given <= signature.params.len() || signature.returns.as_deref().is_some_and(|t| signature::function_type(t).is_some());
             let callee = Callee { text: source, signature, bound };
             if fits {
-                return Some(callee);
+                nearest = Some((rank, distance));
+                fitting.push(callee);
+            } else {
+                fallback.get_or_insert(callee);
             }
-            fallback.get_or_insert(callee);
         }
-        fallback
+        if fitting.is_empty() {
+            return fallback;
+        }
+        // Overloads that return different types (`max(Float, Float)`,
+        // `max(Int, Int)`): the arguments tell, or nothing does.
+        let same = |fitting: &[Callee]| fitting.iter().all(|c| c.signature.returns == fitting[0].signature.returns);
+        if !same(&fitting) {
+            let costs: Vec<Option<u32>> = fitting.iter().map(|c| self.cost(text, segment, &c.signature, depth)).collect();
+            if let Some(best) = costs.iter().flatten().min() {
+                let mut kept = costs.iter().map(|c| c.as_ref() == Some(best));
+                fitting.retain(|_| kept.next().unwrap_or(false));
+            }
+            if !same(&fitting) {
+                (fitting[0].signature.returns, fitting[0].signature.value) = (None, None);
+            }
+        }
+        Some(fitting.swap_remove(0))
+    }
+
+    /// How far the arguments' types are from the parameters', as far as
+    /// Kotlin's basic types tell; None when one can't be passed.
+    fn cost(&self, text: &str, segment: &Segment, signature: &Signature, depth: usize) -> Option<u32> {
+        let given = self.passed(text, segment, signature);
+        // `groupBy { … }` has no value for `valueTransform`.
+        let mut cost = 3 * signature.params.len().saturating_sub(given.len()) as u32;
+        for (parameter, argument) in given {
+            let passed = &text[argument.clone()];
+            let (wanted, ty) = match signature::function_type(&parameter) {
+                Some(f) => (f.returns, self.function_result(text, argument.clone(), None, depth + 1)),
+                None => (parameter, self.expression(text, argument.clone(), depth + 1)),
+            };
+            let (wanted, Some(ty)) = (parts(&wanted).0, ty) else { continue };
+            let has = parts(ty.trim_end_matches('?')).0;
+            cost += match () {
+                _ if wanted == has => 0,
+                _ if wanted == "Unit" => 1,
+                _ if has == "Int" && matches!(wanted, "Long" | "Short" | "Byte") && passed.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'_' | b'-')) => 1,
+                _ if BASIC.contains(&wanted) && (BASIC.contains(&has) || self.is_type(has)) => return None,
+                _ => 2,
+            };
+        }
+        Some(cost)
     }
 
     /// `name` as a parameter of a lambda around `at`: the lambda's brace,
@@ -1516,6 +1598,23 @@ fun <T> choose(from: List<T>, onPick: (T) -> Unit, title: () -> String) {}
         assert_eq!(typed("class Test : Base() {\n    fun f() {\n        repository|\n    }\n}\n").as_deref(), Some("Repository"), "inherited");
         assert_eq!(typed("fun f(box: Box<Topic>) {\n    with(box) {\n        load()|\n    }\n}\n").as_deref(), Some("Result<?>"), "of the scope's receiver");
         assert_eq!(local("val first = topics.first()\nfirst.apply { tags| }").as_deref(), Some("List<String>"), "of an inferred one");
+    }
+
+    /// Which overload's type counts: the arguments', not the first's.
+    #[test]
+    fn an_overloads_return_type() {
+        let math = "fun big(a: UInt, b: UInt): UInt = a\nfun big(a: Int, b: Int): Int = a\nfun big(a: Float, b: Float): Float = a\nfun <T> Array<T>.unique(): Array<T> = this\nfun <T> Iterable<T>.unique(): Set<T> = TODO()\nfun Iterable<Int>.total(): Int = 0\nfun Iterable<Long>.total(): Long = 0\n";
+        let (dir, index) = nav::tests::project(&[("Math.kt", math)]);
+        let ty = |body: &str| {
+            let text = format!("fun f(x: Float, longs: List<Long>) {{\n    {body}\n}}\n");
+            full_type(&index, &text, text.find(body).unwrap() + body.len(), 0)
+        };
+        assert_eq!(ty("big(1f, x)").as_deref(), Some("Float"));
+        assert_eq!(ty("big(1, 2)").as_deref(), Some("Int"));
+        assert_eq!(ty("big(unknown(), other())"), None, "nothing tells");
+        assert_eq!(ty("longs.unique()").as_deref(), Some("Set<Long>"));
+        assert_eq!(ty("longs.total()").as_deref(), Some("Long"));
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

@@ -137,9 +137,12 @@ pub(super) fn arguments(text: &str, range: Range<usize>) -> Vec<(Option<String>,
     let mut from = range.start;
     let commas: Vec<usize> = code(text, range.clone()).into_iter().filter(|(_, c, depth)| *c == ',' && *depth == 0).map(|(i, ..)| i).collect();
     for to in commas.into_iter().chain([range.end]) {
-        let whole = &text[from..to];
-        let start = from + (whole.len() - whole.trim_start().len());
-        let trimmed = whole.trim();
+        // Past the comment before it.
+        let mut start = from + (text[from..to].len() - text[from..to].trim_start().len());
+        while let Some(end) = ["//", "/*"].iter().find(|c| text[start..to].starts_with(**c)).and_then(|c| if *c == "//" { text[start..to].find('\n') } else { text[start..to].find("*/").map(|i| i + 2) }) {
+            start += end + (text[start + end..to].len() - text[start + end..to].trim_start().len());
+        }
+        let trimmed = text[start..to].trim();
         if !trimmed.is_empty() {
             let word = trimmed.find(|c: char| !is_word_char(c)).unwrap_or(trimmed.len());
             let after = trimmed[word..].trim_start();
@@ -308,7 +311,7 @@ pub(super) struct Signature {
 }
 
 /// `<T : Any, reified R>` → [`T`, `R`], and where the list ends.
-fn type_params(text: &str) -> (Vec<String>, usize) {
+pub(super) fn type_params(text: &str) -> (Vec<String>, usize) {
     if !text.starts_with('<') {
         return (Vec::new(), 0);
     }
@@ -384,7 +387,7 @@ pub(super) fn signature(text: &str, at: usize) -> Signature {
 }
 
 /// `range` at its top-level commas.
-fn split_code(text: &str, range: Range<usize>) -> Vec<Range<usize>> {
+pub(super) fn split_code(text: &str, range: Range<usize>) -> Vec<Range<usize>> {
     let list = &text[range.clone()];
     split(list).into_iter().map(|p| {
         let from = range.start + (p.as_ptr() as usize - list.as_ptr() as usize);

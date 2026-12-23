@@ -144,7 +144,7 @@ pub fn object_types(index: &ProjectIndex, ty: &str) -> Vec<String> {
 }
 
 /// `ty` and every type above it but `Any`, the nearest first.
-fn above(index: &ProjectIndex, ty: &str) -> Vec<String> {
+pub(super) fn above(index: &ProjectIndex, ty: &str) -> Vec<String> {
     let mut out = vec![ty.to_owned()];
     let mut seen: HashSet<String> = HashSet::from([parts(ty).0.to_owned()]);
     let mut at = 0;
@@ -160,7 +160,7 @@ fn above(index: &ProjectIndex, ty: &str) -> Vec<String> {
 }
 
 /// The types right above `ty`; None when its class isn't known.
-fn direct_supers(index: &ProjectIndex, ty: &str) -> Option<Vec<String>> {
+pub(super) fn direct_supers(index: &ProjectIndex, ty: &str) -> Option<Vec<String>> {
     let (class, args) = parts(ty);
     let args = if args.is_empty() { String::new() } else { format!("<{}>", args.join(", ")) };
     let with = |names: &[&str]| Some(names.iter().map(|n| format!("{n}{args}")).collect());
