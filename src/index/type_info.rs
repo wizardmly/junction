@@ -134,6 +134,13 @@ pub fn type_of(lang: Lang, text: &str, target: &Target, classes: Classes, receiv
         Lang::Kotlin => n.named_child(0).filter(|c| c.kind() == "simple_identifier"),
         _ => n.child_by_field_name("name").filter(|_| n.child_by_field_name("object").is_none()),
     });
+    // With what a generic one's type parameters stand for.
+    if lang == Lang::Java
+        && node.is_some_and(|n| matches!(n.kind(), "method_invocation" | "field_access" | "identifier" | "array_access"))
+        && let Some(ty) = receiver(target.typed.end, "")
+    {
+        return Some(ty);
+    }
     let returns = callee.and_then(|c| function(&text[c.byte_range()]));
     let function_call = returns.is_some();
     node.filter(|_| !function_call)
@@ -159,7 +166,10 @@ pub fn receiver_type(index: &super::store::ProjectIndex, lang: Lang, text: &str,
     let probe = format!("{}{name}.x{}", &text[..at], &text[at..]);
     let start = at + name.len() + 1;
     // With its type arguments when they are all known.
-    let full = (lang == Lang::Kotlin).then(|| super::kotlin_types::receiver_type(index, &probe, start)).flatten();
+    let full = match lang {
+        Lang::Kotlin => super::kotlin_types::receiver_type(index, &probe, start),
+        _ => super::java_types::receiver_type(index, &probe, start),
+    };
     let full = full.map(|t| if super::kotlin_types::is_complete(&t) { t } else { super::kotlin_types::class_name(&t) });
     full.or_else(|| super::nav::member_receivers(index, lang, &probe, start)?.into_iter().next())
 }
@@ -363,5 +373,17 @@ mod tests {
         assert_eq!(kotlin_return_type("fun <T> Flow<T>.asResult(): Flow<Result<T>> =", "asResult").as_deref(), Some("Flow<Result<T>>"));
         assert_eq!(kotlin_return_type("fun twice(x: Int) = x * 2", "twice"), None);
         assert_eq!(kotlin_return_type("abstract fun clear()", "clear").as_deref(), Some("Unit"));
+    }
+
+    #[test]
+    fn a_java_generic_call_is_what_its_parameters_stand_for() {
+        let text = "class Main {\n    void run(Shelf<Book> shelf) {\n        shelf.load(\"a\");\n    }\n}\n";
+        let shelf = "class Shelf<T> {\n    T load(String id) { return null; }\n}\n".to_owned();
+        let (dir, index) = super::super::nav::tests::project(&[("Shelf.java", &shelf), ("Book.java", "class Book {}\n")]);
+        let at = text.find("load").unwrap();
+        let target = targets(Lang::Java, text, at..at).into_iter().next().unwrap();
+        let receiver = |at: usize, name: &str| receiver_type(&index, Lang::Java, text, at, name);
+        assert_eq!(type_of(Lang::Java, text, &target, &|_| vec![shelf.clone()], &receiver, &|_| None).as_deref(), Some("Book"));
+        std::fs::remove_dir_all(dir).ok();
     }
 }

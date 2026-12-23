@@ -114,7 +114,7 @@ pub fn completion_texts(lang: Lang, text: &str) -> HashMap<(u32, String), Comple
         _ => squash(&text[n.byte_range()]),
     };
     let mut put = |name: Node, params: Option<String>, ty: Option<String>, receiver: Option<String>, more: CompletionText| {
-        let class_params = if lang == Lang::Kotlin { class_params(name, text) } else { Vec::new() };
+        let class_params = class_params(name, text);
         let class_level = match lang {
             Lang::Kotlin => in_companion(name),
             _ => java_static(name),
@@ -178,7 +178,7 @@ pub fn completion_texts(lang: Lang, text: &str) -> HashMap<(u32, String), Comple
                         _ => None,
                     })
                     .collect();
-                put(name, Some(format!("({})", list.join(", "))), node.child_by_field_name("type").map(src), None, Default::default());
+                put(name, Some(format!("({})", list.join(", "))), node.child_by_field_name("type").map(src), None, CompletionText { type_params: type_params(node, text), ..Default::default() });
             }
             (Lang::Java, "field_declaration" | "constant_declaration") => {
                 let Some(ty) = node.child_by_field_name("type") else { continue };
@@ -228,7 +228,7 @@ pub struct CompletionText {
     pub hidden: bool,
     /// `@Deprecated`, shown crossed out.
     pub deprecated: bool,
-    /// A Kotlin declaration's type parameters, by name, and those of the
+    /// A declaration's type parameters, by name, and those of the
     /// class it is in.
     pub type_params: Vec<String>,
     pub class_params: Vec<String>,
@@ -240,20 +240,20 @@ pub struct CompletionText {
     pub scope: Option<String>,
 }
 
-/// The names of a Kotlin function's or property's type parameters.
+/// The names of a declaration's type parameters.
 fn type_params(node: Node, text: &str) -> Vec<String> {
     let lists = children(node).into_iter().filter(|c| c.kind() == "type_parameters");
     let params = lists.flat_map(children).filter_map(|p| children(p).into_iter().find(|c| c.kind() == "type_identifier"));
     params.map(|n| text[n.byte_range()].to_owned()).collect()
 }
 
-/// The type parameters of the class a Kotlin member is in.
+/// The type parameters of the class a member is in.
 fn class_params(name: Node, text: &str) -> Vec<String> {
     let mut up = name.parent();
     while let Some(n) = up {
         match n.kind() {
-            "class_declaration" => return type_params(n, text),
-            "object_declaration" | "companion_object" | "object_literal" | "function_body" => break,
+            "class_declaration" | "interface_declaration" | "record_declaration" => return type_params(n, text),
+            "object_declaration" | "companion_object" | "object_literal" | "function_body" | "object_creation_expression" => break,
             _ => up = n.parent(),
         }
     }

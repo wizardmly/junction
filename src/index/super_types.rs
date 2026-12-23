@@ -31,6 +31,18 @@ pub(super) fn of(index: &ProjectIndex, path: &str, lang: Lang, symbol: &Symbol, 
         return names();
     }
     let Some(header) = read(index, path, lang, symbol) else { return names() };
+    with_arguments(&header, symbol, ty)
+}
+
+/// [`of`], of a class declared in `text`.
+pub(super) fn in_text(lang: Lang, text: &str, symbol: &Symbol, ty: &str) -> Vec<String> {
+    match crate::domain::rename::offset_of(text, symbol.line, symbol.col) {
+        Some(at) if !symbol.supers.is_empty() => with_arguments(&header(lang, text, at), symbol, ty),
+        _ => symbol.supers.clone(),
+    }
+}
+
+fn with_arguments(header: &Header, symbol: &Symbol, ty: &str) -> Vec<String> {
     let args = parts(ty).1;
     let bound: HashMap<String, String> = if args.len() == header.params.len() { header.params.iter().cloned().zip(args.into_iter().map(str::to_owned)).collect() } else { HashMap::new() };
     let written = |name: &String| header.supers.iter().find(|s| parts(s).0 == name && s.contains('<'));
