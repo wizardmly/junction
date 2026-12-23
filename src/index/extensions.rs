@@ -51,6 +51,7 @@ pub fn applying<'a>(index: &'a ProjectIndex, types: &[String], wanted: &dyn Fn(&
         if !asked.insert(class.to_owned()) {
             continue;
         }
+        let from = out.len();
         for (path, entry, symbol) in index.subtypes_of(&format!("{}{class}", symbols::EXTENDS)) {
             if entry.lang != Lang::Kotlin || !wanted(&symbol.name) || says(symbol, "hidden") || says(symbol, "local") || is_component(&symbol.name) {
                 continue;
@@ -63,6 +64,8 @@ pub fn applying<'a>(index: &'a ProjectIndex, types: &[String], wanted: &dyn Fn(&
             let receiver = if generic { types.first().cloned().unwrap_or_default() } else { ty.clone() };
             out.push(Extension { path, entry, symbol, receiver, distance: (!generic).then_some(distance) });
         }
+        // The same order each time, whatever the index's.
+        out[from..].sort_by(|a, b| (a.path, a.symbol.line).cmp(&(b.path, b.symbol.line)));
     }
     out
 }

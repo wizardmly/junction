@@ -30,7 +30,7 @@ pub fn candidates(model: &dyn CodeModel, text: &str, offset: usize) -> Option<(S
         return None;
     }
     let types = [CandidateKind::Class, CandidateKind::Interface, CandidateKind::Enum, CandidateKind::TypeAlias];
-    let found: Vec<_> = model.declarations(name, 500).into_iter().filter(|c| c.name == name && types.contains(&c.kind)).collect();
+    let found: Vec<_> = model.declarations(name, 500, &|c| c.name == name && types.contains(&c.kind));
     let mut qualified: Vec<String> = Vec::new();
     for c in &found {
         match &c.import {
@@ -76,11 +76,11 @@ mod tests {
         fn members(&self, _: &CodeContext) -> Vec<Candidate> {
             Vec::new()
         }
-        fn declarations(&self, prefix: &str, _: usize) -> Vec<Candidate> {
+        fn declarations(&self, prefix: &str, _: usize, wanted: &dyn Fn(&Candidate) -> bool) -> Vec<Candidate> {
             let class = |name: &str, q: &str| Candidate { import: Some(q.into()), ..Candidate::new(name, CandidateKind::Class, Scope::Project) };
             [class("Date", "java.util.Date"), class("Date", "java.sql.Date"), class("DateFormat", "java.text.DateFormat"), class("List", "java.util.List"), class("List", "java.awt.List"), class("String", "java.lang.String"), class("Helper", "com.example.Helper")]
                 .into_iter()
-                .filter(|c| c.name.starts_with(prefix))
+                .filter(|c| c.name.starts_with(prefix) && wanted(c))
                 .collect()
         }
         fn keywords(&self) -> &'static [&'static str] {
@@ -114,10 +114,10 @@ mod tests {
             fn members(&self, _: &CodeContext) -> Vec<Candidate> {
                 Vec::new()
             }
-            fn declarations(&self, prefix: &str, _: usize) -> Vec<Candidate> {
+            fn declarations(&self, prefix: &str, _: usize, wanted: &dyn Fn(&Candidate) -> bool) -> Vec<Candidate> {
                 // A library's `Set`; Kotlin's own isn't in any class file.
                 let class = |name: &str, q: &str| Candidate { import: Some(q.into()), ..Candidate::new(name, CandidateKind::Class, Scope::Project) };
-                [class("Set", "javaslang.collection.Set"), class("Date", "java.util.Date")].into_iter().filter(|c| c.name.starts_with(prefix)).collect()
+                [class("Set", "javaslang.collection.Set"), class("Date", "java.util.Date")].into_iter().filter(|c| c.name.starts_with(prefix) && wanted(c)).collect()
             }
             fn keywords(&self) -> &'static [&'static str] {
                 &[]
