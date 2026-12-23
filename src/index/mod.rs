@@ -64,6 +64,7 @@ pub mod overrides;
 mod branches;
 mod smart_cast;
 mod super_types;
+pub mod data_class;
 pub mod special;
 pub mod lsp;
 pub mod service;

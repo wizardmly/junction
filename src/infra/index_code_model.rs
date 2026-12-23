@@ -8,6 +8,7 @@ use std::path::PathBuf;
 
 use crate::domain::completion::{self, Candidate, CandidateKind, CodeContext, CodeModel, Flavor, ImplicitMembers, Scope};
 use crate::domain::imports::ImportStyle;
+use crate::index::data_class;
 use crate::index::extensions;
 use crate::index::implicit_receivers;
 use crate::index::kotlin_types;
@@ -107,6 +108,21 @@ impl<'a> IndexCodeModel<'a> {
         out
     }
 
+    /// The `copy` of a data class `ty`, for a value of the type `actual`.
+    fn copy_of(&self, ty: &str, actual: Option<&str>, scope: Scope) -> Option<Candidate> {
+        let class = data_class::of(self.index, ty)?;
+        let mut c = Candidate::new("copy", CandidateKind::Method, scope);
+        let params: Vec<String> = class.params.iter().map(|(name, ty)| format!("{name}: {} = ...", presentation::short_type(ty))).collect();
+        c.owner = Some(class.symbol.name.clone());
+        c.tail = Some(format!("({})", params.join(", ")));
+        let generic = if class.type_params.is_empty() { class.symbol.name.clone() } else { format!("{}<{}>", class.symbol.name, class.type_params.join(", ")) };
+        c.type_text = Some(generic.clone());
+        if let Some(actual) = actual {
+            kotlin_types::instantiate(&generic, actual, &class.type_params, &mut [&mut c.tail, &mut c.type_text]);
+        }
+        Some(c)
+    }
+
     /// Not to be used from the file: another file's private one, a
     /// library's internal one, one deprecated as hidden (IntelliJ's first
     /// completion leaves out what isn't accessible).
@@ -185,6 +201,9 @@ impl CodeModel for IndexCodeModel<'_> {
         let family = self.lang.family();
         let mut out = Vec::new();
         let mut seen_files = std::collections::HashSet::new();
+        if self.lang == Lang::Kotlin && !type_access {
+            out.extend(types.first().and_then(|ty| self.copy_of(ty, ctx.value_types.first().map(String::as_str), Scope::Project)));
+        }
         for (depth, ty) in types.iter().enumerate() {
             // A smart cast's `Outer.Inner`: that class only, not others of its name.
             let simple = ty.rsplit('.').next().unwrap_or(ty);
@@ -284,7 +303,7 @@ impl CodeModel for IndexCodeModel<'_> {
                     continue;
                 }
                 // Nor is what a function declares, or an object written in one.
-                if self.jvm() && s.container.is_none() && entry.symbols.iter().any(|o| o.line < s.line && s.end_line <= o.end_line) {
+                if self.jvm() && s.container.is_none() && entry.is_local(s) {
                     continue;
                 }
                 let scope = if ProjectIndex::is_external(path) { Scope::Library } else { Scope::Project };
@@ -385,6 +404,7 @@ impl CodeModel for IndexCodeModel<'_> {
             };
             members.extend(self.members(&of).into_iter().map(scoped));
             if receiver.class {
+                members.extend(self.copy_of(&own, None, Scope::Member).filter(|_| kotlin));
                 // What the classes above it have through their name.
                 for class in &of.receivers {
                     members.extend(self.members(&CodeContext { receivers: vec![class.clone()], type_access: true, ..of.clone() }).into_iter().map(scoped));
@@ -876,7 +896,7 @@ mod tests {
         let at = text.find(".\n").unwrap() + 1;
         let out = complete_code::complete(&model, text, at, false, Some(ImportStyle::Kotlin));
         let names: Vec<String> = out.items.into_iter().map(|c| c.candidate.name).collect();
-        assert_eq!(names.first().map(String::as_str), Some("feed"), "{names:?}");
+        assert_eq!(names[..2], ["copy", "feed"], "{names:?}");
         assert!(!names.contains(&"results".to_owned()), "another Success class: {names:?}");
     }
 
@@ -955,6 +975,25 @@ mod tests {
         assert_eq!(listed("fun f(s: RowStore) {\n    s.entries.values.first().|\n}\n"), ["name: String"]);
         assert_eq!(listed("fun f(s: RowStore) {\n    s.all().first().|\n}\n"), ["name: String"]);
         assert_eq!(listed("fun f(s: Store.Slot<Row>) {\n    s.|\n}\n"), ["held: Row"]);
+    }
+
+    #[test]
+    fn a_data_class_has_copy() {
+        let data = "package a\n\ndata class Row(val id: Long, val tags: List<String> = emptyList()) {\n    fun next() = 1\n}\ndata class Cell<T>(val held: T)\nclass Plain(val id: Long)\ndata class Own(val id: Long) {\n    fun copy(): Own = this\n}\n";
+        let (_dir, index) = project(&[("a/Row.kt", data)]);
+        let model = IndexCodeModel::new(&index, Lang::Kotlin, "Main.kt");
+        let listed = |code: &str| -> Vec<String> {
+            let text = format!("package a\n\n{code}");
+            let out = complete_code::complete(&model, &text.replacen('|', "", 1), text.find('|').unwrap(), false, Some(ImportStyle::Kotlin));
+            out.items.into_iter().map(|c| c.candidate).filter(|c| c.name == "copy").map(|c| format!("{}: {}", c.tail.unwrap_or_default(), c.type_text.unwrap_or_default())).collect()
+        };
+        assert_eq!(listed("fun f(r: Row) {\n    r.|\n}\n"), ["(id: Long = ..., tags: List<String> = ...): Row"]);
+        assert_eq!(listed("fun f(c: Cell<Int>) {\n    c.co|\n}\n"), ["(held: Int = ...): Cell<Int>"]);
+        assert_eq!(listed("fun f(c: Row) {\n    with(c) { co| }\n}\n").len(), 1);
+        assert_eq!(listed("data class Row(val id: Long) {\n    fun f() {\n        co|\n    }\n}\n").len(), 1);
+        assert_eq!(listed("fun f(p: Plain) {\n    p.co|\n}\n"), Vec::<String>::new());
+        assert_eq!(listed("fun f() {\n    Row.co|\n}\n"), Vec::<String>::new());
+        assert_eq!(listed("fun f(o: Own) {\n    o.co|\n}\n"), ["(): Own"]);
     }
 
     #[test]
