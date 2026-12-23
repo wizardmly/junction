@@ -7,6 +7,8 @@
 //! IntelliJ's own tests see).
 
 use std::borrow::Cow;
+use std::cell::OnceCell;
+use std::ops::Range;
 
 use super::live_templates::{Template, Var};
 use super::surround::Surrounder;
@@ -76,6 +78,13 @@ pub struct Postfix {
     pub ty: Ty,
 }
 
+impl Postfix {
+    /// What goes in the template is the expression negated.
+    pub fn negates(&self) -> bool {
+        matches!(self.key, "else" | "unless" | "not")
+    }
+}
+
 const fn t(key: &'static str, example: &'static str, value: &'static str, statement: bool, ty: Ty) -> Postfix {
     Postfix { key, example, action: Action::Template(value), statement, ty }
 }
@@ -90,7 +99,7 @@ const fn s(key: &'static str, example: &'static str, surrounder: Surrounder, sta
 /// both apply, as IntelliJ's `findApplicableTemplate` the first).
 pub const KOTLIN: &[Postfix] = &[
     t("if", "if (expr) {}", "if ($SELECTION$) {\n$END$\n}", true, Ty::AnyBoolean),
-    t("else", "if (!expr) {}", "if (!$SELECTION$) {\n$END$\n}", true, Ty::AnyBoolean),
+    t("else", "if (!expr) {}", "if ($SELECTION$) {\n$END$\n}", true, Ty::AnyBoolean),
     t("par", "(expr)", "($SELECTION$)$END$", false, Ty::Any),
     t("assert", "assert(expr)", "assert($SELECTION$)$END$", true, Ty::Boolean),
     t("sout", "println(expr)", "println($SELECTION$)$END$", true, Ty::NotUnit),
@@ -116,13 +125,13 @@ pub const KOTLIN: &[Postfix] = &[
     t("setOf", "setOf(expr)", "setOf($SELECTION$)$END$", false, Ty::Any),
     t("arrayOf", "arrayOf(expr)", "arrayOf($SELECTION$)$END$", false, Ty::Any),
     t("sequenceOf", "sequenceOf(expr)", "sequenceOf($SELECTION$)$END$", false, Ty::Any),
-    t("unless", "if (!expr) {}", "if (!$SELECTION$) {\n$END$\n}", true, Ty::Boolean),
+    t("unless", "if (!expr) {}", "if ($SELECTION$) {\n$END$\n}", true, Ty::Boolean),
     t("notnull", "if (expr != null) {}", "if ($SELECTION$ != null) {\n$END$\n}", true, Ty::Nullable),
     t("nn", "if (expr != null) {}", "if ($SELECTION$ != null) {\n$END$\n}", true, Ty::Nullable),
     t("null", "if (expr == null) {}", "if ($SELECTION$ == null) {\n$END$\n}", true, Ty::Nullable),
     s("try", "try { code } catch (e: Exception) { }", Surrounder::TryCatchExpression, true),
     s("when", "when (expr)", Surrounder::When, false),
-    t("not", "!expr", "!$SELECTION$$END$", false, Ty::Boolean),
+    t("not", "!expr", "$SELECTION$$END$", false, Ty::Boolean),
     Postfix { key: "val", example: "val name = expression", action: Action::Introduce(false), statement: false, ty: Ty::Any },
     Postfix { key: "var", example: "var name = expression", action: Action::Introduce(true), statement: false, ty: Ty::Any },
     t("arg", "functionCall(expr)", "$CALL$($SELECTION$$END$)", true, Ty::Any),
@@ -135,7 +144,7 @@ pub const JAVA: &[Postfix] = &[
     t("arg", "functionCall(expr)", "$CALL$($SELECTION$$END$)", false, Ty::Any),
     t("assert", "assert expr", "assert $SELECTION$;$END$", true, Ty::Boolean),
     s("cast", "((SomeType) expr)", Surrounder::Cast, false),
-    t("else", "if (!expr)", "if (!$SELECTION$) {\n$END$\n}", true, Ty::Boolean),
+    t("else", "if (!expr)", "if ($SELECTION$) {\n$END$\n}", true, Ty::Boolean),
     t("for", "for (T item : expr)", "for ($TYPE$ $NAME$ : $SELECTION$) {\n$END$\n}", true, Ty::Iterable),
     t("format", "String.format(expr)", "String.format($SELECTION$, $END$)", false, Ty::Str),
     t("fori", "for (int i = 0; i < expr.length; i++)", "for ($TYPE$ $I$ = 0; $I$ < $BOUND$; $I$++) {\n$END$\n}", true, Ty::Indexed),
@@ -144,10 +153,10 @@ pub const JAVA: &[Postfix] = &[
     t("inst", "expr instanceof Type ? ((Type) expr). : null", "$SELECTION$ instanceof $TYPE$ ? (($TYPE$) $SELECTION$)$END$ : null;", false, Ty::NotPrimitive),
     t("instanceof", "expr instanceof Type ? ((Type) expr). : null", "$SELECTION$ instanceof $TYPE$ ? (($TYPE$) $SELECTION$)$END$ : null;", false, Ty::NotPrimitive),
     t("iter", "for (T item : expr)", "for ($TYPE$ $NAME$ : $SELECTION$) {\n$END$\n}", true, Ty::Iterable),
-    t("lambda", "() -> expr", "() -> $SELECTION$$END$", false, Ty::Any),
+    t("lambda", "() -> expr", "() -> $SELECTION$$END$", true, Ty::Any),
     t("new", "new T()", "new $SELECTION$($END$)", false, Ty::Constructor),
     t("nn", "if (expr != null)", "if ($SELECTION$ != null) {\n$END$\n}", true, Ty::NotPrimitive),
-    t("not", "!expr", "!$SELECTION$$END$", false, Ty::Boolean),
+    t("not", "!expr", "$SELECTION$$END$", false, Ty::Boolean),
     t("notnull", "if (expr != null)", "if ($SELECTION$ != null) {\n$END$\n}", true, Ty::NotPrimitive),
     t("null", "if (expr == null)", "if ($SELECTION$ == null) {\n$END$\n}", true, Ty::NotPrimitive),
     t("opt", "Optional.ofNullable(expr)", "$OPTIONAL$($SELECTION$)$END$", false, Ty::Any),
@@ -168,11 +177,26 @@ pub const JAVA: &[Postfix] = &[
 /// What is asked of the code around the expression.
 pub struct Code<'a> {
     /// The type of the expression at a range, where it can be told.
-    pub type_of: &'a dyn Fn(std::ops::Range<usize>) -> Option<String>,
+    pub type_of: &'a dyn Fn(Range<usize>) -> Option<String>,
     /// A data class's visible properties.
     pub data_class: &'a dyn Fn(&str) -> Option<Vec<String>>,
     /// Whether values of a class of the project or a library are iterated.
     pub iterates: &'a dyn Fn(&str) -> Option<bool>,
+    /// The expressions that end where the one at a range does, itself
+    /// first, then those around it (`b`, `a == b`); none when the code
+    /// there can't be read.
+    pub operands: &'a dyn Fn(Range<usize>) -> Vec<Operand>,
+}
+
+/// An expression a template may be put around.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Operand {
+    pub range: Range<usize>,
+    /// A whole statement (`StatementFilter`, Java's `selectorTopmost`);
+    /// None when the code there doesn't say.
+    pub statement: Option<bool>,
+    /// It has a `!` before it already.
+    pub negated: bool,
 }
 
 /// Which templates are looked for.
@@ -190,43 +214,92 @@ pub enum Match {
 pub struct Found {
     /// Each that applies, in the provider's order: Tab takes the first,
     /// the popup lists them all.
-    pub templates: Vec<&'static Postfix>,
-    /// The expression.
-    pub range: std::ops::Range<usize>,
+    pub templates: Vec<Applied>,
+    /// The expressions that end at the dot, innermost first.
+    pub expressions: Vec<Expression>,
     pub dot: usize,
+}
+
+/// A template with the expressions it applies to, which are the ones to
+/// choose from when there are several.
+pub struct Applied {
+    pub postfix: &'static Postfix,
+    /// Their places in [`Found::expressions`].
+    pub expressions: Vec<usize>,
+}
+
+/// An expression a template goes around.
+#[derive(Clone, Debug, Default)]
+pub struct Expression {
+    pub range: Range<usize>,
+    /// Its type, where it was asked for and shows.
+    pub ty: Option<String>,
     /// `for destructuring`'s names, where it applies.
     pub components: Option<Vec<String>>,
-    /// The expression's type, where it was asked for and shows.
-    pub ty: Option<String>,
+    /// It negated, for the templates that do.
+    pub negated: Option<String>,
+}
+
+/// An expression at the dot, its type asked for only once.
+struct Asked<'a> {
+    operand: Operand,
+    text: &'a str,
+    /// The one the dot is right after, not one around it.
+    innermost: bool,
+    ty: OnceCell<Option<String>>,
+    components: OnceCell<Option<Vec<String>>>,
+}
+
+impl Asked<'_> {
+    fn into_expression(self) -> Expression {
+        Expression { range: self.operand.range, ty: self.ty.into_inner().flatten(), components: self.components.into_inner().flatten(), negated: None }
+    }
+}
+
+/// The templates of `table` typed at `site`, each with the expressions
+/// there it applies to: `fits` tells whether its type does, None when
+/// that can't be told.
+fn applied(site: &Site, table: &'static [Postfix], asked: Vec<Asked>, fits: impl Fn(&Postfix, &Asked) -> Option<bool>) -> Option<Found> {
+    let mut templates = Vec::new();
+    for postfix in site.templates(table) {
+        let (mut sure, mut maybe) = (Vec::new(), Vec::new());
+        for (i, e) in asked.iter().enumerate().filter(|(_, e)| !postfix.statement || e.operand.statement == Some(true)) {
+            match fits(postfix, e) {
+                Some(true) => sure.push(i),
+                // An unknown type is most likely some object's.
+                None if matches!(postfix.ty, Ty::NotUnit | Ty::With | Ty::NotPrimitive) => sure.push(i),
+                None if site.is_key(postfix) => maybe.push(i),
+                _ => {}
+            }
+        }
+        let expressions = if sure.is_empty() { maybe } else { sure };
+        if !expressions.is_empty() {
+            templates.push(Applied { postfix, expressions });
+        }
+    }
+    (!templates.is_empty()).then(|| Found { templates, expressions: asked.into_iter().map(Asked::into_expression).collect(), dot: site.dot })
 }
 
 /// The Kotlin postfix templates typed before `cursor` that apply there.
 pub fn at_kotlin(text: &str, cursor: usize, matching: Match, code: &Code) -> Option<Found> {
     let site = site(KOTLIN, text, cursor, matching)?;
-    let expr = &text[site.start..site.end];
-    if matching == Match::Prefix && expr.bytes().all(|c| c.is_ascii_digit() || c == b'_') {
-        // A decimal number on its way: `1.`.
-        return None;
-    }
-    let ty = std::cell::OnceCell::new();
-    // A class's name isn't a value of it.
-    let class = |t: &String| t.as_str() == expr.rsplit('.').next().unwrap_or(expr) && expr != "Unit";
-    let ty = || ty.get_or_init(|| if is_int_literal(expr) { Some("Int".to_owned()) } else { (code.type_of)(site.start..site.end).filter(|t| !class(t)) }).as_deref();
-    let components = std::cell::OnceCell::new();
-    let components = || components.get_or_init(|| destructuring(ty(), expr, code.data_class)).clone();
-    let fits = |p: &Postfix| match p.ty {
-        Ty::Destructuring => Some(components().is_some()),
-        Ty::Spread if !is_argument(text, site.start) => Some(false),
-        _ => kotlin_fits(p.ty, expr, ty(), code.iterates),
+    let ty = |e: &Asked| {
+        // A class's name isn't a value of it.
+        let class = |t: &String| t.as_str() == e.text.rsplit('.').next().unwrap_or(e.text) && e.text != "Unit";
+        let ask = || if is_int_literal(e.text) { Some("Int".to_owned()) } else { (code.type_of)(e.operand.range.clone()).filter(|t| !class(t)) };
+        e.ty.get_or_init(ask).clone()
     };
-    let templates: Vec<&'static Postfix> = site.templates(KOTLIN).filter(|p| site.takes(p, fits(p))).collect();
-    if templates.is_empty() {
-        return None;
-    }
-    let components = templates.iter().any(|p| p.ty == Ty::Destructuring).then(components).flatten();
-    // `arrayOf` asks for the type too.
-    let known = templates.iter().any(|p| p.key == "arrayOf" || p.ty != Ty::Any).then(ty).flatten().map(str::to_owned);
-    Some(Found { templates, range: site.start..site.end, dot: site.dot, components, ty: known })
+    applied(&site, KOTLIN, site.expressions(text, site.start, code)?, |p, e| match p.ty {
+        Ty::Destructuring => Some(e.components.get_or_init(|| destructuring(ty(e).as_deref(), e.text, code.data_class)).is_some()),
+        Ty::Spread if !is_argument(text, e.operand.range.start) => Some(false),
+        // `!!x` isn't meant.
+        _ if p.key == "not" && e.operand.negated => Some(false),
+        _ => {
+            // `arrayOf` asks for the type too.
+            let known = if p.ty != Ty::Any || p.key == "arrayOf" { ty(e) } else { None };
+            kotlin_fits(p.ty, e.text, known.as_deref(), code.iterates)
+        }
+    })
 }
 
 const KOTLIN_PRIMITIVES: &[&str] = &["Boolean", "Byte", "Char", "Short", "Int", "Long", "Float", "Double"];
@@ -340,24 +413,17 @@ fn first_type_argument(ty: &str) -> Option<&str> {
     (!first.is_empty() && first != "*").then_some(first)
 }
 
-/// The Java postfix templates typed before `cursor`; `type_of` giving the
-/// expression's type at a range where known (their filter, IntelliJ's
-/// `JavaPostfixTemplateExpressionCondition`).
-pub fn at_java(text: &str, cursor: usize, matching: Match, type_of: &dyn Fn(std::ops::Range<usize>) -> Option<String>) -> Option<Found> {
+/// The Java postfix templates typed before `cursor` that apply there
+/// (their filter, IntelliJ's `JavaPostfixTemplateExpressionCondition`).
+pub fn at_java(text: &str, cursor: usize, matching: Match, code: &Code) -> Option<Found> {
     let site = site(JAVA, text, cursor, matching)?;
     // `new Foo()`: the `new` belongs to it.
     let start = java_start(text, site.start);
-    let expr = &text[start..site.end];
-    if matching == Match::Prefix && expr.bytes().all(|c| c.is_ascii_digit() || c == b'_') {
-        return None;
-    }
-    let known = std::cell::OnceCell::new();
-    let known = || known.get_or_init(|| literal_type(expr).map(str::to_owned).or_else(|| type_of(start..site.end))).as_deref();
-    let templates: Vec<&'static Postfix> = site.templates(JAVA).filter(|p| site.takes(p, java_fits(p.ty, expr, known))).collect();
-    if templates.is_empty() {
-        return None;
-    }
-    Some(Found { templates, range: start..site.end, dot: site.dot, components: None, ty: known().map(str::to_owned) })
+    applied(&site, JAVA, site.expressions(text, start, code)?, |p, e| {
+        let literal = || literal_type(e.text).filter(|_| e.innermost).map(str::to_owned);
+        let known = e.ty.get_or_init(|| literal().or_else(|| (code.type_of)(e.operand.range.clone())));
+        java_fits(p.ty, e.text, known.as_deref())
+    })
 }
 
 /// Where a postfix template is typed: the word after the dot, the
@@ -367,8 +433,10 @@ struct Site<'a> {
     start: usize,
     end: usize,
     dot: usize,
-    /// The expression is a whole statement.
+    /// The expression is a whole statement, by the code before it.
     statement: bool,
+    /// It names a type (`x is Foo`): only one around it is a value.
+    class: bool,
     matching: Match,
 }
 
@@ -379,13 +447,29 @@ impl Site<'_> {
 
     /// The templates of `table` the typed word asks for.
     fn templates(&self, table: &'static [Postfix]) -> impl Iterator<Item = &'static Postfix> {
-        table.iter().filter(|p| (self.is_key(p) || self.matching == Match::Prefix && p.key.starts_with(self.typed)) && (self.statement || !p.statement))
+        table.iter().filter(|p| self.is_key(p) || self.matching == Match::Prefix && p.key.starts_with(self.typed))
     }
 
-    /// Whether `p` is taken, given whether its type fits.
-    fn takes(&self, p: &Postfix, fits: Option<bool>) -> bool {
-        // An unknown type is most likely some object's.
-        fits.unwrap_or_else(|| self.is_key(p) || matches!(p.ty, Ty::NotUnit | Ty::With | Ty::NotPrimitive))
+    /// The expressions that end at the dot, the innermost starting at
+    /// `start`; None when nothing goes around what is there.
+    fn expressions<'t>(&self, text: &'t str, start: usize, code: &Code) -> Option<Vec<Asked<'t>>> {
+        let expr = &text[start..self.end];
+        if self.matching == Match::Prefix && expr.bytes().all(|c| c.is_ascii_digit() || c == b'_') {
+            // A decimal number on its way: `1.`.
+            return None;
+        }
+        let mut operands = (code.operands)(start..self.end);
+        if operands.is_empty() && !self.class {
+            operands.push(Operand { range: start..self.end, statement: None, negated: false });
+        }
+        let asked = |mut operand: Operand| {
+            let innermost = operand.range.start == start;
+            if innermost && operand.statement.is_none() {
+                operand.statement = Some(self.statement);
+            }
+            Asked { text: &text[operand.range.clone()], innermost, operand, ty: OnceCell::new(), components: OnceCell::new() }
+        };
+        (!operands.is_empty()).then(|| operands.into_iter().map(asked).collect())
     }
 }
 
@@ -416,10 +500,11 @@ fn site<'a>(table: &'static [Postfix], text: &'a str, cursor: usize, matching: M
     // `val x: Foo.Bar`: a type's name, not a value.
     let before = text[..start].trim_end();
     let class = text[start..end].starts_with(|c: char| c.is_uppercase()) && !text[start..end].contains('(');
-    if class && (before.ends_with(':') && !before.ends_with("::") || [" is", " !is", " as", " as?"].iter().any(|k| before.ends_with(k)) || text[..start].ends_with('<')) {
+    if class && (before.ends_with(':') && !before.ends_with("::") || text[..start].ends_with('<')) {
         return None;
     }
-    Some(Site { typed, start, end, dot, statement: is_statement(text, start), matching })
+    let class = class && [" is", " !is", " as", " as?", " instanceof"].iter().any(|k| before.ends_with(k));
+    Some(Site { typed, start, end, dot, statement: is_statement(text, start), class, matching })
 }
 
 /// Whether what starts at `start` starts a statement: after a line's
@@ -494,16 +579,16 @@ fn is_iterable(ty: &str) -> bool {
 
 /// Whether a Java template wanting `ty` applies to `expr`, whose type
 /// `known` gives where it shows; None when that can't be told.
-fn java_fits<'a>(ty: Ty, expr: &str, known: impl Fn() -> Option<&'a str>) -> Option<bool> {
+fn java_fits(ty: Ty, expr: &str, known: Option<&str>) -> Option<bool> {
     match ty {
-        Ty::Any => Some(known() != Some("void")),
-        Ty::Boolean => known().map(|t| t == "boolean" || simple(t) == "Boolean").or_else(|| (!maybe_boolean(expr)).then_some(false)),
-        Ty::NotPrimitive => known().map(|t| !PRIMITIVES.contains(&t) && t != "void"),
-        Ty::Iterable => known().map(is_iterable),
-        Ty::Indexed => known().map(|t| is_number(t) || t.ends_with("[]") || is_list(t)),
-        Ty::Throwable => known().map(|t| ["Exception", "Error", "Throwable"].iter().any(|k| simple(t).ends_with(k))),
-        Ty::Str => Some(known().is_some_and(|t| simple(t) == "String")),
-        Ty::Array => Some(known().is_some_and(|t| t.ends_with("[]"))),
+        Ty::Any => Some(known != Some("void")),
+        Ty::Boolean => known.map(|t| t == "boolean" || simple(t) == "Boolean").or_else(|| (!maybe_boolean(expr)).then_some(false)),
+        Ty::NotPrimitive => known.map(|t| !PRIMITIVES.contains(&t) && t != "void"),
+        Ty::Iterable => known.map(is_iterable),
+        Ty::Indexed => known.map(|t| is_number(t) || t.ends_with("[]") || is_list(t)),
+        Ty::Throwable => known.map(|t| ["Exception", "Error", "Throwable"].iter().any(|k| simple(t).ends_with(k))),
+        Ty::Str => Some(known.is_some_and(|t| simple(t) == "String")),
+        Ty::Array => Some(known.is_some_and(|t| t.ends_with("[]"))),
         Ty::Constructor => Some(is_constructor(expr)),
         // Kotlin's.
         _ => Some(true),
@@ -607,7 +692,7 @@ fn string_open(b: &[u8], close: usize) -> Option<usize> {
 
 /// Where the expression ending at `end` (before `.key`) starts: a chain of
 /// names, calls, indexing and lambdas joined by `.` / `?.`, a literal; the
-/// innermost such expression (IntelliJ offers the enclosing ones too).
+/// innermost such expression ([`Code::operands`] gives those around it).
 pub fn expression_start(text: &str, end: usize) -> Option<usize> {
     let b = text.as_bytes();
     // `.key` starting a line of its own.
@@ -704,7 +789,6 @@ pub fn item_name(expr: &str) -> String {
 /// its selection.
 pub fn template(p: &Postfix, expr: &str, components: Option<&[String]>, ty: Option<&str>) -> Option<Template> {
     let Action::Template(value) = p.action else { return None };
-    let value = if p.key == "not" && needs_parentheses(expr) { "!($SELECTION$)$END$" } else { value };
     let var = |name: &'static str, default: String| Var { name: Cow::Borrowed(name), default: Cow::Owned(default), stop: true, copy_of: None, computed: None, skip: false };
     let mut vars = Vec::new();
     // `for ((key, value) in map)`: a variable for each name.
@@ -749,9 +833,6 @@ pub fn template_java(p: &Postfix, expr: &str, known: Option<&str>) -> Option<(Te
     let Action::Template(value) = p.action else { return None };
     let mut value = value.to_owned();
     let mut imports = Vec::new();
-    if needs_parentheses(expr) {
-        value = value.replace("!$SELECTION$", "!($SELECTION$)");
-    }
     match p.key {
         "new" if expr.ends_with(')') => value = "new $SELECTION$$END$".to_owned(),
         "fori" | "forr" => {
@@ -810,8 +891,27 @@ pub fn template_java(p: &Postfix, expr: &str, known: Option<&str>) -> Option<(Te
     Some((template, imports))
 }
 
-/// Whether `expr` takes parentheses to be negated by `.not`: `!x`,
-/// `!(a && b)`.
+/// The text of `expression` that goes in `p`'s template.
+pub fn wrapped(p: &Postfix, expression: &Expression, text: &str) -> String {
+    let expr = &text[expression.range.clone()];
+    if !p.negates() {
+        return expr.to_owned();
+    }
+    let plain = || if needs_parentheses(expr) { format!("!({expr})") } else { format!("!{expr}") };
+    expression.negated.clone().unwrap_or_else(plain)
+}
+
+/// `(a && b)` → `a && b`: Java's `.if` brings its own parentheses.
+pub fn unparenthesized(expr: &str) -> &str {
+    let inside = |e: &str| e.ends_with(')') && open_of(e.as_bytes(), e.len() - 1) == Some(0);
+    let mut expr = expr;
+    while inside(expr) {
+        expr = expr[1..expr.len() - 1].trim();
+    }
+    expr
+}
+
+/// Whether `expr` takes parentheses to be negated: `!x`, `!(a && b)`.
 fn needs_parentheses(expr: &str) -> bool {
     let mut depth = 0;
     for c in expr.chars() {
@@ -833,16 +933,24 @@ mod tests {
     fn kotlin(text: &str, matching: Match, ty: Option<&str>) -> Option<Found> {
         let data_class = |name: &str| (name == "Topic").then(|| vec!["id".to_owned(), "name".to_owned()]);
         let iterates = |t: &str| Some(["List", "Map", "Set", "String", "Array"].iter().any(|k| kotlin_simple(t).ends_with(k)));
-        at_kotlin(text, text.len(), matching, &Code { type_of: &|_| ty.map(str::to_owned), data_class: &data_class, iterates: &iterates })
+        at_kotlin(text, text.len(), matching, &Code { type_of: &|_| ty.map(str::to_owned), data_class: &data_class, iterates: &iterates, operands: &|_| Vec::new() })
+    }
+
+    fn java_at(text: &str, matching: Match, type_of: &dyn Fn(Range<usize>) -> Option<String>) -> Option<Found> {
+        at_java(text, text.len(), matching, &Code { type_of, data_class: &|_| None, iterates: &|_| None, operands: &|_| Vec::new() })
+    }
+
+    fn keys(found: Option<Found>) -> String {
+        found.map(|f| f.templates.iter().map(|t| t.postfix.key).collect::<Vec<_>>().join(" ")).unwrap_or_default()
     }
 
     fn at(text: &str) -> Option<(&'static Postfix, std::ops::Range<usize>)> {
-        kotlin(text, Match::Key, None).map(|f| (f.templates[0], f.range))
+        kotlin(text, Match::Key, None).map(|f| (f.templates[0].postfix, f.expressions[0].range.clone()))
     }
 
     /// The keys the popup lists.
     fn listed(text: &str, ty: Option<&str>) -> String {
-        kotlin(text, Match::Prefix, ty).map(|f| f.templates.iter().map(|p| p.key).collect::<Vec<_>>().join(" ")).unwrap_or_default()
+        keys(kotlin(text, Match::Prefix, ty))
     }
 
     fn expr(text: &str) -> &str {
@@ -879,7 +987,7 @@ mod tests {
 
     #[test]
     fn number_loops_for_an_int() {
-        let example = |text: &str, ty: Option<&str>| kotlin(text, Match::Key, ty).map(|f| f.templates[0].example);
+        let example = |text: &str, ty: Option<&str>| kotlin(text, Match::Key, ty).map(|f| f.templates[0].postfix.example);
         assert_eq!(example("    42.fori", None), Some("for (i in 0 until number)"));
         assert_eq!(example("    count.forr", Some("Int")), Some("for (i in number downTo 0)"));
         assert_eq!(example("    topics.fori", Some("List<Topic>")), Some("for ((index, name) in expr.withIndex())"));
@@ -914,9 +1022,9 @@ mod tests {
 
     fn java(text: &str, ty: Option<&str>) -> Option<(&'static str, String)> {
         let ty = ty.map(str::to_owned);
-        at_java(text, text.len(), Match::Key, &|_| ty.clone()).map(|f| {
-            let p = f.templates[0];
-            let (template, _) = template_java(p, &text[f.range.clone()], f.ty.as_deref()).unwrap_or_else(|| (Template { name: Cow::Borrowed(""), description: Cow::Borrowed(""), value: Cow::Borrowed(""), vars: Cow::Owned(Vec::new()), contexts: Cow::Borrowed(&[]) }, Vec::new()));
+        java_at(text, Match::Key, &|_| ty.clone()).map(|f| {
+            let (p, e) = (f.templates[0].postfix, &f.expressions[0]);
+            let (template, _) = template_java(p, &text[e.range.clone()], e.ty.as_deref()).unwrap_or_else(|| (Template { name: Cow::Borrowed(""), description: Cow::Borrowed(""), value: Cow::Borrowed(""), vars: Cow::Owned(Vec::new()), contexts: Cow::Borrowed(&[]) }, Vec::new()));
             (p.key, template.value.into_owned())
         })
     }
@@ -928,7 +1036,7 @@ mod tests {
         assert_eq!(java("        user.nn", Some("User")).unwrap().1, "if ($SELECTION$ != null) {\n$END$\n}");
         assert_eq!(java("        count.nn", Some("int")), None, "a primitive is never null");
         assert_eq!(java("        a == b.else", None), None, "the innermost expression, `b`, isn't a statement");
-        assert_eq!(java("        ok.else", Some("boolean")).unwrap().1, "if (!$SELECTION$) {\n$END$\n}");
+        assert_eq!(java("        ok.else", Some("boolean")).unwrap().1, "if ($SELECTION$) {\n$END$\n}");
         assert_eq!(java("        name.if", Some("String")), None, "not a boolean");
         assert_eq!(java("        x.soutv", None).unwrap().1, "System.out.println(\"x = \" + $SELECTION$);$END$");
         assert_eq!(java("        return \"%d\".format", None).map(|j| j.0), Some("format"));
@@ -945,8 +1053,8 @@ mod tests {
         assert_eq!(java("        10.forr", None).unwrap().1, "for (int $I$ = $SELECTION$; $I$ > 0; $I$--) {\n$END$\n}");
         assert_eq!(java("        name.fori", Some("String")), None);
         assert_eq!(java("        name.for", Some("String")), None);
-        let f = at_java("        topics.for", 18, Match::Key, &|_| Some("List<? extends Topic>".to_owned())).unwrap();
-        let (template, _) = template_java(f.templates[0], &"        topics.for"[f.range], f.ty.as_deref()).unwrap();
+        let f = java_at("        topics.for", Match::Key, &|_| Some("List<? extends Topic>".to_owned())).unwrap();
+        let (template, _) = template_java(f.templates[0].postfix, "topics", f.expressions[0].ty.as_deref()).unwrap();
         assert_eq!(template.vars.iter().map(|v| v.default.as_ref()).collect::<Vec<_>>(), ["Topic", "topic"]);
         assert_eq!(element_type(Some("Map<String, List<Integer>>")), "String");
         assert_eq!(element_type(Some("int[][]")), "int[]");
@@ -959,8 +1067,8 @@ mod tests {
         assert_eq!(java("        Foo(1, 2).new", None).unwrap().1, "new $SELECTION$$END$");
         assert_eq!(java("        foo.new", None), None, "not a class");
         assert_eq!(java("        x = new Foo().par", None).unwrap().1, "($SELECTION$)$END$");
-        let f = at_java("        x = new Foo().par", 25, Match::Key, &|_| None).unwrap();
-        assert_eq!((f.templates[0].key, &"        x = new Foo().par"[f.range]), ("par", "new Foo()"));
+        let f = java_at("        x = new Foo().par", Match::Key, &|_| None).unwrap();
+        assert_eq!((f.templates[0].postfix.key, &"        x = new Foo().par"[f.expressions[0].range.clone()]), ("par", "new Foo()"));
         let (template, imports) = template_java(java_find("opt"), "count", Some("int")).unwrap();
         assert_eq!((template.value.as_ref(), imports), ("OptionalInt.of($SELECTION$)$END$", vec!["java.util.OptionalInt".to_owned()]));
         let (template, imports) = template_java(java_find("opt"), "user", Some("User")).unwrap();
@@ -998,14 +1106,14 @@ mod tests {
     #[test]
     fn for_destructuring_comes_before_for() {
         let found = kotlin("    scores.for", Match::Key, Some("Map<String, Int>")).unwrap();
-        assert_eq!(found.templates.iter().map(|p| p.example).collect::<Vec<_>>(), ["for ((key, value) in expr) {}", "for (item in expr) {}"]);
-        assert_eq!(found.components.as_deref(), Some(&["key".to_owned(), "value".to_owned()][..]));
-        let template = template(found.templates[0], "scores", found.components.as_deref(), None).unwrap();
+        assert_eq!(found.templates.iter().map(|t| t.postfix.example).collect::<Vec<_>>(), ["for ((key, value) in expr) {}", "for (item in expr) {}"]);
+        assert_eq!(found.expressions[0].components.as_deref(), Some(&["key".to_owned(), "value".to_owned()][..]));
+        let template = template(found.templates[0].postfix, "scores", found.expressions[0].components.as_deref(), None).unwrap();
         assert_eq!(template.value, "for (($COMPONENT0$, $COMPONENT1$) in $SELECTION$) {\n$END$\n}");
         assert_eq!(template.vars.iter().map(|v| v.default.as_ref()).collect::<Vec<_>>(), ["key", "value"]);
         let plain = kotlin("    names.for", Match::Key, Some("List<String>")).unwrap();
         assert_eq!(plain.templates.len(), 1);
-        assert_eq!(plain.components, None);
+        assert_eq!(plain.expressions[0].components, None);
     }
 
     #[test]
@@ -1065,7 +1173,7 @@ mod tests {
 
     #[test]
     fn java_lists_by_prefix_and_type() {
-        let listed = |text: &str, ty: Option<&str>| at_java(text, text.len(), Match::Prefix, &|_| ty.map(str::to_owned)).map(|f| f.templates.iter().map(|p| p.key).collect::<Vec<_>>().join(" ")).unwrap_or_default();
+        let listed = |text: &str, ty: Option<&str>| keys(java_at(text, Match::Prefix, &|_| ty.map(str::to_owned)));
         assert_eq!(listed("        user.n", Some("User")), "nn notnull null");
         assert_eq!(listed("        items.f", Some("List<String>")), "for fori forr");
         assert_eq!(listed("        count.f", Some("int")), "fori forr");

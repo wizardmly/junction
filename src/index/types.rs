@@ -212,6 +212,26 @@ fn resolve(finder: &Finder, lang: Lang, node: Node, text: &str, depth: usize) ->
     }
     match (lang, node.kind()) {
         (_, "parenthesized_expression") => resolve(finder, lang, node.named_child(0)?, text, depth + 1),
+        // Arithmetic: a String with `+`, else the wider number.
+        (Lang::Java, "binary_expression") => {
+            let operator = &text[node.child_by_field_name("operator")?.byte_range()];
+            if !matches!(operator, "+" | "-" | "*" | "/" | "%") {
+                return None;
+            }
+            let of = |field: &str| resolve(finder, lang, node.child_by_field_name(field)?, text, depth + 1).map(|(t, _)| t);
+            let (left, right) = (of("left"), of("right"));
+            if operator == "+" && [&left, &right].iter().any(|t| t.as_deref() == Some("String")) {
+                return Some(("String".to_owned(), text.to_owned()));
+            }
+            let width = |ty: String| match ty.as_str() {
+                "byte" | "short" | "char" | "int" | "Byte" | "Short" | "Character" | "Integer" => Some(0),
+                "long" | "Long" => Some(1),
+                "float" | "Float" => Some(2),
+                "double" | "Double" => Some(3),
+                _ => None,
+            };
+            Some((["int", "long", "float", "double"][width(left?)?.max(width(right?)?)].to_owned(), text.to_owned()))
+        }
         (Lang::Java, "method_invocation") => {
             let name = &text[node.child_by_field_name("name")?.byte_range()];
             let arity = argument_count(node.child_by_field_name("arguments"));
@@ -221,7 +241,7 @@ fn resolve(finder: &Finder, lang: Lang, node: Node, text: &str, depth: usize) ->
                 Some(o) if o.kind() == "super" => finder.superclass_of(&enclosing_class(node, text)?, text)?,
                 Some(o) => receiver(finder, lang, o, node, text, depth)?,
             };
-            member_type(finder, &receiver, text, Member::Method(name, arity), lang)
+            member_type(finder, &receiver, text, Member::Method(name, arity), lang).or_else(|| Some((jdk_method(&receiver, name)?, text.to_owned())))
         }
         (Lang::Java, "field_access") => {
             let name = &text[node.child_by_field_name("field")?.byte_range()];
@@ -260,6 +280,38 @@ fn resolve(finder: &Finder, lang: Lang, node: Node, text: &str, depth: usize) ->
             let receiver = receiver(finder, lang, node.named_child(0)?, node, text, depth)?;
             member_type(finder, &receiver, text, Member::Field(name), lang)
         }
+        _ => None,
+    }
+}
+
+/// What the everyday methods of Java's strings, collections and
+/// `Optional` return, for when the JDK's sources aren't there to read.
+fn jdk_method(receiver: &str, name: &str) -> Option<String> {
+    let arguments = type_arguments(receiver);
+    let class = bare_type(receiver);
+    let class = class.rsplit('.').next().unwrap_or(class);
+    let argument = |i: usize| arguments.get(i).filter(|a| !a.starts_with('?')).cloned();
+    let list = class.ends_with("List");
+    let collection = list || class.ends_with("Set") || matches!(class, "Collection" | "Queue" | "Deque" | "ArrayDeque" | "PriorityQueue");
+    let map = class.ends_with("Map");
+    match (class, name) {
+        ("String", "length" | "indexOf" | "lastIndexOf" | "compareTo" | "compareToIgnoreCase") => Some("int".into()),
+        ("String", "isEmpty" | "isBlank" | "equals" | "equalsIgnoreCase" | "contains" | "startsWith" | "endsWith" | "matches") => Some("boolean".into()),
+        ("String", "substring" | "trim" | "strip" | "toLowerCase" | "toUpperCase" | "replace" | "replaceAll" | "replaceFirst" | "concat" | "repeat") => Some("String".into()),
+        ("String", "charAt") => Some("char".into()),
+        ("String", "split") => Some("String[]".into()),
+        ("String", "toCharArray") => Some("char[]".into()),
+        (_, "size") if collection || map => Some("int".into()),
+        (_, "isEmpty") if collection || map => Some("boolean".into()),
+        (_, "contains" | "containsAll" | "add" | "addAll" | "removeAll" | "retainAll" | "removeIf") if collection => Some("boolean".into()),
+        (_, "containsKey" | "containsValue") if map => Some("boolean".into()),
+        (_, "indexOf" | "lastIndexOf") if list => Some("int".into()),
+        (_, "get") if list => argument(0),
+        (_, "get" | "getOrDefault") if map => argument(1),
+        (_, "keySet") if map => Some(format!("Set<{}>", argument(0)?)),
+        (_, "values") if map => Some(format!("Collection<{}>", argument(1)?)),
+        ("Optional", "isPresent" | "isEmpty") => Some("boolean".into()),
+        ("Optional", "get" | "orElse" | "orElseGet" | "orElseThrow") => argument(0),
         _ => None,
     }
 }

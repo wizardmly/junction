@@ -426,7 +426,7 @@ fn postfix_items(index: &crate::index::store::ProjectIndex, lang: crate::index::
     let Some(found) = crate::index::postfix::templates(index, lang, text, offset, crate::domain::postfix_templates::Match::Prefix) else { return Vec::new() };
     let typed = &text[found.dot + 1..offset];
     let range = lsp_types::Range { start: rope.offset_to_position(found.dot + 1), end: rope.offset_to_position(offset) };
-    let mut templates = found.templates;
+    let mut templates: Vec<_> = found.templates.iter().map(|t| t.postfix).collect();
     templates.sort_by_key(|p| p.key.to_lowercase());
     templates
         .into_iter()

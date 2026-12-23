@@ -77,6 +77,9 @@ pub(super) enum Choice {
     /// An expression to introduce a variable or constant for (its text,
     /// one line).
     Expression(String, crate::ui::introduce_dialog::Introduce),
+    /// An expression (its text, one line) to put a postfix template
+    /// around.
+    Postfix(String, &'static crate::domain::postfix_templates::Postfix, crate::domain::postfix_templates::Expression),
     /// Type Info's chooser: an expression (its text, one line) and its
     /// type.
     TypeInfo(String, String),
@@ -307,20 +310,29 @@ impl FileEditor {
 
     /// Type Info's "Expressions" popup at the caret, each with its type.
     pub(super) fn choose_type_info_expression(&mut self, text: &str, typed: Vec<(crate::index::type_info::Target, String)>, window: &mut Window, cx: &mut Context<Self>) {
+        let items = typed.into_iter().map(|(t, ty)| (t.range.clone(), Choice::TypeInfo(one_line_label(&text[t.range]), ty))).collect();
+        self.show_expressions(items, window, cx);
+    }
+
+    fn show_expressions(&mut self, items: Vec<(std::ops::Range<usize>, Choice)>, window: &mut Window, cx: &mut Context<Self>) {
         let cursor = self.state.read(cx).cursor();
         let at = self.state.read(cx).range_to_bounds(&(cursor..cursor)).map_or(point(px(80.), px(80.)), |b| b.bottom_left() + point(px(0.), px(4.)));
-        let items = typed.into_iter().map(|(t, ty)| (t.range.clone(), Choice::TypeInfo(one_line_label(&text[t.range]), ty))).collect();
         let caret = Some(self.state.read(cx).selected_range());
         self.context_actions = Some(ContextActions { items, title: Some("Expressions"), selected: 0, at, caret });
         window.focus(&self.context_focus, cx);
         cx.notify();
     }
 
+    /// A postfix template's "Expressions" popup at the caret, when it can
+    /// go around several.
+    pub(super) fn choose_postfix_expression(&mut self, text: &str, postfix: &'static crate::domain::postfix_templates::Postfix, expressions: Vec<crate::domain::postfix_templates::Expression>, window: &mut Window, cx: &mut Context<Self>) {
+        let items = expressions.into_iter().map(|e| (e.range.clone(), Choice::Postfix(one_line_label(&text[e.range.clone()]), postfix, e))).collect();
+        self.show_expressions(items, window, cx);
+    }
+
     /// Introduce Variable's "Expressions" popup at the caret: the one
     /// chosen is highlighted in the text as the list moves.
     pub(super) fn choose_expression(&mut self, kind: crate::ui::introduce_dialog::Introduce, text: &str, ranges: Vec<std::ops::Range<usize>>, window: &mut Window, cx: &mut Context<Self>) {
-        let cursor = self.state.read(cx).cursor();
-        let at = self.state.read(cx).range_to_bounds(&(cursor..cursor)).map_or(point(px(80.), px(80.)), |b| b.bottom_left() + point(px(0.), px(4.)));
         let items = ranges
             .into_iter()
             .map(|r| {
@@ -328,10 +340,7 @@ impl FileEditor {
                 (r, Choice::Expression(label, kind))
             })
             .collect();
-        let caret = Some(self.state.read(cx).selected_range());
-        self.context_actions = Some(ContextActions { items, title: Some("Expressions"), selected: 0, at, caret });
-        window.focus(&self.context_focus, cx);
-        cx.notify();
+        self.show_expressions(items, window, cx);
     }
 
 
@@ -483,6 +492,12 @@ impl FileEditor {
                     self.state.update(cx, |state, cx| state.set_selected_range(caret, cx));
                 }
                 self.introduce_for(kind, range, window, cx);
+            }
+            Choice::Postfix(_, postfix, expression) => {
+                if let Some(caret) = popup.caret {
+                    self.state.update(cx, |state, cx| state.set_selected_range(caret, cx));
+                }
+                self.expand_postfix_on(postfix, expression, window, cx);
             }
             Choice::ImportClass(_, classes) if classes.len() == 1 => self.import_class(&classes[0], window, cx),
             Choice::ImportClass(_, classes) => {
@@ -889,7 +904,7 @@ impl FileEditor {
     /// in the text as IntelliJ does: a box per line it spans.
     pub(super) fn render_expression_highlight(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let popup = self.context_actions.as_ref()?;
-        let (range, Choice::Expression(..) | Choice::TypeInfo(..) | Choice::Unwrap(_)) = popup.items.get(popup.selected)? else { return None };
+        let (range, Choice::Expression(..) | Choice::Postfix(..) | Choice::TypeInfo(..) | Choice::Unwrap(_)) = popup.items.get(popup.selected)? else { return None };
         let state = self.state.read(cx);
         let text = state.value().to_string();
         let mut boxes = Vec::new();
@@ -917,7 +932,7 @@ impl FileEditor {
             let selected = ix == popup.selected;
             let (icon, label) = match choice {
                 Choice::Fix(fix) => (Some(icons::INTENTION_BULB), fix.title.clone()),
-                Choice::Expression(text, _) | Choice::TypeInfo(text, _) => (None, text.clone()),
+                Choice::Expression(text, _) | Choice::Postfix(text, ..) | Choice::TypeInfo(text, _) => (None, text.clone()),
                 Choice::Surround(s, key, _) => (None, format!("{key}. {}", s.label(self.jvm_style().map_or(crate::domain::imports::ImportStyle::Java, |(_, style)| style)))),
                 Choice::LiveTemplate(t, key) => (None, format!("{key}. {}  {}", t.name, t.description)),
                 Choice::Generate(m) => (None, m.label().to_owned()),
