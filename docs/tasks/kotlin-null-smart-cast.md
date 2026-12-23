@@ -5,7 +5,7 @@ features: [编辑器, Type Info, Extract Method]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/kotlin-null-smart-cast
-pr:
+pr: 728
 claimed: 2026-12-23
 files: [src/index/smart_cast.rs, src/index/kotlin_types.rs, src/index/extract_method.rs, src/ui/file_editor/type_info.rs]
 ---
