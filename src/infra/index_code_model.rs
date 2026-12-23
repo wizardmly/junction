@@ -541,16 +541,19 @@ mod tests {
     use super::*;
     use crate::usecase::complete_code;
 
+    /// The files as a project's; one under `/`, a library's (an absolute
+    /// path, in the same directory).
     fn project(files: &[(&str, &str)]) -> (tempfile_dir::Dir, ProjectIndex) {
         let dir = tempfile_dir::Dir::new();
         let mut index = ProjectIndex::default();
         index.root = dir.path.clone();
         for (path, text) in files {
-            let full = dir.path.join(path);
+            let full = dir.path.join(path.trim_start_matches('/'));
             std::fs::create_dir_all(full.parent().unwrap()).unwrap();
             std::fs::write(&full, text).unwrap();
             let lang = Lang::from_path(path).unwrap();
-            index.insert_for_test(path, FileEntry { lang, mtime: 0, size: 0, symbols: symbols::extract(lang, text), bridges: Vec::new() });
+            let path = if path.starts_with('/') { full.to_string_lossy().into_owned() } else { path.to_string() };
+            index.insert_for_test(&path, FileEntry { lang, mtime: 0, size: 0, symbols: symbols::extract(lang, text), bridges: Vec::new() });
         }
         (dir, index)
     }
