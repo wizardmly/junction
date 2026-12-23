@@ -5,7 +5,7 @@ features: [反编译存根, 代码补全]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/kotlin-binary-library-members
-pr:
+pr: 731
 claimed: 2026-12-23
 files: [src/domain/kotlin_metadata.rs, src/domain/class_stub.rs, src/index/libraries.rs, src/index/presentation.rs, src/index/symbols.rs, src/infra/index_code_model.rs]
 ---
