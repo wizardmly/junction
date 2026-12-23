@@ -55,6 +55,7 @@ pub mod introduce_parameter;
 pub mod method_breakpoint;
 pub mod java_selection;
 pub mod java_types;
+pub mod java_interop;
 pub mod kotlin_selection;
 mod select_word;
 pub mod selection;

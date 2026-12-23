@@ -6,6 +6,7 @@
 //! read-only.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -907,6 +908,11 @@ fn android_sdk(ctx: &Project, out: &mut Vec<Library>) -> Option<PathBuf> {
     let wanted = texts.iter().flat_map(|(_, t)| re.captures_iter(t).filter_map(|c| c[1].parse::<u32>().ok()).collect::<Vec<_>>()).max();
     let sources = sdk.join("sources");
     let platform = wanted.map(|n| sources.join(format!("android-{n}"))).filter(|p| p.is_dir()).or_else(|| newest_subdir(&sources, "android-"));
+    if platform.is_none()
+        && let Some((library, api)) = compiled_platform(&sdk, wanted)
+    {
+        out.push(Library { root_label: Some("android.jar".into()), location: Some(sdk.display().to_string()), ..lib(android_platform_name(&sdk, &api), "Android SDK", library) });
+    }
     if let Some(platform) = platform {
         // Named after the compileSdk platform, as IntelliJ does, even when
         // only another level's sources are installed.
@@ -919,6 +925,18 @@ fn android_sdk(ctx: &Project, out: &mut Vec<Library>) -> Option<PathBuf> {
         });
     }
     Some(sdk)
+}
+
+/// Without the SDK's sources: the classes of the compileSdk platform's
+/// `android.jar`, or the newest installed one's, and its level.
+fn compiled_platform(sdk: &Path, wanted: Option<u32>) -> Option<(PathBuf, String)> {
+    let platforms = sdk.join("platforms");
+    let jar = |dir: PathBuf| Some(dir.join("android.jar")).filter(|p| p.is_file());
+    let jar = wanted.and_then(|n| jar(platforms.join(format!("android-{n}")))).or_else(|| newest_subdir(&platforms, "android-").and_then(jar))?;
+    let folder = jar.parent()?.file_name()?.to_string_lossy().into_owned();
+    let name = format!("platforms/{folder}-{:08x}", stable_hash(&sdk.to_string_lossy()) as u32);
+    let api = folder.trim_start_matches("android-").to_owned();
+    Some((decompile_stubs(&jar, &name, None)?, wanted.map(|n| n.to_string()).unwrap_or(api)))
 }
 
 /// The compileSdk platform's resources (`platforms/android-35/data/res`),
@@ -1008,7 +1026,7 @@ fn gradle(ctx: &Project, out: &mut Vec<Library>) {
         // No sources: the classes, decompiled to stubs, as IntelliJ shows them.
         let root = sources.or_else(|| {
             let binary = named(".aar").or_else(|| named(&format!("{artifact}-{version}.jar")))?;
-            decompile_stubs(&binary, &format!("gradle/{group}/{artifact}-{version}"), &format!("{group}:{artifact}:{version}"))
+            decompile_stubs(&binary, &format!("gradle/{group}/{artifact}-{version}"), Some(&format!("{group}:{artifact}:{version}")))
         });
         if let Some(root) = root {
             out.push(Library { root_label: Some(label), aar: named(".aar"), ..lib(format!("Gradle: {group}:{artifact}:{version}{suffix}"), "Gradle", root) });
@@ -1163,52 +1181,63 @@ fn module_dependencies(module: &str) -> Vec<(String, String, Option<String>)> {
 
 /// The class files of a jar (or an .aar's classes.jar) as stub sources,
 /// once, into the cache (`domain::class_stub`).
-fn decompile_stubs(archive: &Path, name: &str, coordinate: &str) -> Option<PathBuf> {
-    use std::io::Read as _;
+fn decompile_stubs(archive: &Path, name: &str, coordinate: Option<&str>) -> Option<PathBuf> {
+    stubs(archive, name, coordinate, &|out| {
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(archive).ok()?).ok()?;
+        // An .aar holds its classes in classes.jar.
+        let jar: Vec<u8> = if archive.extension().is_some_and(|e| e == "aar") {
+            let mut bytes = Vec::new();
+            zip.by_name("classes.jar").ok()?.read_to_end(&mut bytes).ok()?;
+            bytes
+        } else {
+            std::fs::read(archive).ok()?
+        };
+        let mut classes = zip::ZipArchive::new(std::io::Cursor::new(jar)).ok()?;
+        for i in 0..classes.len() {
+            let Ok(mut entry) = classes.by_index(i) else { continue };
+            let name = entry.name().to_owned();
+            if !(name.ends_with(".class") && !name.starts_with("META-INF/") || name.ends_with(".kotlin_builtins")) {
+                continue;
+            }
+            let mut bytes = Vec::new();
+            if entry.read_to_end(&mut bytes).is_ok() {
+                out(name, bytes);
+            }
+        }
+        Some(())
+    })
+}
+
+/// The stub sources of the class files (and `.kotlin_builtins`) `classes`
+/// hands over, by their path; made anew when `archive` changes.
+fn stubs(archive: &Path, name: &str, coordinate: Option<&str>, classes: &dyn Fn(&mut dyn FnMut(String, Vec<u8>)) -> Option<()>) -> Option<PathBuf> {
     let dest = cache_dir()?.join("decompiled").join(name);
     let marker = dest.join(".junction-complete");
-    // The stubs' format version: a change redoes them.
-    let stamp = store::stat(archive).map(|(size, mtime)| format!("5:{size}:{mtime}"))?;
-    if read(&marker) == stamp {
-        if read(&dest.join(COORDINATE_FILE)) != coordinate {
+    // For Download Sources.
+    let write_coordinate = || {
+        if let Some(coordinate) = coordinate.filter(|c| read(&dest.join(COORDINATE_FILE)) != *c) {
             std::fs::write(dest.join(COORDINATE_FILE), coordinate).ok();
         }
+    };
+    // The stubs' format version: a change redoes them.
+    let stamp = store::stat(archive).map(|(size, mtime)| format!("6:{size}:{mtime}"))?;
+    if read(&marker) == stamp {
+        write_coordinate();
         return Some(dest);
     }
     std::fs::remove_dir_all(&dest).ok();
-    let mut zip = zip::ZipArchive::new(std::fs::File::open(archive).ok()?).ok()?;
-    // An .aar holds its classes in classes.jar.
-    let jar: Vec<u8> = if archive.extension().is_some_and(|e| e == "aar") {
-        let mut entry = zip.by_name("classes.jar").ok()?;
-        let mut bytes = Vec::new();
-        entry.read_to_end(&mut bytes).ok()?;
-        bytes
-    } else {
-        std::fs::read(archive).ok()?
-    };
-    let mut classes = zip::ZipArchive::new(std::io::Cursor::new(jar)).ok()?;
-    let mut all = std::collections::BTreeMap::new();
+    let mut all = BTreeMap::new();
     // kotlin-stdlib's types without a class file: `List`, `Int`, `String`.
     let mut builtins = Vec::new();
-    for i in 0..classes.len() {
-        let Ok(mut entry) = classes.by_index(i) else { continue };
-        if entry.name().ends_with(".kotlin_builtins") {
-            let mut bytes = Vec::new();
-            if entry.read_to_end(&mut bytes).is_ok() {
-                builtins.push((entry.name().to_owned(), bytes));
-            }
-            continue;
-        }
-        if !entry.name().ends_with(".class") || entry.name().starts_with("META-INF/") {
-            continue;
-        }
-        let mut bytes = Vec::new();
-        if entry.read_to_end(&mut bytes).is_err() {
-            continue;
-        }
-        if let Some(class) = crate::domain::class_stub::parse(&bytes) {
+    classes(&mut |path, bytes| {
+        if path.ends_with(".kotlin_builtins") {
+            builtins.push((path, bytes));
+        } else if let Some(class) = crate::domain::class_stub::parse(&bytes) {
             all.insert(class.name.clone(), class);
         }
+    })?;
+    if all.is_empty() {
+        return None;
     }
     let builtins = builtins.iter().filter_map(|(path, bytes)| crate::domain::class_stub::builtins_stub(path, bytes, &|name| all.contains_key(name)));
     for (rel, text) in all.values().filter_map(|class| crate::domain::class_stub::stub(class, &all)).chain(builtins) {
@@ -1222,8 +1251,7 @@ fn decompile_stubs(archive: &Path, name: &str, coordinate: &str) -> Option<PathB
         std::fs::write(&path, text).ok();
     }
     std::fs::create_dir_all(&dest).ok();
-    // For Download Sources.
-    std::fs::write(dest.join(COORDINATE_FILE), coordinate).ok();
+    write_coordinate();
     std::fs::write(&marker, stamp).ok();
     Some(dest)
 }
@@ -1292,71 +1320,103 @@ fn extract_sources(archive: &Path, name: &str, map: &dyn Fn(&str) -> Option<Stri
     Some(dest)
 }
 
+/// The JDKs to take the classes from: `JAVA_HOME`, then as the Gradle JDK
+/// list has them, Android Studio's own first.
 fn java_homes() -> Vec<PathBuf> {
-    let mut homes: Vec<PathBuf> = Vec::new();
-    if let Some(h) = std::env::var_os("JAVA_HOME") {
-        homes.push(PathBuf::from(h));
-    }
-    // Android Studio's bundled runtime.
-    homes.extend(
-        [
-            "/opt/android-studio/jbr",
-            "/usr/local/android-studio/jbr",
-            "/Applications/Android Studio.app/Contents/jbr/Contents/Home",
-            "C:\\Program Files\\Android\\Android Studio\\jbr",
-        ]
-        .iter()
-        .map(PathBuf::from),
-    );
-    if let Some(home) = home() {
-        homes.push(home.join("android-studio/jbr"));
-    }
-    if let Some(java) = super::lsp::find_program("java").and_then(|j| std::fs::canonicalize(j).ok()) {
-        if let Some(h) = java.parent().and_then(Path::parent) {
-            homes.push(h.to_path_buf());
-        }
-    }
+    use crate::infra::jdk_discovery::{Env, discover};
+    let mut homes: Vec<PathBuf> = std::env::var_os("JAVA_HOME").map(PathBuf::from).into_iter().collect();
+    homes.extend(discover(&Env::current(), None).into_iter().map(|j| j.home));
     if cfg!(target_os = "macos") {
         static JAVA_HOME: OnceLock<Option<String>> = OnceLock::new();
-        if let Some(h) = cached_run(&JAVA_HOME, "/usr/libexec/java_home", &[]) {
-            homes.push(PathBuf::from(h));
-        }
+        homes.extend(cached_run(&JAVA_HOME, "/usr/libexec/java_home", &[]).map(PathBuf::from));
     }
     homes
 }
+
+/// The modules whose classes are indexed.
+const JDK_MODULES: &[&str] = &["java.base", "java.logging", "java.sql", "java.net.http", "java.prefs", "java.compiler"];
 
 fn jdk(ctx: &Project, out: &mut Vec<Library>) {
     if !ctx.has(&[Lang::Java, Lang::Kotlin]) {
         return;
     }
-    for home in java_homes() {
-        let Some(src) = [home.join("lib/src.zip"), home.join("src.zip")].into_iter().find(|p| p.is_file()) else { continue };
-        let version = read(&home.join("release"))
-            .lines()
-            .find_map(|l| l.strip_prefix("JAVA_VERSION=").map(|v| v.trim_matches('"').to_owned()))
-            .unwrap_or_else(|| "?".into());
-        const MODULES: &[&str] = &["java.base", "java.logging", "java.sql", "java.net.http", "java.prefs", "java.compiler"];
-        let map = |name: &str| -> Option<String> {
-            if !name.ends_with(".java") {
-                return None;
-            }
-            // JDK 9+: module/package/File.java; JDK 8: package/File.java.
-            let path = match name.split_once('/') {
-                Some((module, rest)) if module.contains('.') && !module.starts_with("java/") => MODULES.contains(&module).then_some(rest)?,
-                _ => name,
-            };
-            (path.starts_with("java/") || path.starts_with("javax/")).then(|| path.to_owned())
-        };
-        let major = version.split(['.', '_']).next().unwrap_or("?").to_owned();
-        if let Some(root) = extract_sources(&src, &format!("jdk/{}-{:08x}", version, stable_hash(&src.to_string_lossy()) as u32), &map) {
-            // IntelliJ names a detected JDK "jbr-21", "corretto-17"…: its folder and version.
-            let folder = home.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            let name = if folder.is_empty() || folder.chars().any(|c| c.is_ascii_digit()) { folder } else { format!("{folder}-{major}") };
-            let name = if name.is_empty() { format!("< JDK {major} >") } else { format!("< {name} >") };
-            out.push(Library { location: Some(home.display().to_string()), ..lib(name, "JDK", root) });
+    let homes = java_homes();
+    // The first one with sources, else the first with classes.
+    let Some((home, root)) = homes.iter().find_map(|h| Some((h, jdk_sources(h)?))).or_else(|| homes.iter().find_map(|h| Some((h, jdk_classes(h)?)))) else { return };
+    let version = java_version(home);
+    let major = version.split(['.', '_']).next().unwrap_or("?");
+    // IntelliJ names a detected JDK "jbr-21", "corretto-17"…: its folder and version.
+    let folder = home.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = if folder.is_empty() || folder.chars().any(|c| c.is_ascii_digit()) { folder } else { format!("{folder}-{major}") };
+    let name = if name.is_empty() { format!("< JDK {major} >") } else { format!("< {name} >") };
+    out.push(Library { location: Some(home.display().to_string()), ..lib(name, "JDK", root) });
+}
+
+fn java_version(home: &Path) -> String {
+    let release = read(&home.join("release"));
+    release.lines().find_map(|l| l.strip_prefix("JAVA_VERSION=").map(|v| v.trim_matches('"').to_owned())).unwrap_or_else(|| "?".into())
+}
+
+/// Its cache folder: by the version and `archive`'s place.
+fn jdk_folder(home: &Path, archive: &Path) -> String {
+    format!("jdk/{}-{:08x}", java_version(home), stable_hash(&archive.to_string_lossy()) as u32)
+}
+
+/// The JDK's `src.zip`, unpacked.
+fn jdk_sources(home: &Path) -> Option<PathBuf> {
+    let src = [home.join("lib/src.zip"), home.join("src.zip")].into_iter().find(|p| p.is_file())?;
+    let map = |name: &str| -> Option<String> {
+        if !name.ends_with(".java") {
+            return None;
         }
-        return;
+        // JDK 9+: module/package/File.java; JDK 8: package/File.java.
+        let path = match name.split_once('/') {
+            Some((module, rest)) if module.contains('.') && !module.starts_with("java/") => JDK_MODULES.contains(&module).then_some(rest)?,
+            _ => name,
+        };
+        is_public_jdk(path).then(|| path.to_owned())
+    };
+    extract_sources(&src, &jdk_folder(home, &src), &map)
+}
+
+fn is_public_jdk(path: &str) -> bool {
+    path.starts_with("java/") || path.starts_with("javax/")
+}
+
+/// A JDK without sources: its classes, as IntelliJ shows them decompiled.
+/// JDK 9+ has them in `lib/modules`, JDK 8 in `rt.jar`.
+fn jdk_classes(home: &Path) -> Option<PathBuf> {
+    let modules = home.join("lib/modules");
+    if modules.is_file() {
+        return stubs(&modules, &jdk_folder(home, &modules), None, &|out| {
+            let mut image = crate::domain::jimage::Image::open(std::fs::File::open(&modules).ok()?)?;
+            let wanted = |e: &crate::domain::jimage::Entry| JDK_MODULES.contains(&e.module.as_str()) && is_public_jdk(&e.path) && e.path.ends_with(".class");
+            for entry in image.entries.clone().into_iter().filter(wanted) {
+                if let Some(bytes) = image.read(&entry) {
+                    out(entry.path, bytes);
+                }
+            }
+            Some(())
+        });
     }
+    let rt = [home.join("jre/lib/rt.jar"), home.join("lib/rt.jar")].into_iter().find(|p| p.is_file())?;
+    stubs(&rt, &jdk_folder(home, &rt), None, &|out| {
+        let mut jar = zip::ZipArchive::new(std::fs::File::open(&rt).ok()?).ok()?;
+        for i in 0..jar.len() {
+            let Ok(mut entry) = jar.by_index(i) else { continue };
+            let name = entry.name().to_owned();
+            // What JDK 9 has in the modules above.
+            let desktop = ["java/awt/", "java/applet/", "java/beans/", "java/rmi/", "javax/swing/", "javax/imageio/", "javax/print/", "javax/sound/", "javax/accessibility/", "javax/management/", "javax/xml/"];
+            if !name.ends_with(".class") || !is_public_jdk(&name) || desktop.iter().any(|d| name.starts_with(d)) {
+                continue;
+            }
+            let mut bytes = Vec::new();
+            if entry.read_to_end(&mut bytes).is_ok() {
+                out(name, bytes);
+            }
+        }
+        Some(())
+    })
 }
 
 // --- C / C++ / Objective-C ----------------------------------------------
@@ -1795,7 +1855,6 @@ pub fn aar_values(aar: &Path) -> Option<String> {
 /// An .aar's color state lists (`res/color/*.xml`, the default
 /// configuration's): their names and texts.
 pub fn aar_color_lists(aar: &Path) -> Vec<(String, String)> {
-    use std::io::Read as _;
     let Some(mut zip) = std::fs::File::open(aar).ok().and_then(|f| zip::ZipArchive::new(f).ok()) else { return Vec::new() };
     let names: Vec<String> = zip.file_names().filter(|n| n.starts_with("res/color/") && n.ends_with(".xml")).map(str::to_owned).collect();
     names
@@ -1809,7 +1868,6 @@ pub fn aar_color_lists(aar: &Path) -> Vec<(String, String)> {
 }
 
 fn aar_text(aar: &Path, name: &str) -> Option<String> {
-    use std::io::Read as _;
     type Cache = HashMap<(PathBuf, String), Option<String>>;
     static READ: std::sync::Mutex<Option<Cache>> = std::sync::Mutex::new(None);
     let mut cache = READ.lock().unwrap();
@@ -1932,4 +1990,3 @@ mod probe_nav {
         }
     }
 }
-

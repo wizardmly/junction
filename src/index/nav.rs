@@ -119,6 +119,10 @@ pub fn definitions(index: &ProjectIndex, path: &str, lang: Lang, text: &str, off
     if !bridged.is_empty() {
         return bridged;
     }
+    let jvm = matches!(lang, Lang::Java | Lang::Kotlin);
+    if jvm && (super::java_interop::is_prose(text, lang, offset) || lang == Lang::Kotlin && super::java_interop::is_modifier(text, &range)) {
+        return Vec::new();
+    }
 
     // 2. Symbols with this name in the languages this one can see.
     let family = lang.family();
@@ -150,9 +154,9 @@ pub fn definitions(index: &ProjectIndex, path: &str, lang: Lang, text: &str, off
             None => Vec::new(),
         },
     };
-    let jvm = matches!(lang, Lang::Java | Lang::Kotlin);
     // `load()`, `this.load()`: what the class around it, anonymous too, has.
-    let accessed = text[..range.start].trim_end().ends_with(['.', ':']);
+    let before = text[..range.start].trim_end();
+    let accessed = before.ends_with('.') || before.ends_with("::");
     let implied = !accessed || qualifier(text, range.start).is_some_and(|(q, at)| q == "this" && !text[..at].trim_end().ends_with('.'));
     // `topic.copy(…)`, which the compiler writes: the data class.
     if lang == Lang::Kotlin
@@ -162,6 +166,7 @@ pub fn definitions(index: &ProjectIndex, path: &str, lang: Lang, text: &str, off
     {
         return vec![symbol_target(class.path, lang, class.symbol)];
     }
+    let usage = super::java_interop::Use::new(index, lang, text, &range, &receivers);
     for (p, e, s) in index.symbols_named(&word) {
         if !family.contains(&e.lang) || jvm && p != path && s.container.is_none() && e.is_local(s) {
             continue;
@@ -194,6 +199,8 @@ pub fn definitions(index: &ProjectIndex, path: &str, lang: Lang, text: &str, off
             score += RECEIVER * 201;
         } else if let Some(depth) = receivers.iter().position(|r| owned_by(s.container.as_deref(), r) || companion(r)).filter(|_| holder.is_none()) {
             score += RECEIVER * (200 - depth.min(199) as i32);
+        } else if jvm && ProjectIndex::is_external(p) && (holder.is_some() && p != path || !usage.reaches(p, e, s)) {
+            continue;
         }
         if as_type && s.kind.is_type() {
             score += 15;
@@ -207,6 +214,16 @@ pub fn definitions(index: &ProjectIndex, path: &str, lang: Lang, text: &str, off
         score += shared_prefix(p, path) as i32;
         kinds.push((s.kind.is_type(), s.kind == super::symbols::SymbolKind::Constructor));
         candidates.push((score, symbol_target(p, e.lang, s)));
+    }
+    // The JDK's `String` and Kotlin's are both in the libraries.
+    if jvm && !receivers.is_empty() {
+        let members: Vec<&Target> = candidates.iter().filter(|(score, _)| *score >= RECEIVER).map(|(_, t)| t).collect();
+        let dropped = super::java_interop::foreign(index, lang, &receivers, &word, &members);
+        if !dropped.is_empty() {
+            let mut stays = candidates.iter().map(|(_, t)| !dropped.contains(t)).collect::<Vec<_>>().into_iter();
+            kinds.retain(|_| stays.next().unwrap_or(true));
+            candidates.retain(|(_, t)| !dropped.contains(t));
+        }
     }
     // `list.add(…)` is a member of that type only: none of another class's,
     // also when the type's own class isn't on this machine.
@@ -271,7 +288,7 @@ pub fn definitions(index: &ProjectIndex, path: &str, lang: Lang, text: &str, off
             // qualified `p.Name`, a single-type import, the file's own
             // package, then `import p.*`.
             let type_like = |t: &Target| index.file(&t.path).and_then(|e| e.symbols.iter().find(|s| s.line == t.line && s.col == t.col)).is_some_and(|s| s.kind.is_type() || s.kind == super::symbols::SymbolKind::Constructor);
-            for packages in jvm_type_scopes(text, range.start, &word) {
+            for packages in jvm_type_scopes(lang, text, range.start, &word) {
                 let inside = |t: &Target| packages.iter().any(|p| in_jvm_package(&t.path, p));
                 if candidates.iter().any(|(_, t)| type_like(t) && inside(t)) {
                     candidates.retain(|(_, t)| !type_like(t) || inside(t));
@@ -319,13 +336,18 @@ pub fn definitions(index: &ProjectIndex, path: &str, lang: Lang, text: &str, off
             owners.sort();
             owners.dedup();
             for owner in owners {
-                for packages in jvm_type_scopes(text, 0, &owner) {
+                for packages in jvm_type_scopes(lang, text, 0, &owner) {
                     let inside = |t: &Target| packages.iter().any(|p| in_jvm_package(&t.path, p));
                     if candidates.iter().any(|(_, t)| member_of(t).as_deref() == Some(owner.as_str()) && inside(t)) {
                         candidates.retain(|(_, t)| member_of(t).as_deref() != Some(owner.as_str()) || inside(t));
                         break;
                     }
                 }
+            }
+            // `ArrayList` isn't the `Arrays.ArrayList` of a library.
+            let named = |t: &Target| receivers.iter().any(|r| t.container.as_deref() == Some(r));
+            if candidates.iter().any(|(_, t)| named(t)) {
+                candidates.retain(|(_, t)| named(t) || !ProjectIndex::is_external(&t.path));
             }
         }
     }
@@ -1158,7 +1180,7 @@ pub fn import_hints(lang: Lang, text: &str) -> Vec<String> {
 /// at `start`, as a path: "a/b".
 /// Where a JVM type named `word` at `start` is looked for, in order (each a
 /// `/`-separated package, or an outer class `a/Outer`).
-fn jvm_type_scopes(text: &str, start: usize, word: &str) -> Vec<Vec<String>> {
+fn jvm_type_scopes(lang: Lang, text: &str, start: usize, word: &str) -> Vec<Vec<String>> {
     use std::sync::LazyLock;
     static IMPORT: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"(?m)^\s*import\s+([\w.]+?)(\.\*)?\s*(?:;|$)").unwrap());
     static PACKAGE: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"(?m)^\s*package\s+([\w.]+)").unwrap());
@@ -1188,6 +1210,11 @@ fn jvm_type_scopes(text: &str, start: usize, word: &str) -> Vec<Vec<String>> {
         out.push(vec![c[1].replace('.', "/")]);
     }
     out.push(star);
+    // Imported by default; the JDK's after Kotlin's own.
+    let kotlin = lang == Lang::Kotlin;
+    let style = if kotlin { crate::domain::imports::ImportStyle::Kotlin } else { crate::domain::imports::ImportStyle::Java };
+    let (own, jdk): (Vec<String>, Vec<String>) = crate::domain::imports::implicit_packages(style).iter().map(|p| p.replace('.', "/")).partition(|p| p.starts_with("kotlin"));
+    out.extend([own, jdk]);
     out.retain(|p| !p.is_empty());
     out
 }
@@ -1207,12 +1234,16 @@ pub(super) fn of_scope<T>(text: &str, class: &str, found: &mut Vec<T>, path: imp
     if found.len() < 2 {
         return;
     }
-    for packages in jvm_type_scopes(text, 0, class) {
+    for packages in jvm_type_scopes(Lang::Java, text, 0, class) {
         let inside = |f: &T| packages.iter().any(|p| in_jvm_package(path(f), p));
         if found.iter().any(inside) {
             found.retain(inside);
             return;
         }
+    }
+    // Java doesn't mean Kotlin's `List`, wherever it got one.
+    if found.iter().any(|f| !super::java_interop::is_kotlin_own(path(f))) {
+        found.retain(|f| !super::java_interop::is_kotlin_own(path(f)));
     }
 }
 

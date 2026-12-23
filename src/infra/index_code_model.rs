@@ -11,6 +11,7 @@ use crate::domain::imports::ImportStyle;
 use crate::index::data_class;
 use crate::index::extensions;
 use crate::index::implicit_receivers;
+use crate::index::java_interop::Seen;
 use crate::index::java_types;
 use crate::index::kotlin_types;
 use crate::index::lang::Lang;
@@ -222,10 +223,11 @@ impl CodeModel for IndexCodeModel<'_> {
                 // `object Repo`: its members go through its name too.
                 let object = s.detail.as_deref().is_some_and(|d| d.split_whitespace().any(|w| w == "object"));
                 let mut texts = None;
+                let seen = if self.jvm() && scope == Scope::Library && s.container.is_none() { Seen::of(self.index, self.lang, path, &s.name) } else { Seen::All };
                 for m in &entry.symbols {
                     // An extension declared in the class is a member of
                     // what it extends, there (see [Self::extensions]).
-                    if matches!(m.kind, SymbolKind::Constructor) || kotlin && extensions::says(m, "extension") {
+                    if matches!(m.kind, SymbolKind::Constructor) || !seen.has(&m.name, types) || kotlin && extensions::says(m, "extension") {
                         continue;
                     }
                     let own = nav::owned_by(m.container.as_deref(), ty);
@@ -1048,6 +1050,30 @@ mod tests {
         assert_eq!(listed("shelf.next().load(\"a\").|"), ["title()  String"]);
         assert_eq!(listed("((Book) o).ti|"), ["title()  String"]);
         assert_eq!(listed("var b = shelf.load(\"a\"); b.|"), ["title()  String"]);
+    }
+
+    /// The JDK's `List` and Kotlin's, both in the libraries.
+    #[test]
+    fn each_language_has_its_own_list() {
+        let jdk = "package java.util;\n\npublic interface List<E> {\n    int size();\n    E get(int i);\n    Stream<E> stream();\n    default void sort(Comparator<? super E> c) {}\n    default void replaceAll(UnaryOperator<E> o) {}\n}\n";
+        let kotlin = "package kotlin.collections\n\npublic interface List<out E> {\n    public val size: Int\n    public operator fun get(index: Int): E\n}\npublic interface MutableList<E> : List<E> {\n    public fun clear(): Unit\n}\n";
+        let base = "package a;\n\npublic class Loading {\n    public void load(String name) {}\n}\n";
+        let derived = "package a;\n\npublic class Loaded extends Loading {\n    public void load(String s) {}\n}\n";
+        let (_dir, index) = project(&[("/java/util/List.java", jdk), ("/kotlin/collections/Collections.kt", kotlin), ("a/Loading.java", base), ("a/Loaded.java", derived)]);
+        let listed = |lang: Lang, path: &str, text: &str| -> Vec<String> {
+            let model = IndexCodeModel::new(&index, lang, path);
+            let at = text.find('|').unwrap();
+            let out = complete_code::complete(&model, &text.replacen('|', "", 1), at, false, IndexCodeModel::import_style(lang));
+            let mut out: Vec<String> = out.items.into_iter().filter(|c| !of_any(&c.candidate.name)).map(|c| format!("{}{}", c.candidate.name, c.candidate.tail.unwrap_or_default())).collect();
+            out.sort();
+            out
+        };
+        let java = |ty: &str| listed(Lang::Java, "a/A.java", &format!("package a;\n\nimport java.util.List;\n\nclass A {{\n    void f({ty} v) {{\n        v.|\n    }}\n}}\n"));
+        let in_kotlin = |ty: &str| listed(Lang::Kotlin, "a/K.kt", &format!("package a\n\nfun f(v: {ty}) {{\n    v.|\n}}\n"));
+        assert_eq!(java("List<String>"), ["get(int i)", "replaceAll(UnaryOperator<String> o)", "size()", "sort(Comparator<? super String> c)", "stream()"]);
+        assert_eq!(in_kotlin("List<String>"), ["get(index: Int)", "size", "stream()"]);
+        assert_eq!(in_kotlin("MutableList<String>"), ["clear()", "get(index: Int)", "replaceAll(UnaryOperator<String> o)", "size", "stream()"]);
+        assert_eq!(java("Loaded"), ["load(String s)"], "overridden, with another parameter name");
     }
 
     #[test]

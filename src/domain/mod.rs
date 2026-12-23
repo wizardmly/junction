@@ -72,6 +72,7 @@ pub mod create_test;
 pub mod dependencies;
 pub mod surround;
 pub mod jdk;
+pub mod jimage;
 pub mod local_history;
 pub mod logcat;
 pub mod logcat_filter;

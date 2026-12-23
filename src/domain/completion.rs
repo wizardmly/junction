@@ -380,7 +380,7 @@ pub fn overloads(ranked: Vec<Candidate>) -> Vec<Candidate> {
 }
 
 /// The types of the parameters a tail, `(a: Int, f: (A, B) -> C) for T in
-/// p`, lists.
+/// p` or Java's `(int a, List<B> b)`, lists.
 fn parameter_types(tail: &str) -> Vec<String> {
     let mut out = Vec::new();
     let Some(list) = tail.strip_prefix('(') else { return out };
@@ -391,7 +391,8 @@ fn parameter_types(tail: &str) -> Vec<String> {
         let end = depth == 0 && c == ')';
         if end || depth == 0 && c == ',' {
             let parameter = list[from..i].trim();
-            let ty = parameter.split_once(": ").map_or(parameter, |(_, ty)| ty).trim_end_matches(" = ...");
+            let java = || parameter.rsplit_once(' ').filter(|(_, name)| name.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '$'))).map(|(ty, _)| ty);
+            let ty = parameter.split_once(": ").map(|(_, ty)| ty).or_else(java).unwrap_or(parameter).trim_end_matches(" = ...");
             if !parameter.is_empty() {
                 out.push(format!("{}{ty}", if parameter.starts_with("vararg ") { "vararg " } else { "" }));
             }
@@ -546,6 +547,7 @@ mod tests {
         assert!(parameter_types(" for List<T> in kotlin").is_empty());
         assert_eq!(parameter_types("(f: (A, B) -> C) for List<T> in kotlin"), ["(A, B) -> C"]);
         assert_eq!(parameter_types("(a: Map<K, V>, f: (A) -> C, vararg c: Int = ...) (kotlin)"), ["Map<K, V>", "(A) -> C", "vararg Int"]);
+        assert_eq!(parameter_types("(Map<K, V> map, int[] a, Object... rest)"), ["Map<K, V>", "int[]", "Object..."]);
         let c = |tail: &str, trailing: Option<&str>| Candidate { tail: Some(tail.to_owned()), trailing: trailing.map(str::to_owned), ..Candidate::new("first", CandidateKind::Function, Scope::Library) };
         let shown: Vec<String> = overloads(vec![c("(p: () -> Int)", Some(" { p: () -> Int }")), c("()", None), c("()", None)]).into_iter().filter_map(|c| c.tail).collect();
         assert_eq!(shown, ["()", " { p: () -> Int }", "(p: () -> Int)"]);
