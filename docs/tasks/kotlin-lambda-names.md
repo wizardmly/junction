@@ -2,11 +2,11 @@
 id: kotlin-lambda-names
 title: Kotlin 的 lambda 开头补全参数名
 features: 编辑器 / 补全
-status: open
-owner:
-branch:
+status: claimed
+owner: Claude（项目线程）/ 替 Megan 干活
+branch: task/kotlin-lambda-names
 pr:
-claimed:
+claimed: 2026-12-23
 files: src/infra/index_code_model.rs, src/usecase/complete_code.rs, src/index/name_suggestions.rs
 ---
 
@@ -16,3 +16,7 @@ files: src/infra/index_code_model.rs, src/usecase/complete_code.rs, src/index/na
 - 参数名的取法已有 `name_suggestions::lambda_parameters`，lambda 参数的类型已有 `kotlin_types`。
 
 ## 进度
+
+### 2026-12-23
+
+- 认领。
