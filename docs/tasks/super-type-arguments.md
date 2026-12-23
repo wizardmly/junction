@@ -5,7 +5,7 @@ features: [代码补全, 类型推断]
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/super-type-arguments
-pr:
+pr: 735
 claimed: 2026-12-23
 files: [src/index/super_types.rs, src/index/extensions.rs, src/index/kotlin_types.rs, src/index/nav.rs, src/infra/index_code_model.rs]
 ---
