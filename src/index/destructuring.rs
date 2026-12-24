@@ -6,9 +6,10 @@
 //! type arguments (`Map<String, List<Topic>>`).
 
 use super::kotlin_signature::{closing, expression_end, parts, split};
-use super::kotlin_types::{DEPTH, class_name, element, full_type, known};
+use super::kotlin_types::{DEPTH, class_name, element, full_type, known, substitute};
 use super::nav::{self, Brace, brace_kind, cached_regex, is_word_char, unmatched_before};
 use super::store::ProjectIndex;
+use super::{data_class, nested_types};
 
 /// The type of the destructured variable `name` in scope at `at`, with its
 /// type arguments: `Some(None)` when it is one but its type can't be told
@@ -160,17 +161,15 @@ pub(super) fn encloses(text: &str, brace: Option<usize>, at: usize) -> bool {
 
 /// The type of a `ty`'s `at`th component.
 fn component_type(index: &ProjectIndex, ty: &str, at: usize) -> Option<String> {
-    let (name, args) = parts(ty);
-    match name {
+    let args = parts(ty).1;
+    match nested_types::well_known(ty) {
         "Pair" | "Triple" | "Entry" | "MutableEntry" => known(args.get(at)),
         "IndexedValue" => if at == 0 { Some("Int".to_owned()) } else { known(args.first().filter(|_| at == 1)) },
-        _ => index
-            .symbols_named(name)
-            .filter(|(p, _, s)| s.kind.is_type() && p.ends_with(".kt"))
-            .find_map(|(p, _, _)| super::types::data_class_properties(&index.read_text(p)?, name))?
-            .into_iter()
-            .nth(at)?
-            .ty,
+        _ => {
+            let class = data_class::of(index, &class_name(ty))?;
+            let bound = class.type_params.iter().cloned().zip(args.into_iter().map(str::to_owned)).collect();
+            substitute(&class.params.into_iter().nth(at)?.1, &class.type_params, &bound)
+        }
     }
 }
 

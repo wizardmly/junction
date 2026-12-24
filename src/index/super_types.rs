@@ -9,6 +9,7 @@ use super::kotlin_signature::{closing, parts, split, type_params};
 use super::kotlin_types;
 use super::lang::Lang;
 use super::nav::is_word_char;
+use super::nested_types::{self, File};
 use super::store::ProjectIndex;
 use super::symbols::Symbol;
 
@@ -31,22 +32,45 @@ pub(super) fn of(index: &ProjectIndex, path: &str, lang: Lang, symbol: &Symbol, 
         return names();
     }
     let Some(header) = read(index, path, lang, symbol) else { return names() };
-    with_arguments(&header, symbol, ty)
+    with_arguments(&header, symbol, ty, &|parent| {
+        let nested = |name: &str| !header.params.iter().any(|p| p == name);
+        let symbols = index.file(path).map(|e| &e.symbols[..]).unwrap_or_default();
+        nested_types::above_class(index, File::Indexed(path), symbols, symbol, parent, &nested)
+    })
+}
+
+/// The classes right above `symbol` of the file `path`, a nested one with
+/// those it is in: `Dialog.Base`.
+pub(super) fn classes(index: &ProjectIndex, path: &str, lang: Lang, symbol: &Symbol) -> Vec<String> {
+    if !matches!(lang, Lang::Kotlin | Lang::Java) || !symbol.supers.iter().any(|name| nested_types::any(index, &[], name)) {
+        return symbol.supers.clone();
+    }
+    of(index, path, lang, symbol, "").iter().map(|ty| kotlin_types::class_name(ty)).collect()
+}
+
+/// [`classes`] of one of the `symbols` of the file being typed.
+pub(super) fn classes_in(index: &ProjectIndex, lang: Lang, text: &str, symbols: &[Symbol], symbol: &Symbol) -> Vec<String> {
+    let at = if symbol.supers.iter().any(|name| nested_types::any(index, symbols, name)) { crate::domain::rename::offset_of(text, symbol.line, symbol.col) } else { None };
+    let Some(at) = at.filter(|_| matches!(lang, Lang::Kotlin | Lang::Java)) else { return symbol.supers.clone() };
+    let header = header(lang, text, at);
+    let placed = |parent: &str| nested_types::above_class(index, File::Typed(text), symbols, symbol, parent, &|_| true);
+    with_arguments(&header, symbol, "", &placed).iter().map(|ty| kotlin_types::class_name(ty)).collect()
 }
 
 /// [`of`], of a class declared in `text`.
 pub(super) fn in_text(lang: Lang, text: &str, symbol: &Symbol, ty: &str) -> Vec<String> {
     match crate::domain::rename::offset_of(text, symbol.line, symbol.col) {
-        Some(at) if !symbol.supers.is_empty() => with_arguments(&header(lang, text, at), symbol, ty),
+        Some(at) if !symbol.supers.is_empty() => with_arguments(&header(lang, text, at), symbol, ty, &str::to_owned),
         _ => symbol.supers.clone(),
     }
 }
 
-fn with_arguments(header: &Header, symbol: &Symbol, ty: &str) -> Vec<String> {
+/// `placed` tells what a written type is where the class is declared.
+fn with_arguments(header: &Header, symbol: &Symbol, ty: &str, placed: &dyn Fn(&str) -> String) -> Vec<String> {
     let args = parts(ty).1;
     let bound: HashMap<String, String> = if args.len() == header.params.len() { header.params.iter().cloned().zip(args.into_iter().map(str::to_owned)).collect() } else { HashMap::new() };
-    let written = |name: &String| header.supers.iter().find(|s| parts(s).0 == name && s.contains('<'));
-    symbol.supers.iter().map(|name| written(name).and_then(|s| kotlin_types::substitute(s, &header.params, &bound)).unwrap_or_else(|| name.clone())).collect()
+    let written = |name: &str| header.supers.iter().find(|s| parts(s).0 == name).map(|s| placed(Some(nested_types::class_path(s)).filter(|c| !c.is_empty()).unwrap_or(s)));
+    symbol.supers.iter().map(|name| written(name).and_then(|s| kotlin_types::substitute(&s, &header.params, &bound)).unwrap_or_else(|| name.clone())).collect()
 }
 
 /// The declaration's header, read again only when its file changed.

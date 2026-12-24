@@ -10,6 +10,7 @@ use super::kotlin_signature::{self as signature, parts};
 use super::kotlin_types::{substitute, unify};
 use super::lang::Lang;
 use super::nav::{names_type, of_scope};
+use super::nested_types;
 use super::store::{FileEntry, ProjectIndex};
 use super::symbols::{Symbol, SymbolKind};
 
@@ -95,6 +96,8 @@ pub(super) fn function(index: &ProjectIndex, from: Place, ty: &str, read: &dyn F
         Lang::Java => (super::java_types::in_kotlin(&text, method.symbol)?, super::java_types::class_type_params(&text, method.class)),
         _ => (signature::signature(&text, at(method.symbol)?), signature::class_type_params(&text, at(method.class)?)),
     };
+    let own = nested_types::path_of(method.class);
+    let signature = signature.placed(&|ty| nested_types::declared_type(index, method.path, Some(&own), ty));
     let params: Vec<String> = signature.params.iter().map(|(name, ty)| if name.is_empty() { ty.clone() } else { format!("{name}: {ty}") }).collect();
     let function = format!("{}({}) -> {}", method.suspend(), params.join(", "), signature.returns.as_deref().unwrap_or("Unit"));
     let mut bound = Default::default();

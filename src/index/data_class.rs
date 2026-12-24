@@ -4,6 +4,7 @@
 use super::kotlin_signature::class_type_params;
 use super::lang::Lang;
 use super::nav;
+use super::nested_types;
 use super::overloads;
 use super::store::ProjectIndex;
 use super::symbols::{Symbol, SymbolKind};
@@ -29,7 +30,8 @@ pub fn of<'a>(index: &'a ProjectIndex, ty: &str) -> Option<DataClass<'a>> {
         if !overloads::modified(&text, symbol, "data") {
             return None;
         }
-        let params = overloads::parameters(entry.lang, &text, symbol)?.into_iter().map(|p| (p.name, p.ty)).collect();
+        let own = nested_types::path_of(symbol);
+        let params = overloads::parameters(entry.lang, &text, symbol)?.into_iter().map(|p| (p.name, nested_types::declared_type(index, path, Some(&own), &p.ty))).collect();
         let type_params = class_type_params(&text, crate::domain::rename::offset_of(&text, symbol.line, symbol.col)?);
         Some(DataClass { path, symbol, type_params, params })
     })
