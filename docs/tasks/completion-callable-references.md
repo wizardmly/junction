@@ -5,7 +5,7 @@ features: 编辑器 › 代码补全
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/completion-callable-references
-pr:
+pr: 752
 claimed: 2026-12-24
 files: src/usecase/complete_code.rs, src/domain/completion.rs, src/infra/index_code_model.rs, src/ui/completion.rs, src/index/nav.rs
 ---
