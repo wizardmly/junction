@@ -5,7 +5,7 @@ features: 编辑器 / 补全
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/java-completion-kotlin-members
-pr:
+pr: 743
 claimed: 2026-12-24
 files: src/infra/index_code_model.rs, src/index/light_members.rs, src/index/java_types.rs, src/index/presentation.rs, src/domain/kotlin_in_java.rs
 ---
