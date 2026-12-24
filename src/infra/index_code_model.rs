@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 use crate::domain::completion::{self, Candidate, CandidateKind, CodeContext, CodeModel, Flavor, ImplicitMembers, LambdaNames, Scope};
 use crate::domain::imports::ImportStyle;
-use crate::domain::java_in_kotlin;
+use crate::domain::{java_in_kotlin, kotlin_in_java};
 use crate::index::data_class;
 use crate::index::extensions;
 use crate::index::functional;
@@ -18,6 +18,7 @@ use crate::index::java_types;
 use crate::index::kotlin_types;
 use crate::index::lambda_names;
 use crate::index::lang::Lang;
+use crate::index::light_members::{self, Holder, LightMember};
 use crate::index::nav;
 use crate::index::presentation;
 use crate::index::store::{FileEntry, ProjectIndex};
@@ -51,6 +52,23 @@ impl<'a> IndexCodeModel<'a> {
 
     fn jvm(&self) -> bool {
         matches!(self.lang, Lang::Java | Lang::Kotlin)
+    }
+
+    /// What a Kotlin file's `@file:JvmName` calls its top level, read again
+    /// only when the file changed.
+    fn jvm_name(&self, path: &str, entry: &FileEntry) -> Option<String> {
+        type Names = HashMap<PathBuf, (u64, Option<String>)>;
+        static NAMES: std::sync::LazyLock<std::sync::Mutex<Names>> = std::sync::LazyLock::new(Default::default);
+        let (key, version) = (self.index.root.join(path), version_of(self.index, path, entry));
+        if let Some((_, name)) = NAMES.lock().ok()?.get(&key).filter(|(v, _)| *v == version) {
+            return name.clone();
+        }
+        let name = self.index.read_text(path).and_then(|text| {
+            let annotations = &text[text.find("@file:")?..];
+            annotations.lines().take_while(|l| !l.starts_with("package ")).find_map(|l| l.split_once("JvmName(\"")?.1.split('"').next().map(str::to_owned))
+        });
+        NAMES.lock().ok()?.insert(key, (version, name.clone()));
+        name
     }
 
     /// The package line of a declaring file (JVM only).
@@ -160,6 +178,150 @@ impl<'a> IndexCodeModel<'a> {
             function = function.map(|f| f.replace("!!", "!"));
         }
         Some((function?, names))
+    }
+
+    /// What Java finds in the class `class` (its path in its file) that the
+    /// Kotlin file at `path` declares, in its companion object, or at the
+    /// file's top level.
+    fn light_members(&self, ctx: &CodeContext, path: &str, entry: &FileEntry, holder: Holder, class: &str, simple: &str) -> Vec<Candidate> {
+        let texts = self.completion_texts(path, entry);
+        let mut out = Vec::new();
+        for m in &entry.symbols {
+            let Some(text) = texts.get(&(m.line, m.name.clone())) else { continue };
+            let here = match (holder, m.container.as_deref()) {
+                (Holder::File, container) => container.is_none(),
+                (Holder::Class, Some(c)) => c == class || text.class_level && c.rsplit_once('.').is_some_and(|(outer, _)| outer == class),
+                (_, Some(c)) => c == class,
+                _ => false,
+            };
+            if !here || entry.holding_member(m).is_some() || holder == Holder::File && entry.is_local(m) {
+                continue;
+            }
+            let unreachable = |t: &presentation::CompletionText| {
+                let below = ctx.inherited.as_ref().is_none_or(|c| c.iter().any(|c| nav::owned_by(m.container.as_deref(), c)));
+                self.out_of_reach(path, t) || t.protected && !below && ctx.package != self.package_of(path)
+            };
+            out.extend(light_members::of(m, text, holder).into_iter().filter(|l| l.text.class_level == ctx.type_access && !unreachable(&l.text)).map(|l| light_candidate(ctx, path, simple, l)));
+        }
+        out
+    }
+
+    /// What the compiler adds to the Kotlin class `class` for Java:
+    /// `INSTANCE`, `Companion`, an enum's `values()`, a data class's
+    /// `component1()` and `copy(…)`.
+    fn light_synthetics(&self, ctx: &CodeContext, path: &str, entry: &FileEntry, class: &symbols::Symbol, ty: &str) -> Vec<Candidate> {
+        let mut out = Vec::new();
+        let scope = scope_of(path);
+        let field = |name: &str, of: String| Candidate { owner: Some(class.name.clone()), type_text: Some(of), ..Candidate::new(name, CandidateKind::Field, scope) };
+        if ctx.type_access {
+            if extensions::says(class, "object") {
+                out.push(field("INSTANCE", class.name.clone()));
+            } else if let Some(companion) = extensions::object_types(self.index, ty).first()
+                && let Some((_, name)) = companion.rsplit_once('.')
+            {
+                out.push(field(name, companion.clone()));
+            }
+            if class.kind == SymbolKind::Enum {
+                out.extend(java_enum_members(&class.name, &class.name, scope, true));
+            }
+            return out;
+        }
+        let Some(data) = data_class::of(self.index, ty).filter(|d| std::ptr::eq(d.symbol, class)) else { return out };
+        let texts = self.completion_texts(path, entry);
+        let method = |name: String, params: String, ty: String| {
+            let text = presentation::CompletionText { params: Some(params), ty: Some(ty), class_params: data.type_params.clone(), ..Default::default() };
+            light_candidate(ctx, path, &class.name, LightMember { name, method: true, text })
+        };
+        for (i, (name, ty)) in data.params.iter().enumerate() {
+            // As visible as the property is.
+            let property = entry.symbols.iter().filter(|s| s.name == *name && s.container.as_deref().and_then(|c| c.rsplit('.').next()) == Some(&class.name)).find_map(|s| texts.get(&(s.line, s.name.clone())));
+            if property.is_some_and(|p| !p.private && !p.internal) {
+                out.push(method(format!("component{}", i + 1), "()".to_owned(), kotlin_in_java::returned(ty)));
+            }
+        }
+        let params: Vec<String> = data.params.iter().map(|(name, ty)| format!("{} {name}", kotlin_in_java::parameter(ty, &data.type_params))).collect();
+        let generic = if data.type_params.is_empty() { class.name.clone() } else { format!("{}<{}>", class.name, data.type_params.join(", ")) };
+        out.push(method("copy".to_owned(), format!("({})", params.join(", ")), generic));
+        out
+    }
+
+    /// The members of what Java alone has as a class: a companion object
+    /// without a name, and `TopicKt`, the top level of `Topic.kt`.
+    fn light_only(&self, ctx: &CodeContext) -> Vec<Candidate> {
+        let mut out = Vec::new();
+        let Some(ty) = ctx.receivers.first() else { return out };
+        if !ctx.type_access {
+            let Some(outer) = ty.strip_suffix(".Companion") else { return out };
+            let simple = outer.rsplit('.').next().unwrap_or(outer);
+            for (path, entry, class) in self.index.symbols_named(simple).filter(|(_, e, s)| e.lang == Lang::Kotlin && s.kind.is_type() && nav::names_type(s, outer)) {
+                let class = class.container.as_ref().map_or_else(|| class.name.clone(), |c| format!("{c}.{}", class.name));
+                // The class's own have the same container.
+                let texts = self.completion_texts(path, entry);
+                let symbols = entry.symbols.iter().filter(|s| texts.get(&(s.line, s.name.clone())).is_some_and(|t| t.class_level)).cloned().collect();
+                let companion = FileEntry { symbols, ..entry.clone() };
+                out.extend(self.light_members(ctx, path, &companion, Holder::Companion, &class, "Companion"));
+            }
+            return out;
+        }
+        if self.index.symbols_named(ty).any(|(_, _, s)| s.kind.is_type()) {
+            return out;
+        }
+        let mut files: Vec<(&str, &FileEntry)> = self.facades(|name| name == ty).map(|(_, path, entry)| (path, entry)).collect();
+        // The one imported, or the package's own.
+        let imported = |path: &str| self.package_of(path).is_some_and(|p| ctx.imports.contains(&format!("{p}.{ty}")) || ctx.imports.contains(&format!("{p}.*")));
+        if files.iter().any(|(path, _)| imported(path)) {
+            files.retain(|(path, _)| imported(path));
+        } else if files.iter().any(|(path, _)| self.package_of(path) == ctx.package) {
+            files.retain(|(path, _)| self.package_of(path) == ctx.package);
+        }
+        files.sort_by_key(|(path, _)| *path);
+        for (path, entry) in files {
+            out.extend(self.light_members(ctx, path, entry, Holder::File, "", ty));
+        }
+        out
+    }
+
+    /// What the classes around a place in a Java file inherit, which the
+    /// file's symbols aren't: only the static members where there is no
+    /// `this`.
+    fn inherited_members(&self, text: &str, ctx: &CodeContext, symbols: &[symbols::Symbol]) -> Vec<Candidate> {
+        let mut out = Vec::new();
+        for body in java_types::bodies(text, ctx.prefix.start) {
+            let mut classes = implicit_receivers::chain(self.index, &body.ty);
+            // The classes above one being written are in its text.
+            let written = symbols.iter().filter(|s| s.kind.is_type() && Some(&s.name) == classes.first()).flat_map(|s| s.supers.iter()).flat_map(|s| implicit_receivers::chain(self.index, s)).collect::<Vec<_>>();
+            for class in written {
+                if !classes.contains(&class) {
+                    classes.push(class);
+                }
+            }
+            if !body.anonymous {
+                classes.remove(0);
+            }
+            let value_types = extensions::value_types_of(self.index, &body.ty, &classes);
+            let of = CodeContext { receivers: classes, value_types, member_access: true, type_access: false, inherited: None, ..ctx.clone() };
+            if !body.is_static {
+                out.extend(self.members(&of));
+            }
+            // What the classes above it have through their name.
+            for class in &of.receivers {
+                out.extend(self.members(&CodeContext { receivers: vec![class.clone()], type_access: true, ..of.clone() }));
+            }
+        }
+        out.iter_mut().for_each(|c| c.scope = Scope::BaseMember);
+        out
+    }
+
+    /// The Kotlin files whose top level Java has as a class `wanted`, with
+    /// that name: `TopicKt`, or what the file calls it (`@file:JvmName`).
+    fn facades<'b>(&'b self, wanted: impl Fn(&str) -> bool + 'b) -> impl Iterator<Item = (String, &'b str, &'b FileEntry)> + 'b {
+        self.index.entries().filter(|(path, entry)| entry.lang == Lang::Kotlin && (*path == self.path || self.index.modules.visible(self.path, path))).filter_map(move |(path, entry)| {
+            let by_file = kotlin_in_java::facade(path)?;
+            // A library's files are too many to look into.
+            let name = if ProjectIndex::is_external(path) && !wanted(&by_file) { None } else { self.jvm_name(path, entry) }.unwrap_or(by_file);
+            let has_any = || entry.symbols.iter().any(|s| s.container.is_none() && !s.kind.is_type() && !entry.is_local(s));
+            (wanted(&name) && has_any()).then_some((name, path, entry))
+        })
     }
 
     /// Not to be used from the file: another file's private one, another
@@ -308,6 +470,10 @@ impl CodeModel for IndexCodeModel<'_> {
         // The types around the caret: their members are `this`'s.
         let enclosing: Vec<&str> = symbols.iter().filter(|s| s.kind.is_type() && s.line <= line && line <= s.end_line).map(|s| s.name.as_str()).collect();
         let visible = self.jvm().then(|| visible_containers(&symbols, text, line));
+        // Java's tell where a class's body ends and what is static; none
+        // where they can't be parsed.
+        let bodies = if self.lang == Lang::Java { java_types::bodies(text, offset - text[..offset].chars().rev().take_while(|c| nav::is_word_char(*c)).map(char::len_utf8).sum::<usize>()) } else { Vec::new() };
+        let bodies = if enclosing.iter().all(|c| bodies.iter().any(|b| b.ty.split('<').next() == Some(c))) { bodies } else { Vec::new() };
         let texts = presentation::completion_texts(self.lang, text);
         let package = if self.jvm() { package_line(text) } else { None };
         symbols
@@ -316,6 +482,11 @@ impl CodeModel for IndexCodeModel<'_> {
             .filter(|s| !(s.line == line && text[..offset].ends_with(&s.name)))
             // Another class's members need qualifying, as in IntelliJ.
             .filter(|s| visible.as_ref().is_none_or(|v| s.container.as_ref().is_none_or(|c| v.contains(c))))
+            .filter(|s| {
+                let place = (s.line, s.name.clone());
+                let class_level = || s.kind.is_type() || s.kind == SymbolKind::EnumMember || texts.get(&place).is_none_or(|t| t.class_level);
+                bodies.is_empty() || s.container.is_none() || bodies.iter().any(|b| b.declared.contains(&place) && (!b.is_static || class_level()))
+            })
             .map(|s| {
                 let own = s.container.as_deref().and_then(|c| c.rsplit(['.', ':']).next()).is_some_and(|c| enclosing.contains(&c));
                 let mut c = Candidate::new(s.name.clone(), kind_of(s.kind), if own { Scope::Member } else { Scope::File });
@@ -354,7 +525,18 @@ impl CodeModel for IndexCodeModel<'_> {
                 let object = s.detail.as_deref().is_some_and(|d| d.split_whitespace().any(|w| w == "object"));
                 let mut texts = None;
                 let seen = if self.jvm() && scope == Scope::Library && s.container.is_none() { Seen::of(self.index, self.lang, path, &s.name) } else { Seen::All };
+                let to_java = kotlin && self.lang == Lang::Java;
+                if to_java {
+                    let holder = if extensions::says(s, "companion") { Holder::Companion } else if object { Holder::Object } else { Holder::Class };
+                    out.extend(self.light_members(ctx, path, entry, holder, &type_path, simple).into_iter().filter(|c| seen.has(&c.name, types)));
+                    out.extend(self.light_synthetics(ctx, path, entry, s, ty));
+                } else if self.lang == Lang::Java && type_access && depth == 0 && s.kind == SymbolKind::Enum {
+                    out.extend(java_enum_members(&s.name, simple, scope, false));
+                }
                 for m in &entry.symbols {
+                    if to_java && !m.kind.is_type() && m.kind != SymbolKind::EnumMember {
+                        continue;
+                    }
                     // An extension declared in the class is a member of
                     // what it extends, there (see [Self::extensions]).
                     if matches!(m.kind, SymbolKind::Constructor) || !seen.has(&m.name, types) || kotlin && extensions::says(m, "extension") {
@@ -411,14 +593,7 @@ impl CodeModel for IndexCodeModel<'_> {
                         }
                         describe(&mut c, &self.seen(path, text), None);
                         c.deprecated = text.deprecated;
-                        // `get(index: Int): Topic` of a `List<Topic>`.
-                        let params: Vec<String> = text.class_params.iter().filter(|p| !text.type_params.contains(p)).cloned().collect();
-                        if !params.is_empty()
-                            && let Some(actual) = ctx.value_types.iter().find(|t| kotlin_types::class_name(t).rsplit('.').next() == Some(simple))
-                        {
-                            let pattern = format!("{simple}<{}>", text.class_params.join(", "));
-                            kotlin_types::instantiate(&pattern, actual, &params, &mut [&mut c.tail, &mut c.trailing, &mut c.type_text]);
-                        }
+                        instantiate(&mut c, ctx, simple, text);
                     }
                     out.push(c);
                 }
@@ -429,6 +604,9 @@ impl CodeModel for IndexCodeModel<'_> {
                     out.extend(completion::kotlin_enum_members(simple, type_access, inherited));
                 }
             }
+        }
+        if self.lang == Lang::Java {
+            out.extend(self.light_only(ctx));
         }
         as_properties(&mut out, &accessors);
         out
@@ -449,6 +627,20 @@ impl CodeModel for IndexCodeModel<'_> {
         names.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.len().cmp(&b.1.len())).then_with(|| a.1.cmp(b.1)));
         names.dedup();
         let mut out = Vec::new();
+        if self.lang == Lang::Java {
+            // `TopicKt`: what `Topic.kt` has at its top level.
+            for (name, path, _) in self.facades(|name| first.is_some_and(|f| name.starts_with(|c: char| c.eq_ignore_ascii_case(&f))) && completion::match_score(prefix, name).is_some()) {
+                let mut c = Candidate::new(name, CandidateKind::Class, scope_of(path));
+                c.location = self.package_of(path);
+                c.import = c.location.as_ref().map(|p| format!("{p}.{}", c.name));
+                let package = c.location.clone();
+                describe_type(&mut c, package.as_deref());
+                if wanted(&c) {
+                    out.push(c);
+                }
+            }
+            out.sort_by(|a, b| (&a.name, &a.import).cmp(&(&b.name, &b.import)));
+        }
         for (_, name) in names {
             let from = out.len();
             for (path, entry, s) in self.index.symbols_named(name) {
@@ -555,8 +747,10 @@ impl CodeModel for IndexCodeModel<'_> {
         if !self.jvm() || !implicit_receivers::expected(self.lang, text, at) {
             return ImplicitMembers { members: Vec::new(), known: true };
         }
-        let kotlin = self.lang == Lang::Kotlin;
         let symbols = symbols::extract_shared(self.lang, text);
+        if self.lang == Lang::Java {
+            return ImplicitMembers { members: self.inherited_members(text, ctx, &symbols), known: true };
+        }
         let receivers = implicit_receivers::at(self.index, self.lang, text, at);
         let mut members = Vec::new();
         let mut extensions = std::collections::HashSet::new();
@@ -569,7 +763,7 @@ impl CodeModel for IndexCodeModel<'_> {
                     classes.push(class);
                 }
             }
-            let mut value_types = if kotlin { extensions::value_types_of(self.index, &receiver.ty, &classes) } else { Vec::new() };
+            let mut value_types = extensions::value_types_of(self.index, &receiver.ty, &classes);
             value_types.iter_mut().for_each(|ty| *ty = presentation::short_type(ty));
             let own = classes.first().cloned().unwrap_or_default();
             // The class around it: the file's symbols are its own members.
@@ -582,26 +776,24 @@ impl CodeModel for IndexCodeModel<'_> {
             };
             members.extend(self.members(&of).into_iter().map(scoped));
             if receiver.class {
-                members.extend(self.copy_of(&own, None, Scope::Member).filter(|_| kotlin));
+                members.extend(self.copy_of(&own, None, Scope::Member));
                 // What the classes above it have through their name.
                 for class in &of.receivers {
                     members.extend(self.members(&CodeContext { receivers: vec![class.clone()], type_access: true, ..of.clone() }).into_iter().map(scoped));
                 }
             }
-            if kotlin {
-                for mut c in self.extensions(text, &of) {
-                    if extensions.insert(c.source.clone()) {
-                        c.scope = match c.scope {
-                            Scope::Extension => Scope::ThisExtension,
-                            Scope::BaseExtension => Scope::BaseThisExtension,
-                            other => other,
-                        };
-                        members.push(c);
-                    }
+            for mut c in self.extensions(text, &of) {
+                if extensions.insert(c.source.clone()) {
+                    c.scope = match c.scope {
+                        Scope::Extension => Scope::ThisExtension,
+                        Scope::BaseExtension => Scope::BaseThisExtension,
+                        other => other,
+                    };
+                    members.push(c);
                 }
             }
         }
-        if kotlin && let Some(first) = receivers.first() {
+        if let Some(first) = receivers.first() {
             members.extend(completion::kotlin_any_members(Some(&presentation::short_type(&first.ty))));
         }
         ImplicitMembers { members, known: implicit_receivers::known(self.index, self.lang, text, at) }
@@ -629,6 +821,45 @@ impl CodeModel for IndexCodeModel<'_> {
             text.is_none_or(|t| !self.out_of_reach(&path, t))
         });
     }
+}
+
+fn scope_of(path: &str) -> Scope {
+    if ProjectIndex::is_external(path) { Scope::Library } else { Scope::Project }
+}
+
+/// A Kotlin declaration's `member` in a Java file's list.
+fn light_candidate(ctx: &CodeContext, path: &str, class: &str, member: LightMember) -> Candidate {
+    let LightMember { name, method, text } = member;
+    let mut c = Candidate::new(name, if method { CandidateKind::Method } else { CandidateKind::Field }, scope_of(path));
+    c.owner = Some(class.to_owned());
+    describe(&mut c, &text, None);
+    c.deprecated = text.deprecated;
+    instantiate(&mut c, ctx, class, &text);
+    c
+}
+
+/// Puts the type arguments of the value that `c`, a member of the class
+/// `simple`, is a member of into its texts: `get(index: Int): Topic` of a
+/// `List<Topic>`.
+fn instantiate(c: &mut Candidate, ctx: &CodeContext, simple: &str, text: &presentation::CompletionText) {
+    let params: Vec<String> = text.class_params.iter().filter(|p| !text.type_params.contains(p)).cloned().collect();
+    if !params.is_empty()
+        && let Some(actual) = ctx.value_types.iter().find(|t| kotlin_types::class_name(t).rsplit('.').next() == Some(simple))
+    {
+        let pattern = format!("{simple}<{}>", text.class_params.join(", "));
+        kotlin_types::instantiate(&pattern, actual, &params, &mut [&mut c.tail, &mut c.trailing, &mut c.type_text]);
+    }
+}
+
+/// What every enum has through its name for Java, a Kotlin one `getEntries()`
+/// too.
+fn java_enum_members(name: &str, owner: &str, scope: Scope, kotlin: bool) -> Vec<Candidate> {
+    let method = |method: &str, params: &str, ty: String| Candidate { owner: Some(owner.to_owned()), tail: Some(params.to_owned()), type_text: Some(ty), ..Candidate::new(method, CandidateKind::Method, scope) };
+    let mut out = vec![method("values", "()", format!("{name}[]")), method("valueOf", if kotlin { "(String value)" } else { "(String name)" }, name.to_owned())];
+    if kotlin {
+        out.push(method("getEntries", "()", format!("EnumEntries<{name}>")));
+    }
+    out
 }
 
 /// A Java method that may be a property's getter or setter in Kotlin.

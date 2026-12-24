@@ -63,6 +63,7 @@ pub mod editor_session;
 pub mod intentions;
 pub mod introduce_variable;
 pub mod java_in_kotlin;
+pub mod kotlin_in_java;
 pub mod name_suggestions;
 pub mod postfix_templates;
 pub mod live_templates;
