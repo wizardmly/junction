@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use super::bridge::Role;
+use crate::domain::completion::Reference;
 use super::lang::Lang;
 use super::store::ProjectIndex;
 use super::{nested_types, super_types};
@@ -567,7 +568,26 @@ pub fn type_qualified(lang: Lang, text: &str, start: usize, receiver: &str) -> b
     if !matches!(lang, Lang::Kotlin | Lang::Java) {
         return false;
     }
-    let Some(before) = text[..code_before(text, start)].strip_suffix('.') else { return false };
+    text[..code_before(text, start)].strip_suffix('.').is_some_and(|before| ends_with_type(before, receiver))
+}
+
+/// What the name at `start` is a reference through (`Repo::load`), None
+/// when it isn't one; `receiver` is its type.
+pub fn reference(lang: Lang, text: &str, start: usize, receiver: Option<&str>) -> Option<Reference> {
+    if !matches!(lang, Lang::Kotlin | Lang::Java) {
+        return None;
+    }
+    let before = text[..code_before(text, start)].strip_suffix("::")?;
+    Some(match receiver {
+        _ if lang == Lang::Java && before.trim_end().ends_with("[]") => Reference::Array,
+        _ if qualifier(text, start).is_none() && !before.trim_end().ends_with([')', ']', '}', '"', '>']) => Reference::Nothing,
+        Some(receiver) if ends_with_type(before, receiver) => Reference::Type,
+        _ => Reference::Value,
+    })
+}
+
+/// Whether the expression that ends `before` is the name of `receiver`.
+fn ends_with_type(before: &str, receiver: &str) -> bool {
     let before = before.trim_end();
     let begin = before.rfind(|c: char| !is_word_char(c)).map_or(0, |i| i + before[i..].chars().next().unwrap().len_utf8());
     let word = &before[begin..];

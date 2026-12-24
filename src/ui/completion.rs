@@ -185,6 +185,10 @@ impl CompletionProvider for IndexCompletion {
         }
         let Some(lang) = CodeIndex::lang_of(&self.path, &text) else { return Task::ready(Ok(CompletionResponse::Array(Vec::new()))) };
         let explicit = trigger.trigger_kind == CompletionTriggerKind::INVOKED;
+        // The colon of a type, not yet of `x::name`.
+        if !explicit && text[..offset].ends_with(':') && !text[..offset].ends_with("::") {
+            return Task::ready(Ok(CompletionResponse::Array(Vec::new())));
+        }
         // A language server for the file answers first; without one, or
         // when it doesn't answer in time, the index does.
         let server = if self.index_only { Task::ready(None) } else { self.index.read(cx).server_completions(self.path.clone(), text.clone(), offset, cx) };
@@ -229,16 +233,17 @@ impl CompletionProvider for IndexCompletion {
             let template = found.template;
             let follows = if template.is_some() { "" } else { text[offset..].trim_start() };
             let call_follows = follows.starts_with('(');
+            let reference = found.reference;
             // The index's names typed this far: templates that aren't an
             // exact match go after them.
             let starting = found.items.iter().filter(|c| c.candidate.name.starts_with(&typed) || c.candidate.kind == CandidateKind::LambdaParameters).count();
-            let templates: Vec<_> = if found.only || template.is_some() { Vec::new() } else { template_items(lang, &text, found.replace.start, &typed, range).into_iter().chain(postfix).collect() };
+            let templates: Vec<_> = if found.only || reference || template.is_some() { Vec::new() } else { template_items(lang, &text, found.replace.start, &typed, range).into_iter().chain(postfix).collect() };
             let mut items: Vec<CompletionItem> = found
                 .items
                 .into_iter()
                 .zip(flavors)
                 .map(|(c, flavor)| {
-                    let callable = c.candidate.kind.is_callable() && !call_follows;
+                    let callable = c.candidate.kind.is_callable() && !call_follows && !reference;
                     let name = c.candidate.name.clone();
                     // A member whose declaration was read: its parameters
                     // greyed after the name and its type at the right, as
@@ -289,7 +294,12 @@ impl CompletionProvider for IndexCompletion {
                     if let Some(template) = braces {
                         insert(template.start, "{".to_owned());
                     }
-                    let (new_text, snippet) = inserted(written(name.clone()), how, braces.is_some());
+                    let mut text = written(name.clone());
+                    // `class.java`, shown as `class` with the rest greyed.
+                    if c.candidate.kind == CandidateKind::Keyword {
+                        text.push_str(c.candidate.tail.as_deref().unwrap_or_default());
+                    }
+                    let (new_text, snippet) = inserted(text, how, braces.is_some());
                     CompletionItem {
                         label: if parens { format!("{name}()") } else { name.clone() },
                         label_details: signature,
@@ -319,11 +329,13 @@ impl CompletionProvider for IndexCompletion {
         }
         // IntelliJ pops up while an identifier is typed and after a dot; in
         // XML also on an attribute's value: after `=` (which adds the
-        // quotes), a quote, `@`, `/`, `:`, `+` and a flag's `|`.
+        // quotes), a quote, `@`, `/`, `:`, `+` and a flag's `|`; in Kotlin
+        // after `::`.
         let xml = self.path.ends_with(".xml");
+        let kotlin = self.path.ends_with(".kt") || self.path.ends_with(".kts");
         let mut chars = new_text.chars();
         match (chars.next(), chars.next()) {
-            (Some(c), None) => c.is_alphanumeric() || c == '_' || c == '.' || c == '$' || xml && matches!(c, '<' | '?' | '=' | '"' | '\'' | '@' | '/' | ':' | '+' | '|'),
+            (Some(c), None) => c.is_alphanumeric() || c == '_' || c == '.' || c == '$' || kotlin && c == ':' || xml && matches!(c, '<' | '?' | '=' | '"' | '\'' | '@' | '/' | ':' | '+' | '|'),
             _ => false,
         }
     }
@@ -414,7 +426,9 @@ fn server_items(lang: crate::index::lang::Lang, text: &str, offset: usize, expli
     use crate::domain::completion::{order_server, plain_snippet};
     let start = offset - text[..offset].chars().rev().take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '$').map(char::len_utf8).sum::<usize>();
     let typed = &text[start..offset];
-    if typed.is_empty() && !explicit && !text[..start].ends_with('.') {
+    // `x::name` names a function, without a call.
+    let reference = matches!(lang, crate::index::lang::Lang::Kotlin | crate::index::lang::Lang::Java) && text[..start].ends_with("::");
+    if typed.is_empty() && !explicit && !text[..start].ends_with('.') && !reference {
         return Vec::new();
     }
     if crate::index::nav::comments_and_strings(text, lang).iter().any(|r| r.start < start && start < r.end) {
@@ -438,7 +452,7 @@ fn server_items(lang: crate::index::lang::Lang, text: &str, offset: usize, expli
             };
             let (mut new_text, mut caret) = if item.insert_text_format == Some(InsertTextFormat::SNIPPET) { plain_snippet(&new_text) } else { (new_text, None) };
             let callable = matches!(item.kind, Some(CompletionItemKind::FUNCTION | CompletionItemKind::METHOD | CompletionItemKind::CONSTRUCTOR));
-            let parens = callable && caret.is_none() && !call_follows && !new_text.contains('(');
+            let parens = callable && caret.is_none() && !call_follows && !reference && !new_text.contains('(');
             if parens {
                 new_text.push_str("()");
                 caret = Some(new_text.len() - 1);
