@@ -1,11 +1,12 @@
-//! Syntax errors from the tree-sitter parse of the file being edited: its
-//! ERROR and MISSING nodes, as the parser recovers from them.
+//! Syntax errors of the file being edited. Java's are IntelliJ's
+//! ([`java_syntax`]); the other languages' come from the tree-sitter parse:
+//! its ERROR and MISSING nodes, as the parser recovers from them.
 
 use tree_sitter::Node;
 
 use crate::domain::diagnostics::{Origin, Pos, Problem, Severity, SyntaxChecker};
 use crate::index::lang::Lang;
-use crate::index::symbols;
+use crate::index::{java_syntax, symbols};
 
 pub struct TreeSitterSyntax {
     pub lang: Lang,
@@ -13,9 +14,16 @@ pub struct TreeSitterSyntax {
 
 /// At most this many errors: past a few, recovery reports noise.
 const LIMIT: usize = 20;
+/// Of Java's at most this many: they aren't guesses.
+const JAVA_LIMIT: usize = 500;
 
 impl SyntaxChecker for TreeSitterSyntax {
     fn check(&self, text: &str) -> Vec<Problem> {
+        if self.lang == Lang::Java
+            && let Some(errors) = java_syntax::syntax_errors(text)
+        {
+            return errors.into_iter().take(JAVA_LIMIT).map(|e| java_problem(text, e)).collect();
+        }
         let Some(tree) = symbols::parse(self.lang, text) else { return Vec::new() };
         let root = tree.root_node();
         let mut out = Vec::new();
@@ -28,6 +36,14 @@ impl SyntaxChecker for TreeSitterSyntax {
         }
         out
     }
+}
+
+/// What is missing is marked at the end of the code before it, on the
+/// character there or, at a line's end, past it.
+fn java_problem(text: &str, error: java_syntax::SyntaxError) -> Problem {
+    let start = Pos::of(text, error.range.start);
+    let end = if error.range.is_empty() { Pos::new(start.line, start.col + 1) } else { Pos::of(text, error.range.end) };
+    Problem { start, end, severity: Severity::Error, message: error.message.to_owned(), origin: Origin::Syntax, fix: None }
 }
 
 /// Kotlin's hard keywords, which the grammar also takes as names

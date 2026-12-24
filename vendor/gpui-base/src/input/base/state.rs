@@ -5239,7 +5239,15 @@ impl<M: InputModeKind> InputBaseState<M> {
 
         // Show diagnostic popover on mouse move
         let (offset, _) = self.index_for_mouse_position(event.position);
-        M::on_mouse_move(self, offset, event, window, cx);
+        // Junction: the column past the line's end the pointer is in, 0 over
+        // the text. There is no symbol out there.
+        let half = self.last_layout.as_ref().map_or(px(0.), |layout| layout.space_width / 2.);
+        let past_end = self.resolve_mouse_position(event.position + point(half, px(0.))).2;
+        if past_end == 0 {
+            M::on_mouse_move(self, offset, event, window, cx);
+        } else {
+            M::pointer_left(self, cx);
+        }
 
         if self.is_code_editor() {
             // Keep the current popover while the pointer stays on the same
@@ -5248,6 +5256,8 @@ impl<M: InputModeKind> InputBaseState<M> {
             match self
                 .mode
                 .diagnostics()
+                // Junction: one at a line's end is a column wide there.
+                .filter(|_| past_end <= 1)
                 .and_then(|set| set.for_offset(offset))
             {
                 Some(diagnostic) => {
