@@ -5,8 +5,9 @@
 
 use std::ops::Range;
 
-use crate::domain::completion::{self, Candidate, CodeModel, Scope};
+use crate::domain::completion::{self, Candidate, CandidateKind, CodeModel, Scope};
 use crate::domain::imports::{self, ImportStyle};
+use crate::domain::string_template::ShortTemplate;
 
 /// The popup's content: what the pick replaces, and the candidates with
 /// the import each one adds.
@@ -16,6 +17,8 @@ pub struct Completions {
     pub items: Vec<Completion>,
     /// Nothing but these can stand there: no template either.
     pub only: bool,
+    /// Kotlin's `"$name"` they are typed in.
+    pub template: Option<ShortTemplate>,
 }
 
 #[derive(Debug)]
@@ -23,6 +26,8 @@ pub struct Completion {
     pub candidate: Candidate,
     /// (byte offset, text) to insert for the candidate's import.
     pub import: Option<(usize, String)>,
+    /// Picking it puts braces around the string template it is typed in.
+    pub braces: bool,
 }
 
 /// How many candidates the popup lists.
@@ -31,8 +36,28 @@ const LIMIT: usize = 100;
 /// After `x.`: all of what the receiver has, a list's extensions included.
 const MEMBER_LIMIT: usize = 1000;
 
+/// Kotlin's that an expression, such as a template's, starts with.
+const EXPRESSION_KEYWORDS: &[&str] = &["false", "if", "null", "object", "return", "super", "this", "throw", "true", "try", "when"];
+
 /// `explicit`: Ctrl+Space, which lists candidates for an empty prefix too.
 pub fn complete(model: &dyn CodeModel, text: &str, offset: usize, explicit: bool, style: Option<ImportStyle>) -> Completions {
+    let template = (style == Some(ImportStyle::Kotlin)).then(|| ShortTemplate::at(text, offset)).flatten();
+    let Some(template) = template else { return listed(model, text, offset, explicit, style, false) };
+    // As if it had its braces, which come with the pick where needed.
+    let mut found = listed(model, &template.braced(text), offset + 1, explicit, style, true);
+    found.replace = found.replace.start - 1..found.replace.end - 1;
+    found.items.retain(|c| c.candidate.kind != CandidateKind::Keyword || EXPRESSION_KEYWORDS.contains(&c.candidate.name.as_str()));
+    let braces = template.needs_braces(text);
+    for c in &mut found.items {
+        c.braces = braces || c.candidate.kind.is_callable() || c.candidate.kind == CandidateKind::Keyword && c.candidate.name != "this";
+    }
+    found.template = Some(template);
+    found
+}
+
+/// `in_template`: in a `"$name"`, where what follows a value that isn't
+/// known is text.
+fn listed(model: &dyn CodeModel, text: &str, offset: usize, explicit: bool, style: Option<ImportStyle>, in_template: bool) -> Completions {
     let ctx = model.context(text, offset);
     let prefix = &text[ctx.prefix.clone()];
     let empty = Completions { replace: ctx.prefix.clone(), ..Completions::default() };
@@ -45,9 +70,9 @@ pub fn complete(model: &dyn CodeModel, text: &str, offset: usize, explicit: bool
     let only = lambda.as_ref().is_some_and(|l| l.only);
     let mut names: Vec<Candidate> = lambda.map(|l| l.names).unwrap_or_default();
     names.retain(|c| std::iter::once(&c.name).chain(&c.aliases).any(|n| completion::match_score(prefix, n).is_some()));
-    let names = names.into_iter().map(|candidate| Completion { candidate, import: None });
+    let names = names.into_iter().map(|candidate| Completion { candidate, import: None, braces: false });
     if only {
-        return Completions { replace: ctx.prefix.clone(), items: names.collect(), only };
+        return Completions { replace: ctx.prefix.clone(), items: names.collect(), only, template: None };
     }
     // An extension the file sees is picked as it is, others import.
     let extension = |mut c: Candidate| {
@@ -61,7 +86,7 @@ pub fn complete(model: &dyn CodeModel, text: &str, offset: usize, explicit: bool
     let candidates: Vec<Candidate> = if ctx.member_access {
         let mut found: Vec<Candidate> = if ctx.receivers.is_empty() {
             // An unknown receiver: any member of that name, once typed.
-            if prefix.is_empty() {
+            if prefix.is_empty() || in_template {
                 return empty;
             }
             model.declarations(prefix, LIMIT * 4, &|c| c.owner.is_some())
@@ -113,15 +138,15 @@ pub fn complete(model: &dyn CodeModel, text: &str, offset: usize, explicit: bool
                 }
                 _ => None,
             };
-            Completion { candidate, import }
+            Completion { candidate, import, braces: false }
         });
-    Completions { items: names.chain(others).collect(), replace: ctx.prefix.clone(), only }
+    Completions { items: names.chain(others).collect(), replace: ctx.prefix.clone(), only, template: None }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::completion::{CandidateKind, CodeContext};
+    use crate::domain::completion::CodeContext;
 
     struct Model {
         ctx: CodeContext,

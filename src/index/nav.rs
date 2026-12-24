@@ -2095,6 +2095,10 @@ pub fn comments_and_strings(text: &str, lang: Lang) -> Vec<std::ops::Range<usize
             if h.start > from {
                 out.push(from..h.start);
             }
+            // The strings in the code itself: `"${names.joinToString(", ")}"`.
+            if b[h.clone()].iter().any(|c| matches!(c, b'"' | b'\'' | b'`' | b'/' | b'#')) {
+                out.extend(comments_and_strings(&text[h.clone()], lang).into_iter().map(|r| h.start + r.start..h.start + r.end));
+            }
             from = h.end;
         }
         if end > from {
@@ -2163,6 +2167,10 @@ pub fn comments_and_strings(text: &str, lang: Lang) -> Vec<std::ops::Range<usize
             let j = j.min(b.len());
             push(&mut out, i, j, &holes);
             i = j;
+        } else if c == b'`' && lang == Lang::Kotlin {
+            // A name as it is quoted: `doesn't fail`.
+            let line = text[i + 1..].split('\n').next().unwrap_or_default();
+            i += line.find('`').map_or(1, |n| n + 2);
         } else if c == b'\'' {
             // 'x', '\n', '\u0041': a char literal; Rust's 'a is a lifetime.
             let escaped = b.get(i + 1) == Some(&b'\\');
@@ -2171,6 +2179,12 @@ pub fn comments_and_strings(text: &str, lang: Lang) -> Vec<std::ops::Range<usize
                 Some(end) if escaped || text[i + 1..end].chars().count() == 1 => {
                     out.push(i..end + 1);
                     i = end + 1;
+                }
+                // Not closed, nor a lifetime: the rest of the line.
+                _ if matches!(lang, Lang::Kotlin | Lang::Java) => {
+                    let end = text[i..].find('\n').map_or(b.len(), |n| i + n);
+                    out.push(i..end);
+                    i = end;
                 }
                 _ => i += 1,
             }
@@ -3237,10 +3251,14 @@ pub(super) mod tests {
         let src = "a /* b */ c // d\ne \"f $g ${h}\" 'i' x<'a>";
         let ranges = comments_and_strings(src, Lang::Kotlin);
         let parts: Vec<&str> = ranges.iter().map(|r| &src[r.clone()]).collect();
-        assert_eq!(parts, ["/* b */", "// d", "\"f $", " ${", "}\"", "'i'"]);
+        assert_eq!(parts, ["/* b */", "// d", "\"f $", " ${", "}\"", "'i'", "'a>"]);
         let rust = "fn f<'a>(x: &'a str) -> char { 'x' }";
         let parts: Vec<&str> = comments_and_strings(rust, Lang::Rust).iter().map(|r| &rust[r.clone()]).collect();
         assert_eq!(parts, ["'x'"]);
+        // Those in a template's code; a quote in a quoted name; one not closed.
+        let kotlin = "f(\"a ${b(\", \") /* c */}\", `isn't`, 'd)\ne('f')";
+        let parts: Vec<&str> = comments_and_strings(kotlin, Lang::Kotlin).iter().map(|r| &kotlin[r.clone()]).collect();
+        assert_eq!(parts, ["\"a ${", "\", \"", "/* c */", "}\"", "'d)", "'f'"]);
         // Multi-byte characters inside a triple-quoted string (a panic once).
         let emoji = "val s = \"\"\"\n  \u{1F44D} ok\n\"\"\"\nval t = \"\u{1F44D}\" // \u{1F44D}";
         let parts: Vec<&str> = comments_and_strings(emoji, Lang::Kotlin).iter().map(|r| &emoji[r.clone()]).collect();
