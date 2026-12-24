@@ -52,7 +52,7 @@ fn suffix(text: &str, end: usize, open: char, close: Option<char>) -> Option<Str
 }
 
 pub fn classify(lang: Lang, text: &str, offset: usize) -> Option<Special> {
-    let (word, range) = nav::word_at(text, offset)?;
+    let (word, range) = nav::name_at(lang, text, offset)?;
     let qualified = {
         let before = &text[..nav::code_before(text, range.start)];
         before.ends_with('.') || before.ends_with("::") || before.ends_with("->") && matches!(lang, Lang::C | Lang::Cpp | Lang::ObjC)
@@ -298,7 +298,7 @@ pub fn targets(index: &ProjectIndex, _root: &std::path::Path, path: &str, lang: 
         }
         Special::Lambda(at) => here(at, "lambda", "lambda"),
         Special::Field(at) => {
-            let name = nav::word_at(text, at).map(|(w, _)| w).unwrap_or_default();
+            let name = nav::name_at(lang, text, at).map(|(w, _)| w).unwrap_or_default();
             here(at, &name, "property")
         }
         Special::NamedArg { callee, name } => {
@@ -368,7 +368,7 @@ pub fn function_of_parameter(text: &str, decl: usize) -> Option<String> {
 /// at byte `decl` of `source` (a file of `path`): `f(key = …)` in calls of
 /// its function, which IntelliJ counts among the parameter's usages.
 pub fn named_argument_uses(index: &ProjectIndex, root: &std::path::Path, path: &str, source: &str, decl: usize, lang: Lang) -> Vec<nav::Usage> {
-    let (Some((name, _)), Some(function)) = (nav::word_at(source, decl), function_of_parameter(source, decl)) else { return Vec::new() };
+    let (Some((name, _)), Some(function)) = (nav::name_at(lang, source, decl), function_of_parameter(source, decl)) else { return Vec::new() };
     let (line, col) = nav::position(source, decl);
     let mut texts: std::collections::HashMap<String, Option<String>> = std::collections::HashMap::new();
     let mut out = Vec::new();

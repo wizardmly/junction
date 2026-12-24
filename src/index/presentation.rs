@@ -32,7 +32,7 @@ pub fn member_texts(lang: Lang, text: &str) -> HashMap<(u32, String), String> {
     };
     let src = |n: Node| squash(&text[n.byte_range()]);
     let mut put = |name: Node, shown: String| {
-        out.insert((name.start_position().row as u32, text[name.byte_range()].to_owned()), shown);
+        out.insert((name.start_position().row as u32, symbols::unquoted(&text[name.byte_range()]).to_owned()), shown);
     };
     for node in descendants(tree.root_node()) {
         match (lang, node.kind()) {
@@ -127,7 +127,7 @@ pub fn completion_texts(lang: Lang, text: &str, row: Option<u32>) -> HashMap<(u3
         };
         let Reach { private, protected, package, internal, hidden, deprecated } = reach(name, text);
         let jvm = if lang == Lang::Kotlin && !more.is_type { Jvm::of(name, text) } else { Jvm::default() };
-        out.insert((name.start_position().row as u32, text[name.byte_range()].to_owned()), CompletionText { params, ty, receiver, class_level, private, protected, package, internal, hidden, deprecated, class_params, jvm, ..more });
+        out.insert((name.start_position().row as u32, symbols::unquoted(&text[name.byte_range()]).to_owned()), CompletionText { params, ty, receiver, class_level, private, protected, package, internal, hidden, deprecated, class_params, jvm, ..more });
     };
     for node in reachable(tree.root_node(), row) {
         match (lang, node.kind()) {

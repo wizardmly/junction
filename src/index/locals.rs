@@ -420,7 +420,7 @@ fn is_argument_label(lang: Lang, node: Node, text: &str) -> bool {
 
 /// Resolves the identifier at `offset` to a local declaration.
 pub fn resolve(lang: Lang, text: &str, offset: usize) -> Option<Local> {
-    let (mut word, mut range) = super::nav::word_at(text, offset)?;
+    let (mut word, mut range) = super::nav::name_at(lang, text, offset)?;
     // Kotlin's `"$x"`: x.
     if lang == Lang::Kotlin && word.len() > 1 && word.starts_with('$') {
         word.remove(0);

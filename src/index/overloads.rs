@@ -644,7 +644,7 @@ pub(super) fn java_cost(index: &ProjectIndex, param: &str, ty: &str) -> Option<u
 fn primary(text: &str, symbol: &Symbol) -> Option<usize> {
     static BEFORE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"^\s*(?:(?:@[\w.]+(?:\([^()]*\))?|private|internal|protected|public)\s*)*(?:constructor\s*)?\(").unwrap());
     let at = crate::domain::rename::offset_of(text, symbol.line, symbol.col)?;
-    let mut open = at + text[at..].find(|c: char| !is_word_char(c) && c != '`')?;
+    let mut open = super::nav::after_name(text, super::nav::name_end(text, at));
     if text[open..].starts_with('<') {
         open += signature::type_params(&text[open..]).1;
     }
@@ -655,7 +655,7 @@ fn primary(text: &str, symbol: &Symbol) -> Option<usize> {
 /// `text`; None when they can't be told.
 pub(super) fn parameters(lang: Lang, text: &str, symbol: &Symbol) -> Option<Vec<Parameter>> {
     let at = crate::domain::rename::offset_of(text, symbol.line, symbol.col)?;
-    let mut open = at + text[at..].find(|c: char| !is_word_char(c) && c != '`')?;
+    let mut open = super::nav::after_name(text, super::nav::name_end(text, at));
     if symbol.kind.is_type() {
         if lang != Lang::Kotlin || symbol.kind != SymbolKind::Class {
             return None;

@@ -30,6 +30,14 @@ impl RenameInPlace {
     pub(super) fn name(&self) -> &str {
         &self.name
     }
+
+    /// Whether `typed` can be the new name where the old one is: in Kotlin's
+    /// backticks nearly anything can.
+    fn accepts(&self, path: &str, typed: &str) -> bool {
+        let extension = path.rsplit('.').next().unwrap_or_default();
+        let quoted = self.original.contains(&format!("`{}`", self.name));
+        if quoted { crate::domain::rename::check_new_name(extension, typed).is_ok() } else { crate::domain::rename::check_name(extension, typed).is_ok() }
+    }
 }
 
 impl FileEditor {
@@ -118,9 +126,7 @@ impl FileEditor {
             self.pick_lookup(name, window, cx);
         }
         let typed = self.renamed_name(cx);
-        let extension = self.path.rsplit('.').next().unwrap_or_default().to_owned();
-        let unchanged = self.renaming.as_ref().is_some_and(|r| r.name == typed);
-        if !unchanged && crate::domain::rename::check_name(&extension, &typed).is_err() {
+        if self.renaming.as_ref().is_some_and(|r| r.name != typed && !r.accepts(&self.path, &typed)) {
             self.revert_rename(window, cx);
             Self::hint("Rename", "Inserted identifier is not valid", window, cx);
             return true;
@@ -185,8 +191,7 @@ impl FileEditor {
     /// more.
     pub(super) fn rename_ended(&mut self, typed: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(rename) = self.renaming.as_ref() else { return };
-        let extension = self.path.rsplit('.').next().unwrap_or_default().to_owned();
-        if rename.name != typed && crate::domain::rename::check_name(&extension, &typed).is_err() {
+        if rename.name != typed && !rename.accepts(&self.path, &typed) {
             self.renaming = None;
             Self::hint("Rename", "Inserted identifier is not valid", window, cx);
             return;

@@ -17,7 +17,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
 
-use crate::domain::rename::{check_name, renamed_file, summary, Occurrence};
+use crate::domain::rename::{check_new_name, renamed_file, summary, Occurrence};
 use crate::index::service::RenameTarget;
 use crate::theme::ActivePalette as _;
 use crate::ui::{common, dialogs};
@@ -93,7 +93,7 @@ impl RenameView {
 
     fn request(&self, cx: &App) -> Result<RenameRequest, String> {
         let new = self.new_name(cx);
-        check_name(self.extension(), &new)?;
+        check_new_name(self.extension(), &new)?;
         Ok(RenameRequest {
             old: self.target.name.clone(),
             new,
@@ -138,7 +138,7 @@ impl Render for RenameView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = cx.palette().clone();
         let new = self.new_name(cx);
-        let error = (new != self.target.name).then(|| check_name(self.extension(), &new).err()).flatten();
+        let error = (new != self.target.name).then(|| check_new_name(self.extension(), &new).err()).flatten();
         let has_text = self.target.occurrences.iter().any(|o| !o.code);
         let mut list = v_flex().id("rename-occurrences").max_h(px(240.)).min_h(px(60.)).overflow_y_scroll().p_1().border_1().border_color(palette.border).rounded_md();
         for (ix, o) in self.target.occurrences.iter().enumerate() {

@@ -49,6 +49,50 @@ pub fn word_at(text: &str, offset: usize) -> Option<(String, std::ops::Range<usi
     (start < end && !text[start..end].chars().next()?.is_ascii_digit()).then(|| (text[start..end].to_owned(), start..end))
 }
 
+/// [word_at] in a file of this language: in Kotlin, a name in backticks
+/// (`` `loads the user` ``) is one, whatever is in it; the range is inside
+/// the backticks.
+pub fn name_at(lang: impl Into<Option<Lang>>, text: &str, offset: usize) -> Option<(String, std::ops::Range<usize>)> {
+    let quoted = (lang.into() == Some(Lang::Kotlin)).then(|| quoted_at(text, offset)).flatten();
+    quoted.map(|range| (text[range.clone()].to_owned(), range)).or_else(|| word_at(text, offset))
+}
+
+/// The Kotlin name in backticks that `offset` is in, or at one of the
+/// backticks of, without them; not in a comment or string.
+fn quoted_at(text: &str, offset: usize) -> Option<std::ops::Range<usize>> {
+    let offset = offset.min(text.len());
+    let line = text[..offset].rfind('\n').map_or(0, |i| i + 1);
+    let end = text[offset..].find('\n').map_or(text.len(), |i| offset + i);
+    let mut ticks = text[line..end].match_indices('`').map(|(i, _)| line + i);
+    let (open, close) = std::iter::from_fn(|| Some((ticks.next()?, ticks.next()?))).find(|&(open, close)| open <= offset && offset <= close + 1)?;
+    let before = &text[line..open];
+    let prose = before.contains("//") || before.trim_start().starts_with(['*']) || before.contains("/*") || before.matches('"').count() % 2 == 1;
+    // Markdown in a raw string: "`${path.get()}`". The JVM takes no name with
+    // these characters, and one doesn't start with a `$`.
+    let name = &text[open + 1..close];
+    let markdown = name.starts_with('$') || name.contains("${") || name.contains(['.', ';', '/', '[', ']', '<', '>', ':', '\\']);
+    (!prose && !name.is_empty() && !markdown).then_some(open + 1..close)
+}
+
+/// Whether `at` is right after the backtick that opens a Kotlin name.
+fn after_open_quote(text: &str, at: usize) -> bool {
+    text[..at].ends_with('`') && {
+        let line = text[..at].rfind('\n').map_or(0, |i| i + 1);
+        text[line..at].matches('`').count() % 2 == 1
+    }
+}
+
+/// Past the backtick that closes the name ending at `end`, if one does.
+pub(super) fn after_name(text: &str, end: usize) -> usize {
+    if text[end..].starts_with('`') { end + 1 } else { end }
+}
+
+/// Where the name that starts at `at`, right after a backtick or not, ends.
+pub(super) fn name_end(text: &str, at: usize) -> usize {
+    let quoted = after_open_quote(text, at).then(|| text[at..].find(['`', '\n'])).flatten();
+    at + quoted.or_else(|| text[at..].find(|c: char| !is_word_char(c))).unwrap_or(text.len() - at)
+}
+
 /// (0-based line, UTF-16 column) of a byte offset.
 pub fn position(text: &str, offset: usize) -> (u32, u32) {
     let before = &text[..offset.min(text.len())];
@@ -71,7 +115,8 @@ pub fn symbol_target(path: &str, lang: Lang, s: &super::symbols::Symbol) -> Targ
 /// The other side of a bridge site at `offset` (JNI, C ABI, FFI, Swift /
 /// Objective-C), or nothing when the identifier there isn't one.
 pub fn bridge_definitions(index: &ProjectIndex, path: &str, text: &str, offset: usize) -> Vec<Target> {
-    let Some((word, range)) = word_at(text, offset) else { return Vec::new() };
+    let lang = index.files.get(path).map(|e| e.lang);
+    let Some((word, range)) = name_at(lang, text, offset) else { return Vec::new() };
     let (line, col) = position(text, range.start);
     let entry = index.files.get(path);
     if let Some(entry) = entry {
@@ -111,7 +156,10 @@ pub fn bridge_definitions(index: &ProjectIndex, path: &str, text: &str, offset: 
 
 /// Go to Declaration for the identifier at `offset` in `path`.
 pub fn definitions(index: &ProjectIndex, path: &str, lang: Lang, text: &str, offset: usize) -> Vec<Target> {
-    let Some((word, range)) = word_at(text, offset) else { return Vec::new() };
+    let Some((word, range)) = name_at(lang, text, offset) else { return Vec::new() };
+    if lang == Lang::Kotlin && crate::domain::rename::is_kotlin_keyword(&word) && !after_open_quote(text, range.start) {
+        return Vec::new();
+    }
     let (line, col) = position(text, range.start);
 
     // 1. A bridge site: jump to the other side.
@@ -136,7 +184,7 @@ pub fn definitions(index: &ProjectIndex, path: &str, lang: Lang, text: &str, off
     }
     // `x.name`: the type of `x` picks among same-named members.
     let as_type = used_as_type(text, range.start, range.end);
-    let call = text[range.end..].trim_start().starts_with('(');
+    let call = text[after_name(text, range.end)..].trim_start().starts_with('(');
     // The receiver's type and its supertypes, nearest first.
     let receivers: Vec<String> = match receiver_type(index, lang, text, range.start, 0) {
         Some(receiver) => with_supers(index, receiver),
@@ -445,8 +493,10 @@ fn used_as_type(text: &str, start: usize, end: usize) -> bool {
 
 /// Where the code before `end` ends, past blanks and the comments on the
 /// lines above: the full stop of `// Loads all.` starts no member.
+///
+/// Before the backtick, when a name in backticks starts at `end`.
 pub(super) fn code_before(text: &str, end: usize) -> usize {
-    let mut end = end;
+    let mut end = if after_open_quote(text, end) { end - 1 } else { end };
     loop {
         let code = text[..end].trim_end();
         let at = if let Some(comment) = code.strip_suffix("*/") {
@@ -1614,7 +1664,7 @@ fn usages_in_file(source: &str, path: &str, entry: &super::store::FileEntry, hit
     let text_cols = |line: &'_ str, word: &'_ str| word_columns(line, word, 0).map(|b| line[..b].encode_utf16().count() as u32).collect::<Vec<_>>().into_iter();
     let mut out = Vec::new();
     for (line0, byte_col, text) in hits {
-        if entry.lang == Lang::Kotlin && kotlin_soft_keyword(text, *byte_col, word) {
+        if entry.lang == Lang::Kotlin && (kotlin_soft_keyword(text, *byte_col, word) || not_the_name(text, *byte_col, word)) {
             continue;
         }
         if let Some(start) = starts.get(*line0 as usize) {
@@ -1633,6 +1683,16 @@ fn usages_in_file(source: &str, path: &str, entry: &super::store::FileEntry, hit
         out.push(Usage { path: path.to_owned(), line: *line0, col, text: text.trim().to_owned(), group });
     }
     out
+}
+
+/// Whether `word` at byte `at` of a Kotlin `line` isn't that name: only a
+/// part of one in backticks (the `user` of `` `loads the user` ``), or the
+/// keyword of its spelling (`is` without them).
+fn not_the_name(line: &str, at: usize, word: &str) -> bool {
+    match line.contains('`').then(|| quoted_at(line, at)).flatten() {
+        Some(name) => name != (at..at + word.len()),
+        None => crate::domain::rename::is_kotlin_keyword(word),
+    }
 }
 
 /// Kotlin soft keywords spelled like a name, at byte `at` of `line`: an
@@ -1940,7 +2000,7 @@ pub fn occurrence_ranges(text: &str, lang: Lang, word: &str) -> Vec<(std::ops::R
             if before.is_some_and(is_word_char) && !template || after.is_some_and(is_word_char) {
                 continue;
             }
-            if lang == Lang::Kotlin && kotlin_soft_keyword(line, at, word) {
+            if lang == Lang::Kotlin && (kotlin_soft_keyword(line, at, word) || not_the_name(line, at, word)) {
                 continue;
             }
             let offset = start + at;
@@ -2631,6 +2691,41 @@ pub(super) mod tests {
         assert!(!at("@Rule val rule = Rule()", "Rule"));
         assert!(!at("val set = mutableSetOf<Int>()", "set"));
         assert!(!at("    set", "set"));
+    }
+
+    /// `` `loads a user` ``: found by its name, and no use of `user`.
+    #[test]
+    fn names_in_backticks() {
+        let test = "package a\n\nclass UserTest {\n    val user = 1\n    @Test\n    fun `loads a user`() {\n        println(user)\n    }\n    fun all() {\n        `loads a user`()\n        this.`loads a user`()\n        mock.`when`(user)\n    }\n    // `loads a user`\n}\n\nclass `Other Test`(val `in`: Int)\n";
+        let mock = "package a;\n\npublic class Mock {\n    public void when(int x) {}\n}\n";
+        let (dir, index) = project(&[("UserTest.kt", test), ("Mock.java", mock)]);
+        let names: Vec<(&str, u32, u32, Option<&str>)> = index.files["UserTest.kt"].symbols.iter().map(|s| (s.name.as_str(), s.line, s.col, s.container.as_deref())).collect();
+        assert_eq!(names, [("UserTest", 2, 6, None), ("user", 3, 8, Some("UserTest")), ("loads a user", 5, 9, Some("UserTest")), ("all", 8, 8, Some("UserTest")), ("Other Test", 16, 7, None), ("in", 16, 24, Some("Other Test"))]);
+        // From anywhere in it, a backtick too.
+        let at = |needle: &str, plus: usize| definitions(&index, "UserTest.kt", Lang::Kotlin, test, test.find(needle).unwrap() + plus).into_iter().map(|t| (t.path, t.line, t.col)).collect::<Vec<_>>();
+        for plus in [8, 9, 12, 22] {
+            assert_eq!(at("        `loads", plus), [("UserTest.kt".to_owned(), 5, 9)], "{plus}");
+        }
+        assert_eq!(at("this.`loads", 8), [("UserTest.kt".to_owned(), 5, 9)]);
+        assert_eq!(at("mock.`when", 7), [("Mock.java".to_owned(), 3, 16)]);
+        let found = |word: &str| usages(&index, &dir, word, Some(Lang::Kotlin)).into_iter().map(|u| (u.line, u.col, u.group)).collect::<Vec<_>>();
+        assert_eq!(found("loads a user"), [(5, 9, "Declarations".to_owned()), (9, 9, "Kotlin".to_owned()), (10, 14, "Kotlin".to_owned())]);
+        assert_eq!(found("user"), [(3, 8, "Declarations".to_owned()), (6, 16, "Kotlin".to_owned()), (11, 20, "Kotlin".to_owned())]);
+        let renamed: Vec<(u32, bool)> = occurrences_in("UserTest.kt", test, Lang::Kotlin, "user").into_iter().filter(|o| o.code).map(|o| (o.line, o.code)).collect();
+        assert_eq!(renamed, [(3, true), (6, true), (11, true)]);
+        // Nor markdown's in a raw string.
+        let raw = "fun path() = 1\nval s = \"\"\"\n  # `${path()}`\n\"\"\"\n";
+        let (_dir, index) = project(&[("R.kt", raw)]);
+        assert_eq!(definitions(&index, "R.kt", Lang::Kotlin, raw, raw.rfind("path").unwrap()).len(), 1);
+        // A keyword without them.
+        let keywords = "class K {\n    fun `is`(x: Any) = x is K\n    fun g(k: K) = k.`is`(1)\n}\n";
+        let (dir, index) = project(&[("K.kt", keywords)]);
+        assert!(definitions(&index, "K.kt", Lang::Kotlin, keywords, keywords.find("is K").unwrap()).is_empty());
+        assert_eq!(definitions(&index, "K.kt", Lang::Kotlin, keywords, keywords.find("k.`is").unwrap() + 3).len(), 1);
+        assert_eq!(usages(&index, &dir, "is", Some(Lang::Kotlin)).into_iter().map(|u| (u.line, u.col)).collect::<Vec<_>>(), [(1, 9), (2, 21)]);
+        // Not a string's or a comment's, nor another language's.
+        assert_eq!(name_at(Lang::Kotlin, "f(\"a `b c` d\")", 7).unwrap().0, "b");
+        assert_eq!(name_at(Lang::JavaScript, "f(`b c`)", 4).unwrap().0, "b");
     }
 
     #[test]

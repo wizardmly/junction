@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::domain::rename::{apply_all, check_name, renamed_file, Occurrence};
+use crate::domain::rename::{apply_all, check_name, check_new_name, renamed_file, Occurrence};
 use crate::domain::rename_variables::{declared_with, suggest_name, Variable};
 
 pub use crate::domain::project_files::ProjectFiles;
@@ -52,7 +52,7 @@ pub struct Also {
 /// the old name, it's renamed too.
 pub fn rename_with(files: &dyn ProjectFiles, occurrences: &[Occurrence], old: &str, new: &str, declaration: &str, rename_file: bool, also: &[Also]) -> Result<Renamed, String> {
     let extension = declaration.rsplit('.').next().unwrap_or_default();
-    check_name(extension, new)?;
+    check_new_name(extension, new)?;
     for other in also {
         check_name(extension, &other.new)?;
     }
@@ -73,7 +73,7 @@ pub fn rename_with(files: &dyn ProjectFiles, occurrences: &[Occurrence], old: &s
     let mut result = Renamed::default();
     for (path, renames) in by_file {
         let text = files.read(path)?;
-        let (new_text, count) = apply_all(&text, &renames);
+        let (new_text, count) = apply_all(&text, path.ends_with(".kt") || path.ends_with(".kts"), &renames);
         if count > 0 {
             files.write(path, &new_text)?;
             result.changed.push(path.to_owned());
@@ -395,8 +395,13 @@ mod tests {
     fn refuses_bad_names() {
         let files = Files::default();
         files.write("A.kt", "val x = 1").unwrap();
-        assert_eq!(rename(&files, &[at("A.kt", 0, 4)], "x", "val", "A.kt", false), Err("'val' is not a valid identifier".into()));
+        assert_eq!(rename(&files, &[at("A.kt", 0, 4)], "x", "a`b", "A.kt", false), Err("'a`b' is not a valid identifier".into()));
         assert_eq!(files.read("A.kt").unwrap(), "val x = 1");
+        // A keyword is a name in Kotlin's backticks, not in Java.
+        files.write("B.java", "int x = 1;").unwrap();
+        assert_eq!(rename(&files, &[at("B.java", 0, 4)], "x", "int", "B.java", false), Err("'int' is not a valid identifier".into()));
+        rename(&files, &[at("A.kt", 0, 4)], "x", "val", "A.kt", false).unwrap();
+        assert_eq!(files.read("A.kt").unwrap(), "val `val` = 1");
         // Unchanged name: nothing to do.
         assert_eq!(rename(&files, &[at("A.kt", 0, 4)], "x", "x", "A.kt", false), Ok(Renamed::default()));
     }

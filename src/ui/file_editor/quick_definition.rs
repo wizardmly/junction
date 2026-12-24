@@ -65,7 +65,7 @@ impl FileEditor {
             this.update_in(cx, |this, window, cx| {
                 let targets = match nav {
                     Nav::Targets(targets) => targets,
-                    Nav::Declaration => crate::index::nav::word_at(&text, offset)
+                    Nav::Declaration => crate::index::nav::name_at(crate::index::lang::Lang::from_path(&this.path), &text, offset)
                         .map(|(name, range)| {
                             let (line, col) = crate::index::nav::position(&text, range.start);
                             Target { path: this.path.clone(), line, col, name, label: String::new(), container: None }
@@ -101,7 +101,7 @@ impl FileEditor {
                 let editor = cx.entity().downgrade();
                 let find_editor = editor.clone();
                 // IntelliJ's "Definition of …", the Find tab's title.
-                let name = crate::index::nav::word_at(&text, offset).map(|(name, _)| name).unwrap_or_else(|| definitions[0].0.name.clone());
+                let name = crate::index::nav::name_at(crate::index::lang::Lang::from_path(&this.path), &text, offset).map(|(name, _)| name).unwrap_or_else(|| definitions[0].0.name.clone());
                 let items: Vec<FoundItem> = definitions
                     .iter()
                     .map(|(target, body)| FoundItem {

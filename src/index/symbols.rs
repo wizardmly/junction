@@ -980,12 +980,13 @@ impl Walker<'_> {
         if node.kind() == "class_parameter" && binding_keyword(node, self.text).is_none() {
             return;
         }
-        if name.is_empty() || !name.chars().next().is_some_and(|c| c.is_alphabetic() || c == '_' || c == '~' || c == '$') {
+        let quoted = self.lang == Lang::Kotlin && self.text[name_node.start_byte()..].starts_with('`');
+        if name.is_empty() || !quoted && !name.chars().next().is_some_and(|c| c.is_alphabetic() || c == '_' || c == '~' || c == '$') {
             return;
         }
         let pos = name_node.start_position();
         let line_start = self.text[..name_node.start_byte()].rfind('\n').map_or(0, |i| i + 1);
-        let col = self.text[line_start..name_node.start_byte()].encode_utf16().count() as u32;
+        let col = self.text[line_start..name_node.start_byte()].encode_utf16().count() as u32 + quoted as u32;
         let mut container = (!self.containers.is_empty()).then(|| self.containers.join("."));
         let mut name = name;
         // `A::b` defines b in A.
@@ -1249,7 +1250,8 @@ impl Walker<'_> {
     }
 
     fn names<'t>(&self, node: Node<'t>, name: Name) -> Vec<(Node<'t>, String)> {
-        let one = |n: Option<Node<'t>>| n.map(|n| vec![(n, self.text_of(n).to_owned())]).unwrap_or_default();
+        let text = |n: Node| if self.lang == Lang::Kotlin { unquoted(self.text_of(n)).to_owned() } else { self.text_of(n).to_owned() };
+        let one = |n: Option<Node<'t>>| n.map(|n| vec![(n, text(n))]).unwrap_or_default();
         match name {
             Field(field) => {
                 // Go's const/var specs bind several names.
@@ -1381,6 +1383,11 @@ fn in_function(node: Node) -> bool {
         }
     }
     false
+}
+
+/// A Kotlin name without the backticks it is written in.
+pub fn unquoted(name: &str) -> &str {
+    name.strip_prefix('`').and_then(|n| n.strip_suffix('`')).filter(|n| !n.is_empty()).unwrap_or(name)
 }
 
 /// Whether a node declares an `object`, also one that [kotlin_reread] made a

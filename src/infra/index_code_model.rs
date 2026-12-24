@@ -840,6 +840,10 @@ impl CodeModel for IndexCodeModel<'_> {
         read_ahead(self.index, candidates.iter().filter_map(|c| c.source.as_ref()).filter_map(|(path, _)| Some((path.as_str(), self.index.file(path)?))).collect());
         candidates.retain_mut(|c| {
             let Some((path, line)) = c.source.clone() else { return true };
+            // Kotlin's name in backticks, which Java can't write.
+            if self.lang == Lang::Java && !c.name.chars().all(nav::is_word_char) {
+                return false;
+            }
             // A JVM top-level declaration's location is its package.
             let package = c.location.clone().filter(|_| c.import.is_some() || c.receiver.is_some());
             let texts = self.index.file(&path).filter(|e| matches!(e.lang, Lang::Java | Lang::Kotlin)).map(|entry| self.completion_texts(&path, entry));
@@ -1333,6 +1337,13 @@ mod tests {
             format!("{}{}: {}{import}", c.candidate.name, c.candidate.tail.unwrap_or_default(), c.candidate.type_text.unwrap_or_default())
         };
         out.items.into_iter().filter(|c| !of_any(&c.candidate.name)).map(line).collect()
+    }
+
+    #[test]
+    fn names_in_backticks() {
+        let files = [("Ticks.kt", "package p\n\nclass TicksTest {\n    fun `loads a user`(n: Int) {}\n}\nfun `zebra of`(n: Int) {}\n")];
+        assert_eq!(completed(&files, "package p\n\nfun f(t: TicksTest) {\n    t.loX\n}\n"), ["loads a user(n: Int): Unit"]);
+        assert_eq!(completed(&files, "package p\n\nfun f() {\n    zebX\n}\n"), ["zebra of(n: Int) (p): Unit"]);
     }
 
     #[test]

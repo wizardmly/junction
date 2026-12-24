@@ -53,6 +53,24 @@ pub fn check_name(extension: &str, name: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether the word is a Kotlin keyword wherever it stands without backticks.
+pub fn is_kotlin_keyword(word: &str) -> bool {
+    KOTLIN_KEYWORDS.contains(&word)
+}
+
+/// A Kotlin name as code writes it: in backticks when it isn't an
+/// identifier or is a keyword (`quoteIfNeeded`).
+pub fn quoted(name: &str) -> String {
+    if check_name("kt", name).is_ok() { name.to_owned() } else { format!("`{name}`") }
+}
+
+/// [`check_name`] of a declaration's new name: in Kotlin anything that can
+/// stand in backticks (`KotlinDeclarationRenameInputValidator`).
+pub fn check_new_name(extension: &str, name: &str) -> Result<(), String> {
+    let quotable = matches!(extension, "kt" | "kts") && !name.trim().is_empty() && !name.contains(['`', '\n', '\r']);
+    if quotable { Ok(()) } else { check_name(extension, name) }
+}
+
 /// The byte offset of a 0-based line and UTF-16 column.
 pub fn offset_of(text: &str, line: u32, col: u32) -> Option<usize> {
     let start = if line == 0 { 0 } else { text.match_indices('\n').nth(line as usize - 1)?.0 + 1 };
@@ -75,8 +93,9 @@ fn is_word_char(c: char) -> bool {
 /// text, against the text as it is, so one rename doesn't move another's
 /// positions (a class and the variables named after it); a position where
 /// its old name, as a whole word, no longer is gets skipped. The new text,
-/// and how many it replaced.
-pub fn apply_all(text: &str, renames: &[(u32, u32, &str, &str)]) -> (String, usize) {
+/// and how many it replaced. In Kotlin the new name is in backticks only
+/// when it needs them, whatever the old one was in.
+pub fn apply_all(text: &str, kotlin: bool, renames: &[(u32, u32, &str, &str)]) -> (String, usize) {
     let mut starts: Vec<(usize, &str, &str)> = renames
         .iter()
         .filter_map(|&(line, col, old, new)| Some((offset_of(text, line, col)?, old, new)))
@@ -95,9 +114,13 @@ pub fn apply_all(text: &str, renames: &[(u32, u32, &str, &str)]) -> (String, usi
         if at < last {
             continue;
         }
-        out.push_str(&text[last..at]);
-        out.push_str(new);
-        last = at + old.len();
+        let end = at + old.len();
+        let line = text[..at].rfind('\n').map_or(0, |i| i + 1);
+        let prose = text[line..at].contains("//") || text[line..at].trim_start().starts_with(['*', '/']);
+        let ticks = usize::from(kotlin && !prose && text[line..at].ends_with('`') && text[end..].starts_with('`'));
+        out.push_str(&text[last..at - ticks]);
+        if kotlin && !prose { out.push_str(&quoted(new)) } else { out.push_str(new) }
+        last = end + ticks;
     }
     out.push_str(&text[last..]);
     (out, starts.len())
@@ -134,7 +157,7 @@ pub fn summary(occurrences: &[&Occurrence]) -> String {
 mod tests {
     fn apply(text: &str, positions: &[(u32, u32)], old: &str, new: &str) -> (String, usize) {
         let renames: Vec<_> = positions.iter().map(|&(line, col)| (line, col, old, new)).collect();
-        apply_all(text, &renames)
+        apply_all(text, true, &renames)
     }
 
     use super::*;
@@ -163,6 +186,19 @@ mod tests {
         assert_eq!(apply("x total", &[(0, 0)], "total", "sum"), ("x total".to_string(), 0));
         assert_eq!(apply("a", &[(5, 0)], "a", "b").1, 0);
         assert_eq!(apply("\"$total\"", &[(0, 2)], "total", "sum").0, "\"$sum\"");
+    }
+
+    #[test]
+    fn backticks_only_where_a_name_needs_them() {
+        let text = "fun `loads a user`() {}\n// `loads a user`\nval f = ::`loads a user`\n";
+        let at = [(0, 5), (1, 4), (2, 11)];
+        assert_eq!(apply(text, &at, "loads a user", "loadsUser").0, "fun loadsUser() {}\n// `loadsUser`\nval f = ::loadsUser\n");
+        assert_eq!(apply(text, &at, "loads a user", "loads it").0, "fun `loads it`() {}\n// `loads it`\nval f = ::`loads it`\n");
+        assert_eq!(apply("load()\n", &[(0, 0)], "load", "in").0, "`in`()\n");
+        // Another language's string.
+        assert_eq!(apply_all("x = `total`\n", false, &[(0, 5, "total", "sum")]).0, "x = `sum`\n");
+        assert_eq!(check_new_name("kt", "loads it"), Ok(()));
+        assert!(check_new_name("kt", "a`b").is_err() && check_new_name("kt", " ").is_err() && check_new_name("java", "loads it").is_err());
     }
 
     #[test]
