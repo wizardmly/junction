@@ -332,6 +332,20 @@ pub(super) struct Signature {
     pub(super) value: Option<Value>,
 }
 
+impl Signature {
+    /// With its types as `place` has them.
+    pub(super) fn placed(mut self, place: &dyn Fn(&str) -> String) -> Signature {
+        let own = &self.type_params;
+        let place = |ty: &str| if own.iter().any(|p| p == ty) { ty.to_owned() } else { place(ty) };
+        for (_, ty) in &mut self.params {
+            *ty = place(ty);
+        }
+        self.receiver = self.receiver.as_deref().map(place);
+        self.returns = self.returns.as_deref().map(place);
+        self
+    }
+}
+
 /// `<T : Any, reified R>` → [`T`, `R`], and where the list ends.
 pub(super) fn type_params(text: &str) -> (Vec<String>, usize) {
     if !text.starts_with('<') {

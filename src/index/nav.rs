@@ -8,6 +8,7 @@ use std::path::Path;
 use super::bridge::Role;
 use super::lang::Lang;
 use super::store::ProjectIndex;
+use super::{nested_types, super_types};
 use super::symbols::{Symbol, SymbolKind};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -658,8 +659,7 @@ pub(crate) fn names_type(s: &super::symbols::Symbol, ty: &str) -> bool {
 
 /// A type and its supertypes, nearest first.
 pub(crate) fn with_supers(index: &ProjectIndex, ty: String) -> Vec<String> {
-    let simple = ty.rsplit('.').next().unwrap_or_default();
-    let supers: Vec<String> = index.symbols_named(simple).filter(|(_, _, s)| s.kind.is_type() && names_type(s, &ty)).flat_map(|(_, _, s)| s.supers.clone()).collect();
+    let supers: Vec<String> = nested_types::declared(index, &ty).into_iter().flat_map(|(path, e, s)| super_types::classes(index, path, e.lang, s)).collect();
     std::iter::once(ty).chain(super::special::super_chain(index, &supers)).collect()
 }
 
@@ -680,6 +680,13 @@ pub(super) fn receiver_type(index: &ProjectIndex, lang: Lang, text: &str, start:
     }
     // A type or namespace: `System.out`, `Build.VERSION`, `std::vector`.
     if name.starts_with(|c: char| c.is_uppercase()) || matches!(lang, Lang::Cpp | Lang::Rust) && text[at + name.len()..].trim_start().starts_with("::") {
+        if lang == Lang::Kotlin {
+            let end = code_before(text, start);
+            let end = text[..end].trim_end_matches(['.', '?', '!', ':']).len();
+            let class = super::kotlin_types::class_ending(index, text, end);
+            let value = || if depth == 0 { super::kotlin_types::receiver_type(index, text, start) } else { None };
+            return class.or_else(|| value().map(|ty| super::kotlin_types::class_name(&ty))).or(Some(name));
+        }
         return Some(name);
     }
     if lang == Lang::Kotlin {
@@ -699,7 +706,7 @@ pub(super) fn receiver_type(index: &ProjectIndex, lang: Lang, text: &str, start:
         }
         // `is Success -> state.feed`: the type it was smart-cast to.
         if !call && let Some(ty) = smart_cast(text, at, &name) {
-            return Some(ty);
+            return Some(super::kotlin_types::scoped(index, text, at, &ty));
         }
         // What its declaration or its initializer gives.
         if !call
@@ -721,7 +728,7 @@ pub(super) fn receiver_type(index: &ProjectIndex, lang: Lang, text: &str, start:
         }
     }
     if let Some(ty) = declared_type(text, &name) {
-        return Some(ty);
+        return Some(if lang == Lang::Kotlin { super::kotlin_types::scoped(index, text, at, &ty) } else { ty });
     }
     // `for (topic in topics)`: an element of what it iterates.
     if lang == Lang::Kotlin

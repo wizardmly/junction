@@ -10,7 +10,7 @@ use super::lang::Lang;
 use super::name_suggestions::{type_names, unlike};
 use super::nav::{self, Brace, brace_kind, cached_regex, is_word_char, unmatched_before};
 use super::store::ProjectIndex;
-use super::{data_class, overloads};
+use super::{data_class, nested_types, overloads};
 use crate::domain::rename::offset_of;
 
 /// A place at a lambda's start where its parameters can be named.
@@ -140,9 +140,9 @@ fn components(index: &ProjectIndex, text: &str, ty: &str, visible: &dyn Fn(&str,
     if ty.ends_with('?') || ty.contains("->") {
         return Vec::new();
     }
-    let (class, args) = parts(ty);
+    let args = parts(ty).1;
     let args = |names: &[&str]| names.iter().zip(args.iter().map(|a| Some((*a).to_owned())).chain(std::iter::repeat(None))).map(|(name, ty)| (Some((*name).to_owned()), ty)).collect();
-    match class {
+    match nested_types::well_known(ty) {
         "Pair" => return args(&["first", "second"]),
         "Triple" => return args(&["first", "second", "third"]),
         "Entry" | "MutableEntry" => return args(&["key", "value"]),

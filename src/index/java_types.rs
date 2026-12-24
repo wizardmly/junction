@@ -18,7 +18,7 @@ use super::kotlin_signature::{self as signature, closing, parts, split};
 use super::kotlin_types::{known, substitute, unify};
 use super::lang::Lang;
 use super::nav::{self, Target, is_word_char, owned_by};
-use super::nested_types::{self, Around as Class, Place};
+use super::nested_types::{self, Around as Class, File, Place};
 use super::overloads::{self, Parameter};
 use super::store::{ProjectIndex, holding_member};
 use super::super_types;
@@ -493,7 +493,11 @@ impl<'a> Infer<'a> {
 
     /// The class whose nested one `name` means at `place`.
     fn outer(&self, place: &Place, name: &str) -> Option<String> {
-        let key = (place.path.map(str::to_owned), place.around.first().cloned(), name.to_owned());
+        let path = match place.file {
+            File::Indexed(path) => Some(path.to_owned()),
+            File::Typed(_) => None,
+        };
+        let key = (path, place.around.first().cloned(), name.to_owned());
         if let Some(found) = self.outers.borrow().get(&key) {
             return found.clone();
         }
@@ -508,7 +512,7 @@ impl<'a> Infer<'a> {
     }
 
     fn place(&self, node: Node) -> Place<'_> {
-        Place { path: None, text: self.text, symbols: &self.own, around: self.classes(node) }
+        Place { file: File::Typed(self.text), symbols: &self.own, around: self.classes(node) }
     }
 
     /// The type `written` at `node`, its nested classes with those they
@@ -527,11 +531,11 @@ impl<'a> Infer<'a> {
 
     /// The type `ty` written in the declaration of `member`.
     fn declared_type(&self, member: &Member, ty: &str) -> String {
-        self.type_in(member.path.as_deref(), &member.text, member.symbol.container.as_deref(), ty)
+        self.type_in(member.path.as_deref(), member.symbol.container.as_deref(), ty)
     }
 
     /// The type `ty` written in the class `container` of a file.
-    fn type_in(&self, path: Option<&str>, text: &str, container: Option<&str>, ty: &str) -> String {
+    fn type_in(&self, path: Option<&str>, container: Option<&str>, ty: &str) -> String {
         nested_types::qualified(ty, &|name| {
             if !self.is_nested(name) {
                 return None;
@@ -540,7 +544,7 @@ impl<'a> Infer<'a> {
                 Some(path) => self.index.file(path).map(|e| &e.symbols[..]).unwrap_or_default(),
                 None => &self.own,
             };
-            self.outer(&Place { path, text, symbols, around: nested_types::chain(container) }, name)
+            self.outer(&Place { file: path.map_or(File::Typed(self.text), File::Indexed), symbols, around: nested_types::chain(container) }, name)
         })
     }
 
@@ -949,7 +953,7 @@ impl<'a> Infer<'a> {
             let class = ty.split('<').next().unwrap_or(&ty);
             let supers = match self.own_class(class) {
                 Some(s) => {
-                    let mut supers: Vec<String> = super_types::in_text(Lang::Java, self.text, s, &ty).iter().map(|parent| self.parent(None, s, parent)).collect();
+                    let mut supers: Vec<String> = super_types::in_text(Lang::Java, self.text, s, &ty).iter().map(|parent| self.parent(s, parent)).collect();
                     if s.kind == SymbolKind::Enum {
                         supers.push(format!("Enum<{class}>"));
                     }
@@ -961,14 +965,12 @@ impl<'a> Infer<'a> {
                     let mut declared: Vec<_> = self.index.symbols_named(simple).filter(|(_, e, s)| matches!(e.lang, Lang::Java | Lang::Kotlin) && s.kind.is_type() && nav::names_type(s, class)).collect();
                     nested_types::named_by_java(class, &mut declared);
                     // Without the library's sources, what is known of it.
-                    let supers = if declared.iter().all(|f| super::java_interop::is_kotlin_own(f.0)) {
+                    if declared.iter().all(|f| super::java_interop::is_kotlin_own(f.0)) {
                         extensions::direct_supers(self.index, &ty).unwrap_or_default()
                     } else {
                         let is_enum = declared.iter().any(|f| f.2.kind == SymbolKind::Enum);
                         declared.iter().flat_map(|(path, e, s)| super_types::of(self.index, path, e.lang, s, &ty)).chain(is_enum.then(|| format!("Enum<{class}>"))).collect()
-                    };
-                    let declaring = |parent: &str| declared.iter().find(|f| f.2.supers.iter().any(|n| n == parts(parent).0));
-                    supers.into_iter().map(|parent| declaring(&parent).map(|(path, _, s)| self.parent(Some(path), s, &parent)).unwrap_or(parent)).collect()
+                    }
                 }
             };
             for parent in supers {
@@ -985,21 +987,10 @@ impl<'a> Infer<'a> {
         out
     }
 
-    /// The type `parent` above the class `symbol` of a file, with the
-    /// classes it is in.
-    fn parent(&self, path: Option<&str>, symbol: &Symbol, parent: &str) -> String {
-        let name = parts(parent).0;
-        let nested = |name: &str| !name.contains('.') && self.is_nested(name);
-        if !nested(name) && !parts(parent).1.iter().any(|a| nested(parts(a).0)) {
-            return parent.to_owned();
-        }
-        let Some(text) = path.map_or_else(|| Some(Rc::from(self.text)), |p| self.read(p)) else { return parent.to_owned() };
-        // The index has the last name only of a `Dialog.Listener`.
-        let parent = match crate::domain::imports::qualifiers(&text, symbol.line, name).first().map(|q| nested_types::class_path(q)) {
-            Some(outer) if !outer.is_empty() => format!("{outer}.{parent}"),
-            _ => parent.to_owned(),
-        };
-        self.type_in(path, &text, symbol.container.as_deref(), &parent)
+    /// The type `parent` above this file's class `symbol`, with the classes
+    /// it is in.
+    fn parent(&self, symbol: &Symbol, parent: &str) -> String {
+        self.type_in(None, symbol.container.as_deref(), parent)
     }
 
     /// The class around `node`: `Dao<T>`, or what an anonymous one extends.

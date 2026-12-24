@@ -8,7 +8,7 @@ use super::lang::Lang;
 use super::nav::{self, Brace, brace_kind, is_word_char, unmatched_before};
 use super::store::ProjectIndex;
 use super::symbols::{self, Symbol};
-use super::{extensions, kotlin_types, special};
+use super::{extensions, kotlin_types, nested_types, special};
 
 /// How many braces are looked at outwards.
 const BRACES: usize = 48;
@@ -20,7 +20,7 @@ pub(super) enum Place {
     Lambda(usize),
     /// An extension's receiver, or an anonymous object's supertype.
     Type(String),
-    /// A class.
+    /// A class, with those it is in.
     Class(String),
 }
 
@@ -147,7 +147,7 @@ pub(super) fn places(lang: Lang, text: &str, at: usize) -> Vec<Place> {
     for s in around {
         let Some(name) = crate::domain::rename::offset_of(text, s.line, s.col) else { continue };
         if s.kind.is_type() {
-            found.push((name, Place::Class(s.name.clone())));
+            found.push((name, Place::Class(nested_types::path_of(s))));
             // A nested class has no outer `this`, an inner one has.
             let head = &text[text[..name].rfind('\n').map_or(0, |i| i + 1)..name];
             let inner = match lang {
@@ -274,8 +274,8 @@ mod tests {
         assert_eq!(receivers("class A {\n    fun Row.f() {\n        source<Int> { | }\n    }\n}\n"), ["Collector<Int>", "Row", "class A"]);
         assert_eq!(receivers("fun List<String>.f() = fi|\n"), ["List<String>"]);
         assert_eq!(receivers("class A {\n    val l = object : Listener<Int> {\n        override fun on(event: Int) { | }\n    }\n}\n"), ["Listener<Int>", "class A"]);
-        assert_eq!(receivers("class A {\n    class B {\n        fun f() { | }\n    }\n    inner class C\n}\n"), ["class B"]);
-        assert_eq!(receivers("class A {\n    inner class B {\n        fun f() { | }\n    }\n}\n"), ["class B", "class A"]);
+        assert_eq!(receivers("class A {\n    class B {\n        fun f() { | }\n    }\n    inner class C\n}\n"), ["class A.B"]);
+        assert_eq!(receivers("class A {\n    inner class B {\n        fun f() { | }\n    }\n}\n"), ["class A.B", "class A"]);
         assert_eq!(receivers("fun f() { | }\n"), Vec::<String>::new());
         assert_eq!(receivers("class A {\n    companion object : Listener<Int> {\n        fun f() { row { | } }\n    }\n}\n"), ["Row", "Listener<Int>"]);
     }

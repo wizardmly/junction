@@ -8,6 +8,7 @@ use tree_sitter::Node;
 use super::lang::Lang;
 use super::nav::{self, Target};
 use super::store::ProjectIndex;
+use super::{nested_types, super_types};
 use super::symbols::{self, Symbol, SymbolKind};
 
 /// What the word at an offset is, when it is one of these.
@@ -220,14 +221,14 @@ pub fn super_chain(index: &ProjectIndex, direct: &[String]) -> Vec<String> {
     let mut level: Vec<String> = direct.to_vec();
     while !level.is_empty() && out.len() < 32 {
         let mut next = Vec::new();
-        let class_first = |n: &String| !index.symbols_named(n).any(|(_, _, s)| matches!(s.kind, SymbolKind::Class | SymbolKind::Struct));
-        level.sort_by_key(class_first);
-        for name in level {
+        let mut found: Vec<_> = level.into_iter().map(|name| (nested_types::declared(index, &name), name)).collect();
+        found.sort_by_key(|(declared, _)| !declared.iter().any(|(_, _, s)| matches!(s.kind, SymbolKind::Class | SymbolKind::Struct)));
+        for (declared, name) in found {
             if out.contains(&name) {
                 continue;
             }
-            for (_, _, s) in index.symbols_named(&name).filter(|(_, _, s)| s.kind.is_type()) {
-                next.extend(s.supers.iter().cloned());
+            for (path, e, s) in declared {
+                next.extend(super_types::classes(index, path, e.lang, s));
             }
             out.push(name);
         }
@@ -255,9 +256,10 @@ pub fn receivers(index: &ProjectIndex, lang: Lang, text: &str, qualifier: &str, 
         return Vec::new();
     }
     let (own, supers) = match enclosing_type(lang, text, at, None) {
+        Some(Enclosing::Symbol(s)) if matches!(lang, Lang::Kotlin | Lang::Java) => (nested_types::path_of(&s), super_types::classes_in(index, lang, text, &symbols::extract_shared(lang, text), &s)),
         Some(Enclosing::Symbol(s)) => (s.name.clone(), s.supers.clone()),
         Some(Enclosing::Named(n)) => {
-            let supers = index.symbols_named(&n).filter(|(_, _, s)| s.kind.is_type()).flat_map(|(_, _, s)| s.supers.clone()).collect();
+            let supers = nested_types::declared(index, &n).into_iter().flat_map(|(path, e, s)| super_types::classes(index, path, e.lang, s)).collect();
             (n, supers)
         }
         None => return Vec::new(),

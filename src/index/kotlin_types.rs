@@ -8,6 +8,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use super::branches::{self, Branch};
 use super::destructuring;
@@ -17,7 +18,10 @@ use super::implicit_receivers::{self, Place, Receiver};
 use super::kotlin_signature::{self as signature, FunctionType, Segment, Signature, Tail, Value, arguments, closing, find_top, parts, tail, type_text};
 use super::lang::Lang;
 use super::nav::{self, Brace, brace_kind, cached_regex, is_word_char, unmatched_before};
+use super::nested_types::{self, Around, File};
 use super::special;
+use super::extensions;
+use super::super_types;
 use super::smart_cast;
 use super::store::ProjectIndex;
 use super::symbols::{self, Symbol, SymbolKind};
@@ -198,15 +202,29 @@ pub(super) fn receiver_type(index: &ProjectIndex, text: &str, start: usize) -> O
 /// The type of the expression ending at `end`, as code there can write it:
 /// None when a part of it isn't known.
 pub fn type_ending(index: &ProjectIndex, text: &str, end: usize) -> Option<String> {
-    Infer::new(index).full(text, end, 0).filter(|t| is_writable(index, t))
+    let infer = Infer::new(index);
+    infer.full(text, end, 0).filter(|t| is_writable(index, t)).map(|t| infer.written_at(text, end, &t))
 }
 
 /// The type of the whole expression at `range`, with the classes it names
 /// that the file must import.
 pub fn type_of(index: &ProjectIndex, text: &str, range: Range<usize>) -> Option<Typed> {
-    let ty = Infer::new(index).expression(text, range, 0).filter(|t| is_writable(index, t))?;
+    let infer = Infer::new(index);
+    let at = range.start;
+    let ty = infer.expression(text, range, 0).filter(|t| is_writable(index, t)).map(|t| infer.written_at(text, at, &t))?;
     let imports = imports(index, ImportStyle::Kotlin, text, &ty);
     Some(Typed { ty, imports })
+}
+
+/// The class that `end` ends the name of, in what is typed: `Dialog.Builder`
+/// for an imported `Builder`.
+pub(super) fn class_ending(index: &ProjectIndex, text: &str, end: usize) -> Option<String> {
+    Infer::new(index).class_ending(text, end)
+}
+
+/// The type `ty` written at `at`, its nested classes with those they are in.
+pub(super) fn scoped(index: &ProjectIndex, text: &str, at: usize, ty: &str) -> String {
+    Infer::new(index).scoped(text, at, ty)
 }
 
 /// The type of the whole expression at `range`, `?` standing for a type
@@ -290,8 +308,9 @@ fn is_writable(index: &ProjectIndex, ty: &str) -> bool {
     if !args.is_empty() {
         return args.iter().all(|a| *a == "*" || is_writable(index, a));
     }
-    let builtin = is_container(class) || is_map(class) || is_holder(class) || matches!(class, "Pair" | "Triple" | "Result" | "Entry" | "IndexedValue" | "Array");
-    !builtin && !index.symbols_named(class).any(|(p, _, s)| s.kind.is_type() && p.ends_with(".kt") && index.read_text(p).is_some_and(|t| offset(&t, s).is_some_and(|at| !signature::class_type_params(&t, at).is_empty())))
+    let known = nested_types::well_known(ty);
+    let builtin = is_container(known) || is_map(known) || is_holder(known) || matches!(known, "Pair" | "Triple" | "Result" | "Entry" | "IndexedValue" | "Array");
+    !builtin && !index.symbols_named(class).any(|(p, _, s)| nav::names_type(s, &class_name(ty)) && s.kind.is_type() && p.ends_with(".kt") && index.read_text(p).is_some_and(|t| offset(&t, s).is_some_and(|at| !signature::class_type_params(&t, at).is_empty())))
 }
 
 /// The classes `ty` names that aren't visible in `text`, qualified: the
@@ -348,6 +367,11 @@ struct Infer<'a> {
     texts: RefCell<HashMap<String, Option<Rc<str>>>>,
     /// The trees of the texts looked into, by their address.
     trees: RefCell<Vec<(*const u8, usize, Option<tree_sitter::Tree>)>>,
+    /// The symbols of the texts that aren't the index's, by their address.
+    own: RefCell<Vec<(*const u8, usize, Arc<Vec<Symbol>>)>>,
+    /// What [`outer`](Self::outer) found, by the text, the class and the
+    /// name; None while it is looked for.
+    outers: RefCell<HashMap<(*const u8, Option<Around>, String), Option<String>>>,
     /// Where the expression ends whose declared type is asked for.
     uncast: Option<usize>,
     _question: Question,
@@ -355,7 +379,7 @@ struct Infer<'a> {
 
 impl<'a> Infer<'a> {
     fn new(index: &'a ProjectIndex) -> Self {
-        Infer { index, lambdas: RefCell::default(), texts: RefCell::default(), trees: RefCell::default(), uncast: None, _question: Question::new() }
+        Infer { index, lambdas: RefCell::default(), texts: RefCell::default(), trees: RefCell::default(), own: RefCell::default(), outers: RefCell::default(), uncast: None, _question: Question::new() }
     }
 
     fn read(&self, path: &str) -> Option<Rc<str>> {
@@ -370,6 +394,86 @@ impl<'a> Infer<'a> {
             self.trees.borrow_mut().push((key.0, key.1, tree.clone()));
             tree
         })
+    }
+
+    /// The path of the index's file whose text `text` is.
+    fn path_of(&self, text: &str) -> Option<String> {
+        self.texts.borrow().iter().find(|(_, t)| t.as_ref().is_some_and(|t| std::ptr::eq(t.as_ptr(), text.as_ptr()))).map(|(path, _)| path.clone())
+    }
+
+    /// The symbols of a text that isn't the index's.
+    fn own(&self, text: &str) -> Arc<Vec<Symbol>> {
+        let key = (text.as_ptr(), text.len());
+        let found = self.own.borrow().iter().find(|t| (t.0, t.1) == key).map(|t| t.2.clone());
+        found.unwrap_or_else(|| {
+            let symbols = symbols::extract_shared(Lang::Kotlin, text);
+            self.own.borrow_mut().push((key.0, key.1, symbols.clone()));
+            symbols
+        })
+    }
+
+    /// The class whose nested one `name` means at `at`.
+    fn outer(&self, text: &str, at: usize, name: &str) -> Option<String> {
+        if !name.starts_with(char::is_uppercase) {
+            return None;
+        }
+        let path = self.path_of(text);
+        let own = if path.is_none() { Some(self.own(text)) } else { None };
+        if !nested_types::any(self.index, own.as_deref().map(|s| &s[..]).unwrap_or_default(), name) {
+            return None;
+        }
+        let symbols = match (&own, &path) {
+            (Some(own), _) => &own[..],
+            (None, path) => path.as_deref().and_then(|p| self.index.file(p)).map(|e| &e.symbols[..]).unwrap_or_default(),
+        };
+        let place = nav::position(text, at);
+        let around = symbols.iter().filter(|s| s.kind.is_type() && (s.line, s.col) <= place && place.0 <= s.end_line).max_by_key(|s| (s.line, s.col));
+        let around = nested_types::chain(around.map(nested_types::path_of).as_deref());
+        let key = (text.as_ptr(), around.first().cloned(), name.to_owned());
+        if let Some(found) = self.outers.borrow().get(&key) {
+            return found.clone();
+        }
+        self.outers.borrow_mut().insert(key.clone(), None);
+        let above = |class: &str| match own.as_ref().and_then(|own| own.iter().find(|s| s.kind.is_type() && nested_types::path_of(s) == class)) {
+            Some(s) => std::iter::once(class.to_owned()).chain(super_types::classes_in(self.index, Lang::Kotlin, text, symbols, s).iter().flat_map(|ty| extensions::above(self.index, ty))).collect(),
+            None => extensions::above(self.index, class),
+        };
+        let file = path.as_deref().map_or(File::Typed(text), File::Indexed);
+        let found = nested_types::outer(self.index, &nested_types::Place { file, symbols, around }, name, &above);
+        self.outers.borrow_mut().insert(key, found.clone());
+        found
+    }
+
+    /// The type `ty` written at `at`, its nested classes with those they are
+    /// in.
+    fn scoped(&self, text: &str, at: usize, ty: &str) -> String {
+        nested_types::qualified(ty, &|name| self.outer(text, at, name))
+    }
+
+    /// The type `ty` as code at `at` would write it.
+    fn written_at(&self, text: &str, at: usize, ty: &str) -> String {
+        nested_types::shortened(ty, &|name| self.outer(text, at, name))
+    }
+
+    /// The class that `end` ends the name of: `Dialog.Builder`.
+    fn class_ending(&self, text: &str, end: usize) -> Option<String> {
+        let (Tail::Name(segment), _) = tail(text, end)? else { return None };
+        let name = segment.name.as_str();
+        if segment.is_call() || !name.starts_with(char::is_uppercase) || !self.is_type(name) {
+            return None;
+        }
+        let nested = |outer: &String| self.index.symbols_named(name).any(|(_, _, s)| s.kind.is_type() && nav::owned_by(s.container.as_deref(), outer));
+        match segment.receiver {
+            // `a.b.Dialog`: a package.
+            Some(outer) => Some(self.class_ending(text, outer).filter(nested).map_or_else(|| name.to_owned(), |outer| format!("{outer}.{name}"))),
+            None => Some(self.scoped(text, segment.at, name)),
+        }
+    }
+
+    /// `segment` with its type arguments' nested classes told.
+    fn told(&self, text: &str, mut segment: Segment) -> Segment {
+        segment.type_args = segment.type_args.map(|args| self.scoped(text, segment.at, &args));
+        segment
     }
 
     fn full(&self, text: &str, end: usize, depth: usize) -> Option<String> {
@@ -394,6 +498,7 @@ impl<'a> Infer<'a> {
                 if let Some(name) = segment.name.strip_prefix('$') {
                     segment = Segment { name: name.to_owned(), at: segment.at + 1, ..segment };
                 }
+                let segment = self.told(text, segment);
                 let ty = match segment.receiver {
                     Some(receiver) => self.member(text, &segment, receiver, depth).map(|t| if is_safe(text, receiver) { nullable(t) } else { t }),
                     None => self.name(text, &segment, depth),
@@ -416,7 +521,7 @@ impl<'a> Infer<'a> {
         let (Some(tree), Some(start)) = (self.tree(text), chain_start(text, end)) else { return ty };
         let cast = smart_cast::at(&tree, text, start..end, &|end| self.is_stable(text, end, depth).unwrap_or(false));
         // By the text, for code that doesn't parse yet.
-        let class = cast.ty.or_else(|| nav::smart_cast(text, segment.at, name).filter(|_| segment.receiver.is_none()));
+        let class = cast.ty.or_else(|| nav::smart_cast(text, segment.at, name).filter(|_| segment.receiver.is_none())).map(|ty| self.scoped(text, start, &ty));
         let ty = match (class, ty) {
             // It says less than the declaration: `is Any`.
             (Some(cast), Some(ty)) if class_name(&cast) == "Any" || nav::with_supers(self.index, class_name(&ty)).iter().any(|s| nav::owned_by(Some(s), &class_name(&cast))) => Some(ty),
@@ -477,7 +582,7 @@ impl<'a> Infer<'a> {
         }
         for (cast, nullable) in [(" as? ", "?"), (" as ", "")] {
             if let Some(at) = find_top(text, &range, cast) {
-                return type_text(&text[at + cast.len()..range.end]).map(|(t, _)| format!("{t}{nullable}"));
+                return type_text(&text[at + cast.len()..range.end]).map(|(t, _)| format!("{}{nullable}", self.scoped(text, at, &t)));
             }
         }
         if let Some(at) = find_top(text, &range, " to ") {
@@ -604,26 +709,22 @@ impl<'a> Infer<'a> {
         let owner = owner.trim();
         if owner.is_empty() {
             if name.starts_with(char::is_uppercase) {
-                return Some(name.to_owned()).filter(|n| !matches!(n.as_str(), "Pair" | "Triple"));
+                return Some(self.scoped(text, segment.at, name)).filter(|n| !matches!(n.as_str(), "Pair" | "Triple"));
             }
             return self.returned(self.callee(text, &segment, None, depth)?, text, &segment, depth);
         }
         // `.map(FeedState::Success)`: a nested class's constructor.
         if name.starts_with(char::is_uppercase) && owner.starts_with(char::is_uppercase) {
-            return Some(format!("{owner}.{name}"));
+            return Some(self.scoped(text, range.start, &format!("{owner}.{name}")));
         }
-        let owner = if owner.starts_with(char::is_uppercase) { item.filter(|i| parts(i).0 == parts(owner).0).unwrap_or(owner).to_owned() } else { self.full(text, range.start + owner.len(), depth + 1)? };
+        let owner = if owner.starts_with(char::is_uppercase) { item.filter(|i| parts(i).0 == parts(owner).0).map_or_else(|| self.scoped(text, range.start, owner), str::to_owned) } else { self.full(text, range.start + owner.len(), depth + 1)? };
         self.returned(self.callee(text, &segment, Some(&owner), depth)?, text, &segment, depth)
     }
 
     /// The type of `receiver.name`, `receiver.name(…)`.
     fn member(&self, text: &str, segment: &Segment, receiver: usize, depth: usize) -> Option<String> {
         let name = segment.name.as_str();
-        let on_type = match tail(text, receiver) {
-            Some((Tail::Name(s), _)) if !s.is_call() && s.name.starts_with(char::is_uppercase) && self.is_type(&s.name) => Some(s.name),
-            _ => None,
-        };
-        if let Some(ty) = on_type {
+        if let Some(ty) = self.class_ending(text, receiver) {
             match name {
                 "entries" if !segment.is_call() => return Some(format!("List<{ty}>")),
                 "values" if segment.is_call() => return Some(format!("Array<{ty}>")),
@@ -635,7 +736,7 @@ impl<'a> Infer<'a> {
                 return Some(match () {
                     _ if of_type(|k| k == SymbolKind::EnumMember) => ty,
                     // Other classes may have a `Success` too.
-                    _ if of_type(SymbolKind::is_type) => format!("{ty}.{name}"),
+                    _ if of_type(SymbolKind::is_type) => format!("{ty}.{name}{}", segment.type_args.as_ref().map(|a| format!("<{a}>")).unwrap_or_default()),
                     _ => name.to_owned(),
                 });
             }
@@ -807,9 +908,10 @@ impl<'a> Infer<'a> {
             return Some(ty);
         }
         if name.starts_with(char::is_uppercase) && self.is_type(name) {
+            let class = self.scoped(text, at, name);
             return Some(match &segment.type_args {
-                Some(args) => format!("{name}<{args}>"),
-                None => name.to_owned(),
+                Some(args) => format!("{class}<{args}>"),
+                None => class,
             });
         }
         let callee = self.callee(text, segment, None, depth);
@@ -973,7 +1075,7 @@ impl<'a> Infer<'a> {
             return None;
         }
         // The receivers' types and those above them, with their arguments.
-        let above = |ty: &str| super::extensions::above(self.index, ty.trim_end_matches('?'));
+        let above = |ty: &str| extensions::above(self.index, ty.trim_end_matches('?'));
         let types: Vec<String>;
         let owners: Vec<String> = match owner {
             Some(owner) => {
@@ -1060,16 +1162,17 @@ impl<'a> Infer<'a> {
             let in_java = self.index.file(path).is_some_and(|e| e.lang == Lang::Java);
             let signature = if in_java { super::java_types::in_kotlin(&source, s) } else { Some(signature::signature(&source, at)) };
             let Some(signature) = signature else { continue };
+            let signature = signature.placed(&|ty| nested_types::declared_type(self.index, path, s.container.as_deref(), ty));
             let mut bound = HashMap::new();
             let mut class_params = Vec::new();
             if member {
                 // The class's own type parameters, and what they stand for.
-                if let Some(class) = s.container.as_deref() {
-                    let class = class.rsplit('.').next().unwrap_or(class);
-                    let declared = self.index.symbols_named(class).find(|(p, _, c)| *p == path && c.kind.is_type());
+                if let Some(container) = s.container.as_deref() {
+                    let class = container.rsplit('.').next().unwrap_or(container);
+                    let declared = self.index.symbols_named(class).find(|(p, _, c)| *p == path && c.kind.is_type() && nested_types::path_of(c) == container);
                     class_params = declared.and_then(|(_, _, c)| if in_java { Some(super::java_types::class_type_params(&source, c)) } else { offset(&source, c).map(|at| signature::class_type_params(&source, at)) }).unwrap_or_default();
                     if !class_params.is_empty()
-                        && let Some(ty) = types.iter().find(|t| parts(t).0 == class)
+                        && let Some(ty) = types.iter().find(|t| nav::owned_by(Some(container), &class_name(t)))
                     {
                         let args = parts(ty).1.into_iter().map(str::to_owned);
                         bound.extend(class_params.iter().cloned().zip(args).filter(|(_, ty)| !matches!(ty.as_str(), "?" | "*")));
@@ -1081,7 +1184,7 @@ impl<'a> Infer<'a> {
                     (Some(receiver), _) => {
                         let class = parts(receiver).0;
                         let generic = signature.type_params.iter().any(|t| t == class);
-                        if !generic && !owners.iter().any(|o| o.rsplit('.').next() == Some(class)) || owner.is_none() && generic {
+                        if !generic && !owners.iter().any(|o| nested_types::same(o, &class_name(receiver))) || owner.is_none() && generic {
                             continue;
                         }
                         // As the type above it that the extension is on.
@@ -1191,7 +1294,7 @@ impl<'a> Infer<'a> {
             .into_iter()
             .filter_map(|place| match place {
                 Place::Lambda(brace) => self.lambda_receiver(text, brace, depth + 1).map(|ty| Receiver { ty, class: false }),
-                Place::Type(ty) => Some(Receiver { ty, class: false }),
+                Place::Type(ty) => Some(Receiver { ty: self.scoped(text, at, &ty), class: false }),
                 Place::Class(ty) => Some(Receiver { ty, class: true }),
             })
             .collect()
@@ -1215,7 +1318,8 @@ impl<'a> Infer<'a> {
             return None;
         }
         let (callee_end, passed) = passed_to(text, brace, brace_kind(text, brace))?;
-        let (mut segment, callee_end) = callee_ending(text, callee_end)?;
+        let (segment, callee_end) = callee_ending(text, callee_end)?;
+        let mut segment = self.told(text, segment);
         if matches!(passed, Passed::Trailing) {
             segment.lambda = Some(brace + 1..brace + 1);
         } else {
@@ -1290,9 +1394,9 @@ impl<'a> Infer<'a> {
             let slot = if params.is_empty() { (name == "it").then_some(0) } else { params.iter().position(|p| p.split(':').next().is_some_and(|n| n.trim() == name)) };
             let Some(slot) = slot else { continue };
             if let Some((_, ty)) = params.get(slot).and_then(|p| p.split_once(':')) {
-                return Some((brace, Some(ty.trim().to_owned())));
+                return Some((brace, Some(self.scoped(text, brace, ty.trim()))));
             }
-            let Some(segment) = call_with(text, brace, callee_end, &passed) else { return Some((brace, None)) };
+            let Some(segment) = call_with(text, brace, callee_end, &passed).map(|s| self.told(text, s)) else { return Some((brace, None)) };
             match self.parameter_type(text, &segment, &passed, slot, depth) {
                 Slot::Type(ty) => return Some((brace, ty)),
                 // A lambda without parameters has no `it`: one further out has.
@@ -1379,7 +1483,7 @@ impl<'a> Infer<'a> {
                 return None;
             }
             let end = segment.at + name.len();
-            let ty = format!("{}{}", &text[chain_start(text, end)?..end], segment.type_args.as_ref().map(|a| format!("<{a}>")).unwrap_or_default());
+            let ty = format!("{}{}", self.scoped(text, segment.at, &text[chain_start(text, end)?..end]), segment.type_args.as_ref().map(|a| format!("<{a}>")).unwrap_or_default());
             let ty = self.converted(functional::Place::Text(text), &ty)?;
             return Some(LambdaFunction { ty, type_params: Vec::new(), bound: HashMap::new() });
         };
@@ -1396,7 +1500,7 @@ impl<'a> Infer<'a> {
     /// See [`lambda_parameters`].
     fn lambda_parameters(&self, text: &str, brace: usize, named: usize) -> Option<Vec<LambdaParameter>> {
         let (end, passed) = passed_to(text, brace, brace_kind(text, brace))?;
-        let segment = call_with(text, brace, end, &passed)?;
+        let segment = self.told(text, call_with(text, brace, end, &passed)?);
         let owner = segment.receiver.map(|r| self.full(text, r, 1).or_else(|| self.by_nav(text, r, 0)));
         let of = |name: Option<&str>, ty: Option<&str>| LambdaParameter { name: name.map(str::to_owned), ty: ty.map(str::to_owned), written: String::new() };
         if segment.name == "forEach"
@@ -1438,8 +1542,8 @@ impl<'a> Infer<'a> {
                 (at > close && destructuring::in_loop(text, close, at)).then(|| (whole.end(), c.get(1).map(|t| t.as_str().to_owned()), close))
             })
             .last()?;
-        if written.is_some() {
-            return Some(written);
+        if let Some(ty) = written {
+            return Some(Some(self.scoped(text, start, &ty)));
         }
         let range = start..close;
         if ["..", " until ", " downTo "].iter().any(|op| find_top(text, &range, op).is_some()) {
@@ -1454,7 +1558,7 @@ impl<'a> Infer<'a> {
     fn declared(&self, text: &str, at: usize, name: &str, depth: usize) -> Option<Option<String>> {
         let (_, value) = declaration(text, at, name)?;
         Some(match value {
-            Declared::Written(ty) => Some(ty),
+            Declared::Written(ty) => Some(self.scoped(text, at, &ty)),
             Declared::Value(value) => self.value(text, value?, depth),
         })
     }
@@ -2104,6 +2208,46 @@ fun <T> choose(from: List<T>, onPick: (T) -> Unit, title: () -> String) {}
         assert_eq!(ask("pick(x)|").as_deref(), Some("Base"));
         assert_eq!(ask("val a = topics.map { if (x) it.id else \"\" }\na|").as_deref(), Some("List<String>"));
         assert_eq!(ask("val a = topics.map { t ->\n    log()\n    when (n) {\n        1 -> t\n        else -> t\n    }\n}\na|").as_deref(), Some("List<Topic>"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn nested_classes_are_told_by_the_one_they_are_in() {
+        let dialog = "package w\n\nclass Dialog {\n    class Builder : Base() {\n        fun title(s: String): Builder = this\n        fun entries(): List<Entry> = TODO()\n    }\n    open class Base {\n        fun reset(): Builder = TODO()\n    }\n    class Entry\n    fun interface Listener { fun on(e: Entry) }\n    fun listen(l: Listener) {}\n}\n";
+        let request = "package w\n\nclass Request {\n    class Builder : Dialog.Builder()\n    class Entry\n    class Box<T>(val value: T)\n    fun newBuilder(): Builder = TODO()\n    val last: Entry? = null\n}\nclass Entry\nclass First {\n    data class Shown(val of: Entry)\n    data class Entry(val n: Int)\n}\nclass Second {\n    data class Shown(val of: String)\n}\nfun Request.Entry.shown(): Request.Entry = this\nfun Dialog.Entry.shown() = 1\nfun make() = Dialog.Builder().entries()\n";
+        let (dir, index) = nav::tests::project(&[("w/Dialog.kt", dialog), ("w/Request.kt", request)]);
+        let ask = |imports: &str, body: &str| {
+            let text = format!("package a\n\n{imports}\n\nfun f(r: Request, d: Dialog) {{\n{body}\n}}\n");
+            let at = text.rfind('|').unwrap();
+            full_type(&index, &format!("{}{}", &text[..at], &text[at + 1..]), at, 0).unwrap_or_default()
+        };
+        let all = "import w.*";
+        assert_eq!(ask(all, "Dialog.Builder()|"), "Dialog.Builder");
+        assert_eq!(ask(all, "w.Dialog.Builder().title(\"\")|"), "Dialog.Builder");
+        assert_eq!(ask(all, "Dialog.Builder().title(\"\").reset()|"), "Dialog.Builder");
+        assert_eq!(ask(all, "Dialog.Builder().entries()|"), "List<Dialog.Entry>");
+        assert_eq!(ask(all, "r.newBuilder()|"), "Request.Builder");
+        assert_eq!(ask(all, "r.newBuilder().title(\"\")|"), "Dialog.Builder");
+        assert_eq!(ask(all, "r.last|"), "Request.Entry?");
+        assert_eq!(ask(all, "r.last!!.shown()|"), "Request.Entry");
+        assert_eq!(ask(all, "Dialog.Builder().entries().first().shown()|"), "Int");
+        assert_eq!(ask(all, "d.listen { it|"), "Dialog.Entry");
+        assert_eq!(ask(all, "Request.Box<Request.Entry>(x)|"), "Request.Box<Request.Entry>");
+        assert_eq!(ask(all, "Entry()|"), "Entry");
+        assert_eq!(ask("import w.*\nimport w.Request.Entry", "Entry()|"), "Request.Entry");
+        assert_eq!(ask("import w.*\nimport w.Request.Entry", "listOf<Entry>()|"), "List<Request.Entry>");
+        assert_eq!(ask(all, "val (of) = Second.Shown(\"\")\nof|"), "String");
+        assert_eq!(ask(all, "val (of) = First.Shown(e)\nof|"), "First.Entry");
+        assert_eq!(ask("import w.*\nimport w.Dialog.*", "val e = r as Builder\ne|"), "Dialog.Builder");
+        assert_eq!(nav::with_supers(&index, "Request.Builder".to_owned()), ["Request.Builder", "Dialog.Builder", "Dialog.Base"]);
+        // Written with no more than the place needs.
+        let written = |text: &str| {
+            let at = text.find("make()").unwrap();
+            let ty = type_of(&index, text, at..at + 6).unwrap();
+            (ty.ty, ty.imports)
+        };
+        assert_eq!(written("package a\n\nimport w.make\n\nval a = make()\n"), ("List<Dialog.Entry>".to_owned(), vec!["w.Dialog".to_owned()]));
+        assert_eq!(written("package a\n\nimport w.make\nimport w.Dialog.Entry\n\nval a = make()\n"), ("List<Entry>".to_owned(), vec![]));
         std::fs::remove_dir_all(&dir).ok();
     }
 }

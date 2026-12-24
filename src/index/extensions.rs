@@ -12,6 +12,7 @@ use super::kotlin_signature::{parts, split};
 use super::kotlin_types;
 use super::lang::Lang;
 use super::nav;
+use super::nested_types;
 use super::store::{FileEntry, ProjectIndex};
 use super::super_types;
 use super::symbols::{self, Symbol};
@@ -157,12 +158,14 @@ pub fn object_types(index: &ProjectIndex, ty: &str) -> Vec<String> {
 /// `ty` and every type above it but `Any`, the nearest first.
 pub(super) fn above(index: &ProjectIndex, ty: &str) -> Vec<String> {
     let mut out = vec![ty.to_owned()];
-    let mut seen: HashSet<String> = HashSet::from([parts(ty).0.to_owned()]);
+    // `Dialog.Builder` may be above `AlertDialog.Builder`.
+    let class = |ty: &str| nested_types::class_path(ty.split(['<', '?']).next().unwrap_or(ty).trim()).to_owned();
+    let mut seen: HashSet<String> = HashSet::from([class(ty)]);
     let mut at = 0;
     while let Some(ty) = out.get(at).cloned() {
         at += 1;
         for parent in direct_supers(index, &ty).unwrap_or_default() {
-            if out.len() < 64 && parent != "Any" && seen.insert(parts(&parent).0.to_owned()) {
+            if out.len() < 64 && parent != "Any" && seen.insert(class(&parent)) {
                 out.push(parent);
             }
         }
@@ -177,7 +180,8 @@ pub(super) fn direct_supers(index: &ProjectIndex, ty: &str) -> Option<Vec<String
     let with = |names: &[&str]| Some(names.iter().map(|n| format!("{n}{args}")).collect());
     let plain = |names: &[&str]| Some(names.iter().map(|n| n.to_string()).collect());
     let range = |of: &str| Some(vec![format!("Iterable<{of}>")]);
-    match class {
+    let name = ty.split(['<', '?']).next().unwrap_or(ty).trim();
+    match nested_types::well_known(name) {
         "MutableList" => return with(&["List", "MutableCollection"]),
         "MutableSet" => return with(&["Set", "MutableCollection"]),
         "ArrayDeque" => return with(&["MutableList", "AbstractMutableList"]),
@@ -217,8 +221,7 @@ pub(super) fn direct_supers(index: &ProjectIndex, ty: &str) -> Option<Vec<String
     }
     let mut known = false;
     let mut out = Vec::new();
-    let name = ty.split(['<', '?']).next().unwrap_or(ty).trim();
-    for (path, entry, s) in index.symbols_named(class).filter(|(_, _, s)| s.kind.is_type() && nav::names_type(s, name)) {
+    for (path, entry, s) in nested_types::declared(index, name) {
         known = true;
         out.extend(super_types::of(index, path, entry.lang, s, ty));
         if s.kind == symbols::SymbolKind::Enum {

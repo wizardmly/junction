@@ -143,11 +143,25 @@ impl<'a> IndexCodeModel<'a> {
         Some(c)
     }
 
-    /// What `path` declares as this file's list shows it: to Kotlin, a
-    /// function taking a functional interface can be called with a lambda
-    /// alone (`createTrailingFunctionDescriptor`).
-    fn seen<'t>(&self, path: &str, text: &'t presentation::CompletionText) -> std::borrow::Cow<'t, presentation::CompletionText> {
+    /// What the class `container` of `path`, or its top level, declares as
+    /// this file's list shows it: to Kotlin, a nested class with those it is
+    /// in (`AlertDialog.Builder!`), and a function taking a functional
+    /// interface can be called with a lambda alone
+    /// (`createTrailingFunctionDescriptor`).
+    fn seen<'t>(&self, path: &str, container: Option<&str>, text: &'t presentation::CompletionText) -> std::borrow::Cow<'t, presentation::CompletionText> {
         let mut seen = text.seen_from(self.lang);
+        if self.lang == Lang::Kotlin {
+            let placed = |ty: &Option<String>| ty.as_deref().and_then(|ty| Some(nested_types::declared_type(self.index, path, container, ty)).filter(|placed| placed != ty));
+            let (params, ty, trailing) = (placed(&seen.params), placed(&seen.ty), placed(&seen.trailing));
+            if params.is_some() || ty.is_some() || trailing.is_some() {
+                let seen = seen.to_mut();
+                for (shown, placed) in [(&mut seen.params, params), (&mut seen.ty, ty), (&mut seen.trailing, trailing)] {
+                    if placed.is_some() {
+                        *shown = placed;
+                    }
+                }
+            }
+        }
         if self.lang == Lang::Kotlin && let Some((name, ty)) = &text.functional
             && let Some((function, names)) = self.function(path, ty)
         {
@@ -168,7 +182,8 @@ impl<'a> IndexCodeModel<'a> {
         let shown = text.seen_from(Lang::Kotlin);
         let (params, returns) = (shown.params.as_deref()?, shown.ty.as_deref()?);
         let names = functional::parameter_names(params);
-        let mut function = Some(format!("{}{} -> {returns}", method.suspend(), presentation::short_type(params)));
+        let function = format!("{}{} -> {returns}", method.suspend(), presentation::short_type(params));
+        let mut function = Some(nested_types::declared_type(self.index, method.path, Some(&nested_types::path_of(method.class)), &function));
         if !text.class_params.is_empty() {
             let pattern = format!("{}<{}>", method.class.name, text.class_params.join(", "));
             // A Java file's types are shown as Kotlin's.
@@ -564,8 +579,10 @@ impl CodeModel for IndexCodeModel<'_> {
             if self.lang == Lang::Java && depth == 0 {
                 self.of_scope(ctx, ty.split('.').next().unwrap_or(ty), &mut classes);
             }
-            if self.lang == Lang::Java {
-                nested_types::named_by_java(ty, &mut classes);
+            match self.lang {
+                Lang::Java => nested_types::named_by_java(ty, &mut classes),
+                Lang::Kotlin => nested_types::top_level_first(ty, &mut classes),
+                _ => {}
             }
             for (path, entry, s) in classes {
                 if !seen_files.insert((path.to_owned(), ty.clone())) {
@@ -595,7 +612,7 @@ impl CodeModel for IndexCodeModel<'_> {
                     if matches!(m.kind, SymbolKind::Constructor) || !seen.has(&m.name, types) || kotlin && extensions::says(m, "extension") {
                         continue;
                     }
-                    let own = nav::owned_by(m.container.as_deref(), ty);
+                    let own = if self.jvm() { m.container.as_deref() == Some(type_path.as_str()) } else { nav::owned_by(m.container.as_deref(), ty) };
                     // A named companion's members, `companion object Named`.
                     let in_named_companion = kotlin && m.container.as_deref().and_then(|c| c.rsplit_once('.')).is_some_and(|(outer, _)| outer == type_path);
                     if !own && !in_named_companion {
@@ -644,7 +661,7 @@ impl CodeModel for IndexCodeModel<'_> {
                         if self.lang == Lang::Kotlin && java && !type_access && m.kind.is_callable() && text.type_params.is_empty() {
                             accessors.extend(Accessor::of(out.len(), text));
                         }
-                        describe(&mut c, &self.seen(path, text), None);
+                        describe(&mut c, &self.seen(path, m.container.as_deref(), text), None);
                         c.deprecated = text.deprecated;
                         instantiate(&mut c, ctx, simple, text);
                     }
@@ -827,7 +844,7 @@ impl CodeModel for IndexCodeModel<'_> {
         let mut extensions = std::collections::HashSet::new();
         for receiver in &receivers {
             // The classes above one being written are in its text.
-            let supers: Vec<String> = symbols.iter().filter(|s| receiver.class && s.kind.is_type() && s.name == receiver.ty).flat_map(|s| s.supers.iter()).flat_map(|s| implicit_receivers::chain(self.index, s)).collect();
+            let supers: Vec<String> = symbols.iter().filter(|s| receiver.class && s.kind.is_type() && nested_types::path_of(s) == receiver.ty).flat_map(|s| s.supers.iter()).flat_map(|s| implicit_receivers::chain(self.index, s)).collect();
             let mut classes = implicit_receivers::chain(self.index, &receiver.ty);
             for class in supers {
                 if !classes.contains(&class) {
@@ -842,7 +859,7 @@ impl CodeModel for IndexCodeModel<'_> {
             let inherited = (!receiver.class).then(|| self.classes_around(text, at));
             let of = CodeContext { receivers, value_types, member_access: true, type_access: false, inherited, ..ctx.clone() };
             let scoped = |mut c: Candidate| {
-                c.scope = if !receiver.class && c.owner.as_deref() == Some(own.as_str()) { Scope::Member } else { Scope::BaseMember };
+                c.scope = if !receiver.class && c.owner.as_deref() == own.rsplit('.').next() { Scope::Member } else { Scope::BaseMember };
                 c
             };
             members.extend(self.members(&of).into_iter().map(scoped));
@@ -891,7 +908,9 @@ impl CodeModel for IndexCodeModel<'_> {
                     describe_type(c, package.as_deref());
                 }
             } else if let Some(text) = text {
-                describe(c, &self.seen(&path, text), package.as_deref());
+                let declared = |e: &'_ FileEntry| e.symbols.iter().find(|s| s.line == line && s.name == c.name).and_then(|s| s.container.clone());
+                let container = c.owner.as_ref().and_then(|_| declared(self.index.file(&path)?));
+                describe(c, &self.seen(&path, container.as_deref(), text), package.as_deref());
                 if self.lang == Lang::Java {
                     as_java_shows(c);
                 }
@@ -1452,6 +1471,30 @@ mod tests {
     }
 
     #[test]
+    fn a_nested_kotlin_class_is_the_one_meant_where_it_is_named() {
+        let files = [
+            ("w/KtNestDialog.java", "package w;\n\npublic class KtNestDialog {\n    public static class Builder extends Base {\n        public Builder setTitle(String s) { return this; }\n        public void put(Entry e) {}\n    }\n    public static class Base { public Builder reset() { return null; } }\n    public static class Entry { public void inDialog() {} }\n    public interface Listener { void onDialog(Entry d); }\n    public void listen(Listener l) {}\n}\n"),
+            ("w/KtNestRequest.kt", "package w\n\nclass KtNestRequest {\n    class Builder : Base() {\n        fun url(s: String): Builder = this\n    }\n    open class Base { fun clear() {} }\n    class Entry { fun inRequest() {} }\n    fun newBuilder(): Builder = TODO()\n    fun all(f: (Entry) -> Unit) {}\n}\nclass Entry { fun ofFile() {} }\n"),
+            ("w/KtNestState.kt", "package w\n\nsealed interface FeedState {\n    data class Shown(val feed: String) : FeedState\n    fun shown(): Shown = TODO()\n}\nsealed interface SearchState {\n    data class Shown(val query: String) : SearchState\n}\n"),
+        ];
+        let of = |imports: &str, body: &str| completed(&files, &format!("package a\n\n{imports}\n\nfun f(r: KtNestRequest, d: KtNestDialog, s: FeedState) {{\n    {body}\n}}\n"));
+        let all = "import w.*";
+        let builder = ["put(e: KtNestDialog.Entry!): Unit", "reset(): KtNestDialog.Builder!", "setTitle(s: String!): KtNestDialog.Builder!"];
+        assert_eq!(of(all, "KtNestDialog.Builder().X"), builder);
+        assert_eq!(of(all, "val b = KtNestDialog.Builder().setTitle(\"\").reset()\n    b.X"), builder);
+        assert_eq!(of("import w.*\nimport w.KtNestDialog.Builder", "val b: Builder = x\n    b.X"), builder);
+        assert_eq!(of(all, "r.newBuilder().url(\"\").X"), ["clear(): Unit", "url(s: String): KtNestRequest.Builder"]);
+        assert_eq!(of(all, "r.all { it.X }"), ["inRequest(): Unit"]);
+        assert_eq!(of(all, "d.listen { it.X }"), ["inDialog(): Unit"]);
+        assert_eq!(of(all, "val e: Entry = x\n    e.X"), ["ofFile(): Unit"]);
+        assert_eq!(of(all, "s.shown().X"), ["copy(feed: String = ...): Shown", "feed: String", "shown(): FeedState.Shown"]);
+        // The methods of the class around it, whose nested ones need no more
+        // than their names.
+        let inside = "package w\n\nclass Screen : KtNestDialog() {\n    fun f(e: Entry) {\n        e.X\n    }\n}\n";
+        assert_eq!(completed(&files, inside), ["inDialog(): Unit"]);
+    }
+
+    #[test]
     fn java_has_a_kotlin_classs_accessors() {
         let files = [
             ("k/LightTopic.kt", "package k\n\ndata class Topic(val title: String, var isRead: Boolean, private val secret: Int) {\n    fun load(n: Int? = 1): List<Topic> = x\n    internal fun own() {}\n    fun String.shown() {}\n    companion object {\n        const val MAX = 3\n        fun of(s: String): Topic = x\n        @JvmStatic fun make(): Topic = x\n    }\n}\nobject Store {\n    fun open() {}\n}\nenum class Kind { ONE }\nclass Box<T>(val value: T)\nfun Topic.shorten(): String = title\nval count = 1\n"),
@@ -1716,7 +1759,7 @@ mod tests {
         let got = listed(Lang::Kotlin, "view.on");
         assert_eq!(
             got.iter().map(|g| g.0.as_str()).collect::<Vec<_>>(),
-            ["onKey { l: (LambdaView!, Int) -> Boolean }", "onKey(l: OnKey!)", "onMap { map: (String!) -> R! }", "onMap(map: Function<in String!, R!>!)", "onName(other: LambdaView!)", "onPost(l: OnClick!, delay: Long)", "onClick { l: (LambdaView!) -> Unit }", "onClick(l: OnClick!)"]
+            ["onKey { l: (LambdaView!, Int) -> Boolean }", "onKey(l: LambdaView.OnKey!)", "onMap { map: (String!) -> R! }", "onMap(map: Function<in String!, R!>!)", "onName(other: LambdaView!)", "onPost(l: LambdaView.OnClick!, delay: Long)", "onClick { l: (LambdaView!) -> Unit }", "onClick(l: LambdaView.OnClick!)"]
         );
         assert_eq!(got[0].1, some(&["v", "code"]));
         let got = listed(Lang::Kotlin, "onT");

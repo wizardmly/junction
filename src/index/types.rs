@@ -53,19 +53,6 @@ pub fn type_of(lang: Lang, text: &str, range: Range<usize>, classes: Classes) ->
 /// (IntelliJ's `extractVisibleDataClassParameters`). None when it's not
 /// a data class there.
 pub fn data_class_components(text: &str, name: &str) -> Option<Vec<String>> {
-    Some(data_class_properties(text, name)?.into_iter().take_while(|p| !p.hidden).map(|p| p.name).collect())
-}
-
-/// A property of a data class's primary constructor.
-pub(super) struct DataProperty {
-    pub name: String,
-    pub ty: Option<String>,
-    /// `private` or `protected`.
-    pub hidden: bool,
-}
-
-/// All of them, in order: `component1()` and on.
-pub(super) fn data_class_properties(text: &str, name: &str) -> Option<Vec<DataProperty>> {
     if !text.contains("data class") {
         return None;
     }
@@ -93,13 +80,10 @@ pub(super) fn data_class_properties(text: &str, name: &str) -> Option<Vec<DataPr
         let mut d = n.walk();
         let parts: Vec<Node> = n.named_children(&mut d).collect();
         let id = parts.iter().find(|k| k.kind() == "simple_identifier")?;
-        Some(DataProperty {
-            name: text[id.byte_range()].to_owned(),
-            ty: parts.iter().find(|k| k.kind().ends_with("type")).map(|k| text[k.byte_range()].split_whitespace().collect::<Vec<_>>().join(" ")),
-            hidden: text[n.start_byte()..id.start_byte()].split_whitespace().any(|w| matches!(w, "private" | "protected")),
-        })
+        let hidden = text[n.start_byte()..id.start_byte()].split_whitespace().any(|w| matches!(w, "private" | "protected"));
+        Some((text[id.byte_range()].to_owned(), hidden))
     };
-    Some(parameters.into_iter().filter_map(property).collect())
+    Some(parameters.into_iter().filter_map(property).take_while(|p| !p.1).map(|p| p.0).collect())
 }
 
 /// The simple names of a class's supertypes (superclasses and

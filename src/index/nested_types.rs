@@ -3,20 +3,62 @@
 //! others a project and its libraries have. Types are strings here, so a
 //! nested class is told by its path: `Builder` → `Dialog.Builder`.
 
+use std::cell::{OnceCell, RefCell};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
+
+use super::extensions;
 use super::java_interop::is_kotlin_own;
 use super::lang::Lang;
-use super::nav::{in_jvm_package, is_word_char, owned_by};
+use super::nav::{in_jvm_package, is_word_char, names_type, owned_by};
 use super::store::{FileEntry, ProjectIndex};
 use super::symbols::Symbol;
-use crate::domain::imports;
+use crate::domain::imports::{self, Header};
 
 /// Where a type is written.
 pub(super) struct Place<'p> {
-    /// None for the file being typed.
-    pub path: Option<&'p str>,
-    pub text: &'p str,
+    pub file: File<'p>,
     pub symbols: &'p [Symbol],
     pub around: Vec<Around>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum File<'p> {
+    /// The index's file of this path.
+    Indexed(&'p str),
+    /// The one being typed: its text.
+    Typed(&'p str),
+}
+
+impl File<'_> {
+    fn header(self, index: &ProjectIndex) -> Arc<Header> {
+        match self {
+            File::Indexed(path) => indexed_header(index, path),
+            File::Typed(text) => Arc::new(imports::header(text)),
+        }
+    }
+}
+
+/// The package and the imports of the index's file `path`, read again only
+/// when it changed.
+fn indexed_header(index: &ProjectIndex, path: &str) -> Arc<Header> {
+    type Cache = HashMap<(std::path::PathBuf, String), (u64, Arc<Header>)>;
+    static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
+    const KEEP: usize = 4096;
+    let version = index.edited_hash(path).or_else(|| index.file(path).map(|e| e.mtime)).unwrap_or_default();
+    let key = (index.root.clone(), path.to_owned());
+    let cache = CACHE.get_or_init(Default::default);
+    if let Some(header) = cache.lock().ok().and_then(|c| c.get(&key).filter(|(v, _)| *v == version).map(|(_, h)| h.clone())) {
+        return header;
+    }
+    let header = Arc::new(index.read_text(path).map(|t| imports::header(&t)).unwrap_or_default());
+    if let Ok(mut cache) = cache.lock() {
+        if cache.len() >= KEEP {
+            cache.clear();
+        }
+        cache.insert(key, (version, header.clone()));
+    }
+    header
 }
 
 /// A class around a place.
@@ -43,11 +85,27 @@ pub(super) fn chain(container: Option<&str>) -> Vec<Around> {
 /// nested one is named with its class ([`qualified`]), and `List` isn't
 /// Kotlin's.
 pub fn named_by_java(class: &str, found: &mut Vec<(&str, &FileEntry, &Symbol)>) {
-    if !class.contains('.') && found.iter().any(|f| f.2.container.is_none()) {
-        found.retain(|f| f.2.container.is_none());
-    }
+    top_level_first(class, found);
     if found.iter().any(|f| !is_kotlin_own(f.0)) {
         found.retain(|f| !is_kotlin_own(f.0));
+    }
+}
+
+/// The classes that `ty` can name where nothing else tells: a nested one is
+/// named with its class ([`qualified`]) where it is known.
+pub(super) fn declared<'a>(index: &'a ProjectIndex, ty: &str) -> Vec<(&'a str, &'a FileEntry, &'a Symbol)> {
+    let simple = ty.rsplit('.').next().unwrap_or(ty);
+    let mut found: Vec<_> = index.symbols_named(simple).filter(|(_, _, s)| s.kind.is_type() && names_type(s, ty)).collect();
+    top_level_first(ty, &mut found);
+    found
+}
+
+/// Leaves, of the classes called `class`, the top-level ones where there
+/// are any and it names no class around it.
+pub fn top_level_first(class: &str, found: &mut Vec<(&str, &FileEntry, &Symbol)>) {
+    let jvm = |f: &(&str, &FileEntry, &Symbol)| matches!(f.1.lang, Lang::Java | Lang::Kotlin);
+    if !class.contains('.') && found.iter().any(|f| f.2.container.is_none() && jvm(f)) {
+        found.retain(|f| f.2.container.is_none() || !jvm(f));
     }
 }
 
@@ -67,7 +125,7 @@ fn containers<'a>(index: &'a ProjectIndex, own: &'a [Symbol], name: &'a str) -> 
 /// isn't nested, or can't be told. `above` gives a class and its
 /// supertypes.
 pub(super) fn outer(index: &ProjectIndex, place: &Place, name: &str, above: &dyn Fn(&str) -> Vec<String>) -> Option<String> {
-    let own: &[Symbol] = if place.path.is_none() { place.symbols } else { &[] };
+    let own: &[Symbol] = if matches!(place.file, File::Typed(_)) { place.symbols } else { &[] };
     let known: Vec<&str> = containers(index, own, name).collect();
     if known.is_empty() {
         return None;
@@ -97,7 +155,7 @@ pub(super) fn outer(index: &ProjectIndex, place: &Place, name: &str, above: &dyn
     if place.symbols.iter().any(|s| s.kind.is_type() && s.name == name && s.container.is_none()) {
         return None;
     }
-    let header = imports::header(place.text);
+    let header = place.file.header(index);
     if let Some((_, qualified)) = header.imports.iter().find(|(n, _)| n == name) {
         return class_path(qualified).rsplit_once('.').map(|(outer, _)| outer.to_owned());
     }
@@ -106,6 +164,70 @@ pub(super) fn outer(index: &ProjectIndex, place: &Place, name: &str, above: &dyn
         return None;
     }
     header.wildcards.iter().map(|w| class_path(w)).filter(|c| !c.is_empty()).find_map(of)
+}
+
+/// The type `ty` that the header of the class `symbol`, one of a file's
+/// `symbols`, names, with the classes its nested ones are in. `is_class`
+/// says no to a type parameter.
+pub(super) fn above_class(index: &ProjectIndex, file: File, symbols: &[Symbol], symbol: &Symbol, ty: &str, is_class: &dyn Fn(&str) -> bool) -> String {
+    thread_local! {
+        /// The names being looked for: a class may be nested in what it
+        /// extends.
+        static ASKED: RefCell<Vec<(String, u32, String)>> = const { RefCell::new(Vec::new()) };
+    }
+    let (path, own) = match file {
+        File::Indexed(path) => (path, &[][..]),
+        File::Typed(_) => ("", symbols),
+    };
+    qualified(ty, &|name| {
+        if !is_class(name) || !any(index, own, name) {
+            return None;
+        }
+        let key = (path.to_owned(), symbol.line, name.to_owned());
+        if ASKED.with_borrow(|asked| asked.contains(&key)) {
+            return None;
+        }
+        ASKED.with_borrow_mut(|asked| asked.push(key));
+        let place = Place { file, symbols, around: chain(symbol.container.as_deref()) };
+        let found = outer(index, &place, name, &|class| extensions::above(index, class));
+        ASKED.with_borrow_mut(|asked| asked.pop());
+        found
+    })
+}
+
+/// The type `ty` written in the class `container` of the index's file `path`.
+pub fn declared_type(index: &ProjectIndex, path: &str, container: Option<&str>, ty: &str) -> String {
+    let place = OnceCell::new();
+    qualified(ty, &|name| {
+        if !any(index, &[], name) {
+            return None;
+        }
+        let symbols = || index.file(path).map(|e| &e.symbols[..]).unwrap_or_default();
+        let place = place.get_or_init(|| Place { file: File::Indexed(path), symbols: symbols(), around: chain(container) });
+        outer(index, place, name, &|class| extensions::above(index, class))
+    })
+}
+
+/// The path of the class `symbol`: `Dialog.Builder`.
+pub fn path_of(symbol: &Symbol) -> String {
+    symbol.container.as_ref().map_or_else(|| symbol.name.clone(), |c| format!("{c}.{}", symbol.name))
+}
+
+/// The simple name of `ty`'s class where it may be a well-known one of a
+/// library; empty for a class of another: `Dialog.Entry` isn't `Map.Entry`.
+pub(super) fn well_known(ty: &str) -> &str {
+    let path = class_path(ty.split(['<', '?']).next().unwrap_or(ty).trim());
+    match path.rsplit_once('.') {
+        Some((outer, name)) if matches!((outer, name), ("Map", "Entry") | ("MutableMap", "MutableEntry")) => name,
+        Some(_) => "",
+        None => path,
+    }
+}
+
+/// Whether two names may be the same class's: `Dialog.Builder` and `Builder`
+/// may, not `Request.Builder`.
+pub(super) fn same(a: &str, b: &str) -> bool {
+    owned_by(Some(a), b) || owned_by(Some(b), a)
 }
 
 /// `a.b.Dialog.Builder` → `Dialog.Builder`.
