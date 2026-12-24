@@ -395,6 +395,16 @@ pub(super) fn class_type_params(text: &str, symbol: &Symbol) -> Vec<String> {
     class_params(Lang::Java, text, symbol).into_iter().map(|p| p.name).collect()
 }
 
+/// The type parameters of the Java method named at `at`.
+pub(super) fn method_type_params(text: &str, at: usize) -> Vec<String> {
+    head(text, at, false).params.into_iter().map(|p| p.name).collect()
+}
+
+/// `ty` and the types above it, as `text` and the index declare them.
+pub(super) fn above(index: &ProjectIndex, text: &str, ty: &str) -> Vec<String> {
+    Infer::new(index, text).above(ty)
+}
+
 /// Whether the Java method `symbol` is a property's getter in Kotlin.
 pub(super) fn is_getter(index: &ProjectIndex, path: &str, symbol: &Symbol) -> bool {
     let class = symbol.container.as_deref().and_then(|c| c.rsplit('.').next()).unwrap_or_default();
@@ -1237,7 +1247,7 @@ fn mentions(ty: &str, word: &str) -> bool {
 }
 
 /// `int` as a type argument.
-fn boxed(ty: String) -> String {
+pub(super) fn boxed(ty: String) -> String {
     match ty.as_str() {
         "int" => "Integer",
         "long" => "Long",

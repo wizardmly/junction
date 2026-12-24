@@ -110,6 +110,34 @@ pub fn plain_type(ty: &str) -> String {
     primitive(&ty).map_or_else(|| reference(&ty, false), str::to_owned)
 }
 
+/// The Java parameter `final @Nullable Type name` as IntelliJ shows it in
+/// Kotlin code: `name: Type?`, its other annotations before it. An
+/// annotation's element stays as it is.
+pub fn parameter(p: &str) -> String {
+    if p.ends_with(')') || p.contains("() ") {
+        return p.to_owned();
+    }
+    let (mut rest, mut null, mut before) = (p.trim(), Null::Unsaid, String::new());
+    loop {
+        if let Some(after) = rest.strip_prefix("final ") {
+            rest = after.trim_start();
+            continue;
+        }
+        let Some(name) = rest.strip_prefix('@').map(|r| r.find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '.'))).map_or(rest.len(), |i| i + 1)) else { break };
+        let end = if rest[name..].starts_with('(') { rest[name..].find(')').map_or(rest.len(), |i| name + i + 1) } else { name };
+        match Null::of(&rest[..name]) {
+            Null::Unsaid => before.push_str(&format!("@{} ", rest[1..name].rsplit('.').next().unwrap_or_default())),
+            said => null = said,
+        }
+        rest = rest[end..].trim_start();
+    }
+    let Some((ty, name)) = rest.rsplit_once(char::is_whitespace) else { return p.to_owned() };
+    match ty.trim_end().strip_suffix("...") {
+        Some(item) => format!("{before}vararg {name}: {}", shown_type(item.trim_end(), null)),
+        None => format!("{before}{name}: {}", shown_type(ty, null)),
+    }
+}
+
 fn primitive(ty: &str) -> Option<&'static str> {
     PRIMITIVES.iter().find(|(java, _)| *java == ty).map(|(_, kotlin)| *kotlin)
 }
@@ -209,6 +237,15 @@ mod tests {
         assert!(getters("urlConnection").contains(&"getURLConnection".to_owned()));
         assert_eq!(getters("isDirty"), ["isDirty"]);
         assert!(getters("Text").is_empty());
+    }
+
+    #[test]
+    fn parameters_as_kotlins() {
+        assert_eq!(parameter("Context context"), "context: Context!");
+        assert_eq!(parameter("final @androidx.annotation.NonNull Map<String, Integer> map"), "map: (Mutable)Map<String!, Int!>");
+        assert_eq!(parameter("@StringRes int id"), "@StringRes id: Int");
+        assert_eq!(parameter("@IntRange(from = 0) @Nullable Object... args"), "@IntRange vararg args: Any?");
+        assert_eq!(parameter("String value() default \"\""), "String value() default \"\"");
     }
 
     #[test]

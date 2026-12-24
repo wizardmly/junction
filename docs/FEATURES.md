@@ -952,6 +952,7 @@ IntelliJ 的 View › Parameter Info（Ctrl+P，macOS ⌘P），Kotlin / Java。
 | 当前参数加粗：按光标前的逗号数（跳过字符串、字符、注释、内层括号和 lambda），Kotlin 命名实参（`times = `）按名字，vararg 收下多余的实参；实参比参数多的重载灰显 | ✅ |
 | 跟随光标：移动或输入时更新加粗的参数，光标离开这次调用就关闭，Esc 关闭（补全菜单打开时 Esc 先关补全） | ✅ |
 | 自动弹出：在名字后输入 `(` 1 秒后（IntelliJ 的 Autopopup 默认 1000 ms）光标仍在这次调用里就自动显示 | ✅ |
+| 参数的类型照这次调用显示（2026-12-24，`index::parameter_types`，照 IntelliJ 的 `PsiSubstitutor` 和 Kotlin 代入后的签名）：`List<Topic>` 上的 `add(` 显示 `Topic e` 而不是 `E e`，`mapOf(1 to "")` 显示 `pair: Pair<Int, String>`；类型来自接收者（和它继承的父类）、写出来的类型实参、已经写好的实参，边输入边更新；几个实参的类型对不上、推不出时保持声明里的写法（IntelliJ 会算公共父类型，也会看期望类型，这里没做）。Kotlin 里调 Java 方法按 Kotlin 写法显示：`Context context` → `context: Context!`，`Object... args` → `vararg args: Any!`，`@Nullable` / `@NonNull` 变成 `?` / 不带记号；Java 里调 Kotlin 方法还照 Kotlin 写。光标在字符串实参里时弹窗不再消失；反引号名字的函数（`` mock.`when`( ``）也能弹。nowinandroid 和 IntelliJ 的两万处真实调用核对。Linux 单测 + Xvfb 实测，Windows 需真机验证 | ✅ |
 | 类名调用（Kotlin `Point(`、Java `new Base(`，包括匿名类 `new Base(…) {`）列出所有构造函数：Kotlin 主构造函数和 `constructor(…)`，Java 的 `Name(…)`；没写构造函数的类显示 `<no parameters>` | ✅ |
 | `this(` 列出当前类的构造函数，`super(` 列出父类的（Java `extends X`；Kotlin 带括号的父类型 `: Base(x)`，没有主构造函数时取第一个父类型），Kotlin 次构造函数的 `: this(…)` / `: super(…)` 也一样 | ✅ |
 | 注解参数：Kotlin `annotation class` 按主构造函数；Java `@interface` 每个元素一行（IntelliJ 写法 `String value() default ""`），按 `name = ` 或不写名字时的 `value` 加粗 | ✅ |

@@ -66,6 +66,7 @@ pub mod selection;
 pub mod generate;
 pub mod implicit_receivers;
 pub mod overloads;
+pub mod parameter_types;
 pub mod overrides;
 mod branches;
 mod smart_cast;
