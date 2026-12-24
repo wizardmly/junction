@@ -914,7 +914,7 @@ pub(super) const CONTAINERS: &[&str] = &[
 
 /// The code characters of a line: not in a string or char literal, and
 /// before a `//` comment.
-fn code_chars(line: &str) -> Vec<(usize, char)> {
+pub(super) fn code_chars(line: &str) -> Vec<(usize, char)> {
     let mut out = Vec::new();
     let mut quoted: Option<char> = None;
     let mut chars = line.char_indices().peekable();

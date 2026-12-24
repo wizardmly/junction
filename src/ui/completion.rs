@@ -13,6 +13,7 @@ use lsp_types::{
 };
 
 use crate::domain::completion::CandidateKind;
+use crate::index::java_semicolon::{self, Semicolon};
 use crate::index::service::CodeIndex;
 use crate::infra::index_code_model::IndexCodeModel;
 use crate::usecase::complete_code;
@@ -234,6 +235,8 @@ impl CompletionProvider for IndexCompletion {
             let follows = if template.is_some() { "" } else { text[offset..].trim_start() };
             let call_follows = follows.starts_with('(');
             let reference = found.reference;
+            // Java's `void` call is a statement, which ends with a `;`.
+            let semicolon = (lang == crate::index::lang::Lang::Java && templates_expand && !reference && !call_follows).then(|| java_semicolon::after_call(&text, found.replace.start, offset)).flatten();
             // The index's names typed this far: templates that aren't an
             // exact match go after them.
             let starting = found.items.iter().filter(|c| c.candidate.name.starts_with(&typed) || c.candidate.kind == CandidateKind::LambdaParameters).count();
@@ -299,7 +302,19 @@ impl CompletionProvider for IndexCompletion {
                     if c.candidate.kind == CandidateKind::Keyword {
                         text.push_str(c.candidate.tail.as_deref().unwrap_or_default());
                     }
-                    let (new_text, snippet) = inserted(text, how, braces.is_some());
+                    let (mut new_text, snippet) = inserted(text, how, braces.is_some());
+                    let mut range = range;
+                    if callable && c.candidate.type_text.as_deref() == Some("void") {
+                        match semicolon {
+                            Some(Semicolon::Missing) => new_text.push(';'),
+                            // The caret goes past the one there.
+                            Some(Semicolon::Present) if !snippet => {
+                                new_text.push(';');
+                                range.end = rope.offset_to_position(offset + 1);
+                            }
+                            _ => {}
+                        }
+                    }
                     CompletionItem {
                         label: if parens { format!("{name}()") } else { name.clone() },
                         label_details: signature,
