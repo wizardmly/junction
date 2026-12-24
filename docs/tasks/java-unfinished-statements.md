@@ -1,13 +1,15 @@
 ---
 id: java-unfinished-statements
-title: Java 有没写完的语句时整个类解析不出来
-features: 编辑器 › 代码补全
-status: open
-owner:
-branch:
+title: Java、Kotlin 有没写完的语句时整个类解析不出来
+features: 编辑器 › 代码补全、Structure
+status: claimed
+owner: Claude（项目线程）/ 替 Megan 干活
+branch: task/java-unfinished-statements
 pr:
-claimed:
-files: src/index/symbols.rs
+claimed: 2026-12-24
+files:
+  - src/index/broken_bodies.rs
+  - src/index/symbols.rs
 ---
 
 ## 要做什么
@@ -30,3 +32,7 @@ files: src/index/symbols.rs
 - IntelliJ 的解析器对每条语句单独恢复，类和其他成员不受影响。可以照 `kotlin_reread` 的做法：根节点有错误时，把没写完的语句补上分号或涂成空格再解析一次。
 
 ## 进度
+
+### 2026-12-24
+
+- 认领。
