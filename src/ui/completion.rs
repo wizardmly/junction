@@ -225,11 +225,14 @@ impl CompletionProvider for IndexCompletion {
             // A call is followed by `(` already: complete the name alone.
             // The popup highlights this many leading characters of each name.
             let typed = text[found.replace.clone()].to_owned();
-            let call_follows = text[offset..].trim_start().starts_with('(');
+            // After `"$name` comes text.
+            let template = found.template;
+            let follows = if template.is_some() { "" } else { text[offset..].trim_start() };
+            let call_follows = follows.starts_with('(');
             // The index's names typed this far: templates that aren't an
             // exact match go after them.
             let starting = found.items.iter().filter(|c| c.candidate.name.starts_with(&typed) || c.candidate.kind == CandidateKind::LambdaParameters).count();
-            let templates: Vec<_> = if found.only { Vec::new() } else { template_items(lang, &text, found.replace.start, &typed, range).into_iter().chain(postfix).collect() };
+            let templates: Vec<_> = if found.only || template.is_some() { Vec::new() } else { template_items(lang, &text, found.replace.start, &typed, range).into_iter().chain(postfix).collect() };
             let mut items: Vec<CompletionItem> = found
                 .items
                 .into_iter()
@@ -249,7 +252,7 @@ impl CompletionProvider for IndexCompletion {
                         _ => None,
                     };
                     // `x.let { … }` already: the name alone.
-                    let brace_follows = text[offset..].trim_start().starts_with('{');
+                    let brace_follows = follows.starts_with('{');
                     let callable = callable && !(c.candidate.trailing.is_some() && brace_follows);
                     let lambda = c.candidate.lambda && callable;
                     // `fold { acc, topic -> }`: the names, to go through.
@@ -266,27 +269,36 @@ impl CompletionProvider for IndexCompletion {
                         _ if text[..found.replace.start].ends_with('`') => if text[offset..].starts_with('`') { name } else { name + "`" },
                         _ => crate::domain::rename::quoted(&name),
                     };
+                    let mut additional: Vec<TextEdit> = Vec::new();
+                    let mut insert = |at: usize, text: String| {
+                        let at = rope.offset_to_position(at);
+                        additional.push(TextEdit { range: lsp_types::Range { start: at, end: at }, new_text: text });
+                    };
+                    if let Some((at, text)) = c.import {
+                        insert(at, text);
+                    }
+                    let how = match c.candidate.tail.as_deref() {
+                        _ if c.candidate.kind == CandidateKind::LambdaParameters => Inserted::Arrow,
+                        _ if !callable || parameters.is_some() => Inserted::Name,
+                        _ if lambda => Inserted::Lambda,
+                        Some(tail) if tail.starts_with("()") => Inserted::Call,
+                        _ => Inserted::Arguments,
+                    };
+                    // `"$user.name"` gets its braces.
+                    let braces = template.filter(|_| c.braces);
+                    if let Some(template) = braces {
+                        insert(template.start, "{".to_owned());
+                    }
+                    let (new_text, snippet) = inserted(written(name.clone()), how, braces.is_some());
                     CompletionItem {
                         label: if parens { format!("{name}()") } else { name.clone() },
                         label_details: signature,
                         filter_text: Some(if own { typed.clone() } else { String::new() }),
                         kind: Some(kind_of(c.candidate.kind)),
                         detail,
-                        insert_text_format: (callable && parameters.is_none()).then_some(InsertTextFormat::SNIPPET),
-                        text_edit: Some(CompletionTextEdit::Edit(TextEdit {
-                            range,
-                            new_text: match written(name) {
-                                name if c.candidate.kind == CandidateKind::LambdaParameters => format!("{name} -> "),
-                                name if parameters.is_some() => name,
-                                name if lambda => format!("{name} {{ $0 }}"),
-                                name if callable => format!("{name}($0)"),
-                                name => name,
-                            },
-                        })),
-                        additional_text_edits: c.import.map(|(at, text)| {
-                            let at = rope.offset_to_position(at);
-                            vec![TextEdit { range: lsp_types::Range { start: at, end: at }, new_text: text }]
-                        }),
+                        insert_text_format: snippet.then_some(InsertTextFormat::SNIPPET),
+                        text_edit: Some(CompletionTextEdit::Edit(TextEdit { range, new_text })),
+                        additional_text_edits: (!additional.is_empty()).then_some(additional),
                         command: parameters,
                         deprecated: c.candidate.deprecated.then_some(true),
                         data: icon_data(flavor, &c.candidate),
@@ -314,6 +326,37 @@ impl CompletionProvider for IndexCompletion {
             (Some(c), None) => c.is_alphanumeric() || c == '_' || c == '.' || c == '$' || xml && matches!(c, '<' | '?' | '=' | '"' | '\'' | '@' | '/' | ':' | '+' | '|'),
             _ => false,
         }
+    }
+}
+
+/// What a picked name comes with.
+#[derive(Clone, Copy)]
+enum Inserted {
+    Name,
+    /// ` -> `, after a lambda's parameters.
+    Arrow,
+    /// `()`, with nothing to pass: the caret goes after it.
+    Call,
+    /// `()` with the caret inside.
+    Arguments,
+    /// ` {  }` with the caret inside.
+    Lambda,
+}
+
+/// The text a pick puts in, `$0` where the caret goes, and whether it has
+/// one; in the `braces` of a string template the caret stays in them.
+fn inserted(name: String, how: Inserted, braces: bool) -> (String, bool) {
+    let (text, caret) = match how {
+        Inserted::Name => (name, false),
+        Inserted::Arrow => (format!("{name} -> "), false),
+        Inserted::Call => (format!("{name}()"), false),
+        Inserted::Arguments => (format!("{name}($0)"), true),
+        Inserted::Lambda => (format!("{name} {{ $0 }}"), true),
+    };
+    match (braces, caret) {
+        (false, _) => (text, caret),
+        (true, true) => (text + "}", true),
+        (true, false) => (text + "$0}", true),
     }
 }
 

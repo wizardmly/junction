@@ -499,7 +499,9 @@ fn read_ahead(index: &ProjectIndex, mut files: Vec<(&str, &FileEntry)>) {
 impl CodeModel for IndexCodeModel<'_> {
     fn context(&self, text: &str, offset: usize) -> CodeContext {
         let start = text[..offset].char_indices().rev().take_while(|(_, c)| nav::is_word_char(*c)).last().map_or(offset, |(i, _)| i);
-        let in_comment_or_string = nav::comments_and_strings(text, self.lang).iter().any(|r| r.start < offset && offset <= r.end);
+        // `"${|}"`: right after the string's text, but in code.
+        let in_braces = text[..offset].ends_with("${");
+        let in_comment_or_string = nav::comments_and_strings(text, self.lang).iter().any(|r| r.start < offset && (offset < r.end || offset == r.end && !in_braces));
         let receivers = nav::member_receivers(self.index, self.lang, text, start);
         let (package, imports) = if self.jvm() { (package_line(text), import_lines(text)) } else { (None, Vec::new()) };
         // As it is written now.
@@ -1407,6 +1409,48 @@ mod tests {
             format!("{}{}: {}{import}", c.candidate.name, c.candidate.tail.unwrap_or_default(), c.candidate.type_text.unwrap_or_default())
         };
         out.items.into_iter().filter(|c| !of_any(&c.candidate.name)).map(line).collect()
+    }
+
+    /// What `X` in the string of `f` lists, `explicit`ly or not: each name,
+    /// in the braces it gets.
+    fn in_template(string: &str, explicit: bool) -> Vec<String> {
+        let files = [("Templates.kt", "package t\n\nclass TemplateUser(val title: TemplateTitle, val age: Int) {\n    fun zebraIn() {}\n}\nclass TemplateTitle(val short: String)\nfun TemplateUser.zebraOut() = 1\nfun zebraTop() = 1\nobject ZebraCrossing\n")];
+        let (_dir, index) = project(&files);
+        let model = IndexCodeModel::new(&index, Lang::Kotlin, "Main.kt");
+        let text = format!("package t\n\nfun f(user: TemplateUser, zebraArg: Int, other: Unknown) {{\n    println({string})\n}}\n");
+        let at = text.find('X').unwrap();
+        let out = complete_code::complete(&model, &text.replacen('X', "", 1), at, explicit, Some(ImportStyle::Kotlin));
+        assert!(out.items.is_empty() || out.replace.end == at && out.template.is_some(), "{string}: {:?}", out.replace);
+        out.items.into_iter().filter(|c| !of_any(&c.candidate.name)).map(|c| if c.braces { format!("{{{}}}", c.candidate.name) } else { c.candidate.name }).collect()
+    }
+
+    #[test]
+    fn a_string_templates_name() {
+        assert_eq!(in_template("\"a $zebX\"", false), ["zebraArg", "{zebraTop}", "ZebraCrossing"]);
+        // The braces keep the text after it apart.
+        assert_eq!(in_template("\"a $zebXbla\"", false), ["{zebraArg}", "{zebraTop}", "{ZebraCrossing}"]);
+        assert_eq!(in_template("\"\"\"$zebraAX\"\"\"", false), ["zebraArg"]);
+        // Only asked for before anything is typed.
+        assert!(in_template("\"$X\"", false).is_empty());
+        let all = in_template("\"$X\"", true);
+        assert!(["user", "zebraArg", "{f}"].iter().all(|n| all.iter().any(|a| a == n)), "{all:?}");
+        // The keywords of an expression alone.
+        assert!(in_template("\"$thX\"", false).starts_with(&["this".to_owned(), "{throw}".to_owned()]));
+        assert!(in_template("\"$prX\"", false).iter().all(|n| n != "{private}"));
+        for text in ["\"a zebX\"", "\"\\$zebX\"", "\"$zebraArg zebX\"", "'$zebX"] {
+            assert!(in_template(text, true).is_empty(), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_string_templates_members() {
+        assert_eq!(in_template("\"$user.X\"", false), ["{age}", "{title}", "{zebraIn}", "{zebraOut}"]);
+        assert_eq!(in_template("\"$user.zebXbla\"", false), ["{zebraIn}", "{zebraOut}"]);
+        assert_eq!(in_template("\"$user.title.shX\"", false), ["{short}"]);
+        // Text after a value: `"$count. A"`, `"$other.txt"`.
+        for text in ["\"$user. zebX\"", "\"$user.1X\"", "\"$other.zebX\"", "\"${user}.zebX\"", "\"\\$user.zebX\"", "\"\"\"$user\n.zebX\"\"\"", "\"\" // $user.zebX"] {
+            assert!(in_template(text, false).is_empty(), "{text}");
+        }
     }
 
     #[test]

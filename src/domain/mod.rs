@@ -72,6 +72,7 @@ pub mod catalog_migration;
 pub mod coverage;
 pub mod create_test;
 pub mod dependencies;
+pub mod string_template;
 pub mod surround;
 pub mod jdk;
 pub mod jimage;
