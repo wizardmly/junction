@@ -831,16 +831,6 @@ pub fn template_contexts(lang: Lang, text: &str, offset: usize) -> Vec<crate::do
             return Vec::new();
         }
         match (lang, kind) {
-            // `object O { maino }` with nothing else in it parses as `object`
-            // infix `O` applied to a lambda: it is an object body.
-            (Lang::Kotlin, "statements" | "lambda_literal")
-                if [Some(x), x.parent()].into_iter().flatten().any(|l| {
-                    l.kind() == "lambda_literal"
-                        && l.parent().is_some_and(|p| p.kind() == "infix_expression" && p.named_child(0).is_some_and(|c| c.kind() == "object_literal"))
-                }) =>
-            {
-                return vec![Context::Class, Context::Object];
-            }
             (Lang::Kotlin, "statements" | "function_body" | "lambda_literal" | "control_structure_body") | (Lang::Java, "block" | "switch_block_statement_group") => {
                 let mut out = vec![Context::Expression];
                 if statement_start {
@@ -852,7 +842,7 @@ pub fn template_contexts(lang: Lang, text: &str, offset: usize) -> Vec<crate::do
                 return out;
             }
             (_, "class_body" | "interface_body" | "enum_body" | "enum_class_body") => {
-                let object = x.parent().is_some_and(|p| matches!(p.kind(), "object_declaration" | "companion_object"));
+                let object = x.parent().is_some_and(|p| p.kind() == "companion_object" || symbols::is_kotlin_object(p, text));
                 return if object { vec![Context::Class, Context::Object] } else { vec![Context::Class] };
             }
             _ => {}

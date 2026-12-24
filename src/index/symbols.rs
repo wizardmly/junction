@@ -373,13 +373,23 @@ pub fn blank_type_annotations(text: &str) -> std::borrow::Cow<'_, str> {
         if !matches!(before, Some(b':' | b',' | b'<' | b'(' | b'>' | b'=')) {
             continue;
         }
-        let name_end = at + 1 + bytes[at + 1..].iter().take_while(|c| c.is_ascii_alphanumeric() || **c == b'_' || **c == b'.').count();
-        if name_end == at + 1 || !bytes[at + 1].is_ascii_alphabetic() && bytes[at + 1] != b'_' {
-            continue;
-        }
-        let space = bytes[name_end..].iter().take_while(|c| matches!(c, b' ' | b'\t')).count();
-        if space > 0 && bytes.get(name_end + space) == Some(&b'(') {
-            spans.push(at..name_end);
+        // Its name, and those of more annotations after it.
+        let mut end = at;
+        let space = loop {
+            let name = bytes[end + 1..].iter().take_while(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.')).count();
+            if name == 0 || !bytes[end + 1].is_ascii_alphabetic() && bytes[end + 1] != b'_' {
+                break 0;
+            }
+            end += 1 + name;
+            let space = bytes[end..].iter().take_while(|c| c.is_ascii_whitespace()).count();
+            if space == 0 || bytes.get(end + space) != Some(&b'@') {
+                break space;
+            }
+            end += space;
+        };
+        if space > 0 && bytes.get(end + space) == Some(&b'(') {
+            spans.push(at..end);
+            from = end;
         }
     }
     if spans.is_empty() {
@@ -387,7 +397,7 @@ pub fn blank_type_annotations(text: &str) -> std::borrow::Cow<'_, str> {
     }
     let mut out = bytes.to_vec();
     for span in spans {
-        out[span].fill(b' ');
+        out[span].iter_mut().filter(|b| !b.is_ascii_whitespace()).for_each(|b| *b = b' ');
     }
     // Only ASCII bytes were replaced, with ASCII.
     std::borrow::Cow::Owned(String::from_utf8(out).unwrap_or_else(|_| text.to_owned()))
@@ -403,6 +413,9 @@ const KOTLIN_MODIFIERS: &[&str] = &[
 /// The keywords a declaration's modifiers come before.
 const KOTLIN_DECLARATION_KEYWORDS: &[&str] = &["fun", "class", "object", "interface", "val", "var", "typealias"];
 
+/// How many times [kotlin_reread] parses a text again.
+const REREAD_ROUNDS: usize = 8;
+
 /// The grammar gives a call a dynamic precedence, so a top-level
 /// declaration with a call-like part (`private fun RowScope.Line() {`
 /// after an annotation, `internal data object X {`) can be read as an
@@ -412,8 +425,9 @@ const KOTLIN_DECLARATION_KEYWORDS: &[&str] = &["fun", "class", "object", "interf
 /// modifiers and a declaration keyword is a misreading: the modifier next
 /// to the keyword is blanked (spaces, so every offset holds). A `when`
 /// branch's `(condition)` glued to the branch above as a call gets a `;`
-/// before it ([glued_when_conditions]). The text is parsed again, a few
-/// rounds while misreadings remain. None when there was none. The re-read
+/// before it ([glued_when_conditions]), and a primary constructor's
+/// modifiers on a line of their own are blanked ([detached_constructors]).
+/// The text is parsed again, a few rounds while misreadings remain. None when there was none. The re-read
 /// declaration lacks that modifier in the tree.
 fn kotlin_reread(text: &str, tree: &Tree) -> Option<Tree> {
     let mut edits = misreadings(text, tree.root_node());
@@ -427,9 +441,11 @@ fn kotlin_reread(text: &str, tree: &Tree) -> Option<Tree> {
     let mut parser = Parser::new();
     parser.set_language(&Lang::Kotlin.grammar()).ok()?;
     let mut reread = None;
-    for _ in 0..RECOVER_ROUNDS {
-        for (span, byte) in edits {
-            bytes[span].fill(byte);
+    for _ in 0..REREAD_ROUNDS {
+        for (span, with) in edits {
+            // Rows hold too.
+            bytes[span.clone()].iter_mut().filter(|b| **b != b'\n').for_each(|b| *b = b' ');
+            bytes[span.start..span.start + with.len()].copy_from_slice(with.as_bytes());
         }
         let tree = parser.parse(&bytes, None)?;
         edits = misreadings(std::str::from_utf8(&bytes).ok()?, tree.root_node());
@@ -446,12 +462,50 @@ fn kotlin_reread(text: &str, tree: &Tree) -> Option<Tree> {
     reread
 }
 
-/// What to change for [kotlin_reread]: bytes ranges and what to fill them
-/// with.
-fn misreadings(text: &str, root: Node) -> Vec<(std::ops::Range<usize>, u8)> {
-    let mut edits: Vec<_> = misread_modifiers(text, root).into_iter().map(|span| (span, b' ')).collect();
-    edits.extend(glued_when_conditions(text, root).into_iter().map(|span| (span, b';')));
+/// What to change for [kotlin_reread]: byte ranges and what to write there,
+/// spaces after it.
+fn misreadings(text: &str, root: Node) -> Vec<(std::ops::Range<usize>, &'static str)> {
+    let mut edits = misread_declarations(text, root);
+    edits.extend(glued_when_conditions(text, root).into_iter().map(|span| (span, ";")));
+    edits.extend(detached_constructors(text, root).into_iter().map(|span| (span, "")));
     edits
+}
+
+/// The modifiers of a primary constructor on a line of its own:
+///
+/// ```kotlin
+/// class ByteString
+/// internal constructor(data: ByteArray) : Comparable<ByteString> {
+/// ```
+///
+/// The grammar ends the class before a line that starts with a modifier (not
+/// one that starts with `constructor` or an annotation), and the rest is
+/// read as an expression.
+fn detached_constructors(text: &str, root: Node) -> Vec<std::ops::Range<usize>> {
+    const WORD: &str = "constructor";
+    let mut out = Vec::new();
+    for (at, _) in text.match_indices(WORD) {
+        let start = text[..at].rfind('\n').map_or(0, |i| i + 1);
+        let before = &text[start..at];
+        let modifiers = before.trim();
+        if modifiers.is_empty() || !modifiers.split_whitespace().all(|w| KOTLIN_MODIFIERS.contains(&w)) || !before.ends_with([' ', '\t']) || !text[at + WORD.len()..].trim_start().starts_with('(') {
+            continue;
+        }
+        let Some(node) = root.descendant_for_byte_range(at, at + WORD.len()) else { continue };
+        // Read as a name: the grammar's soft keywords are, elsewhere.
+        if !node.parent().is_some_and(|p| p.kind() == "simple_identifier" || p.is_error()) && node.kind() != "simple_identifier" {
+            continue;
+        }
+        let from = start + (before.len() - before.trim_start().len());
+        out.push(from..from + modifiers.len());
+        // A comment between the two ends the class as well.
+        let mut above = node_at_start(root, from).and_then(|n| n.prev_named_sibling());
+        while let Some(comment) = above.filter(|n| n.kind().ends_with("comment")) {
+            out.push(comment.byte_range());
+            above = comment.prev_named_sibling();
+        }
+    }
+    out
 }
 
 /// A `when` branch whose condition starts with `(` on its own line:
@@ -510,6 +564,15 @@ fn glued_call_at(text: &str, root: Node, at: usize) -> bool {
     rest.starts_with("->") || rest.starts_with(',')
 }
 
+/// The outermost node that starts at `at`, under the root.
+fn node_at_start(root: Node, at: usize) -> Option<Node> {
+    let mut node = root.descendant_for_byte_range(at, at + 1).filter(|n| n.start_byte() == at)?;
+    while let Some(parent) = node.parent().filter(|p| p.start_byte() == at && p.id() != root.id()) {
+        node = parent;
+    }
+    Some(node)
+}
+
 /// The last re-read big file, as it was before the re-read, and its tree.
 fn reread_cache() -> &'static std::sync::Mutex<Option<(String, Tree)>> {
     static CACHE: std::sync::OnceLock<std::sync::Mutex<Option<(String, Tree)>>> = std::sync::OnceLock::new();
@@ -517,20 +580,27 @@ fn reread_cache() -> &'static std::sync::Mutex<Option<(String, Tree)>> {
 }
 
 /// For each top-level expression that is a misread declaration (see
-/// [kotlin_reread]), the modifier right before its keyword.
-fn misread_modifiers(text: &str, root: Node) -> Vec<std::ops::Range<usize>> {
+/// [kotlin_reread]), the modifier right before its keyword to blank; with
+/// none left, the annotation before it, then an `object` or `interface` to
+/// write as `class`, which can't start an expression.
+fn misread_declarations(text: &str, root: Node) -> Vec<(std::ops::Range<usize>, &'static str)> {
     let mut spans = Vec::new();
     let mut cursor = root.walk();
     for node in root.children(&mut cursor) {
         if !node.kind().ends_with("_expression") {
             continue;
         }
-        // The identifiers it starts with, annotations skipped.
+        // The identifiers it starts with, and the annotation before them.
         let mut words = Vec::new();
+        let mut annotation = node.prev_named_sibling().filter(|n| n.kind() == "annotation").map(|n| n.byte_range());
         let mut stack = vec![node];
         while let Some(n) = stack.pop() {
             match n.kind() {
-                "annotation" | "line_comment" | "multiline_comment" => continue,
+                "line_comment" | "multiline_comment" => continue,
+                "annotation" => {
+                    annotation = Some(n.byte_range());
+                    continue;
+                }
                 // `object` before a name reads as an empty object literal.
                 "simple_identifier" | "object_literal" => {
                     let word = &text[n.byte_range()];
@@ -538,12 +608,20 @@ fn misread_modifiers(text: &str, root: Node) -> Vec<std::ops::Range<usize>> {
                         words.push((word, n.byte_range()));
                         continue;
                     }
-                    if KOTLIN_DECLARATION_KEYWORDS.contains(&word) {
+                    // `data object X {`: the literal has both words.
+                    if n.kind() == "object_literal" && word.starts_with("data") && word.ends_with("object") {
+                        spans.push((n.start_byte()..n.start_byte() + "data".len(), ""));
+                    } else if KOTLIN_DECLARATION_KEYWORDS.contains(&word) {
                         // The one nearest the keyword, but not one that
                         // tells the kind while another can go.
                         let kind_word = |w: &str| matches!(w, "enum" | "annotation");
                         let at = words.iter().rposition(|(w, _)| !kind_word(w)).or(words.len().checked_sub(1));
-                        spans.extend(at.map(|i| words[i].1.clone()));
+                        match (at, &annotation) {
+                            (Some(i), _) => spans.push((words[i].1.clone(), "")),
+                            (None, Some(annotation)) => spans.push((annotation.clone(), "")),
+                            (None, None) if matches!(word, "object" | "interface") => spans.push((n.byte_range(), "class")),
+                            (None, None) => {}
+                        }
                     }
                     break;
                 }
@@ -868,6 +946,9 @@ impl Walker<'_> {
         }
         // Kotlin's class_declaration covers interfaces and enum classes.
         if self.lang == Lang::Kotlin && node.kind() == "class_declaration" {
+            if reread_from(node, self.text, "interface") {
+                return K::Interface;
+            }
             let mut cursor = node.walk();
             for child in node.children(&mut cursor) {
                 match child.kind() {
@@ -931,7 +1012,7 @@ impl Walker<'_> {
             Selector => Some(selector(node, self.text)),
             _ if node.kind() == "impl_item" => node.child_by_field_name("trait").map(|t| format!("impl {}", self.text_of(t))),
             // What the Project view's class icons tell apart.
-            _ if self.lang == Lang::Kotlin && node.kind() == "object_declaration" => Some("object".into()),
+            _ if self.lang == Lang::Kotlin && is_kotlin_object(node, self.text) => Some("object".into()),
             _ if self.lang == Lang::Kotlin && node.kind() == "companion_object" => Some("companion".into()),
             _ if node.kind() == "annotation_type_declaration" => Some("annotation".into()),
             _ if self.lang == Lang::Kotlin && kind == K::Class && self.declared_with(node, "annotation") => Some("annotation".into()),
@@ -948,7 +1029,7 @@ impl Walker<'_> {
                     (abstract_, "abstract"),
                     (self.declared_with(node, "suspend"), "suspend"),
                     (is_extension(node), "extension"),
-                    (in_kotlin_object(node), "in-object"),
+                    (in_kotlin_object(node, self.text), "in-object"),
                 ]
                     .into_iter()
                     .filter_map(|(on, word)| on.then_some(word))
@@ -958,7 +1039,7 @@ impl Walker<'_> {
             }
             // A Kotlin property's `val` / `var`, for its icon.
             _ if self.lang == Lang::Kotlin && kind == K::Property => binding_keyword(node, self.text).map(|keyword| match extended {
-                Some((_, words)) => format!("{keyword} extension{} {words}", if in_kotlin_object(node) { " in-object" } else { "" }),
+                Some((_, words)) => format!("{keyword} extension{} {words}", if in_kotlin_object(node, self.text) { " in-object" } else { "" }),
                 None => keyword.to_owned(),
             }),
             _ => None,
@@ -1302,13 +1383,28 @@ fn in_function(node: Node) -> bool {
     false
 }
 
+/// Whether a node declares an `object`, also one that [kotlin_reread] made a
+/// class of.
+pub fn is_kotlin_object(node: Node, text: &str) -> bool {
+    node.kind() == "object_declaration" || reread_from(node, text, "object")
+}
+
+/// Whether a class is one that [kotlin_reread] made of an `object` or an
+/// `interface`: the file still says so.
+fn reread_from(node: Node, text: &str, keyword: &str) -> bool {
+    let mut cursor = node.walk();
+    let class = node.children(&mut cursor).find(|c| c.kind() == "class");
+    node.kind() == "class_declaration" && class.is_some_and(|c| text[c.start_byte()..].starts_with(keyword))
+}
+
 /// Whether a Kotlin function's nearest enclosing named declaration is an
 /// `object` or a companion object, where IntelliJ draws it as a function,
 /// not a method (`KotlinIconProvider`: only a `KtClass` parent makes one).
-fn in_kotlin_object(node: Node) -> bool {
+fn in_kotlin_object(node: Node, text: &str) -> bool {
     let mut up = node.parent();
     while let Some(n) = up {
         match n.kind() {
+            "class_declaration" if is_kotlin_object(n, text) => return true,
             "object_declaration" | "companion_object" => return true,
             "class_declaration" | "enum_entry" | "function_declaration" | "property_declaration" | "object_literal" | "source_file" => return false,
             _ => up = n.parent(),
@@ -1454,6 +1550,35 @@ mod tests {
         let tree = parse(Lang::Kotlin, text).unwrap();
         assert!(!tree.root_node().has_error(), "{}", tree.root_node().to_sexp());
         assert!(matches!(blank_type_annotations("fun f(x: Int) = 1"), std::borrow::Cow::Borrowed(_)));
+    }
+
+    /// Read as expressions by the grammar, each for a reason of its own.
+    #[test]
+    fn kotlin_declarations_misread_as_expressions() {
+        let all = |src: &str| {
+            let tree = parse(Lang::Kotlin, src).unwrap();
+            assert!(!tree.root_node().has_error(), "{}", tree.root_node().to_sexp());
+            names(Lang::Kotlin, src)
+        };
+        assert_eq!(all("data object Loading {\n    val a = 1\n}\nclass After\n"), ["class:Loading", "property:a@Loading", "class:After"]);
+        // Its body reads as a lambda's; it is an object all the same.
+        let nested = "object Deps {\n  @Internal\n  abstract class Bfs<V> {\n    fun seen(v: V) = v in all\n  }\n}\nfun after() {}\n";
+        assert_eq!(all(nested), ["class:Deps", "class:Bfs@Deps", "method:seen@Deps.Bfs", "function:after"]);
+        assert_eq!(extract(Lang::Kotlin, nested)[0].detail.as_deref(), Some("object"));
+        // The standard library's, after two annotations with arguments.
+        let source = "@SinceKotlin(\"1.9\")\n@WasExperimental(\n    ExperimentalTime::class,\n)\npublic interface TimeSource {\n    public fun markNow(): TimeMark\n\n    @SinceKotlin(\"1.9\")\n    public object Monotonic : TimeSource.WithComparableMarks {\n        override fun markNow(): ValueTimeMark = MonotonicTimeSource.markNow()\n    }\n\n    public companion object {}\n}\nfun after() {}\n";
+        assert_eq!(all(source), ["interface:TimeSource", "method:markNow@TimeSource decl", "class:Monotonic@TimeSource", "method:markNow@TimeSource.Monotonic", "function:after"]);
+        assert_eq!(extract(Lang::Kotlin, source)[0].line, 4);
+        // A primary constructor on a line of its own, a comment before it.
+        for between in ["", "// Doesn't clone data.\n", "/**\n * Shares it.\n */\n"] {
+            let src = format!("expect open class ByteString\n{between}internal constructor(\n  data: ByteArray,\n) : Comparable<ByteString> {{\n  internal constructor(a: Int)\n  internal val data: ByteArray\n}}\nfun after() {{}}\n");
+            assert_eq!(all(&src), ["class:ByteString", "property:data@ByteString", "function:after"], "{between}");
+            let lines = between.matches('\n').count() as u32;
+            assert_eq!(extract(Lang::Kotlin, &src)[1].line, 5 + lines);
+        }
+        // More than one annotation on a function type.
+        let types = "fun Layout(\n    content: @Composable @UiComposable () -> Unit,\n    label:\n        @Composable\n        (Int) -> Unit,\n) {}\nfun after() {}\n";
+        assert_eq!(all(types), ["function:Layout", "function:after"]);
     }
 
     #[test]
