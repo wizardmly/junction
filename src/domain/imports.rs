@@ -84,6 +84,9 @@ pub fn is_callable_visible(qualified: &str, package: Option<&str>, imports: &[St
 pub fn import_edit(style: ImportStyle, text: &str, qualified: &str) -> (usize, String) {
     let line = match style {
         ImportStyle::Java => format!("import {qualified};"),
+        ImportStyle::Kotlin if !qualified.contains(" as ") => {
+            format!("import {}", qualified.split('.').map(|part| if part == "*" { part.to_owned() } else { super::rename::quoted(part) }).collect::<Vec<_>>().join("."))
+        }
         ImportStyle::Kotlin => format!("import {qualified}"),
     };
     // (start, end incl. newline, imported name) of each top-level import.

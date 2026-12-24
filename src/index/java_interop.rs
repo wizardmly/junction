@@ -91,7 +91,7 @@ impl<'a> Use<'a> {
             return self.imports(class, &symbol.name);
         }
         // A method isn't read like a property.
-        if symbol.kind.is_callable() && !before.ends_with("::") && !self.text[self.range.end..].trim_start_matches([' ', '\t']).starts_with(['(', '{', '<']) {
+        if symbol.kind.is_callable() && !before.ends_with("::") && !self.text[super::nav::after_name(self.text, self.range.end)..].trim_start_matches([' ', '\t']).starts_with(['(', '{', '<']) {
             return false;
         }
         // A static one is reached through its class alone.

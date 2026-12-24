@@ -15,7 +15,7 @@ pub fn qualified_name_at(path: &str, lang: Lang, text: &str, offset: usize) -> O
     if !matches!(lang, Lang::Java | Lang::Kotlin) {
         return None;
     }
-    let (_, range) = super::nav::word_at(text, offset)?;
+    let (_, range) = super::nav::name_at(lang, text, offset)?;
     let tree = super::symbols::parse(lang, text)?;
     let name = tree.root_node().named_descendant_for_byte_range(range.start, range.end)?;
     if !matches!(name.kind(), "identifier" | "simple_identifier" | "type_identifier") || name.byte_range() != range {

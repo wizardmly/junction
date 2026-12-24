@@ -576,7 +576,7 @@ impl CodeIndex {
                     return Nav::Declaration;
                 }
                 let (line, col) = nav::position(&text, local.decl);
-                let name = nav::word_at(&text, offset).map(|(w, _)| w).unwrap_or_default();
+                let name = nav::name_at(lang, &text, offset).map(|(w, _)| w).unwrap_or_default();
                 return Nav::Targets(vec![Target { path, line, col, name, label: format!("local · {}", lang.name()), container: None }]);
             }
             // `this`, `super`, `it`, `field`, a named argument.
@@ -675,7 +675,7 @@ impl CodeIndex {
         let (Some(root), Some(lang)) = (self.root.clone(), Self::lang_of(&path, &text)) else { return Task::ready(None) };
         let (index, lsp, documents) = (self.index.clone(), self.lsp.clone(), self.documents.clone());
         cx.background_spawn(async move {
-            nav::word_at(&text, offset)?;
+            nav::name_at(lang, &text, offset)?;
             if editor_text {
                 sync_editor_text(&index, &path, &text);
             }
@@ -711,7 +711,7 @@ impl CodeIndex {
                 let index = index.read().unwrap();
                 // On a declaration's name: that declaration, not others of its name.
                 if symbol_declared_at(&index, &path, &text, offset, true) {
-                    let (word, range) = nav::word_at(&text, offset)?;
+                    let (word, range) = nav::name_at(lang, &text, offset)?;
                     let (line, col) = nav::position(&text, range.start);
                     let s = index.file(&path)?.symbols.iter().find(|s| s.line == line && s.col == col && s.name == word)?;
                     vec![Target { path: path.clone(), line, col, name: word, label: format!("{} · {}", s.kind.label(), lang.name()), container: s.container.clone() }]
@@ -763,7 +763,7 @@ impl CodeIndex {
         let lang = Self::lang_of(&path, &text);
         let (index, lsp, documents) = (self.index.clone(), self.lsp.clone(), self.documents.clone());
         cx.background_spawn(async move {
-            let Some((mut word, _)) = nav::word_at(&text, offset) else { return (String::new(), Vec::new()) };
+            let Some((mut word, _)) = nav::name_at(lang, &text, offset) else { return (String::new(), Vec::new()) };
             sync_editor_text(&index, &path, &text);
             // A named argument: its parameter's usages.
             if let Some(lang) = lang {
@@ -827,7 +827,7 @@ impl CodeIndex {
                 let declaration = if accessor.is_some() {
                     accessor.clone().filter(|(p, _)| !ProjectIndex::is_external(p))
                 } else if symbol_declared_at(&index, &path, &text, offset, true) {
-                    Some((path.clone(), nav::position(&text, nav::word_at(&text, offset).map_or(offset, |(_, r)| r.start)).0))
+                    Some((path.clone(), nav::position(&text, nav::name_at(lang, &text, offset).map_or(offset, |(_, r)| r.start)).0))
                 } else {
                     let targets = nav::definitions(&index, &path, lang, &text, offset);
                     match &targets[..] {
@@ -929,8 +929,8 @@ impl CodeIndex {
         if ProjectIndex::is_external(&path) {
             return Task::ready(Err("Cannot perform refactoring.\nThe file is read-only.".into()));
         }
-        let Some((word, _)) = nav::word_at(&text, offset) else { return Task::ready(Err(NOT_A_NAME.into())) };
         let (Some(root), Some(lang)) = (self.root.clone(), Self::lang_of(&path, &text)) else { return Task::ready(Err(NOT_A_NAME.into())) };
+        let Some((word, _)) = nav::name_at(lang, &text, offset) else { return Task::ready(Err(NOT_A_NAME.into())) };
         // A named argument: its parameter, as Go to Declaration finds it.
         if let Some(special @ super::special::Special::NamedArg { .. }) = super::special::classify(lang, &text, offset) {
             let index = self.index.clone();
@@ -1224,7 +1224,7 @@ impl CodeIndex {
         cx.background_spawn(async move {
             sync_editor_text(&index, &path, &text);
             let index = index.read().unwrap();
-            let (word, range) = nav::word_at(&text, offset)?;
+            let (word, range) = nav::name_at(lang, &text, offset)?;
             let (decl_path, line) = if symbol_declared_at(&index, &path, &text, offset, true) {
                 (path.clone(), nav::position(&text, range.start).0)
             } else {
@@ -1265,10 +1265,11 @@ impl CodeIndex {
     pub fn type_declaration(&self, path: String, text: String, offset: usize, cx: &App) -> Task<Vec<Target>> {
         let go = self.go_to(path.clone(), text.clone(), offset, cx);
         let (index, root) = (self.index.clone(), self.root.clone());
+        let lang = Self::lang_of(&path, &text);
         cx.background_spawn(async move {
             let nav = go.await;
             let found = || -> Option<Vec<Target>> {
-                let (_, range) = nav::word_at(&text, offset)?;
+                let (_, range) = nav::name_at(lang, &text, offset)?;
                 let (decl_path, decl_text, line, col) = match nav {
                     Nav::Declaration => {
                         let (line, col) = nav::position(&text, range.start);
@@ -1302,7 +1303,7 @@ impl CodeIndex {
                     }
                 }
                 let at = super::special::byte_offset(&decl_text, line, col)?;
-                let (_, name) = nav::word_at(&decl_text, at)?;
+                let (_, name) = nav::name_at(lang, &decl_text, at)?;
                 let ty = super::type_declaration::declared_type_at(lang, &decl_text, name)?;
                 Some(nav::definitions(&index, &decl_path, lang, &decl_text, ty))
             };
@@ -1654,7 +1655,7 @@ fn binding_doc(index: &RwLock<ProjectIndex>, root: &Path, lang: Lang, source: &s
         }
     }
     let mut out = format!("```{}\n{shown}\n```\n", lang.language_id());
-    let name = nav::word_at(source, at).map(|(w, _)| w).unwrap_or_default();
+    let name = nav::name_at(lang, source, at).map(|(w, _)| w).unwrap_or_default();
     if let Some(doc) = list.and_then(|line| super::quick_doc::parameter_doc(source, line, &name)) {
         out.push_str(&doc);
         out.push_str("\n\n");
@@ -1666,7 +1667,7 @@ fn binding_doc(index: &RwLock<ProjectIndex>, root: &Path, lang: Lang, source: &s
 }
 
 fn symbol_declared_at(index: &ProjectIndex, path: &str, text: &str, offset: usize, prototypes: bool) -> bool {
-    let Some((word, range)) = nav::word_at(text, offset) else { return false };
+    let Some((word, range)) = nav::name_at(index.file(path).map(|e| e.lang), text, offset) else { return false };
     let (line, col) = nav::position(text, range.start);
     index.file(path).is_some_and(|e| {
         let c_like = matches!(e.lang, Lang::C | Lang::Cpp | Lang::ObjC);

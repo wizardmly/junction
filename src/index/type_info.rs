@@ -201,7 +201,7 @@ pub fn function(index: &super::store::ProjectIndex, name: &str) -> Option<Option
 /// one); None for an expression body (`= …`) or anything not a `fun`.
 fn kotlin_return_type(declaration: &str, name: &str) -> Option<String> {
     let fun = declaration.find("fun ")?;
-    let open = declaration[fun..].find(&format!("{name}("))? + fun + name.len();
+    let open = [format!("{name}("), format!("`{name}`(")].iter().find_map(|call| Some(declaration[fun..].find(call.as_str())? + fun + call.len() - 1))?;
     let mut depth = 0;
     let mut close = None;
     for (i, c) in declaration[open..].char_indices() {

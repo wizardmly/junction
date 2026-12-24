@@ -61,7 +61,7 @@ pub(crate) struct CaretUsages {
 /// The occurrences of the identifier at `caret`, each with whether it's a
 /// write; empty when the caret isn't on an identifier in code.
 pub fn usages_at(text: &str, lang: Lang, caret: usize) -> Vec<(Range<usize>, bool)> {
-    let Some((word, at)) = crate::index::nav::word_at(text, caret) else { return Vec::new() };
+    let Some((word, at)) = crate::index::nav::name_at(lang, text, caret) else { return Vec::new() };
     if word.is_empty() || word.starts_with(|c: char| c.is_ascii_digit() || c == '$') || KEYWORDS.contains(&word.as_str()) {
         return Vec::new();
     }
@@ -106,7 +106,7 @@ fn same_symbol(index: &ProjectIndex, path: &str, lang: Lang, text: &str, caret: 
     if !matches!(lang, Lang::Java | Lang::Kotlin) || found.len() < 2 {
         return found;
     }
-    let Some((word, at)) = nav::word_at(text, caret) else { return found };
+    let Some((word, at)) = nav::name_at(lang, text, caret) else { return found };
     // `f(key = …)`: the callee's parameter, named only here.
     if matches!(crate::index::special::classify(lang, text, caret), Some(crate::index::special::Special::NamedArg { .. })) {
         return found.into_iter().filter(|(r, _)| *r == at).collect();

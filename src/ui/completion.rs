@@ -258,6 +258,14 @@ impl CompletionProvider for IndexCompletion {
                     let parens = callable && c.candidate.tail.is_none();
                     // Found by its getter's name: nothing of its own is typed.
                     let own = c.candidate.aliases.is_empty() || crate::domain::completion::match_score(&typed, &name).is_some();
+                    // A Kotlin name in backticks where it needs them, or
+                    // after one that is typed.
+                    let named = lang == crate::index::lang::Lang::Kotlin && !matches!(c.candidate.kind, CandidateKind::Keyword | CandidateKind::LambdaParameters) && !name.contains('@');
+                    let written = |name: String| match () {
+                        _ if !named => name,
+                        _ if text[..found.replace.start].ends_with('`') => if text[offset..].starts_with('`') { name } else { name + "`" },
+                        _ => crate::domain::rename::quoted(&name),
+                    };
                     CompletionItem {
                         label: if parens { format!("{name}()") } else { name.clone() },
                         label_details: signature,
@@ -267,12 +275,12 @@ impl CompletionProvider for IndexCompletion {
                         insert_text_format: (callable && parameters.is_none()).then_some(InsertTextFormat::SNIPPET),
                         text_edit: Some(CompletionTextEdit::Edit(TextEdit {
                             range,
-                            new_text: match () {
-                                _ if c.candidate.kind == CandidateKind::LambdaParameters => format!("{name} -> "),
-                                _ if parameters.is_some() => name,
-                                _ if lambda => format!("{name} {{ $0 }}"),
-                                _ if callable => format!("{name}($0)"),
-                                _ => name,
+                            new_text: match written(name) {
+                                name if c.candidate.kind == CandidateKind::LambdaParameters => format!("{name} -> "),
+                                name if parameters.is_some() => name,
+                                name if lambda => format!("{name} {{ $0 }}"),
+                                name if callable => format!("{name}($0)"),
+                                name => name,
                             },
                         })),
                         additional_text_edits: c.import.map(|(at, text)| {

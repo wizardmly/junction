@@ -38,7 +38,7 @@ impl FileEditor {
         self.usages_in_file = None;
         let text = self.text(cx);
         let caret = self.state.read(cx).cursor();
-        let Some((name, word)) = crate::index::nav::word_at(&text, caret) else { return };
+        let Some((name, word)) = crate::index::nav::name_at(crate::index::lang::Lang::from_path(&self.path), &text, caret) else { return };
         let Some(find) = self.find_usages_at_caret(cx) else { return };
         // The declaration isn't a usage: Go to Declaration's target here.
         let declaration = self.code_index.as_ref().map(|index| index.read(cx).go_to(self.path.clone(), text.clone(), caret, cx));

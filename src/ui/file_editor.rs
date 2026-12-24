@@ -673,7 +673,7 @@ fn lsp_position(line: u32, col: u32) -> lsp_types::Position {
 impl DefinitionProvider for IndexProvider {
     fn definitions(&self, text: &Rope, offset: usize, _: &mut Window, cx: &mut gpui_kit::App) -> gpui_kit::Task<anyhow::Result<Vec<lsp_types::LocationLink>>> {
         let text = text.to_string();
-        let origin = nav::word_at(&text, offset).map(|(_, r)| {
+        let origin = nav::name_at(crate::index::lang::Lang::from_path(&self.path), &text, offset).map(|(_, r)| {
             let (sl, sc) = nav::position(&text, r.start);
             let (el, ec) = nav::position(&text, r.end);
             lsp_types::Range { start: lsp_position(sl, sc), end: lsp_position(el, ec) }

@@ -60,9 +60,9 @@ pub fn plan_at(lang: Lang, text: &str, offset: usize) -> Result<(ParameterPlan, 
     if !matches!(lang, Lang::Kotlin | Lang::Java) {
         return Err(NOT_HERE.into());
     }
-    let (word, _) = super::nav::word_at(text, offset).ok_or(NOT_HERE)?;
+    let (word, _) = super::nav::name_at(lang, text, offset).ok_or(NOT_HERE)?;
     let tree = symbols::parse(lang, text).ok_or(NOT_HERE)?;
-    let functions: Vec<Node> = descendants(tree.root_node()).into_iter().filter(|n| is_function(lang, *n) && name_of(lang, *n).is_some_and(|name| text[name.byte_range()] == word)).collect();
+    let functions: Vec<Node> = descendants(tree.root_node()).into_iter().filter(|n| is_function(lang, *n) && name_of(lang, *n).is_some_and(|name| symbols::unquoted(&text[name.byte_range()]) == word)).collect();
     // On a declaration's name: that one; on a call: the file's only one of that name.
     let on_name = functions.iter().find(|f| name_of(lang, **f).is_some_and(|n| n.start_byte() <= offset && offset <= n.end_byte()));
     let function = match (on_name, functions.as_slice()) {
