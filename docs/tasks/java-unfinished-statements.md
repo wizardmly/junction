@@ -19,7 +19,8 @@ files: src/index/symbols.rs
       void refresh() {}
       static void help() {}
       void run(Semi semi) {
-          semi.refresh()
+          Runnable r;
+          r = () -> refresh()
           Semi
       }
   }
