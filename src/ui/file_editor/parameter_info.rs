@@ -12,6 +12,8 @@ use gpui_kit::component::{h_flex, v_flex};
 
 use super::FileEditor;
 use crate::domain::parameter_info::{self as pi, Call};
+use crate::index::lang::Lang;
+use crate::index::parameter_types::{self, Declared};
 use crate::index::service::Nav;
 use crate::theme::ActivePalette as _;
 
@@ -22,8 +24,11 @@ pub(super) struct ParameterInfo {
     /// The call's `(`.
     open: usize,
     kotlin: bool,
-    /// Each declaration's parameters.
+    /// Each declaration's parameters, as declared.
     overloads: Vec<Vec<String>>,
+    declared: Vec<Declared>,
+    /// The parameters with the types this call gives them.
+    shown: Vec<Vec<String>>,
     /// Each declaration's doc comment.
     docs: Vec<Option<pi::Doc>>,
     /// The arguments with the types their declarations show, and the
@@ -37,10 +42,11 @@ impl FileEditor {
     pub(super) fn show_parameter_info(&mut self, explicit: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some((_, style)) = self.jvm_style() else { return };
         let kotlin = style == crate::domain::imports::ImportStyle::Kotlin;
+        let lang = if kotlin { Lang::Kotlin } else { Lang::Java };
         let Some(index) = self.code_index.clone() else { return };
         let text = self.text(cx);
         let caret = self.state.read(cx).cursor();
-        let Some(call) = pi::call_at(&text, caret, kotlin) else { return };
+        let Some(call) = pi::call_around(&text, 0, caret, kotlin) else { return };
         // The declarations' files as the editors have them, unsaved edits
         // included: the targets' lines are those of the index, which
         // follows them.
@@ -64,33 +70,35 @@ impl FileEditor {
                 None => Vec::new(),
             };
             // Each declaration's parameters and doc, from its source.
-            let (overloads, docs): (Vec<_>, Vec<_>) = cx
+            let typed = (text, call.name_at);
+            let (declared, docs, shown) = cx
                 .background_spawn(async move {
                     // Every overload, not only the one the arguments fit.
-                    let targets: Vec<_> = match store.read() {
-                        Ok(store) => targets.iter().flat_map(|t| crate::index::overloads::declared_with(&store, t)).collect(),
-                        Err(_) => targets,
-                    };
-                    let mut out: Vec<(Vec<String>, Option<pi::Doc>)> = Vec::new();
-                    let mut add = |found: Vec<(Vec<String>, Option<pi::Doc>)>| {
-                        for (params, doc) in found {
-                            if !out.iter().any(|(p, _)| *p == params) {
-                                out.push((params, doc));
+                    let store = store.read().unwrap();
+                    let targets: Vec<_> = targets.iter().flat_map(|t| crate::index::overloads::declared_with(&store, t)).collect();
+                    let mut out: Vec<(Declared, Option<pi::Doc>)> = Vec::new();
+                    let mut add = |found: Vec<(Declared, Option<pi::Doc>)>| {
+                        for (declared, doc) in found {
+                            if !out.iter().any(|(d, _)| d.params == declared.params) {
+                                out.push((declared, doc));
                             }
                         }
                     };
-                    add(local.unwrap_or_default());
+                    add(local.unwrap_or_default().into_iter().map(|(params, doc)| (Declared::plain(lang, params), doc)).collect());
                     for t in targets {
                         let Some(source) = (if t.path == own { Some(own_text.clone()) } else { reader.read(&t.path) }) else { continue };
                         let Some(at) = offset_of(&source, t.line, t.col) else { continue };
                         // A class: its constructors (none written takes none).
-                        add(pi::declarations(&source, at));
+                        let (params, docs): (Vec<_>, Vec<_>) = pi::declarations(&source, at).into_iter().unzip();
+                        add(Declared::read(&store, &t, &source, params).into_iter().zip(docs).collect());
                     }
-                    out.into_iter().unzip()
+                    let (declared, docs): (Vec<_>, Vec<_>) = out.into_iter().unzip();
+                    let shown = shown(&store, lang, &typed.0, typed.1, call.open, &declared);
+                    (declared, docs, shown)
                 })
                 .await;
             this.update_in(cx, |this, window, cx| {
-                if overloads.is_empty() {
+                if declared.is_empty() {
                     if explicit {
                         Self::hint("Parameter Info", "No parameters", window, cx);
                     }
@@ -99,12 +107,13 @@ impl FileEditor {
                 // Still in the same call.
                 let text = this.text(cx);
                 let caret = this.state.read(cx).cursor();
-                if pi::call_from(&text, call.open, caret, kotlin).is_none_or(|c| c.open != call.open) {
+                if pi::call_around(&text, call.open, caret, kotlin).is_none_or(|c| c.open != call.open) {
                     return;
                 }
                 let _observe = cx.observe(&this.state, |this, _, cx| this.follow_parameter_info(cx));
                 let arguments = (this.inferred_arguments(&text, call.open, kotlin, cx), text.to_string());
-                this.parameter_info = Some(ParameterInfo { open: call.open, kotlin, overloads, docs, arguments, _observe });
+                let overloads = declared.iter().map(|d| d.params.clone()).collect();
+                this.parameter_info = Some(ParameterInfo { open: call.open, kotlin, overloads, declared, shown, docs, arguments, _observe });
                 cx.notify();
             })
             .ok();
@@ -118,7 +127,7 @@ impl FileEditor {
         let state = self.state.read(cx);
         let caret = state.cursor();
         let text = state.value();
-        let still = caret > open && text.as_bytes().get(open) == Some(&b'(') && pi::call_from(&text, open, caret, kotlin).is_some_and(|c| c.open == open);
+        let still = caret > open && text.as_bytes().get(open) == Some(&b'(') && pi::call_around(&text, open, caret, kotlin).is_some_and(|c| c.open == open);
         if !still {
             self.parameter_info = None;
         } else if info.arguments.1 != text.as_str() {
@@ -127,15 +136,39 @@ impl FileEditor {
             if let Some(info) = &mut self.parameter_info {
                 info.arguments = (arguments, text);
             }
+            self.show_parameter_types(cx);
         }
         cx.notify();
+    }
+
+    /// The parameters' types once more, for the arguments as they are now.
+    fn show_parameter_types(&mut self, cx: &mut Context<Self>) {
+        let (Some(info), Some(index)) = (&self.parameter_info, &self.code_index) else { return };
+        let (open, kotlin, declared, text) = (info.open, info.kotlin, info.declared.clone(), info.arguments.1.clone());
+        let store = index.read(cx).index.clone();
+        self.parameter_task = Some(cx.spawn(async move |this, cx| {
+            let of = text.clone();
+            let shown = cx
+                .background_spawn(async move {
+                    let call = pi::call_from(&text, open, open + 1, kotlin)?;
+                    Some(shown(&store.read().unwrap(), if kotlin { Lang::Kotlin } else { Lang::Java }, &text, call.name_at, open, &declared))
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                if let (Some(shown), Some(info)) = (shown, this.parameter_info.as_mut().filter(|i| i.open == open && i.arguments.1 == of)) {
+                    info.shown = shown;
+                    cx.notify();
+                }
+            })
+            .ok();
+        }));
     }
 
     /// The call's arguments, each typed as far as declarations show: a
     /// variable's, a call's return type or a field's (with its
     /// supertypes, to pick the most specific overload).
     fn inferred_arguments(&self, text: &str, open: usize, kotlin: bool, cx: &mut Context<Self>) -> Vec<String> {
-        let lang = if kotlin { crate::index::lang::Lang::Kotlin } else { crate::index::lang::Lang::Java };
+        let lang = if kotlin { Lang::Kotlin } else { Lang::Java };
         let classes = |n: &str| self.class_texts(n, false, cx);
         let mut args = pi::typed_arguments(text, open, kotlin);
         for (arg, range) in args.iter_mut().zip(pi::argument_ranges(text, open)) {
@@ -179,7 +212,7 @@ impl FileEditor {
                     this.update_in(cx, |this, window, cx| {
                         let state = this.state.read(cx);
                         let (caret, text) = (state.cursor(), state.value());
-                        if this.parameter_info.is_none() && caret > open && pi::call_from(&text, open, caret, kotlin).is_some_and(|c| c.open == open) {
+                        if this.parameter_info.is_none() && caret > open && pi::call_around(&text, open, caret, kotlin).is_some_and(|c| c.open == open) {
                             this.show_parameter_info(false, window, cx);
                         }
                     })
@@ -205,7 +238,7 @@ impl FileEditor {
         let state = self.state.read(cx);
         let caret = state.cursor();
         let text = state.value();
-        let call: Call = pi::call_from(&text, info.open, caret, info.kotlin)?;
+        let call: Call = pi::call_around(&text, info.open, caret, info.kotlin)?;
         let at = state.range_to_bounds(&(info.open..info.open))?;
         let palette = cx.palette().clone();
         // The overload the written arguments pick, highlighted.
@@ -224,7 +257,7 @@ impl FileEditor {
             if params.is_empty() {
                 row = row.child("<no parameters>");
             }
-            for (i, p) in params.iter().enumerate() {
+            for (i, p) in info.shown.get(ix).unwrap_or(params).iter().enumerate() {
                 // A parameter and its comma stay together on a line.
                 row = row.child(
                     h_flex()
@@ -277,6 +310,12 @@ impl FileEditor {
             .with_priority(2),
         )
     }
+}
+
+/// The parameters of each of `declared` as the call at `name` shows them.
+fn shown(index: &crate::index::store::ProjectIndex, lang: Lang, text: &str, name: usize, open: usize, declared: &[Declared]) -> Vec<Vec<String>> {
+    let call = parameter_types::Call::read(index, lang, text, name, open);
+    declared.iter().map(|d| d.shown(&call)).collect()
 }
 
 /// Doc text cut to one popup line.

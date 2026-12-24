@@ -686,7 +686,9 @@ impl<'a> Infer<'a> {
         let item = element(owner);
         let of = |wrapper: &str, item: Option<String>| Some(format!("{wrapper}<{}>", item?));
         let same = if flow { "Flow" } else if outer == "Sequence" { "Sequence" } else { "List" };
-        let result = || self.passed_result(text, segment, item.as_deref(), depth);
+        // `map<Book, Item>(…)` says what it gives.
+        let written = || segment.type_args.as_deref().and_then(|a| signature::split(a).pop().map(str::to_owned)).filter(|ty| ty != "_");
+        let result = || written().or_else(|| self.passed_result(text, segment, item.as_deref(), depth));
         let own = || Some(owner.trim_end_matches('?').to_owned());
         if !call {
             return match name {
@@ -706,7 +708,7 @@ impl<'a> Infer<'a> {
         }
         // Any type's.
         match name {
-            "let" | "run" => return self.passed_result(text, segment, Some(owner), depth),
+            "let" | "run" => return written().or_else(|| self.passed_result(text, segment, Some(owner), depth)),
             "also" | "apply" => return own(),
             "takeIf" | "takeUnless" => return own().map(nullable),
             "get" if matches!(outer, "Lazy" | "Provider") => return known(args.first()),
@@ -725,7 +727,7 @@ impl<'a> Infer<'a> {
                 "mapValues" => Some(format!("Map<{key}, {}>", result().unwrap_or_else(|| "?".to_owned()))),
                 "mapKeys" => Some(format!("Map<{}, {value}>", result().unwrap_or_else(|| "?".to_owned()))),
                 "map" | "mapNotNull" => of("List", result().map(|t| t.trim_end_matches('?').to_owned())),
-                "flatMap" => of("List", result().and_then(|t| element(&t))),
+                "flatMap" => of("List", written().or_else(|| element(&result()?))),
                 "maxByOrNull" | "minByOrNull" | "firstOrNull" => item.map(nullable),
                 "maxBy" | "minBy" | "first" => item,
                 _ => None,
@@ -746,7 +748,7 @@ impl<'a> Infer<'a> {
             "split" => None,
             "map" | "mapIndexed" | "mapLatest" => of(same, result()),
             "mapNotNull" | "mapIndexedNotNull" => of(same, result().map(unwrapped)),
-            "flatMap" | "flatMapLatest" | "flatMapConcat" | "flatMapMerge" | "flatMapIndexed" => of(same, result().and_then(|t| element(&t))),
+            "flatMap" | "flatMapLatest" | "flatMapConcat" | "flatMapMerge" | "flatMapIndexed" => of(same, written().or_else(|| element(&result()?))),
             "collectAsState" | "collectAsStateWithLifecycle" if flow => of("State", item),
             "stateIn" | "asStateFlow" if flow => of("StateFlow", item),
             "shareIn" | "asSharedFlow" if flow => of("SharedFlow", item),
@@ -1765,20 +1767,26 @@ pub fn instantiate(pattern: &str, actual: &str, params: &[String], texts: &mut [
         return;
     }
     for text in texts.iter_mut().filter_map(|t| t.as_mut()) {
-        let mut out = String::with_capacity(text.len());
-        let mut rest = text.as_str();
-        while let Some(c) = rest.chars().next() {
-            let end = rest.find(|c: char| !is_word_char(c)).unwrap_or(rest.len());
-            let (word, after) = rest.split_at(end.max(if end == 0 { c.len_utf8() } else { 0 }));
-            // Not a parameter's name: `T: T`.
-            match bound.get(word).filter(|_| !after.starts_with(": ")) {
-                Some(ty) => out.push_str(ty),
-                None => out.push_str(word),
-            }
-            rest = after;
-        }
-        *text = out.replace("??", "?");
+        *text = filled(text, &bound);
     }
+}
+
+/// `text` with what type parameters stand for in their place, those that
+/// aren't `bound` as they are.
+pub(super) fn filled(text: &str, bound: &HashMap<String, String>) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        let end = rest.find(|c: char| !is_word_char(c)).unwrap_or(rest.len());
+        let (word, after) = rest.split_at(end.max(if end == 0 { c.len_utf8() } else { 0 }));
+        // Not a parameter's name: `T: T`.
+        match bound.get(word).filter(|_| !after.starts_with(": ")) {
+            Some(ty) => out.push_str(ty),
+            None => out.push_str(word),
+        }
+        rest = after;
+    }
+    out.replace("??", "?")
 }
 
 #[cfg(test)]
@@ -1860,6 +1868,8 @@ fun <T> choose(from: List<T>, onPick: (T) -> Unit, title: () -> String) {}
         assert_eq!(local("var topic by remember { mutableStateOf<Topic?>(null) }\ntopic|").as_deref(), Some("Topic?"));
         assert_eq!(local("var open by rememberSaveable { mutableStateOf(false) }\nopen|").as_deref(), Some("Boolean"));
         assert_eq!(local("val ids by lazy { topics.map { it.id } }\nids|").as_deref(), Some("List<String>"));
+        assert_eq!(local("repository.getTopics().map<List<Topic>, Any>(::choose).onStart { }|").as_deref(), Some("Flow<Any>"));
+        assert_eq!(local("topics.flatMap<Topic, CharSequence> { it.tags }|").as_deref(), Some("List<CharSequence>"));
         assert_eq!(local("val state = repository.user.stateIn(scope)\nstate.value|").as_deref(), Some("Topic"));
     }
 

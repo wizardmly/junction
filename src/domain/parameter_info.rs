@@ -30,6 +30,22 @@ pub fn call_at(text: &str, caret: usize, kotlin: bool) -> Option<Call> {
 /// `call_at`, scanning from `from` (a call's `(` already known: what the
 /// caret moved to is found without reading the file before it).
 pub fn call_from(text: &str, from: usize, caret: usize, kotlin: bool) -> Option<Call> {
+    scan(text, from, caret, kotlin).unwrap_or(None)
+}
+
+/// `call_from`, for a caret in a string too: Parameter Info stays while an
+/// argument's text is typed. In a Kotlin template, the call there first.
+pub fn call_around(text: &str, from: usize, caret: usize, kotlin: bool) -> Option<Call> {
+    let quote = match scan(text, from, caret, kotlin) {
+        Ok(call) => return call,
+        Err(quote) => quote,
+    };
+    let template = text[quote..caret.min(text.len())].rfind("${").filter(|_| kotlin).map(|i| quote + i + 2);
+    template.and_then(|at| call_around(text, at, caret, kotlin)).or_else(|| call_from(text, from, quote, kotlin))
+}
+
+/// `call_from`; `Err` with where the string that the caret is in starts.
+fn scan(text: &str, from: usize, caret: usize, kotlin: bool) -> Result<Option<Call>, usize> {
     let caret = caret.min(text.len());
     // Open brackets: (byte, char, commas so far, start of the current argument).
     let mut stack: Vec<(usize, char, usize, usize)> = Vec::new();
@@ -58,8 +74,7 @@ pub fn call_from(text: &str, from: usize, caret: usize, kotlin: bool) -> Option<
                     j += if bytes[j] == b'\\' { 2 } else { 1 };
                 }
                 if j >= caret {
-                    // The caret is in the string.
-                    return None;
+                    return Err(i);
                 }
                 i = j + 1;
                 continue;
@@ -78,10 +93,12 @@ pub fn call_from(text: &str, from: usize, caret: usize, kotlin: bool) -> Option<
         }
         i += text[i..].chars().next().map_or(1, char::len_utf8);
     }
-    let &(open, kind, argument, arg_start) = stack.last()?;
-    if kind != '(' {
-        return None;
-    }
+    Ok(stack.last().filter(|top| top.1 == '(').and_then(|&(open, _, argument, arg_start)| called(text, open, argument, arg_start, caret, kotlin)))
+}
+
+/// The call whose `(` is at `open`, the caret in its `argument`th argument,
+/// which starts at `arg_start`.
+fn called(text: &str, open: usize, argument: usize, arg_start: usize, caret: usize, kotlin: bool) -> Option<Call> {
     // The callee: the word before `(`, past generic arguments.
     let mut end = text[..open].trim_end().len();
     if text[..end].ends_with('>') {
@@ -100,11 +117,16 @@ pub fn call_from(text: &str, from: usize, caret: usize, kotlin: bool) -> Option<
             }
         }
     }
-    let start = text[..end].char_indices().rev().take_while(|(_, ch)| ch.is_alphanumeric() || *ch == '_' || *ch == '$').last().map(|(j, _)| j)?;
+    // A Kotlin name in backticks: what is between them.
+    let quoted = text[..end].strip_suffix('`').filter(|_| kotlin).and_then(|t| Some((t.rfind(['`', '\n']).filter(|i| t[*i..].starts_with('`'))? + 1, t.len())));
+    let (start, end) = match quoted {
+        Some(name) => name,
+        None => (text[..end].char_indices().rev().take_while(|(_, ch)| ch.is_alphanumeric() || *ch == '_' || *ch == '$').last().map(|(j, _)| j)?, end),
+    };
     let name = text[start..end].to_owned();
     // `if (`, `for (`… aren't calls.
     const KEYWORDS: &[&str] = &["if", "for", "while", "when", "catch", "switch", "synchronized", "return", "fun", "class", "constructor", "init"];
-    if name.is_empty() || KEYWORDS.contains(&name.as_str()) || name.starts_with(|c: char| c.is_ascii_digit()) {
+    if name.is_empty() || quoted.is_none() && KEYWORDS.contains(&name.as_str()) || name.starts_with(|c: char| c.is_ascii_digit()) {
         return None;
     }
     let annotation = text[..start].ends_with('@');
@@ -127,7 +149,9 @@ pub fn call_from(text: &str, from: usize, caret: usize, kotlin: bool) -> Option<
 /// without a primary constructor).
 pub fn parameters(source: &str, at: usize) -> Option<Vec<String>> {
     let rest = source.get(at..)?;
-    let name_len = rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '$').map(char::len_utf8).sum::<usize>();
+    // A Kotlin name in backticks is anything up to the next one.
+    let quoted = source[..at].ends_with('`').then(|| rest.find('`').map(|end| end + 1)).flatten();
+    let name_len = quoted.unwrap_or_else(|| rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '$').map(char::len_utf8).sum::<usize>());
     let mut i = at + name_len;
     let bytes = source.as_bytes();
     // Type parameters, an annotated or private primary constructor.
@@ -929,6 +953,28 @@ fn named_argument(arg: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stays_while_a_string_is_typed() {
+        let around = |text: &str| call_around(&text.replace('|', ""), 0, text.find('|').unwrap(), true).map(|c| (c.name, c.argument));
+        let of = |name: &str, argument| Some((name.to_owned(), argument));
+        assert_eq!(around("f(1, \"a, (|\")"), of("f", 1));
+        assert_eq!(around("f(1, \"|\n"), of("f", 1));
+        assert_eq!(around("f(1, \"a ${g(1, 2, |)}\")"), of("g", 2));
+        assert_eq!(around("f(1, \"a ${g(1)} |\")"), of("f", 1));
+        assert_eq!(around("f(1, \"a ${x|}\")"), of("f", 1));
+        assert_eq!(around("val s = \"|\""), None);
+        assert_eq!(call_at("f(1, \"\")", 6, true), None);
+    }
+
+    #[test]
+    fn a_name_in_backticks() {
+        let text = "fun `in it`(a: Int) {}\nval x = mock.`when`(1, 2)";
+        let call = call_at(text, text.len() - 1, true).unwrap();
+        assert_eq!((call.name.as_str(), call.argument, &text[call.name_at..call.open]), ("when", 1, "when`"));
+        assert_eq!(parameters(text, 5), Some(vec!["a: Int".to_owned()]));
+        assert_eq!(call_at("when (x) {}", 7, true), None);
+    }
 
     #[test]
     fn an_overload_without_a_named_argument_does_not_fit() {
