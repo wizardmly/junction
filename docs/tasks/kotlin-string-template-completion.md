@@ -5,7 +5,7 @@ features: 编辑器 › 代码补全
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/kotlin-string-template-completion
-pr:
+pr: 751
 claimed: 2026-12-24
 files: src/domain/string_template.rs, src/usecase/complete_code.rs, src/ui/completion.rs, src/index/nav.rs
 ---
