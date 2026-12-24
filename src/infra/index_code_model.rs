@@ -508,13 +508,14 @@ impl CodeModel for IndexCodeModel<'_> {
         self.packages.borrow_mut().insert(self.path.to_owned(), package.clone());
         let implicit_packages = Self::import_style(self.lang).map(crate::domain::imports::implicit_packages).unwrap_or_default();
         let type_access = receivers.as_ref().and_then(|r| r.first()).is_some_and(|ty| nav::type_qualified(self.lang, text, start, ty));
+        let reference = nav::reference(self.lang, text, start, receivers.as_ref().and_then(|r| r.first()).map(String::as_str));
         let value_types = match &receivers {
             Some(receivers) if self.lang == Lang::Kotlin => self.value_types(text, start, receivers, type_access),
             Some(_) if self.lang == Lang::Java && !type_access => java_types::value_types(self.index, text, start),
             _ => Vec::new(),
         };
         let inherited = (self.jvm() && receivers.is_some()).then(|| self.classes_around(text, start));
-        CodeContext { prefix: start..offset, member_access: receivers.is_some(), receivers: receivers.unwrap_or_default(), value_types, type_access, inherited, in_comment_or_string, package, imports, implicit_packages }
+        CodeContext { prefix: start..offset, member_access: receivers.is_some(), receivers: receivers.unwrap_or_default(), value_types, type_access, reference, inherited, in_comment_or_string, package, imports, implicit_packages }
     }
 
     fn locals(&self, text: &str, offset: usize) -> Vec<Candidate> {
@@ -1103,7 +1104,7 @@ fn flavor(s: &symbols::Symbol) -> Flavor {
     let words: Vec<&str> = s.detail.as_deref().unwrap_or_default().split(' ').collect();
     let read_only = if words.contains(&"val") { Some(true) } else if words.contains(&"var") { Some(false) } else { None };
     let callable = s.kind.is_callable();
-    Flavor { read_only, suspend: callable && words.contains(&"suspend"), is_abstract: callable && words.contains(&"abstract"), extension: words.contains(&"extension") }
+    Flavor { read_only, suspend: callable && words.contains(&"suspend"), is_abstract: (callable || s.kind.is_type()) && words.contains(&"abstract"), extension: words.contains(&"extension") }
 }
 
 fn kind_of(kind: SymbolKind) -> CandidateKind {
@@ -1451,6 +1452,51 @@ mod tests {
         for text in ["\"$user. zebX\"", "\"$user.1X\"", "\"$other.zebX\"", "\"${user}.zebX\"", "\"\\$user.zebX\"", "\"\"\"$user\n.zebX\"\"\"", "\"\" // $user.zebX"] {
             assert!(in_template(text, false).is_empty(), "{text}");
         }
+    }
+
+    /// What `X` in `code` of a class lists, without what every value has.
+    fn referable(lang: Lang, code: &str) -> Vec<String> {
+        let files = [
+            ("w/RefShape.kt", "package w\n\nabstract class RefShape {\n    fun member() {}\n    fun map(block: (Int) -> Unit) {}\n    val size: Int = 1\n    class Nested\n    companion object { fun make() {} }\n}\nfun RefShape.ext() {}\nfun Int.wrong() {}\nfun refTop(p: Int) {}\nenum class RefKind { AA }\nclass RefConcrete(val x: Int)\n"),
+            ("w/RefJava.java", "package w;\n\npublic class RefJava {\n    public static void st() {}\n    public void inst() {}\n    public int field;\n}\n"),
+        ];
+        let (_dir, index) = project(&files);
+        let (path, style, text) = match lang {
+            Lang::Java => ("a/Main.java", ImportStyle::Java, format!("package a;\n\nimport w.*;\n\nclass Main {{\n    void refOwn() {{}}\n    void f(RefJava j) {{ Object o = {code}; }}\n}}\n")),
+            _ => ("a/Main.kt", ImportStyle::Kotlin, format!("package a\n\nimport w.*\n\nclass Main {{\n    fun refOwn() {{}}\n    val refValue = 1\n    fun f(s: RefShape, refParam: Int) {{ val r = {code} }}\n}}\n")),
+        };
+        let at = text.find('X').unwrap();
+        let model = IndexCodeModel::new(&index, lang, path);
+        let out = complete_code::complete(&model, &text.replacen('X', "", 1), at, false, Some(style));
+        assert!(out.items.is_empty() || out.reference);
+        assert!(out.items.iter().all(|c| !c.candidate.lambda));
+        out.items.into_iter().map(|c| c.candidate).filter(|c| !of_any(&c.name)).map(|c| if c.kind == CandidateKind::Keyword { c.name + c.tail.as_deref().unwrap_or_default() } else { c.name }).collect()
+    }
+
+    #[test]
+    fn a_kotlin_callable_reference() {
+        let of = |code: &str| referable(Lang::Kotlin, code);
+        // Through the type its companion's too, not the enum's constants.
+        assert_eq!(of("RefShape::X"), ["class", "class.java", "make", "map", "member", "Nested", "size", "ext"]);
+        assert_eq!(of("s::X"), ["class", "class.java", "map", "member", "size", "ext"]);
+        assert_eq!(of("listOf(s).map(RefShape::meX)"), ["member"]);
+        assert_eq!(of("RefShape::claX"), ["class", "class.java"]);
+        assert!(!of("RefKind::X").contains(&"AA".to_owned()));
+        // Not a parameter, an abstract class or a keyword.
+        assert_eq!(of("::refX"), ["refOwn", "refValue", "refTop", "RefJava", "RefConcrete"]);
+        assert!(["refOwn", "refValue", "Main"].iter().all(|n| of("::X").iter().any(|c| c == n)));
+        assert_eq!(of("Unresolved::X"), ["class", "class.java"]);
+    }
+
+    #[test]
+    fn a_java_method_reference() {
+        let of = |code: &str| referable(Lang::Java, code);
+        assert_eq!(of("RefJava::X"), ["inst", "st", "new"]);
+        assert_eq!(of("RefJava::nX"), ["new"]);
+        assert_eq!(of("RefJava[]::X"), ["new"]);
+        assert_eq!(of("list.toArray(RefJava[]::nX)"), ["new"]);
+        assert_eq!(of("j::X"), ["inst"]);
+        assert!(of("::refX").is_empty());
     }
 
     #[test]

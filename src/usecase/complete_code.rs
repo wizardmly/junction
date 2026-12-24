@@ -5,7 +5,7 @@
 
 use std::ops::Range;
 
-use crate::domain::completion::{self, Candidate, CandidateKind, CodeModel, Scope};
+use crate::domain::completion::{self, Candidate, CandidateKind, CodeContext, CodeModel, Reference, Scope};
 use crate::domain::imports::{self, ImportStyle};
 use crate::domain::string_template::ShortTemplate;
 
@@ -17,6 +17,8 @@ pub struct Completions {
     pub items: Vec<Completion>,
     /// Nothing but these can stand there: no template either.
     pub only: bool,
+    /// `x::name`: a name alone, no call.
+    pub reference: bool,
     /// Kotlin's `"$name"` they are typed in.
     pub template: Option<ShortTemplate>,
 }
@@ -61,10 +63,13 @@ fn listed(model: &dyn CodeModel, text: &str, offset: usize, explicit: bool, styl
     let ctx = model.context(text, offset);
     let prefix = &text[ctx.prefix.clone()];
     let empty = Completions { replace: ctx.prefix.clone(), ..Completions::default() };
-    if ctx.in_comment_or_string || (prefix.is_empty() && !explicit && !ctx.member_access) {
+    if ctx.in_comment_or_string || (prefix.is_empty() && !explicit && !ctx.member_access && ctx.reference.is_none()) {
         return empty;
     }
     let kotlin = style == Some(ImportStyle::Kotlin);
+    if !kotlin && ctx.reference == Some(Reference::Nothing) {
+        return empty;
+    }
     // `{ topic -> }`: before all others (`TrailingLambdaParameterNameWeigher`).
     let lambda = model.lambda_names(text, &ctx);
     let only = lambda.as_ref().is_some_and(|l| l.only);
@@ -72,8 +77,9 @@ fn listed(model: &dyn CodeModel, text: &str, offset: usize, explicit: bool, styl
     names.retain(|c| std::iter::once(&c.name).chain(&c.aliases).any(|n| completion::match_score(prefix, n).is_some()));
     let names = names.into_iter().map(|candidate| Completion { candidate, import: None, braces: false });
     if only {
-        return Completions { replace: ctx.prefix.clone(), items: names.collect(), only, template: None };
+        return Completions { replace: ctx.prefix.clone(), items: names.collect(), only, reference: ctx.reference.is_some(), template: None };
     }
+    let names = names.chain(literals(&ctx, prefix, kotlin).into_iter().map(|candidate| Completion { candidate, import: None, braces: false }));
     // An extension the file sees is picked as it is, others import.
     let extension = |mut c: Candidate| {
         let visible = |import: &String| imports::is_callable_visible(import, ctx.package.as_deref(), &ctx.imports, &ctx.implicit_packages);
@@ -83,16 +89,19 @@ fn listed(model: &dyn CodeModel, text: &str, offset: usize, explicit: bool, styl
         }
         c
     };
-    let candidates: Vec<Candidate> = if ctx.member_access {
+    let mut candidates: Vec<Candidate> = if ctx.member_access {
         let mut found: Vec<Candidate> = if ctx.receivers.is_empty() {
             // An unknown receiver: any member of that name, once typed.
-            if prefix.is_empty() || in_template {
+            if in_template || prefix.is_empty() && ctx.reference.is_none() {
                 return empty;
             }
-            model.declarations(prefix, LIMIT * 4, &|c| c.owner.is_some())
+            if prefix.is_empty() { Vec::new() } else { model.declarations(prefix, LIMIT * 4, &|c| c.owner.is_some()) }
         } else {
             model.members(&ctx)
         };
+        if ctx.reference == Some(Reference::Type) {
+            found.extend(model.members(&CodeContext { type_access: true, ..ctx.clone() }));
+        }
         // Any Kotlin value's: `let`, `apply`, `toString()`…, after the type's own.
         if kotlin {
             if !ctx.value_types.is_empty() {
@@ -116,6 +125,16 @@ fn listed(model: &dyn CodeModel, text: &str, offset: usize, explicit: bool, styl
         }
         all
     };
+    if ctx.reference.is_some() {
+        candidates.retain(|c| is_referable(c, &ctx, kotlin));
+        if ctx.reference == Some(Reference::Array) {
+            candidates.clear();
+        }
+        // Java's constructors.
+        if !kotlin && matches!(ctx.reference, Some(Reference::Type | Reference::Array)) {
+            candidates.push(Candidate::new("new", CandidateKind::Keyword, Scope::AnyValue));
+        }
+    }
     let limit = if ctx.member_access || prefix.is_empty() { MEMBER_LIMIT } else { LIMIT };
     // Describing leaves out what the file can't use (a library's private
     // declarations): until there are enough others.
@@ -127,6 +146,10 @@ fn listed(model: &dyn CodeModel, text: &str, offset: usize, explicit: bool, styl
         ranked.extend(std::mem::replace(&mut rest, after));
     }
     ranked.truncate(limit);
+    if ctx.reference.is_some() {
+        // Named, a function that takes a lambda is listed once.
+        ranked.iter_mut().for_each(|c| c.trailing = None);
+    }
     let ranked = completion::overloads(ranked);
     let others = ranked
         .into_iter()
@@ -140,13 +163,34 @@ fn listed(model: &dyn CodeModel, text: &str, offset: usize, explicit: bool, styl
             };
             Completion { candidate, import, braces: false }
         });
-    Completions { items: names.chain(others).collect(), replace: ctx.prefix.clone(), only, template: None }
+    Completions { items: names.chain(others).collect(), replace: ctx.prefix.clone(), only, reference: ctx.reference.is_some(), template: None }
+}
+
+/// What isn't a member after `Type::`: Kotlin's class literals, before all
+/// others (`K2ClassReferenceCompletionContributor`).
+fn literals(ctx: &CodeContext, prefix: &str, kotlin: bool) -> Vec<Candidate> {
+    if !kotlin || !matches!(ctx.reference, Some(Reference::Value | Reference::Type)) || completion::match_score(prefix, "class").is_none() {
+        return Vec::new();
+    }
+    let class = Candidate::new("class", CandidateKind::Keyword, Scope::Keyword);
+    vec![class.clone(), Candidate { tail: Some(".java".to_owned()), ..class }]
+}
+
+/// Whether `x::name` can name the candidate: not a variable, a parameter or
+/// an enum constant; after `::` alone a class for its constructor.
+fn is_referable(c: &Candidate, ctx: &CodeContext, kotlin: bool) -> bool {
+    match c.kind {
+        CandidateKind::Function | CandidateKind::Method => !c.lambda,
+        CandidateKind::Field | CandidateKind::Property | CandidateKind::Constant => kotlin,
+        CandidateKind::Class | CandidateKind::TypeAlias => kotlin && !c.flavor.is_abstract,
+        CandidateKind::Interface | CandidateKind::Enum => kotlin && ctx.member_access,
+        _ => false,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::completion::CodeContext;
 
     struct Model {
         ctx: CodeContext,

@@ -212,6 +212,8 @@ pub struct CodeContext {
     /// class-level members are the ones offered (Kotlin's companion,
     /// Java's static).
     pub type_access: bool,
+    /// `x::|`, Kotlin's and Java's: a member is named, not called.
+    pub reference: Option<Reference>,
     /// The classes around the caret and those above them: whose `protected`
     /// members a value has there. None when it has all.
     pub inherited: Option<Vec<String>>,
@@ -223,6 +225,19 @@ pub struct CodeContext {
     pub imports: Vec<String>,
     /// Packages every file sees without an import (`java.lang`, `kotlin`…).
     pub implicit_packages: Vec<String>,
+}
+
+/// What a callable reference goes through.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reference {
+    /// `value::|`
+    Value,
+    /// `Type::|`: its instance members and the class-level ones.
+    Type,
+    /// Java's `Type[]::|`: its constructor.
+    Array,
+    /// `::|`
+    Nothing,
 }
 
 /// See [CodeModel::implicit_members].
