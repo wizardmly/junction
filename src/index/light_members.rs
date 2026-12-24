@@ -99,7 +99,7 @@ mod tests {
 
     /// `name params: type`, `static` where it is.
     fn shown(text: &str, holder: Holder) -> Vec<String> {
-        let texts = presentation::completion_texts(Lang::Kotlin, text);
+        let texts = presentation::completion_texts(Lang::Kotlin, text, None);
         let of = symbols::extract(Lang::Kotlin, text).into_iter().filter(|s| !s.kind.is_type()).flat_map(|s| of(&s, &texts[&(s.line, s.name.clone())], holder));
         of.map(|m| format!("{}{}{}: {}", if m.text.class_level { "static " } else { "" }, m.name, m.text.params.unwrap_or_default(), m.text.ty.unwrap_or_default())).collect()
     }
