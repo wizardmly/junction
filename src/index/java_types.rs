@@ -1,9 +1,10 @@
 //! The type of a Java expression, by its syntax tree and the index: what
 //! the declaration of a variable writes, what the method called returns
 //! with the type arguments put in, what a lambda is given by the interface
-//! it implements. Types are written with simple names and without wildcards
-//! or annotations (`Map<String, List<Topic>>`, `Topic[]`). A best effort:
-//! `None` when it can't be told.
+//! it implements. Types are written with simple names, a nested class with
+//! those it is in where they can be told (see [`nested_types`]), and without
+//! wildcards or annotations (`Map<String, List<Topic>>`, `Topic[]`). A best
+//! effort: `None` when it can't be told.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -17,6 +18,7 @@ use super::kotlin_signature::{self as signature, closing, parts, split};
 use super::kotlin_types::{known, substitute, unify};
 use super::lang::Lang;
 use super::nav::{self, Target, is_word_char, owned_by};
+use super::nested_types::{self, Around as Class, Place};
 use super::overloads::{self, Parameter};
 use super::store::{ProjectIndex, holding_member};
 use super::super_types;
@@ -37,17 +39,25 @@ const HEAD: usize = 4096;
 /// `X::name`), a class's name being its type.
 pub(super) fn receiver_type(index: &ProjectIndex, text: &str, start: usize) -> Option<String> {
     let probe = completed(text, start);
-    receiver(&Infer::new(index, probe.as_deref().unwrap_or(text)), start)
+    receiver(&Infer::new(index, probe.as_deref().unwrap_or(text)), start).map(|(_, ty)| ty)
 }
 
-fn receiver(infer: &Infer, start: usize) -> Option<String> {
+/// [`receiver_type`], as it is written there.
+pub(super) fn written_receiver_type(index: &ProjectIndex, text: &str, start: usize) -> Option<String> {
+    let probe = completed(text, start);
+    receiver(&Infer::new(index, probe.as_deref().unwrap_or(text)), start).map(|(short, _)| short)
+}
+
+/// As it is written there, and with the classes it is in.
+fn receiver(infer: &Infer, start: usize) -> Option<(String, String)> {
     let before = &infer.text[..nav::code_before(infer.text, start)];
     let before = before.strip_suffix('.').or_else(|| before.strip_suffix("::"))?;
     let before = &before[..nav::code_before(before, before.len())];
     let tree = symbols::parse(Lang::Java, infer.text)?;
     let node = ending(tree.root_node(), before.len())?;
     let ty = infer.of(node, 0)?;
-    Some(infer.erased(node, ty))
+    let ty = infer.erased(node, ty);
+    Some((infer.written_at(node, &ty), ty))
 }
 
 /// [`receiver_type`] and the types above it, the nearest first, with their
@@ -55,14 +65,14 @@ fn receiver(infer: &Infer, start: usize) -> Option<String> {
 pub fn value_types(index: &ProjectIndex, text: &str, start: usize) -> Vec<String> {
     let probe = completed(text, start);
     let infer = Infer::new(index, probe.as_deref().unwrap_or(text));
-    receiver(&infer, start).map(|ty| infer.above(&ty)).unwrap_or_default()
+    receiver(&infer, start).map(|(_, ty)| infer.above(&ty)).unwrap_or_default()
 }
 
 /// What the member `name` at `start` is where no declaration has that name:
 /// a Kotlin property's `getTitle()`, a record's `title()`.
 pub(super) fn accessed(index: &ProjectIndex, path: &str, text: &str, start: usize, name: &str) -> Vec<Target> {
     let infer = Infer::new(index, text);
-    let Some(ty) = receiver(&infer, start) else { return Vec::new() };
+    let Some((_, ty)) = receiver(&infer, start) else { return Vec::new() };
     let call = text[start + name.len()..].trim_start().starts_with('(');
     let found = infer.members(&ty, name, call.then_some(name.starts_with("set") as usize));
     found.iter().filter(|m| m.symbol.kind == SymbolKind::Variable || m.accessor == Some(Accessor::Instance)).map(|m| super::nav::symbol_target(m.path.as_deref().unwrap_or(path), m.lang, &m.symbol)).collect()
@@ -79,12 +89,31 @@ pub(super) fn around(index: &ProjectIndex, text: &str, at: usize) -> Vec<String>
 pub struct Around {
     /// Its class, or what an anonymous one extends.
     pub ty: String,
+    /// The same, a declared one with those it is in: `Dialog.Builder`.
+    pub path: String,
     pub anonymous: bool,
     /// The place is in a static method, or in a nested class that is static:
     /// only its class's static members are reached by name alone.
     pub is_static: bool,
     /// The lines and names of what is declared in it.
     pub declared: std::collections::HashSet<(u32, String)>,
+}
+
+/// The declared class `node`, with those it is in: `Dialog.Builder`.
+fn class_path(text: &str, node: Node) -> Option<String> {
+    let mut names = Vec::new();
+    let mut at = Some(node);
+    while let Some(n) = at {
+        match n.kind() {
+            "class_declaration" | "interface_declaration" | "enum_declaration" | "record_declaration" | "annotation_type_declaration" => names.push(&text[n.child_by_field_name("name")?.byte_range()]),
+            // One of a method's own is in no class.
+            "block" | "object_creation_expression" => break,
+            _ => {}
+        }
+        at = n.parent();
+    }
+    names.reverse();
+    (!names.is_empty()).then(|| names.join("."))
 }
 
 /// The class bodies around `at`, the innermost first.
@@ -112,13 +141,14 @@ pub fn bodies(text: &str, at: usize) -> Vec<Around> {
                     _ => holder.child_by_field_name("name").map(|n| str(n).to_owned()),
                 };
                 let Some(ty) = ty else { continue };
+                let path = class_path(text, holder).filter(|_| !anonymous).unwrap_or_else(|| ty.clone());
                 let mut declared = std::collections::HashSet::new();
                 for member in children(n).into_iter().flat_map(|m| if m.kind() == "enum_body_declarations" { children(m) } else { vec![m] }) {
                     let declarators = children(member).into_iter().filter(|c| c.kind() == "variable_declarator");
                     let names = declarators.filter_map(|d| d.child_by_field_name("name")).chain(member.child_by_field_name("name"));
                     declared.extend(names.map(|name| (name.start_position().row as u32, str(name).to_owned())));
                 }
-                out.push(Around { ty, anonymous, is_static, declared });
+                out.push(Around { ty, path, anonymous, is_static, declared });
                 // What is outside of a class of its own.
                 is_static |= match holder.kind() {
                     "object_creation_expression" => false,
@@ -132,7 +162,7 @@ pub fn bodies(text: &str, at: usize) -> Vec<Around> {
     out
 }
 
-/// The type of the expression at `range`.
+/// The type of the expression at `range`, as it is written there.
 pub(super) fn expression_type(index: &ProjectIndex, text: &str, range: Range<usize>) -> Option<String> {
     let written = &text[range.clone()];
     let from = range.start + written.len() - written.trim_start().len();
@@ -141,7 +171,7 @@ pub(super) fn expression_type(index: &ProjectIndex, text: &str, range: Range<usi
     let node = ending(tree.root_node(), to).filter(|n| n.start_byte() == from)?;
     let infer = Infer::new(index, text);
     let ty = infer.of(node, 0)?;
-    Some(infer.erased(node, ty))
+    Some(infer.written_at(node, &infer.erased(node, ty)))
 }
 
 /// [`expression_type`], with the classes it names that the file must import.
@@ -443,11 +473,14 @@ struct Infer<'a> {
     own: std::sync::Arc<Vec<Symbol>>,
     texts: RefCell<HashMap<String, Option<Rc<str>>>>,
     steps: Cell<u32>,
+    /// What [`outer`](Self::outer) found, by the file, the class and the
+    /// name; None while it is looked for.
+    outers: RefCell<HashMap<(Option<String>, Option<Class>, String), Option<String>>>,
 }
 
 impl<'a> Infer<'a> {
     fn new(index: &'a ProjectIndex, text: &'a str) -> Self {
-        Infer { index, text, own: symbols::extract_shared(Lang::Java, text), texts: RefCell::default(), steps: Cell::new(0) }
+        Infer { index, text, own: symbols::extract_shared(Lang::Java, text), texts: RefCell::default(), steps: Cell::new(0), outers: RefCell::default() }
     }
 
     fn read(&self, path: &str) -> Option<Rc<str>> {
@@ -456,6 +489,59 @@ impl<'a> Infer<'a> {
 
     fn str(&self, node: Node) -> &'a str {
         &self.text[node.byte_range()]
+    }
+
+    /// The class whose nested one `name` means at `place`.
+    fn outer(&self, place: &Place, name: &str) -> Option<String> {
+        let key = (place.path.map(str::to_owned), place.around.first().cloned(), name.to_owned());
+        if let Some(found) = self.outers.borrow().get(&key) {
+            return found.clone();
+        }
+        self.outers.borrow_mut().insert(key.clone(), None);
+        let found = nested_types::outer(self.index, place, name, &|class| self.above(class));
+        self.outers.borrow_mut().insert(key, found.clone());
+        found
+    }
+
+    fn is_nested(&self, name: &str) -> bool {
+        nested_types::any(self.index, &self.own, name)
+    }
+
+    fn place(&self, node: Node) -> Place<'_> {
+        Place { path: None, text: self.text, symbols: &self.own, around: self.classes(node) }
+    }
+
+    /// The type `written` at `node`, its nested classes with those they
+    /// are in.
+    fn written_type(&self, node: Node, written: &str) -> Option<String> {
+        let place = std::cell::OnceCell::new();
+        let ty = clean(written)?;
+        Some(nested_types::qualified(&ty, &|name| if self.is_nested(name) { self.outer(place.get_or_init(|| self.place(node)), name) } else { None }))
+    }
+
+    /// The type `ty` as `node` would write it.
+    fn written_at(&self, node: Node, ty: &str) -> String {
+        let place = std::cell::OnceCell::new();
+        nested_types::shortened(ty, &|name| self.outer(place.get_or_init(|| self.place(node)), name))
+    }
+
+    /// The type `ty` written in the declaration of `member`.
+    fn declared_type(&self, member: &Member, ty: &str) -> String {
+        self.type_in(member.path.as_deref(), &member.text, member.symbol.container.as_deref(), ty)
+    }
+
+    /// The type `ty` written in the class `container` of a file.
+    fn type_in(&self, path: Option<&str>, text: &str, container: Option<&str>, ty: &str) -> String {
+        nested_types::qualified(ty, &|name| {
+            if !self.is_nested(name) {
+                return None;
+            }
+            let symbols: &[Symbol] = match path {
+                Some(path) => self.index.file(path).map(|e| &e.symbols[..]).unwrap_or_default(),
+                None => &self.own,
+            };
+            self.outer(&Place { path, text, symbols, around: nested_types::chain(container) }, name)
+        })
     }
 
     /// The expression's type; a class's for its name.
@@ -469,9 +555,9 @@ impl<'a> Infer<'a> {
         match node.kind() {
             "identifier" => {
                 let name = self.str(node);
-                self.variable(node, name, depth).unwrap_or_else(|| name.starts_with(|c: char| c.is_uppercase()).then(|| name.to_owned()))
+                self.variable(node, name, depth).unwrap_or_else(|| name.starts_with(|c: char| c.is_uppercase()).then(|| self.written_type(node, name)).flatten())
             }
-            "type_identifier" | "scoped_type_identifier" => clean(self.str(node)).filter(|t| t.starts_with(|c: char| c.is_uppercase())),
+            "type_identifier" | "scoped_type_identifier" => self.written_type(node, self.str(node)).filter(|t| t.starts_with(|c: char| c.is_uppercase())),
             "this" => self.this(node),
             "super" => self.above(&self.this(node)?).into_iter().nth(1),
             "parenthesized_expression" => self.of(node.named_child(0)?, depth),
@@ -480,15 +566,15 @@ impl<'a> Infer<'a> {
             "true" | "false" | "instanceof_expression" => Some("boolean".into()),
             "decimal_integer_literal" | "hex_integer_literal" | "octal_integer_literal" | "binary_integer_literal" => Some(if self.str(node).ends_with(['l', 'L']) { "long" } else { "int" }.into()),
             "decimal_floating_point_literal" | "hex_floating_point_literal" => Some(if self.str(node).ends_with(['f', 'F']) { "float" } else { "double" }.into()),
-            "class_literal" => Some(format!("Class<{}>", clean(self.str(node).trim_end().strip_suffix("class")?.trim_end().strip_suffix('.')?)?)),
-            "cast_expression" => clean(self.str(field("type")?)),
+            "class_literal" => Some(format!("Class<{}>", self.written_type(node, self.str(node).trim_end().strip_suffix("class")?.trim_end().strip_suffix('.')?)?)),
+            "cast_expression" => self.written_type(node, self.str(field("type")?)),
             "object_creation_expression" => {
-                let ty = clean(self.str(field("type")?))?;
+                let ty = self.written_type(node, self.str(field("type")?))?;
                 // `new ArrayList<>()`.
                 Some(ty.strip_suffix("<>").map(str::to_owned).unwrap_or(ty))
             }
             "array_creation_expression" => {
-                let ty = clean(self.str(field("type")?))?;
+                let ty = self.written_type(node, self.str(field("type")?))?;
                 let mut c = node.walk();
                 let dimensions: usize = node.children_by_field_name("dimensions", &mut c).map(|d| self.str(d).matches('[').count()).sum();
                 Some(ty + &"[]".repeat(dimensions))
@@ -549,7 +635,7 @@ impl<'a> Infer<'a> {
         let name = self.str(node.child_by_field_name("field")?);
         // `Outer.this`.
         if name == "this" {
-            return clean(self.str(object));
+            return self.written_type(node, self.str(object));
         }
         let owner = self.of(object, depth).map(|ty| self.erased(object, ty));
         let class = name.starts_with(|c: char| c.is_uppercase());
@@ -629,7 +715,7 @@ impl<'a> Infer<'a> {
             out.iter_mut().for_each(|p| p.ty = kotlin_in_java::returned(&p.ty));
         }
         if matches!(member.lang, Lang::Java | Lang::Kotlin) {
-            out.iter_mut().for_each(|p| p.ty = clean(&p.ty).unwrap_or_default());
+            out.iter_mut().for_each(|p| p.ty = clean(&p.ty).map(|ty| self.declared_type(member, &ty)).unwrap_or_default());
         }
         Some(out)
     }
@@ -702,7 +788,7 @@ impl<'a> Infer<'a> {
         if node.kind() == "method_reference" {
             let of = node.named_child(0)?;
             let name = self.str(node).rsplit("::").next()?.trim();
-            let owner = if of.kind().contains("type") { clean(self.str(of))? } else { self.of(of, depth)? };
+            let owner = if of.kind().contains("type") { self.written_type(of, self.str(of))? } else { self.of(of, depth)? };
             if name == "new" {
                 return Some(owner);
             }
@@ -738,7 +824,7 @@ impl<'a> Infer<'a> {
         if member.lang == Lang::Kotlin {
             let s = signature::signature(&member.text, at);
             let params = s.type_params.into_iter().map(|name| TypeParam { name, bound: None }).collect();
-            return Some((clean(&kotlin_in_java::returned(&s.returns?))?, params));
+            return Some((self.declared_type(member, &clean(&kotlin_in_java::returned(&s.returns?))?), params));
         }
         if member.symbol.kind.is_type() {
             return None;
@@ -746,7 +832,7 @@ impl<'a> Infer<'a> {
         let head = head(&member.text, at, member.symbol.kind == SymbolKind::Variable);
         let after = member.text[at..].trim_start_matches(is_word_char).trim_start();
         let arrays = if after.starts_with('[') { after[..after.find(|c: char| !matches!(c, '[' | ']' | ' ')).unwrap_or(0)].matches('[').count() } else { 0 };
-        Some((head.ty? + &"[]".repeat(arrays), head.params))
+        Some((self.declared_type(member, &head.ty?) + &"[]".repeat(arrays), head.params))
     }
 
     /// A field's type.
@@ -809,7 +895,7 @@ impl<'a> Infer<'a> {
             };
             let mut found: Vec<(&str, &super::store::FileEntry, &Symbol)> = self.index.symbols_named(&wanted).filter(|(_, e, s)| of_kind(e, s) && owned_by(s.container.as_deref(), class) && e.holding_member(s).is_none()).collect();
             // A `List` of the package the file imports.
-            super::nav::of_scope(self.text, simple, &mut found, |f| f.0);
+            super::nav::of_scope(self.text, class.split('.').next().unwrap_or(class), &mut found, |f| f.0);
             for (path, entry, s) in found {
                 let Some(text) = self.read(path) else { continue };
                 let holder = entry.symbols.iter().find(|c| c.kind.is_type() && c.name == simple && s.container.as_deref().is_some_and(|of| c.container.as_ref().map_or_else(|| of == c.name, |outer| format!("{outer}.{}", c.name) == of)));
@@ -863,14 +949,27 @@ impl<'a> Infer<'a> {
             let class = ty.split('<').next().unwrap_or(&ty);
             let supers = match self.own_class(class) {
                 Some(s) => {
-                    let mut supers = super_types::in_text(Lang::Java, self.text, s, &ty);
+                    let mut supers: Vec<String> = super_types::in_text(Lang::Java, self.text, s, &ty).iter().map(|parent| self.parent(None, s, parent)).collect();
                     if s.kind == SymbolKind::Enum {
                         supers.push(format!("Enum<{class}>"));
                     }
                     supers
                 }
                 None if matches!(class, "Object" | "?") => continue,
-                None => extensions::direct_supers(self.index, &ty).unwrap_or_default(),
+                None => {
+                    let simple = class.rsplit('.').next().unwrap_or(class);
+                    let mut declared: Vec<_> = self.index.symbols_named(simple).filter(|(_, e, s)| matches!(e.lang, Lang::Java | Lang::Kotlin) && s.kind.is_type() && nav::names_type(s, class)).collect();
+                    nested_types::named_by_java(class, &mut declared);
+                    // Without the library's sources, what is known of it.
+                    let supers = if declared.iter().all(|f| super::java_interop::is_kotlin_own(f.0)) {
+                        extensions::direct_supers(self.index, &ty).unwrap_or_default()
+                    } else {
+                        let is_enum = declared.iter().any(|f| f.2.kind == SymbolKind::Enum);
+                        declared.iter().flat_map(|(path, e, s)| super_types::of(self.index, path, e.lang, s, &ty)).chain(is_enum.then(|| format!("Enum<{class}>"))).collect()
+                    };
+                    let declaring = |parent: &str| declared.iter().find(|f| f.2.supers.iter().any(|n| n == parts(parent).0));
+                    supers.into_iter().map(|parent| declaring(&parent).map(|(path, _, s)| self.parent(Some(path), s, &parent)).unwrap_or(parent)).collect()
+                }
             };
             for parent in supers {
                 let parent = clean(&parent).unwrap_or(parent);
@@ -886,6 +985,23 @@ impl<'a> Infer<'a> {
         out
     }
 
+    /// The type `parent` above the class `symbol` of a file, with the
+    /// classes it is in.
+    fn parent(&self, path: Option<&str>, symbol: &Symbol, parent: &str) -> String {
+        let name = parts(parent).0;
+        let nested = |name: &str| !name.contains('.') && self.is_nested(name);
+        if !nested(name) && !parts(parent).1.iter().any(|a| nested(parts(a).0)) {
+            return parent.to_owned();
+        }
+        let Some(text) = path.map_or_else(|| Some(Rc::from(self.text)), |p| self.read(p)) else { return parent.to_owned() };
+        // The index has the last name only of a `Dialog.Listener`.
+        let parent = match crate::domain::imports::qualifiers(&text, symbol.line, name).first().map(|q| nested_types::class_path(q)) {
+            Some(outer) if !outer.is_empty() => format!("{outer}.{parent}"),
+            _ => parent.to_owned(),
+        };
+        self.type_in(path, &text, symbol.container.as_deref(), &parent)
+    }
+
     /// The class around `node`: `Dao<T>`, or what an anonymous one extends.
     fn this(&self, node: Node) -> Option<String> {
         self.around(node).into_iter().next()
@@ -898,14 +1014,30 @@ impl<'a> Infer<'a> {
         while let Some(parent) = at.parent() {
             if matches!(at.kind(), "class_body" | "interface_body" | "enum_body" | "annotation_type_body") {
                 match parent.kind() {
-                    "object_creation_expression" => out.extend(parent.child_by_field_name("type").and_then(|t| clean(self.str(t))).map(|ty| ty.strip_suffix("<>").map(str::to_owned).unwrap_or(ty))),
+                    "object_creation_expression" => out.extend(parent.child_by_field_name("type").and_then(|t| self.written_type(parent, self.str(t))).map(|ty| ty.strip_suffix("<>").map(str::to_owned).unwrap_or(ty))),
                     "enum_constant" => {}
                     _ => {
                         let params = parent.child_by_field_name("type_parameters").map(|p| type_params(self.str(p).trim_start_matches('<').trim_end_matches('>'))).unwrap_or_default();
                         let args = if params.is_empty() { String::new() } else { format!("<{}>", params.into_iter().map(|p| p.name).collect::<Vec<_>>().join(", ")) };
-                        out.extend(parent.child_by_field_name("name").map(|n| format!("{}{args}", self.str(n))));
+                        out.extend(class_path(self.text, parent).map(|class| format!("{class}{args}")));
                     }
                 }
+            }
+            at = parent;
+        }
+        out
+    }
+
+    /// The classes around `node`, for what a name means there.
+    fn classes(&self, node: Node) -> Vec<Class> {
+        let mut out = Vec::new();
+        let mut at = node;
+        while let Some(parent) = at.parent() {
+            match (at.kind(), parent.kind()) {
+                ("class_body", "object_creation_expression") => out.extend(parent.child_by_field_name("type").and_then(|t| clean(self.str(t))).map(|ty| Class::Extending(ty.split('<').next().unwrap_or(&ty).to_owned()))),
+                ("class_body", "enum_constant") => {}
+                ("class_body" | "interface_body" | "enum_body" | "annotation_type_body", _) => out.extend(class_path(self.text, parent).map(Class::Declared)),
+                _ => {}
             }
             at = parent;
         }
@@ -982,7 +1114,7 @@ impl<'a> Infer<'a> {
                 }
                 "catch_clause" => {
                     if let Some(p) = children(scope).into_iter().find(|n| n.kind() == "catch_formal_parameter" && named(n.child_by_field_name("name"))) {
-                        return Some(children(p).into_iter().find(|n| n.kind() == "catch_type").and_then(|t| clean(self.str(t.named_child(0)?))));
+                        return Some(children(p).into_iter().find(|n| n.kind() == "catch_type").and_then(|t| self.written_type(t, self.str(t.named_child(0)?))));
                     }
                 }
                 "lambda_expression" if scope.child_by_field_name("body") == Some(inside) => {
@@ -1031,7 +1163,7 @@ impl<'a> Infer<'a> {
     fn declarator(&self, declaration: Node, name: &str, depth: usize) -> Option<Option<String>> {
         let mut c = declaration.walk();
         let declarator = declaration.children_by_field_name("declarator", &mut c).find(|d| d.child_by_field_name("name").is_some_and(|n| self.str(n) == name))?;
-        let ty = declaration.child_by_field_name("type").map(|t| self.str(t)).filter(|t| *t != "var").and_then(clean);
+        let ty = declaration.child_by_field_name("type").map(|t| self.str(t)).filter(|t| *t != "var").and_then(|t| self.written_type(declaration, t));
         let arrays = declarator.child_by_field_name("dimensions").map_or(0, |d| self.str(d).matches('[').count());
         Some(ty.map(|t| t + &"[]".repeat(arrays)).or_else(|| self.of(declarator.child_by_field_name("value")?, depth)))
     }
@@ -1040,11 +1172,11 @@ impl<'a> Infer<'a> {
     fn written(&self, node: Node) -> Option<String> {
         if node.kind() == "spread_parameter" {
             let ty = children(node).into_iter().find(|n| !matches!(n.kind(), "modifiers" | "annotation" | "marker_annotation"))?;
-            return clean(self.str(ty)).map(|t| t + "[]");
+            return self.written_type(node, self.str(ty)).map(|t| t + "[]");
         }
         let arrays = node.child_by_field_name("dimensions").map_or(0, |d| self.str(d).matches('[').count());
         let ty = self.str(node.child_by_field_name("type")?);
-        clean(ty).filter(|t| t != "var").map(|t| t + &"[]".repeat(arrays))
+        self.written_type(node, ty).filter(|t| t != "var").map(|t| t + &"[]".repeat(arrays))
     }
 
     fn parameter<'t>(&self, list: Node<'t>, name: &str) -> Option<Node<'t>> {
@@ -1059,8 +1191,8 @@ impl<'a> Infer<'a> {
         let mut stack = vec![node];
         while let Some(n) = stack.pop() {
             match n.kind() {
-                "instanceof_expression" if n.child_by_field_name("name").is_some_and(|v| self.str(v) == name) => return Some(clean(self.str(n.child_by_field_name("right")?))),
-                "type_pattern" | "record_pattern_component" if n.named_child(1).is_some_and(|v| self.str(v) == name) => return Some(clean(self.str(n.named_child(0)?)).filter(|t| t != "var")),
+                "instanceof_expression" if n.child_by_field_name("name").is_some_and(|v| self.str(v) == name) => return Some(self.written_type(n, self.str(n.child_by_field_name("right")?))),
+                "type_pattern" | "record_pattern_component" if n.named_child(1).is_some_and(|v| self.str(v) == name) => return Some(self.written_type(n, self.str(n.named_child(0)?)).filter(|t| t != "var")),
                 "lambda_expression" | "class_body" | "block" | "switch_block" => {}
                 _ => stack.extend(children(n)),
             }
@@ -1093,10 +1225,10 @@ impl<'a> Infer<'a> {
         let parent = node.parent()?;
         match parent.kind() {
             "parenthesized_expression" | "ternary_expression" => self.expected(parent, takes, depth),
-            "cast_expression" => clean(self.str(parent.child_by_field_name("type")?)),
+            "cast_expression" => self.written_type(parent, self.str(parent.child_by_field_name("type")?)),
             "variable_declarator" => {
                 let declaration = parent.parent()?;
-                clean(self.str(declaration.child_by_field_name("type")?))
+                self.written_type(declaration, self.str(declaration.child_by_field_name("type")?))
             }
             "assignment_expression" => self.of(parent.child_by_field_name("left")?, depth),
             "return_statement" => {
@@ -1104,7 +1236,7 @@ impl<'a> Infer<'a> {
                 while !matches!(at.kind(), "method_declaration" | "lambda_expression") {
                     at = at.parent()?;
                 }
-                clean(self.str(at.child_by_field_name("type")?))
+                self.written_type(at, self.str(at.child_by_field_name("type")?))
             }
             "argument_list" => {
                 let slot = index_of(parent, node);
@@ -1113,7 +1245,7 @@ impl<'a> Infer<'a> {
                 let member = match call.kind() {
                     "method_invocation" => self.callee(call, self.str(call.child_by_field_name("name")?), depth)?.0,
                     "object_creation_expression" => {
-                        let ty = clean(self.str(call.child_by_field_name("type")?))?;
+                        let ty = self.written_type(call, self.str(call.child_by_field_name("type")?))?;
                         self.fitting(self.constructors(&ty, arguments.len()), &arguments, depth)?
                     }
                     _ => return None,
@@ -1222,7 +1354,7 @@ impl<'a> Infer<'a> {
             return pick(&self.own);
         }
         let mut found: Vec<_> = self.index.symbols_named(simple).filter(|(_, e, s)| matches!(e.lang, Lang::Java | Lang::Kotlin) && s.kind == SymbolKind::Interface && super::nav::names_type(s, class)).collect();
-        super::nav::of_scope(self.text, simple, &mut found, |f| f.0);
+        super::nav::of_scope(self.text, class.split('.').next().unwrap_or(class), &mut found, |f| f.0);
         found.iter().find_map(|(_, entry, _)| pick(&entry.symbols))
     }
 }
@@ -1465,6 +1597,26 @@ mod tests {
         assert_eq!(goes_to(&files, &main("Topic.|of(\"a\");")), ["Topic.kt:8"]);
         assert_eq!(goes_to(&files, &main("TitlesKt.|shorten(\"a\");")), ["Titles.kt:2"]);
         assert_eq!(goes_to(&files, &main("args.|put(many);")), ["Args.java:4"]);
+    }
+
+    #[test]
+    fn a_nested_classs_type_as_it_is_written_there() {
+        let dialog = "package lib;\n\npublic class Dialog {\n    public static class Builder {\n        public Builder title(String s) { return this; }\n    }\n}\n";
+        let request = "package lib;\n\npublic class Request {\n    public static class Builder {}\n}\n";
+        let of = |head: &str, what: &str| {
+            let text = format!("package app;\n\n{head} {{\n    void run(Dialog.Builder b) {{\n        {what};\n    }}\n}}\n");
+            let (dir, index) = super::super::nav::tests::project(&[("lib/Dialog.java", dialog), ("lib/Request.java", request)]);
+            let at = text.find(what).unwrap();
+            let found = type_of(&index, &text, at..at + what.len()).map(|t| (t.ty, t.imports)).unwrap();
+            std::fs::remove_dir_all(dir).ok();
+            found
+        };
+        let of = |head: &str| of(head, "b.title(\"a\")");
+        assert_eq!(of("import lib.Dialog;\n\nclass Main"), ("Dialog.Builder".to_owned(), vec![]));
+        assert_eq!(of("class Main"), ("Dialog.Builder".to_owned(), vec!["lib.Dialog".to_owned()]));
+        assert_eq!(of("import lib.Dialog;\nimport lib.Dialog.Builder;\n\nclass Main").0, "Builder");
+        assert_eq!(of("import lib.Dialog;\n\nclass Main extends Dialog").0, "Builder");
+        assert_eq!(of("import lib.Dialog;\nimport lib.Request.Builder;\n\nclass Main").0, "Dialog.Builder");
     }
 
     #[test]
