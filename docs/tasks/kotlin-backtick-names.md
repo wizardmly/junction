@@ -5,7 +5,7 @@ features: 索引 / 跳转 / Structure
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/kotlin-backtick-names
-pr:
+pr: 746
 claimed: 2026-12-24
 files: src/index/symbols.rs
 ---
