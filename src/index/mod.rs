@@ -4,6 +4,7 @@
 
 pub mod lambda_names;
 pub mod lang;
+pub mod light_members;
 pub mod sources;
 pub mod symbols;
 pub mod bridge;

@@ -24,6 +24,7 @@ use super::symbols::{self, Symbol, SymbolKind};
 use super::types::Typed;
 use crate::domain::imports::ImportStyle;
 use crate::domain::java_in_kotlin::{is_not_property, plain_type};
+use crate::domain::kotlin_in_java;
 
 /// How far receivers, initializers and callees are followed.
 const DEPTH: usize = 24;
@@ -63,8 +64,8 @@ pub(super) fn accessed(index: &ProjectIndex, path: &str, text: &str, start: usiz
     let infer = Infer::new(index, text);
     let Some(ty) = receiver(&infer, start) else { return Vec::new() };
     let call = text[start + name.len()..].trim_start().starts_with('(');
-    let found = infer.members(&ty, name, call.then_some(0));
-    found.iter().filter(|m| m.symbol.kind == SymbolKind::Variable).map(|m| super::nav::symbol_target(m.path.as_deref().unwrap_or(path), m.lang, &m.symbol)).collect()
+    let found = infer.members(&ty, name, call.then_some(name.starts_with("set") as usize));
+    found.iter().filter(|m| m.symbol.kind == SymbolKind::Variable || m.accessor == Some(Accessor::Instance)).map(|m| super::nav::symbol_target(m.path.as_deref().unwrap_or(path), m.lang, &m.symbol)).collect()
 }
 
 /// The classes around `at`, the innermost first, an anonymous one as what it
@@ -72,6 +73,63 @@ pub(super) fn accessed(index: &ProjectIndex, path: &str, text: &str, start: usiz
 pub(super) fn around(index: &ProjectIndex, text: &str, at: usize) -> Vec<String> {
     let Some(tree) = symbols::parse(Lang::Java, text) else { return Vec::new() };
     tree.root_node().descendant_for_byte_range(at, at).map(|node| Infer::new(index, text).around(node)).unwrap_or_default()
+}
+
+/// A class body around a place.
+pub struct Around {
+    /// Its class, or what an anonymous one extends.
+    pub ty: String,
+    pub anonymous: bool,
+    /// The place is in a static method, or in a nested class that is static:
+    /// only its class's static members are reached by name alone.
+    pub is_static: bool,
+    /// The lines and names of what is declared in it.
+    pub declared: std::collections::HashSet<(u32, String)>,
+}
+
+/// The class bodies around `at`, the innermost first.
+pub fn bodies(text: &str, at: usize) -> Vec<Around> {
+    let probe = completed(text, at);
+    let text = probe.as_deref().unwrap_or(text);
+    let Some(tree) = symbols::parse(Lang::Java, text) else { return Vec::new() };
+    let str = |n: Node| &text[n.byte_range()];
+    let says_static = |n: Node| children(n).into_iter().any(|c| c.kind() == "modifiers" && str(c).split_whitespace().any(|w| w == "static"));
+    let mut out = Vec::new();
+    let mut is_static = false;
+    let mut node = tree.root_node().descendant_for_byte_range(at, at);
+    while let Some(n) = node {
+        node = n.parent();
+        match n.kind() {
+            "static_initializer" => is_static = true,
+            "method_declaration" | "field_declaration" => is_static |= says_static(n),
+            "class_body" | "interface_body" | "enum_body" | "annotation_type_body" => {
+                let Some(holder) = n.parent() else { break };
+                let anonymous = matches!(holder.kind(), "object_creation_expression" | "enum_constant");
+                let ty = match holder.kind() {
+                    "object_creation_expression" => holder.child_by_field_name("type").and_then(|t| clean(str(t))).map(|t| t.trim_end_matches("<>").to_owned()),
+                    // Its enum, the next one out.
+                    "enum_constant" => holder.parent().and_then(|b| b.parent()).and_then(|e| e.child_by_field_name("name")).map(|n| str(n).to_owned()),
+                    _ => holder.child_by_field_name("name").map(|n| str(n).to_owned()),
+                };
+                let Some(ty) = ty else { continue };
+                let mut declared = std::collections::HashSet::new();
+                for member in children(n).into_iter().flat_map(|m| if m.kind() == "enum_body_declarations" { children(m) } else { vec![m] }) {
+                    let declarators = children(member).into_iter().filter(|c| c.kind() == "variable_declarator");
+                    let names = declarators.filter_map(|d| d.child_by_field_name("name")).chain(member.child_by_field_name("name"));
+                    declared.extend(names.map(|name| (name.start_position().row as u32, str(name).to_owned())));
+                }
+                out.push(Around { ty, anonymous, is_static, declared });
+                // What is outside of a class of its own.
+                is_static |= match holder.kind() {
+                    "object_creation_expression" => false,
+                    "class_declaration" => says_static(holder) || holder.parent().is_some_and(|p| p.kind() == "interface_body"),
+                    _ => true,
+                };
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 /// The type of the expression at `range`.
@@ -355,6 +413,18 @@ struct Member {
     /// The class it is declared in, as the receiver has it: `Dao<Topic>`.
     owner: String,
     class_params: Vec<TypeParam>,
+    /// What Kotlin's `symbol` is reached as.
+    accessor: Option<Accessor>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Accessor {
+    /// `getTitle()`, `isRead()`.
+    Getter,
+    /// `setTitle(…)`.
+    Setter,
+    /// `Repo.INSTANCE`.
+    Instance,
 }
 
 struct Infer<'a> {
@@ -545,7 +615,10 @@ impl<'a> Infer<'a> {
 
     fn parameters(&self, member: &Member) -> Option<Vec<Parameter>> {
         let mut out = overloads::parameters(member.lang, &member.text, &member.symbol)?;
-        if member.lang == Lang::Java {
+        if member.lang == Lang::Kotlin {
+            out.iter_mut().for_each(|p| p.ty = kotlin_in_java::returned(&p.ty));
+        }
+        if matches!(member.lang, Lang::Java | Lang::Kotlin) {
             out.iter_mut().for_each(|p| p.ty = clean(&p.ty).unwrap_or_default());
         }
         Some(out)
@@ -649,10 +722,13 @@ impl<'a> Infer<'a> {
     /// What `member` is declared to return, and its own type parameters.
     fn returns(&self, member: &Member) -> Option<(String, Vec<TypeParam>)> {
         let at = crate::domain::rename::offset_of(&member.text, member.symbol.line, member.symbol.col)?;
+        if member.accessor == Some(Accessor::Setter) {
+            return Some(("void".to_owned(), Vec::new()));
+        }
         if member.lang == Lang::Kotlin {
             let s = signature::signature(&member.text, at);
             let params = s.type_params.into_iter().map(|name| TypeParam { name, bound: None }).collect();
-            return Some((s.returns?.trim_end_matches('?').to_owned(), params));
+            return Some((clean(&kotlin_in_java::returned(&s.returns?))?, params));
         }
         if member.symbol.kind.is_type() {
             return None;
@@ -665,7 +741,7 @@ impl<'a> Infer<'a> {
 
     /// A field's type.
     fn declared(&self, member: &Member) -> Option<String> {
-        if member.symbol.kind == SymbolKind::EnumMember || member.symbol.name == "INSTANCE" && member.lang == Lang::Kotlin {
+        if member.symbol.kind == SymbolKind::EnumMember || member.accessor == Some(Accessor::Instance) {
             return Some(member.owner.clone());
         }
         self.returned(member, &[], DEPTH)
@@ -681,14 +757,14 @@ impl<'a> Infer<'a> {
             if !own.is_empty() || self.own_class(&class).is_some() {
                 let text: Rc<str> = Rc::from(self.text);
                 let params = self.own_class(&class).map(|c| class_params(Lang::Java, &text, c)).unwrap_or_default();
-                found.extend(own.into_iter().map(|s| Member { path: None, text: text.clone(), lang: Lang::Java, symbol: s.clone(), owner: ty.clone(), class_params: params.clone() }));
-                found.extend(self.own_class(&class).and_then(|c| component(Lang::Java, &text, c, name)).map(|symbol| Member { path: None, text: text.clone(), lang: Lang::Java, symbol, owner: ty.clone(), class_params: params }));
+                found.extend(own.into_iter().map(|s| Member { path: None, text: text.clone(), lang: Lang::Java, symbol: s.clone(), owner: ty.clone(), class_params: params.clone(), accessor: None }));
+                found.extend(self.own_class(&class).and_then(|c| component(Lang::Java, &text, c, name)).map(|symbol| Member { path: None, text: text.clone(), lang: Lang::Java, symbol, owner: ty.clone(), class_params: params, accessor: None }));
             } else {
                 found = self.indexed(&ty, &class, name);
             }
             found.retain(|m| match arguments {
                 Some(n) => (m.symbol.kind.is_callable() && m.symbol.kind != SymbolKind::Constructor || m.symbol.kind == SymbolKind::Variable) && self.takes(m, n),
-                None => !m.symbol.kind.is_type() && m.symbol.kind != SymbolKind::Constructor,
+                None => (!m.symbol.kind.is_type() || m.accessor == Some(Accessor::Instance)) && m.symbol.kind != SymbolKind::Constructor,
             });
             // A field's name may be a method's too.
             if arguments.is_none() && found.iter().any(|m| !m.symbol.kind.is_callable()) {
@@ -705,14 +781,23 @@ impl<'a> Infer<'a> {
     fn indexed(&self, ty: &str, class: &str, name: &str) -> Vec<Member> {
         let mut out = Vec::new();
         let simple = class.rsplit('.').next().unwrap_or(class);
+        let mut wanted: Vec<(String, Option<Accessor>)> = vec![(name.to_owned(), None)];
         // Kotlin's `topic.title` is `topic.getTitle()` here.
-        let property = name.strip_prefix("get").filter(|p| p.starts_with(|c: char| c.is_uppercase())).map(|p| p[..1].to_lowercase() + &p[1..]);
-        for (i, wanted) in std::iter::once(name).chain(property.as_deref()).enumerate() {
-            let mut found: Vec<(&str, &super::store::FileEntry, &Symbol)> = self
-                .index
-                .symbols_named(wanted)
-                .filter(|(_, e, s)| (if i == 0 { matches!(e.lang, Lang::Java | Lang::Kotlin) } else { e.lang == Lang::Kotlin && s.kind == SymbolKind::Property }) && owned_by(s.container.as_deref(), class) && e.holding_member(s).is_none())
-                .collect();
+        let of = |prefix: &str| name.strip_prefix(prefix).filter(|p| p.starts_with(|c: char| c.is_uppercase()));
+        if let Some(p) = of("get") {
+            wanted.push((p[..1].to_lowercase() + &p[1..], Some(Accessor::Getter)));
+        } else if of("is").is_some() {
+            wanted.push((name.to_owned(), Some(Accessor::Getter)));
+        } else if let Some(p) = of("set") {
+            wanted.push((p[..1].to_lowercase() + &p[1..], Some(Accessor::Setter)));
+            wanted.push((format!("is{p}"), Some(Accessor::Setter)));
+        }
+        for (wanted, accessor) in wanted {
+            let of_kind = |e: &super::store::FileEntry, s: &Symbol| {
+                let property = e.lang == Lang::Kotlin && s.kind == SymbolKind::Property;
+                if accessor.is_none() { matches!(e.lang, Lang::Java | Lang::Kotlin) && !(property && of("is").is_some()) } else { property }
+            };
+            let mut found: Vec<(&str, &super::store::FileEntry, &Symbol)> = self.index.symbols_named(&wanted).filter(|(_, e, s)| of_kind(e, s) && owned_by(s.container.as_deref(), class) && e.holding_member(s).is_none()).collect();
             // A `List` of the package the file imports.
             super::nav::of_scope(self.text, simple, &mut found, |f| f.0);
             for (path, entry, s) in found {
@@ -720,21 +805,26 @@ impl<'a> Infer<'a> {
                 let holder = entry.symbols.iter().find(|c| c.kind.is_type() && c.name == simple && s.container.as_deref().is_some_and(|of| c.container.as_ref().map_or_else(|| of == c.name, |outer| format!("{outer}.{}", c.name) == of)));
                 let class_params = holder.map(|c| class_params(entry.lang, &text, c)).unwrap_or_default();
                 let mut symbol = s.clone();
-                if i > 0 {
+                if accessor.is_some() {
                     symbol.kind = SymbolKind::Variable;
                 }
-                out.push(Member { path: Some(path.to_owned()), text, lang: entry.lang, symbol, owner: ty.to_owned(), class_params });
+                out.push(Member { path: Some(path.to_owned()), text, lang: entry.lang, symbol, owner: ty.to_owned(), class_params, accessor });
             }
             if !out.is_empty() {
                 return out;
             }
+        }
+        if name == "INSTANCE" {
+            let objects = self.index.symbols_named(simple).filter(|(_, e, s)| e.lang == Lang::Kotlin && extensions::says(s, "object") && nav::names_type(s, class));
+            out.extend(objects.map(|(path, _, s)| Member { path: Some(path.to_owned()), text: Rc::from(""), lang: Lang::Kotlin, symbol: s.clone(), owner: ty.to_owned(), class_params: Vec::new(), accessor: Some(Accessor::Instance) }));
+            return out;
         }
         // A record's components.
         for (path, entry, c) in self.index.symbols_named(simple).filter(|(_, e, s)| e.lang == Lang::Java && s.kind == SymbolKind::Class && super::nav::names_type(s, class)) {
             let Some(text) = self.read(path) else { continue };
             if let Some(symbol) = component(entry.lang, &text, c, name) {
                 let class_params = class_params(entry.lang, &text, c);
-                out.push(Member { path: Some(path.to_owned()), text, lang: entry.lang, symbol, owner: ty.to_owned(), class_params });
+                out.push(Member { path: Some(path.to_owned()), text, lang: entry.lang, symbol, owner: ty.to_owned(), class_params, accessor: None });
             }
         }
         out
@@ -742,7 +832,7 @@ impl<'a> Infer<'a> {
 
     fn takes(&self, member: &Member, arguments: usize) -> bool {
         if member.symbol.kind == SymbolKind::Variable {
-            return arguments == 0;
+            return arguments == (member.accessor == Some(Accessor::Setter)) as usize;
         }
         self.parameters(member).is_none_or(|p| {
             let required = p.iter().filter(|p| !p.vararg && !p.default).count();
@@ -1063,6 +1153,10 @@ impl<'a> Infer<'a> {
         let (class, args) = parts(ty);
         let arg = |i: usize| args.get(i).map_or_else(|| "?".to_owned(), |a| (*a).to_owned());
         let of_table = |takes: &[usize], returns: &str| Some((takes.iter().map(|i| arg(*i)).collect(), returns.to_owned()));
+        // Kotlin's `(Topic) -> Unit`.
+        if let Some(takes) = class.strip_prefix("Function").and_then(|n| n.parse::<usize>().ok()).filter(|n| n + 1 == args.len()) {
+            return of_table(&(0..takes).collect::<Vec<_>>(), &arg(takes));
+        }
         match class {
             "Function" if args.len() == 2 => return of_table(&[0], &arg(1)),
             "BiFunction" if args.len() == 3 => return of_table(&[0, 1], &arg(2)),
@@ -1343,7 +1437,8 @@ mod tests {
     #[test]
     fn java_reaches_what_kotlin_declares() {
         let files = [
-            ("app/Topic.kt", "package app\n\nclass Topic(\n    val title: String,\n    var isOpen: Boolean,\n) {\n    companion object {\n        @JvmStatic\n        fun of(id: String): Topic = TODO()\n    }\n}\n"),
+            ("app/Topic.kt", "package app\n\nclass Topic(\n    val title: String,\n    var isOpen: Boolean,\n) {\n    companion object {\n        @JvmStatic\n        fun of(id: String): Topic = TODO()\n    }\n    val first: Topic? = null\n    fun next(): Topic? = null\n    fun each(f: (Topic) -> Unit) {}\n}\n"),
+            ("app/Repo.kt", "package app\n\nobject Repo {\n    fun load() {}\n}\n"),
             ("app/Titles.kt", "package app\n\nfun shorten(title: String): String = title\n"),
             ("app/Other.java", "package app;\n\nclass Other {\n    String getTitle() { return null; }\n    void of(String s) {}\n    void shorten(String s) {}\n}\n"),
             ("app/Args.java", "package app;\n\nclass Args {\n    void put(String one) {}\n    void put(Object... all) {}\n}\n"),
@@ -1351,6 +1446,12 @@ mod tests {
         let main = |body: &str| format!("package app;\n\nclass Main {{\n    void run(Topic topic, Args args, Object[] many) {{\n        {body}\n    }}\n}}\n");
         assert_eq!(goes_to(&files, &main("topic.|getTitle();")), ["Topic.kt:3"]);
         assert_eq!(goes_to(&files, &main("topic.|isOpen();")), ["Topic.kt:4"]);
+        assert_eq!(goes_to(&files, &main("topic.|setOpen(true);")), ["Topic.kt:4"]);
+        assert_eq!(goes_to(&files, &main("topic.|setTitle(\"a\");")), ["Topic.kt:3"]);
+        assert_eq!(goes_to(&files, &main("topic.next().getFirst().|getTitle();")), ["Topic.kt:3"]);
+        assert_eq!(goes_to(&files, &main("topic.each(it -> it.|getTitle());")), ["Topic.kt:3"]);
+        assert_eq!(goes_to(&files, &main("Repo.INSTANCE.|load();")), ["Repo.kt:3"]);
+        assert_eq!(goes_to(&files, &main("Repo.|INSTANCE.load();")), ["Repo.kt:2"]);
         assert_eq!(goes_to(&files, &main("Topic.|of(\"a\");")), ["Topic.kt:8"]);
         assert_eq!(goes_to(&files, &main("TitlesKt.|shorten(\"a\");")), ["Titles.kt:2"]);
         assert_eq!(goes_to(&files, &main("args.|put(many);")), ["Args.java:4"]);

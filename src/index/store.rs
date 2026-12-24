@@ -703,6 +703,11 @@ impl ProjectIndex {
         self.files.get(path).or_else(|| self.external.files.get(path))
     }
 
+    /// Every file, the project's first.
+    pub fn entries(&self) -> impl Iterator<Item = (&str, &FileEntry)> {
+        self.files.iter().chain(self.external.files.iter()).map(|(path, entry)| (path.as_str(), entry))
+    }
+
     /// Whether a path is a library file rather than the project's.
     pub fn is_external(path: &str) -> bool {
         Path::new(path).is_absolute()

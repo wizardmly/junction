@@ -122,7 +122,8 @@ pub fn completion_texts(lang: Lang, text: &str) -> HashMap<(u32, String), Comple
             _ => java_static(name),
         };
         let Reach { private, protected, package, internal, hidden, deprecated } = reach(name, text);
-        out.insert((name.start_position().row as u32, text[name.byte_range()].to_owned()), CompletionText { params, ty, receiver, class_level, private, protected, package, internal, hidden, deprecated, class_params, ..more });
+        let jvm = if lang == Lang::Kotlin && !more.is_type { Jvm::of(name, text) } else { Jvm::default() };
+        out.insert((name.start_position().row as u32, text[name.byte_range()].to_owned()), CompletionText { params, ty, receiver, class_level, private, protected, package, internal, hidden, deprecated, class_params, jvm, ..more });
     };
     for node in descendants(tree.root_node()) {
         match (lang, node.kind()) {
@@ -263,6 +264,81 @@ pub struct CompletionText {
     /// A Java member's parameters and type as Kotlin code sees them:
     /// `(intent: Intent!)`, `Unit`.
     pub in_kotlin: Option<(Option<String>, String)>,
+    /// What a Kotlin member's modifiers say of how Java sees it.
+    pub jvm: Jvm,
+}
+
+/// What the modifiers of a Kotlin declaration say of what it is for Java
+/// (see [`super::light_members`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Jvm {
+    /// `const`, `@JvmField`: a field without accessors.
+    pub field: bool,
+    /// `lateinit`: a field too.
+    pub lateinit: bool,
+    /// `@JvmStatic`.
+    pub is_static: bool,
+    /// `@JvmOverloads`: once more without each default.
+    pub overloads: bool,
+    /// `@JvmSynthetic`, or with `reified` type parameters: not for Java.
+    pub hidden: bool,
+    /// `private set`, `protected set`.
+    pub private_set: bool,
+    pub protected_set: bool,
+    /// What `@JvmName` calls it, and what `@get:JvmName` / `@set:JvmName`
+    /// call a property's accessors.
+    pub name: Option<String>,
+    pub getter: Option<String>,
+    pub setter: Option<String>,
+}
+
+impl Jvm {
+    fn of(name: Node, text: &str) -> Jvm {
+        let mut out = Jvm::default();
+        let is_declaration = |n: &Node| matches!(n.kind(), "function_declaration" | "property_declaration" | "class_parameter");
+        let Some(decl) = std::iter::successors(name.parent(), |n| n.parent()).take(3).find(is_declaration) else { return out };
+        let parts = children(decl);
+        out.hidden = parts.iter().filter(|c| c.kind() == "type_parameters").any(|c| text[c.byte_range()].contains("reified "));
+        for modifier in parts.iter().filter(|c| c.kind() == "modifiers").flat_map(|m| children(*m)) {
+            let written = &text[modifier.byte_range()];
+            if !modifier.kind().ends_with("annotation") {
+                out.field |= written == "const";
+                out.lateinit |= written == "lateinit";
+                continue;
+            }
+            let called = || written.split('"').nth(1).map(str::to_owned);
+            let annotation = written.trim_start_matches('@').split('(').next().unwrap_or_default().trim();
+            let (site, class) = annotation.split_once(':').map_or(("", annotation), |(site, class)| (site.trim(), class.trim()));
+            match (site, class.rsplit('.').next().unwrap_or(class)) {
+                ("" | "field", "JvmField") => out.field = true,
+                ("", "JvmStatic") => out.is_static = true,
+                ("", "JvmOverloads") => out.overloads = true,
+                ("", "JvmSynthetic") => out.hidden = true,
+                ("", "JvmName") => out.name = called(),
+                ("get", "JvmName") => out.getter = called(),
+                ("set", "JvmName") => out.setter = called(),
+                _ => {}
+            }
+        }
+        // The parser puts the accessors after the property.
+        if decl.kind() == "property_declaration" {
+            let after = std::iter::successors(decl.next_named_sibling(), |n| n.next_named_sibling()).take_while(|n| matches!(n.kind(), "getter" | "setter"));
+            for accessor in parts.into_iter().chain(after) {
+                let written = children(accessor).into_iter().filter(|c| c.kind() == "modifiers").map(|c| &text[c.byte_range()]).collect::<String>();
+                let called = || written.split_once("JvmName").and_then(|(_, rest)| rest.split('"').nth(1)).map(str::to_owned);
+                match accessor.kind() {
+                    "getter" => out.getter = called().or(out.getter),
+                    "setter" => {
+                        out.private_set = written.split_whitespace().any(|w| w == "private");
+                        out.protected_set = written.split_whitespace().any(|w| w == "protected");
+                        out.setter = called().or(out.setter);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        out
+    }
 }
 
 impl CompletionText {
