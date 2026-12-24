@@ -393,6 +393,30 @@ impl FileEditor {
         self.template.is_some() && self.template_tab(true, window, cx)
     }
 
+    /// Select All with the caret in the current variable selects that
+    /// variable only (IntelliJ's `SelectAllHandler`).
+    pub(super) fn template_select_all(&mut self, cx: &mut Context<Self>) -> bool {
+        let caret = self.state.read(cx).cursor();
+        let Some(range) = self.template.as_ref().and_then(|t| t.session.around(caret)) else { return false };
+        self.state.update(cx, |state, cx| state.set_selected_range_with_caret(range, caret, cx));
+        true
+    }
+
+    /// Home / End (`select`: with Shift) in the current variable go to its
+    /// ends first (IntelliJ's `TemplateLineStartEndHandler`).
+    pub(super) fn template_line_edge(&mut self, start: bool, select: bool, cx: &mut Context<Self>) -> bool {
+        let state = self.state.read(cx);
+        let (caret, selected) = (state.cursor(), state.selected_range());
+        let Some(edge) = self.template.as_ref().and_then(|t| t.session.edge(caret, start)) else { return false };
+        let anchor = match (select, caret == selected.start) {
+            (false, _) => edge,
+            (true, true) => selected.end,
+            (true, false) => selected.start,
+        };
+        self.state.update(cx, |state, cx| state.select_between(anchor, edge, cx));
+        true
+    }
+
     /// Escape: the template ends, the caret where it is.
     pub(super) fn template_escape(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(template) = self.template.take() else { return false };
