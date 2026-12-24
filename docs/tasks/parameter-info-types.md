@@ -5,7 +5,7 @@ features: 34. Parameter Info
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/parameter-info-types
-pr:
+pr: 748
 claimed: 2026-12-24
 files: src/index/parameter_types.rs, src/ui/file_editor/parameter_info.rs, src/domain/java_in_kotlin.rs
 ---
