@@ -5,7 +5,7 @@ features: 29. Live Templates / 改名
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/template-select-all-home-end
-pr:
+pr: 747
 claimed: 2026-12-24
 files: src/ui/file_editor/templates.rs, src/domain/live_templates.rs
 ---
