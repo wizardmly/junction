@@ -5,7 +5,7 @@ features: "代码补全；Go to Declaration"
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/kotlin-nested-class-by-place
-pr:
+pr: 750
 claimed: 2026-12-24
 files:
   - src/index/kotlin_types.rs
