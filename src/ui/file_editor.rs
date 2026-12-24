@@ -4088,6 +4088,32 @@ impl Render for FileEditor {
                     cx.stop_propagation();
                 }
             }))
+            // Select All, Home and End stay in the variable being filled in.
+            .capture_action(cx.listener(|this, _: &gpui_kit::component::input::SelectAll, _, cx| {
+                if this.template_select_all(cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &gpui_kit::component::input::MoveHome, _, cx| {
+                if this.template_line_edge(true, false, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &gpui_kit::component::input::MoveEnd, _, cx| {
+                if this.template_line_edge(false, false, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &gpui_kit::component::input::SelectToStartOfLine, _, cx| {
+                if this.template_line_edge(true, true, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &gpui_kit::component::input::SelectToEndOfLine, _, cx| {
+                if this.template_line_edge(false, true, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             // In-place Introduce Variable: its options' Alt keys, its names' Up / Down
             // (a template field's lookup too).
             .capture_key_down(cx.listener(|this, e: &gpui_kit::KeyDownEvent, window, cx| {

@@ -1291,6 +1291,17 @@ impl Session {
         self.stops.get(self.current).and_then(|g| g.first().cloned())
     }
 
+    /// The current variable, for Select All with the caret in it.
+    pub fn around(&self, caret: usize) -> Option<Range<usize>> {
+        self.selection().filter(|r| r.start <= caret && caret <= r.end)
+    }
+
+    /// Where Home (or End, `start` false) goes with the caret in the current
+    /// variable: its start or end. `None` once there: the line's then.
+    pub fn edge(&self, caret: usize, start: bool) -> Option<usize> {
+        self.around(caret).map(|r| if start { r.start } else { r.end }).filter(|&edge| edge != caret)
+    }
+
     /// To the next variable; `None` past the last (the session ends at
     /// `end`).
     pub fn next(&mut self) -> Option<Range<usize>> {
@@ -1708,5 +1719,17 @@ mod tests {
         assert_eq!(text, "println(\"count = ${count}\")");
         assert_eq!(&text[m.caret - 5..m.caret], "count");
         assert_eq!(session.end, text.len());
+    }
+
+    #[test]
+    fn select_all_and_line_ends_stay_in_the_variable() {
+        // val [name] = name
+        let session = Session { stops: vec![vec![4..8, 11..15]], current: 0, end: 15 };
+        assert_eq!(session.around(4), Some(4..8));
+        assert_eq!(session.around(8), Some(4..8));
+        assert_eq!(session.around(12), None);
+        assert_eq!((session.edge(6, true), session.edge(6, false)), (Some(4), Some(8)));
+        assert_eq!((session.edge(4, true), session.edge(8, false)), (None, None));
+        assert_eq!((session.edge(3, true), session.edge(12, false)), (None, None));
     }
 }
