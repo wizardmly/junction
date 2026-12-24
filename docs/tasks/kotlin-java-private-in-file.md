@@ -5,7 +5,7 @@ features: 编辑器 › 代码补全
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/kotlin-java-private-in-file
-pr:
+pr: 755
 claimed: 2026-12-24
 files:
   - src/infra/index_code_model.rs
