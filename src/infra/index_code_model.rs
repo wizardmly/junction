@@ -99,6 +99,27 @@ impl<'a> IndexCodeModel<'a> {
         types.iter().map(|ty| presentation::short_type(ty)).collect()
     }
 
+    /// The classes around `at`, each with those it is in.
+    fn class_paths_around(&self, text: &str, at: usize) -> Vec<String> {
+        let line = text[..at].matches('\n').count() as u32;
+        let symbols = symbols::extract_shared(self.lang, text);
+        symbols.iter().filter(|s| s.kind.is_type() && s.line <= line && line <= s.end_line).map(nested_types::path_of).collect()
+    }
+
+    /// Whether the caret is where the file's own private member `m` can be
+    /// used: in its class, for Java in the same top-level one. A companion
+    /// object's members are the class's around it.
+    fn in_reach_of_private(&self, ctx: &CodeContext, entry: &FileEntry, m: &symbols::Symbol) -> bool {
+        let (Some(classes), Some(container)) = (&ctx.classes, m.container.as_deref()) else { return true };
+        if entry.lang == Lang::Java {
+            let top = |path: &str| path.split('.').next().map(str::to_owned);
+            return classes.iter().any(|c| top(c) == top(container));
+        }
+        let companion = entry.symbols.iter().any(|s| s.kind.is_type() && extensions::says(s, "companion") && nested_types::path_of(s) == container);
+        let class = container.rsplit_once('.').map(|(outer, _)| outer).filter(|_| companion).unwrap_or(container);
+        classes.iter().any(|c| c == class)
+    }
+
     /// The classes around `at` and the types above them.
     fn classes_around(&self, text: &str, at: usize) -> Vec<String> {
         let line = text[..at].matches('\n').count() as u32;
@@ -515,7 +536,8 @@ impl CodeModel for IndexCodeModel<'_> {
             _ => Vec::new(),
         };
         let inherited = (self.jvm() && receivers.is_some()).then(|| self.classes_around(text, start));
-        CodeContext { prefix: start..offset, member_access: receivers.is_some(), receivers: receivers.unwrap_or_default(), value_types, type_access, reference, inherited, in_comment_or_string, package, imports, implicit_packages }
+        let classes = self.jvm().then(|| self.class_paths_around(text, start));
+        CodeContext { prefix: start..offset, member_access: receivers.is_some(), receivers: receivers.unwrap_or_default(), value_types, type_access, reference, inherited, classes, in_comment_or_string, package, imports, implicit_packages }
     }
 
     fn locals(&self, text: &str, offset: usize) -> Vec<Candidate> {
@@ -649,9 +671,10 @@ impl CodeModel for IndexCodeModel<'_> {
                             !class_level && !m.kind.is_type() && m.kind != SymbolKind::EnumMember
                         };
                     let kept = |t: &presentation::CompletionText| {
-                        t.protected && path != self.path && ctx.inherited.as_ref().is_some_and(|c| !c.iter().any(|c| nav::owned_by(m.container.as_deref(), c))) && ((self.lang == Lang::Kotlin && kotlin) || ctx.package != self.package_of(path))
+                        t.protected && ctx.inherited.as_ref().is_some_and(|c| !c.iter().any(|c| nav::owned_by(m.container.as_deref(), c))) && ((self.lang == Lang::Kotlin && kotlin) || ctx.package != self.package_of(path))
                     };
-                    if !offered || text.is_some_and(|t| self.out_of_reach(path, t) || kept(t)) {
+                    let private = |t: &presentation::CompletionText| t.private && path == self.path && !self.in_reach_of_private(ctx, entry, m);
+                    if !offered || text.is_some_and(|t| self.out_of_reach(path, t) || kept(t) || private(t)) {
                         continue;
                     }
                     if self.lang == Lang::Kotlin && java && java_interop::is_renamed(&m.name, types) {
@@ -1269,12 +1292,64 @@ mod tests {
         assert_eq!(names("package a\nfun f() = Named."), ["Factory", "make"]);
         assert_eq!(names("package a\nfun f() = Named()."), ["size"]);
         assert_eq!(names("package a\nfun f() = Util."), ["help"]);
-        // In Repo's own file they are offered.
+        // In Repo's own file too, but in Repo.
         let own = IndexCodeModel::new(&index, Lang::Kotlin, "a/Repo.kt");
-        let text = format!("{repo}fun g(r: Repo) = r.");
-        let mut names: Vec<String> = complete_code::complete(&own, &text, text.len(), false, Some(ImportStyle::Kotlin)).items.into_iter().filter(|c| !of_any(&c.candidate.name)).map(|c| c.candidate.name).collect();
+        let names = |text: &str| {
+            let at = text.find('|').unwrap();
+            let out = complete_code::complete(&own, &text.replacen('|', "", 1), at, false, Some(ImportStyle::Kotlin));
+            let mut names: Vec<String> = out.items.into_iter().filter(|c| !of_any(&c.candidate.name)).map(|c| c.candidate.name).collect();
+            names.sort();
+            names
+        };
+        assert_eq!(names(&format!("{repo}fun g(r: Repo) = r.|")), ["id", "load"]);
+        assert_eq!(names(&repo.replace("fun load(): Int = id\n", "fun load(r: Repo): Int = r.|\n")), ["cache", "dao", "id", "load", "reload"]);
+        assert_eq!(names(&repo.replace("class Nested\n", "class Nested { fun n(r: Repo) = r.| }\n")), ["cache", "dao", "id", "load", "reload"]);
+    }
+
+    /// What `|` in the only file of a project lists of the names that start with `v`.
+    fn in_own_file(lang: Lang, path: &str, text: &str) -> Vec<String> {
+        let at = text.find('|').unwrap();
+        let text = text.replacen('|', "", 1);
+        let (_dir, index) = project(&[(path, &text)]);
+        let out = complete_code::complete(&IndexCodeModel::new(&index, lang, path), &text, at, false, IndexCodeModel::import_style(lang));
+        let mut names: Vec<String> = out.items.into_iter().map(|c| c.candidate).filter(|c| c.scope != Scope::Keyword && c.name.starts_with('v')).map(|c| c.name).collect();
         names.sort();
-        assert_eq!(names, ["cache", "dao", "id", "load", "reload"]);
+        names.dedup();
+        names
+    }
+
+    /// IntelliJ's completion/testData/basic/common/visibility.
+    #[test]
+    fn a_class_of_the_file_keeps_its_private_members() {
+        let of = |rest: &str| {
+            let base = "package a\n\nopen class Base(private val vParam: Int) {\n    val vPublic = 1\n    protected val vProtected = 1\n    private val vPrivate = 1\n\n    companion object {\n        val vShared = 1\n        protected val vShielded = 1\n        private val vSecret = 1\n    }\n\n    class Nested {\n        private val vNested = 1\n    }\n";
+            in_own_file(Lang::Kotlin, "a/InFile.kt", &format!("{base}{rest}"))
+        };
+        let instance = ["vParam", "vPrivate", "vProtected", "vPublic"];
+        assert_eq!(of("}\n\nfun f(b: Base) {\n    b.|\n}\n"), ["vPublic"]);
+        assert_eq!(of("}\n\nfun Base.f() {\n    v|\n}\n"), ["vPublic"]);
+        assert_eq!(of("}\n\nclass Other {\n    fun f(b: Base) {\n        b.|\n    }\n}\n"), ["vPublic"]);
+        assert_eq!(of("}\n\nclass Sub : Base(1) {\n    fun f() {\n        this.|\n    }\n}\n"), ["vProtected", "vPublic"]);
+        assert_eq!(of("\n    fun f(b: Base) {\n        b.|\n    }\n}\n"), instance);
+        assert_eq!(of("\n    fun f(b: Base) {\n        class Local {\n            fun g() {\n                b.|\n            }\n        }\n    }\n}\n"), instance);
+        // A nested class's own are not the outer one's.
+        assert!(of("\n    fun f(n: Nested) {\n        n.|\n    }\n}\n").is_empty());
+        // The companion object's are the class's.
+        assert_eq!(of("}\n\nfun f() {\n    Base.|\n}\n"), ["vShared"]);
+        assert_eq!(of("}\n\nclass Sub : Base(1) {\n    fun f() {\n        Base.|\n    }\n}\n"), ["vShared", "vShielded"]);
+        assert_eq!(of("\n    fun f() {\n        Base.|\n    }\n}\n"), ["vSecret", "vShared", "vShielded"]);
+    }
+
+    #[test]
+    fn a_java_files_private_members_are_its_top_level_classes() {
+        let of = |rest: &str| {
+            let base = "package a;\n\nclass Base {\n    public int vPublic;\n    protected int vProtected;\n    private int vPrivate;\n    private static int vStatic;\n\n    static class Nested {\n        private int vNested;\n    }\n";
+            in_own_file(Lang::Java, "a/InFile.java", &format!("{base}{rest}"))
+        };
+        assert_eq!(of("}\n\nclass Other {\n    void f(Base b) {\n        b.|\n    }\n}\n"), ["vProtected", "vPublic"]);
+        assert!(of("}\n\nclass Other {\n    void f() {\n        Base.|\n    }\n}\n").is_empty());
+        assert_eq!(of("\n    void f(Base b) {\n        b.|\n    }\n}\n"), ["vPrivate", "vProtected", "vPublic"]);
+        assert_eq!(of("\n    void f(Nested n) {\n        n.|\n    }\n}\n"), ["vNested"]);
     }
 
     #[test]

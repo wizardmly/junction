@@ -217,6 +217,10 @@ pub struct CodeContext {
     /// The classes around the caret and those above them: whose `protected`
     /// members a value has there. None when it has all.
     pub inherited: Option<Vec<String>>,
+    /// The classes of the file around the caret, each with those it is in
+    /// (`Outer.Inner`): whose `private` members a value has there. None when
+    /// it has all of the file's.
+    pub classes: Option<Vec<String>>,
     /// In a comment or a string: no popup.
     pub in_comment_or_string: bool,
     /// The file's package (JVM) or module, for auto-import.
