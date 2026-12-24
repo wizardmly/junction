@@ -286,8 +286,10 @@ impl<'a> IndexCodeModel<'a> {
     /// `this`.
     fn inherited_members(&self, text: &str, ctx: &CodeContext, symbols: &[symbols::Symbol]) -> Vec<Candidate> {
         let mut out = Vec::new();
+        let around = std::cell::OnceCell::new();
         for body in java_types::bodies(text, ctx.prefix.start) {
-            let mut classes = implicit_receivers::chain(self.index, &body.ty);
+            let ty = if body.anonymous { self.nested(&body.ty, around.get_or_init(|| self.classes_around(text, ctx.prefix.start)), &ctx.imports) } else { body.ty.clone() };
+            let mut classes = implicit_receivers::chain(self.index, &ty);
             // The classes above one being written are in its text.
             let written = symbols.iter().filter(|s| s.kind.is_type() && Some(&s.name) == classes.first()).flat_map(|s| s.supers.iter()).flat_map(|s| implicit_receivers::chain(self.index, s)).collect::<Vec<_>>();
             for class in written {
@@ -298,7 +300,7 @@ impl<'a> IndexCodeModel<'a> {
             if !body.anonymous {
                 classes.remove(0);
             }
-            let value_types = extensions::value_types_of(self.index, &body.ty, &classes);
+            let value_types = extensions::value_types_of(self.index, &ty, &classes);
             let of = CodeContext { receivers: classes, value_types, member_access: true, type_access: false, inherited: None, ..ctx.clone() };
             if !body.is_static {
                 out.extend(self.members(&of));
@@ -310,6 +312,20 @@ impl<'a> IndexCodeModel<'a> {
         }
         out.iter_mut().for_each(|c| c.scope = Scope::BaseMember);
         out
+    }
+
+    /// `Listener` as `Screen.Listener` where the file means that one, of
+    /// several of the name: it is imported, or one of the classes `around`
+    /// has it.
+    fn nested(&self, ty: &str, around: &[String], imports: &[String]) -> String {
+        let (class, args) = ty.split_at(ty.find('<').unwrap_or(ty.len()));
+        let outers: std::collections::HashSet<&str> = self.index.symbols_named(class).filter(|(_, _, s)| s.kind.is_type()).filter_map(|(_, _, s)| s.container.as_deref()?.rsplit('.').next()).collect();
+        if class.contains('.') || outers.is_empty() {
+            return ty.to_owned();
+        }
+        let imported = imports.iter().filter_map(|i| i.rsplit_once('.')).filter(|(_, name)| *name == class).map(|(outer, _)| outer.rsplit('.').next().unwrap_or(outer).to_owned());
+        let outer = imported.chain(around.iter().cloned()).find(|o| outers.contains(o.as_str()));
+        outer.map_or_else(|| ty.to_owned(), |outer| format!("{outer}.{class}{args}"))
     }
 
     /// The Kotlin files whose top level Java has as a class `wanted`, with
@@ -607,6 +623,16 @@ impl CodeModel for IndexCodeModel<'_> {
         }
         if self.lang == Lang::Java {
             out.extend(self.light_only(ctx));
+            // Every class is an `Object`, also where no file says so.
+            if !type_access && !types.is_empty() && !types.iter().any(|t| t == "Object") {
+                out.extend(self.members(&CodeContext { receivers: vec!["Object".to_owned()], value_types: Vec::new(), ..ctx.clone() }));
+            }
+            for c in out.iter_mut().filter(|c| c.owner.as_deref() == Some("Object")) {
+                c.scope = Scope::AnyValue;
+                if c.name == "getClass" && let Some(ty) = types.first() {
+                    c.type_text = Some(format!("Class<? extends {}>", ty.rsplit('.').next().unwrap_or(ty)));
+                }
+            }
         }
         as_properties(&mut out, &accessors);
         out
@@ -646,6 +672,11 @@ impl CodeModel for IndexCodeModel<'_> {
             for (path, entry, s) in self.index.symbols_named(name) {
                 // What the file's module and source set can't see isn't offered.
                 if path == self.path || !family.contains(&entry.lang) || matches!(s.kind, SymbolKind::Variable | SymbolKind::Constructor | SymbolKind::Module) || !self.index.modules.visible(self.path, path) {
+                    continue;
+                }
+                // Java has what Kotlin's files declare at their top level in
+                // their `TopicKt`, and no aliases.
+                if self.lang == Lang::Java && entry.lang == Lang::Kotlin && s.container.is_none() && (!s.kind.is_type() || s.kind == SymbolKind::TypeAlias) {
                     continue;
                 }
                 // Nor is what a function declares, or an object written in one.
@@ -1302,6 +1333,60 @@ mod tests {
         completion::kotlin_any_members(None).iter().any(|c| c.name == name)
     }
 
+    /// What Java lists at `|` in the class `Main`'s `body`, without keywords.
+    fn in_java(files: &[(&str, &str)], body: &str) -> Vec<String> {
+        let (_dir, index) = project(files);
+        let text = format!("package a;\n\nimport k.Topic;\n\npublic class Main extends Base {{\n{body}\n}}\n");
+        let at = text.find('|').unwrap();
+        let model = IndexCodeModel::new(&index, Lang::Java, "a/Main.java");
+        let out = complete_code::complete(&model, &text.replacen('|', "", 1), at, true, Some(ImportStyle::Java));
+        let shown = out.items.into_iter().map(|c| c.candidate).filter(|c| c.scope != Scope::Keyword);
+        shown.map(|c| format!("{}{}: {}", c.name, c.tail.unwrap_or_default(), c.type_text.unwrap_or_default())).collect()
+    }
+
+    #[test]
+    fn java_has_a_kotlin_classs_accessors() {
+        let files = [
+            ("k/LightTopic.kt", "package k\n\ndata class Topic(val title: String, var isRead: Boolean, private val secret: Int) {\n    fun load(n: Int? = 1): List<Topic> = x\n    internal fun own() {}\n    fun String.shown() {}\n    companion object {\n        const val MAX = 3\n        fun of(s: String): Topic = x\n        @JvmStatic fun make(): Topic = x\n    }\n}\nobject Store {\n    fun open() {}\n}\nenum class Kind { ONE }\nclass Box<T>(val value: T)\nfun Topic.shorten(): String = title\nval count = 1\n"),
+            ("a/LightBase.java", "package a;\n\npublic class Base {}\n"),
+        ];
+        let of = |code: &str| in_java(&files, &format!("    void f(Topic topic, k.Box<Topic> box) {{\n        {code}\n    }}"));
+        assert_eq!(
+            of("topic.|"),
+            ["component1(): String", "component2(): boolean", "copy(String title, boolean isRead, int secret): Topic", "getTitle(): String", "isRead(): boolean", "load(Integer n): List<Topic>", "setRead(boolean value): void", "shown(String $this$shown): void"]
+        );
+        assert_eq!(of("Topic.|"), ["Companion: Topic.Companion", "make(): Topic", "MAX: int"]);
+        assert_eq!(of("Topic.Companion.|"), ["make(): Topic", "of(String s): Topic"]);
+        assert_eq!(of("k.Store.|"), ["INSTANCE: Store"]);
+        assert_eq!(of("k.Store.INSTANCE.|"), ["open(): void"]);
+        assert_eq!(of("k.Kind.|"), ["getEntries(): EnumEntries<Kind>", "ONE: ", "valueOf(String value): Kind", "values(): Kind[]"]);
+        assert_eq!(of("box.|"), ["getValue(): Topic"]);
+        let object = ("java/lang/Object.java", "package java.lang;\n\npublic class Object {\n    public final native Class<?> getClass();\n    public String toString() { return null; }\n    protected void finalize() {}\n}\n");
+        assert_eq!(in_java(&[files[0], files[1], object], "    void f(k.Box<Topic> box) {\n        box.|\n    }"), ["getValue(): Topic", "getClass(): Class<? extends Box>", "toString(): String"]);
+        // The file's top level is a class.
+        assert_eq!(of("k.LightTopicKt.|"), ["getCount(): int", "shorten(Topic $this$shorten): String"]);
+        assert_eq!(of("LightT|"), ["LightTopicKt (k): "]);
+        assert_eq!(of("shor|"), [""; 0]);
+    }
+
+    #[test]
+    fn java_inherits_static_members_and_an_anonymous_classs() {
+        let files = [
+            ("k/PlainTopic.kt", "package k\n\nclass Topic\n"),
+            ("z/OtherSocket.java", "package z;\n\npublic class Socket {\n    public interface Listener {\n        void onLost();\n    }\n}\n"),
+            ("a/ScopedBase.java", "package a;\n\npublic class Base {\n    public static final int LIMIT = 1;\n    public static Base create() { return null; }\n    protected int count;\n    protected void onStart() {}\n    public interface Listener {\n        void onClick(int which);\n        default void onLong() {}\n    }\n}\n"),
+        ];
+        let of = |body: &str| in_java(&files, &format!("    private static int own;\n    private int field;\n{body}")).into_iter().filter(|c| !c.starts_with(|c: char| c.is_uppercase() && c != 'L')).collect::<Vec<_>>();
+        assert_eq!(of("    void f() {\n        |\n    }"), ["f(): void", "field: int", "own: int", "count: int", "create(): Base", "LIMIT: int", "Listener: ", "onStart(): void"]);
+        assert_eq!(of("    static void f() {\n        |\n    }"), ["f(): void", "own: int", "create(): Base", "LIMIT: int", "Listener: "]);
+        assert_eq!(of("    static void f() {\n        cre|\n    }"), ["create(): Base"]);
+        // Its own `which` is not seen outside of it.
+        let listener = |code: &str, after: &str| format!("    static void f() {{\n        new Listener() {{\n            int taps;\n            public void onClick(int which) {{\n                {code}\n            }}\n        }};\n        {after}\n    }}");
+        assert_eq!(of(&listener("on|", "")), ["onClick(int which): void", "onLong(): void"]);
+        assert_eq!(of(&listener("ta|", "")), ["taps: int"]);
+        assert_eq!(of(&listener("", "ta|")), [""; 0]);
+    }
+
     const COLLECTIONS: &str = "package kotlin.collections\n\npublic inline fun <T, R> Iterable<T>.map(transform: (T) -> R): List<R> = x\npublic fun <T> List<T>.last(): T = x\npublic inline fun <T> Iterable<T>.last(predicate: (T) -> Boolean): T = x\npublic fun <T : Comparable<T>> Iterable<T>.sorted(): List<T> = x\npublic fun <T> Iterable<T>.joinToString(separator: CharSequence = \", \", transform: ((T) -> CharSequence)? = null): String = x\npublic val <T> List<T>.lastIndex: Int get() = 0\ninternal fun <T> List<T>.hidden() {}\nprivate fun <T> List<T>.own() {}\npublic inline fun <T> T.let(block: (T) -> Int) {}\n";
 
     #[test]
@@ -1590,7 +1675,7 @@ mod tests {
             complete_code::complete(&model, &text, at, false, Some(ImportStyle::Java)).items.into_iter().map(|c| c.candidate.name).collect()
         };
         assert_eq!(listed("void f()"), ["count", "counted", "COUNT", "Counting"]);
-        assert_eq!(listed("static void f()"), ["Counting"]);
+        assert_eq!(listed("static void f()"), ["COUNT", "Counting"]);
     }
 
     #[test]
