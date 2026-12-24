@@ -5,7 +5,7 @@ features: Problems
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/syntax-error-places
-pr:
+pr: 756
 claimed: 2026-12-24
 files: [src/index/java_syntax/, src/infra/tree_sitter_syntax.rs, vendor/gpui-base/src/input/base/]
 ---
