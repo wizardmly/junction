@@ -206,7 +206,7 @@ pub fn class_at(lang: Lang, text: &str, offset: usize, unit: &str) -> Result<Cla
             header: header.to_owned(),
             name,
             type_params,
-            is_object: class.kind() == "object_declaration",
+            is_object: symbols::is_kotlin_object(class, text),
             primary_constructor,
             uninitialized,
             fields,
@@ -234,7 +234,7 @@ pub fn class_at(lang: Lang, text: &str, offset: usize, unit: &str) -> Result<Cla
         None if members.is_empty() => (body.start_byte() + 1, false, Some(body.byte_range())),
         None => (body.start_byte() + 1, false, None),
     };
-    Ok(ClassInfo { header: header.to_owned(), name, type_params, is_object: class.kind() == "object_declaration", primary_constructor, uninitialized, fields, methods, method_ranges, insert_at, after_member, tight, body: true, indent, class_indent, empty_body })
+    Ok(ClassInfo { header: header.to_owned(), name, type_params, is_object: symbols::is_kotlin_object(class, text), primary_constructor, uninitialized, fields, methods, method_ranges, insert_at, after_member, tight, body: true, indent, class_indent, empty_body })
 }
 
 /// The text to insert for generated members at `info`'s place.

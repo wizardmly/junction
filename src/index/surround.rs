@@ -531,7 +531,7 @@ pub fn when_branches(text: &str, range: Range<usize>, classes: super::catches::C
                             let shown = if outer.is_empty() { sub.to_owned() } else { format!("{}.{sub}", outer.join(".")) };
                             if !seen.contains(&shown) {
                                 seen.push(shown.clone());
-                                out.push(if n.kind() == "object_declaration" { shown } else { format!("is {shown}") });
+                                out.push(if symbols::is_kotlin_object(n, &sub_file) { shown } else { format!("is {shown}") });
                             }
                         }
                     }
