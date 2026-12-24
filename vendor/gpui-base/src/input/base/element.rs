@@ -2172,6 +2172,55 @@ impl<M: InputModeKind> TextElement<M> {
         chips
     }
 
+    /// Junction: a diagnostic at a line's end (`foo(1` without its `;`) has no
+    /// glyph to underline: its squiggle is one column wide, past the end.
+    fn layout_line_end_squiggles(
+        state: &InputBaseState<M>,
+        last_layout: &LastLayout,
+        font: &gpui::Font,
+        font_size: Pixels,
+        window: &mut Window,
+    ) -> Vec<(usize, Point<Pixels>, ShapedLine)> {
+        let Some(diagnostics) = state.mode.diagnostics().filter(|set| !set.is_empty()) else {
+            return Vec::new();
+        };
+        let mut squiggles = Vec::new();
+        for (vi, &line) in last_layout.visible_buffer_lines.iter().enumerate() {
+            let layout = &last_layout.lines[vi];
+            let end = last_layout.visible_line_byte_offsets[vi] + layout.len();
+            let Some(severity) = diagnostics
+                .range(end..end + 1)
+                .filter(|entry| entry.range.start == end)
+                .map(|entry| entry.severity)
+                .min_by_key(|severity| match severity {
+                    crate::input::DiagnosticSeverity::Error => 0,
+                    crate::input::DiagnosticSeverity::Warning => 1,
+                    crate::input::DiagnosticSeverity::Info => 2,
+                    crate::input::DiagnosticSeverity::Hint => 3,
+                })
+            else {
+                continue;
+            };
+            if last_layout.fold_chip(line).is_some() {
+                continue;
+            }
+            let Some(at) = layout.position_for_index(layout.len(), last_layout, false) else {
+                continue;
+            };
+            let style = diagnostic_highlight_style(severity, state.editor_style.diagnostics);
+            let run = TextRun {
+                len: 1,
+                font: font.clone(),
+                color: gpui::transparent_black(),
+                background_color: None,
+                underline: style.underline,
+                strikethrough: None,
+            };
+            squiggles.push((line, at, window.text_system().shape_line(" ".into(), font_size, &[run], None)));
+        }
+        squiggles
+    }
+
     /// Junction: paints a line with what a collapsed fold hides left out: the
     /// visual rows below the placeholder's, and its row from the placeholder on.
     fn with_fold_clip(
@@ -2525,6 +2574,9 @@ pub(super) struct PrepaintState {
     document_color_paths: Vec<(Path<Pixels>, Hsla)>,
     range_decoration_fills: Vec<(Path<Pixels>, Hsla)>,
     range_decoration_frames: Vec<(Path<Pixels>, Hsla)>,
+    /// Junction: the squiggles past a line's end, by buffer line, with their
+    /// place relative to the line.
+    line_end_squiggles: Vec<(usize, Point<Pixels>, ShapedLine)>,
     hover_definition_hitbox: Option<Hitbox>,
     indent_guides_path: Option<Path<Pixels>>,
     /// The whole input, for deciding whether a long press started in it.
@@ -3013,6 +3065,8 @@ impl<M: InputModeKind> Element for TextElement<M> {
         last_layout.lines = Rc::new(lines);
         last_layout.fold_chips =
             Self::layout_fold_chips(state, &last_layout, &style.font(), text_size, text_color, window);
+        let line_end_squiggles =
+            Self::layout_line_end_squiggles(state, &last_layout, &style.font(), text_size, window);
 
         let (ghost_first_line, ghost_lines) = Self::layout_inline_completion(
             state,
@@ -3199,6 +3253,7 @@ impl<M: InputModeKind> Element for TextElement<M> {
             document_color_paths,
             range_decoration_fills,
             range_decoration_frames,
+            line_end_squiggles,
             indent_guides_path,
             fold_icon_layout,
             ghost_first_line,
@@ -3405,6 +3460,9 @@ impl<M: InputModeKind> Element for TextElement<M> {
                     cx,
                 );
             });
+            for (_, at, squiggle) in prepaint.line_end_squiggles.iter().filter(|(line, ..)| *line == row) {
+                _ = squiggle.paint(p + *at, line_height, TextAlign::Left, None, window, cx);
+            }
             for chip in prepaint.last_layout.fold_chips.iter().filter(|chip| chip.buffer_line == row) {
                 let chip_origin = p + chip.origin;
                 window.paint_quad(
