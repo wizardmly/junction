@@ -8,6 +8,7 @@ pub mod light_members;
 pub mod sources;
 pub mod symbols;
 pub mod bridge;
+mod broken_bodies;
 pub mod store;
 pub mod libraries;
 pub mod nav;

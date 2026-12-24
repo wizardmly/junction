@@ -404,14 +404,14 @@ pub fn blank_type_annotations(text: &str) -> std::borrow::Cow<'_, str> {
 }
 
 /// Kotlin's modifiers, which the grammar also reads as identifiers.
-const KOTLIN_MODIFIERS: &[&str] = &[
+pub(super) const KOTLIN_MODIFIERS: &[&str] = &[
     "public", "private", "protected", "internal", "abstract", "final", "open", "sealed", "data", "enum", "annotation",
     "inner", "value", "companion", "override", "lateinit", "suspend", "inline", "infix", "operator", "tailrec",
     "external", "const", "expect", "actual",
 ];
 
 /// The keywords a declaration's modifiers come before.
-const KOTLIN_DECLARATION_KEYWORDS: &[&str] = &["fun", "class", "object", "interface", "val", "var", "typealias"];
+pub(super) const KOTLIN_DECLARATION_KEYWORDS: &[&str] = &["fun", "class", "object", "interface", "val", "var", "typealias"];
 
 /// How many times [kotlin_reread] parses a text again.
 const REREAD_ROUNDS: usize = 8;
@@ -739,16 +739,27 @@ pub fn extract_shared(lang: Lang, text: &str) -> std::sync::Arc<Vec<Symbol>> {
 pub fn extract(lang: Lang, text: &str) -> Vec<Symbol> {
     let Some(tree) = parse(lang, text) else { return Vec::new() };
     let symbols = extract_from(lang, text, &tree);
-    if !tree.root_node().has_error() {
+    if !misses(lang, text, &tree) {
         return symbols;
     }
     // One unfinished line (`val x = (1 + )`) can make the parser's
     // recovery swallow the rest of the file; IntelliJ's PSI keeps the
     // declarations around an error.
-    match recovered(lang, text, &tree).map(|(text, tree)| extract_from(lang, &text, &tree)) {
-        Some(more) if more.len() > symbols.len() => more,
-        _ => symbols,
-    }
+    let Some((repaired, tree)) = recovered(lang, text, &tree) else { return symbols };
+    let more = extract_from(lang, &repaired, &tree);
+    // What was swallowed can look like fields and functions, more of them
+    // than there are: it is enough that no more than the unfinished one is
+    // blanked.
+    let blanked: Vec<bool> = text.lines().zip(repaired.lines()).map(|(line, now)| line != now).collect();
+    let declares = |s: &&Symbol| s.kind.is_type() || s.kind.is_callable();
+    let lost = symbols.iter().filter(declares).filter(|s| blanked.get(s.line as usize).is_some_and(|b| *b)).count();
+    let types = |all: &[Symbol]| all.iter().filter(|s| s.kind.is_type()).count();
+    if more.len() > symbols.len() || lost <= 1 && (!tree.root_node().has_error() || types(&more) >= types(&symbols)) { more } else { symbols }
+}
+
+/// Whether `tree` can lack declarations that `text` has.
+pub fn misses(lang: Lang, text: &str, tree: &Tree) -> bool {
+    tree.root_node().has_error() || lang == Lang::Kotlin && super::broken_bodies::cut_short(text)
 }
 
 /// Files bigger than this aren't parsed again to recover from errors.
@@ -764,9 +775,14 @@ pub fn recovered(lang: Lang, text: &str, tree: &Tree) -> Option<(String, Tree)> 
     if text.len() > RECOVER_MAX {
         return None;
     }
-    let mut bytes = text.as_bytes().to_vec();
-    let mut tree = tree.clone();
-    let mut blanked_any = false;
+    // The unfinished statements in bodies first.
+    let repaired = super::broken_bodies::blanked(lang, text, tree);
+    let mut tree = match &repaired {
+        Some(repaired) => parse_fresh(lang, repaired)?,
+        None => tree.clone(),
+    };
+    let mut blanked_any = repaired.is_some();
+    let mut bytes = repaired.unwrap_or_else(|| text.to_owned()).into_bytes();
     for _ in 0..RECOVER_ROUNDS {
         let rows = error_rows(tree.root_node());
         let mut changed = false;
@@ -821,7 +837,7 @@ pub fn error_rows(root: tree_sitter::Node) -> Vec<usize> {
 
 /// Replaces line `row`'s bytes (not its line break) with spaces; whether
 /// anything changed.
-fn blank_line(bytes: &mut [u8], row: usize) -> bool {
+pub(super) fn blank_line(bytes: &mut [u8], row: usize) -> bool {
     let mut start = 0;
     for _ in 0..row {
         match bytes[start..].iter().position(|b| *b == b'\n') {
@@ -837,7 +853,7 @@ fn blank_line(bytes: &mut [u8], row: usize) -> bool {
 }
 
 /// A parse of `text` that neither uses nor fills the recent trees.
-fn parse_fresh(lang: Lang, text: &str) -> Option<Tree> {
+pub(super) fn parse_fresh(lang: Lang, text: &str) -> Option<Tree> {
     let blanked = if lang == Lang::Kotlin { blank_type_annotations(text) } else { std::borrow::Cow::Borrowed(text) };
     let mut parser = Parser::new();
     parser.set_language(&lang.grammar()).ok()?;

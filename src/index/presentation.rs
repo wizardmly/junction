@@ -25,7 +25,7 @@ pub fn member_texts(lang: Lang, text: &str) -> HashMap<(u32, String), String> {
     }
     let Some(tree) = symbols::parse(lang, text) else { return out };
     // Past an error that swallowed declarations, as the symbols are.
-    let recovered = if tree.root_node().has_error() { symbols::recovered(lang, text, &tree) } else { None };
+    let recovered = if symbols::misses(lang, text, &tree) { symbols::recovered(lang, text, &tree) } else { None };
     let (text, tree) = match &recovered {
         Some((text, tree)) => (text.as_str(), tree.clone()),
         None => (text, tree),
@@ -110,7 +110,7 @@ pub fn completion_texts(lang: Lang, text: &str, row: Option<u32>) -> HashMap<(u3
         return out;
     }
     let Some(tree) = symbols::parse(lang, text) else { return out };
-    let recovered = if tree.root_node().has_error() { symbols::recovered(lang, text, &tree) } else { None };
+    let recovered = if symbols::misses(lang, text, &tree) { symbols::recovered(lang, text, &tree) } else { None };
     let (text, tree) = match &recovered {
         Some((text, tree)) => (text.as_str(), tree.clone()),
         None => (text, tree),
