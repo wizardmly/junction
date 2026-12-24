@@ -20,6 +20,7 @@ use crate::index::lambda_names;
 use crate::index::lang::Lang;
 use crate::index::light_members::{self, Holder, LightMember};
 use crate::index::nav;
+use crate::index::nested_types;
 use crate::index::presentation;
 use crate::index::store::{FileEntry, ProjectIndex};
 use crate::index::symbols::{self, SymbolKind};
@@ -288,10 +289,10 @@ impl<'a> IndexCodeModel<'a> {
         let mut out = Vec::new();
         let around = std::cell::OnceCell::new();
         for body in java_types::bodies(text, ctx.prefix.start) {
-            let ty = if body.anonymous { self.nested(&body.ty, around.get_or_init(|| self.classes_around(text, ctx.prefix.start)), &ctx.imports) } else { body.ty.clone() };
+            let ty = if body.anonymous { self.nested(&body.ty, around.get_or_init(|| self.classes_around(text, ctx.prefix.start)), &ctx.imports) } else { body.path.clone() };
             let mut classes = implicit_receivers::chain(self.index, &ty);
             // The classes above one being written are in its text.
-            let written = symbols.iter().filter(|s| s.kind.is_type() && Some(&s.name) == classes.first()).flat_map(|s| s.supers.iter()).flat_map(|s| implicit_receivers::chain(self.index, s)).collect::<Vec<_>>();
+            let written = symbols.iter().filter(|s| s.kind.is_type() && classes.first().is_some_and(|c| nav::names_type(s, c))).flat_map(|s| s.supers.iter()).flat_map(|s| implicit_receivers::chain(self.index, s)).collect::<Vec<_>>();
             for class in written {
                 if !classes.contains(&class) {
                     classes.push(class);
@@ -326,6 +327,32 @@ impl<'a> IndexCodeModel<'a> {
         let imported = imports.iter().filter_map(|i| i.rsplit_once('.')).filter(|(_, name)| *name == class).map(|(outer, _)| outer.rsplit('.').next().unwrap_or(outer).to_owned());
         let outer = imported.chain(around.iter().cloned()).find(|o| outers.contains(o.as_str()));
         outer.map_or_else(|| ty.to_owned(), |outer| format!("{outer}.{class}{args}"))
+    }
+
+    fn shown(&self, mut c: Candidate) -> Candidate {
+        if self.lang == Lang::Java {
+            as_java_shows(&mut c);
+        }
+        c
+    }
+
+    /// Keeps, of the classes called `class` or in one, those of the package
+    /// that the file means by it: the one imported, its own, one imported
+    /// with `.*`.
+    fn of_scope(&self, ctx: &CodeContext, class: &str, found: &mut Vec<(&str, &FileEntry, &symbols::Symbol)>) {
+        if found.len() < 2 {
+            return;
+        }
+        let imported = |package: &str, name: &str| ctx.imports.iter().any(|i| i.strip_suffix(name).and_then(|i| i.strip_suffix('.')) == Some(package));
+        let tiers: [&dyn Fn(&str) -> bool; 4] = [&|p| imported(p, class), &|p| ctx.package.as_deref() == Some(p), &|p| imported(p, "*"), &|p| p == "java.lang"];
+        for tier in tiers {
+            let seen: Vec<bool> = found.iter().map(|(path, _, _)| self.package_of(path).is_some_and(|p| tier(&p))).collect();
+            if seen.contains(&true) {
+                let mut seen = seen.into_iter();
+                found.retain(|_| seen.next() == Some(true));
+                return;
+            }
+        }
     }
 
     /// The Kotlin files whose top level Java has as a class `wanted`, with
@@ -477,6 +504,7 @@ impl CodeModel for IndexCodeModel<'_> {
         crate::index::locals::visible(self.lang, text, offset)
             .into_iter()
             .map(|v| Candidate { flavor: Flavor { read_only: v.read_only, ..Flavor::default() }, type_text: v.ty, ..Candidate::new(v.name, if v.param { CandidateKind::Parameter } else { CandidateKind::Local }, Scope::Local) })
+            .map(|c| self.shown(c))
             .collect()
     }
 
@@ -515,7 +543,7 @@ impl CodeModel for IndexCodeModel<'_> {
                     _ if s.kind.is_type() && c.owner.is_none() => describe_type(&mut c, package.as_deref()),
                     _ => {}
                 }
-                c
+                self.shown(c)
             })
             .collect()
     }
@@ -532,8 +560,15 @@ impl CodeModel for IndexCodeModel<'_> {
         for (depth, ty) in types.iter().enumerate() {
             // A smart cast's `Outer.Inner`: that class only, not others of its name.
             let simple = ty.rsplit('.').next().unwrap_or(ty);
-            for (path, entry, s) in self.index.symbols_named(simple) {
-                if !s.kind.is_type() || !nav::names_type(s, ty) || !family.contains(&entry.lang) || !seen_files.insert((path.to_owned(), ty.clone())) {
+            let mut classes: Vec<_> = self.index.symbols_named(simple).filter(|(_, entry, s)| s.kind.is_type() && nav::names_type(s, ty) && family.contains(&entry.lang)).collect();
+            if self.lang == Lang::Java && depth == 0 {
+                self.of_scope(ctx, ty.split('.').next().unwrap_or(ty), &mut classes);
+            }
+            if self.lang == Lang::Java {
+                nested_types::named_by_java(ty, &mut classes);
+            }
+            for (path, entry, s) in classes {
+                if !seen_files.insert((path.to_owned(), ty.clone())) {
                     continue;
                 }
                 let scope = if ProjectIndex::is_external(path) { Scope::Library } else { Scope::Project };
@@ -628,6 +663,9 @@ impl CodeModel for IndexCodeModel<'_> {
             // Every class is an `Object`, also where no file says so.
             if !type_access && !types.is_empty() && !types.iter().any(|t| t == "Object") {
                 out.extend(self.members(&CodeContext { receivers: vec!["Object".to_owned()], value_types: Vec::new(), ..ctx.clone() }));
+            }
+            for c in out.iter_mut() {
+                as_java_shows(c);
             }
             for c in out.iter_mut().filter(|c| c.owner.as_deref() == Some("Object")) {
                 c.scope = Scope::AnyValue;
@@ -854,6 +892,9 @@ impl CodeModel for IndexCodeModel<'_> {
                 }
             } else if let Some(text) = text {
                 describe(c, &self.seen(&path, text), package.as_deref());
+                if self.lang == Lang::Java {
+                    as_java_shows(c);
+                }
             }
             match text {
                 Some(text) => !self.out_of_reach(&path, text),
@@ -1015,6 +1056,16 @@ fn describe(c: &mut Candidate, text: &presentation::CompletionText, package: Opt
     c.lambda_names = text.lambda_names.clone();
     c.tail = Some(params + &tail).filter(|t| !t.is_empty());
     c.type_text = Some(ty.unwrap_or_default());
+}
+
+/// The types of a Java member without what they are in, as IntelliJ shows
+/// them: `Set<Entry<K, V>>` for a `Set<Map.Entry<K, V>>`.
+fn as_java_shows(c: &mut Candidate) {
+    // The tail has the package of a class or of what isn't a member.
+    let params = (c.location.is_none() && !c.kind.is_type()).then_some([&mut c.tail, &mut c.trailing]);
+    for text in params.into_iter().flatten().chain([&mut c.type_text]).flatten().filter(|t| t.contains('.')) {
+        *text = nested_types::presentable(text);
+    }
 }
 
 /// A top-level type's tail: ` (package)`.
@@ -1378,6 +1429,29 @@ mod tests {
     }
 
     #[test]
+    fn a_nested_java_class_is_the_one_meant_where_it_is_named() {
+        let files = [
+            ("k/NestDialog.java", "package k;\n\npublic class NestDialog {\n    public static class Builder extends Base {\n        public Builder setTitle(String s) { return this; }\n        public NestDialog create() { return null; }\n        public java.util.List<Entry> entries() { return null; }\n        public Entry[] all() { return null; }\n        public void put(java.util.Map.Entry<String, Entry> e) {}\n    }\n    public static class Base { public Builder reset() { return null; } }\n    public static class Entry { public void inDialog() {} }\n}\n"),
+            ("k/NestRequest.java", "package k;\n\npublic class NestRequest {\n    public static class Builder extends Base {\n        public Builder url(String s) { return this; }\n        public static Builder of() { return null; }\n    }\n    public static class Base { public void clear() {} }\n    public static class Entry { public void inRequest() {} }\n    public Builder newBuilder() { return null; }\n    public static final Entry EMPTY = null;\n}\n"),
+            ("a/NestOwn.java", "package a;\n\npublic class NestOwn extends k.NestDialog {\n    public Entry one() { return null; }\n}\n"),
+            ("a/NestBase.java", "package a;\n\npublic class Base {}\n"),
+        ];
+        let of = |code: &str| in_java(&files, &format!("    k.NestDialog.Builder made;\n    void f(k.NestRequest r, NestOwn own) {{\n        {code}\n    }}")).into_iter().map(|c| c.split('(').next().unwrap().to_owned()).collect::<Vec<_>>();
+        let builder = ["all", "create", "entries", "put", "reset", "setTitle"];
+        assert_eq!(of("made.|"), builder);
+        assert_eq!(of("made.setTitle(\"\").|"), builder);
+        assert_eq!(of("made.reset().|"), builder);
+        assert_eq!(of("r.newBuilder().url(\"\").|"), ["clear", "url"]);
+        assert_eq!(of("made.all()[0].|"), ["inDialog"]);
+        assert_eq!(of("for (var e : made.all()) e.|"), ["inDialog"]);
+        assert_eq!(of("own.one().|"), ["inDialog"]);
+        assert_eq!(of("k.NestRequest.Builder.|"), ["of"]);
+        // Its types by their own names.
+        let shown = in_java(&files, "    void f(k.NestDialog.Builder made) { made.|");
+        assert!(shown.contains(&"put(Entry<String, Entry> e): void".to_owned()) && shown.contains(&"entries(): List<Entry>".to_owned()), "{shown:?}");
+    }
+
+    #[test]
     fn java_has_a_kotlin_classs_accessors() {
         let files = [
             ("k/LightTopic.kt", "package k\n\ndata class Topic(val title: String, var isRead: Boolean, private val secret: Int) {\n    fun load(n: Int? = 1): List<Topic> = x\n    internal fun own() {}\n    fun String.shown() {}\n    companion object {\n        const val MAX = 3\n        fun of(s: String): Topic = x\n        @JvmStatic fun make(): Topic = x\n    }\n}\nobject Store {\n    fun open() {}\n}\nenum class Kind { ONE }\nclass Box<T>(val value: T)\nfun Topic.shorten(): String = title\nval count = 1\n"),
@@ -1388,7 +1462,7 @@ mod tests {
             of("topic.|"),
             ["component1(): String", "component2(): boolean", "copy(String title, boolean isRead, int secret): Topic", "getTitle(): String", "isRead(): boolean", "load(Integer n): List<Topic>", "setRead(boolean value): void", "shown(String $this$shown): void"]
         );
-        assert_eq!(of("Topic.|"), ["Companion: Topic.Companion", "make(): Topic", "MAX: int"]);
+        assert_eq!(of("Topic.|"), ["Companion: Companion", "make(): Topic", "MAX: int"]);
         assert_eq!(of("Topic.Companion.|"), ["make(): Topic", "of(String s): Topic"]);
         assert_eq!(of("k.Store.|"), ["INSTANCE: Store"]);
         assert_eq!(of("k.Store.INSTANCE.|"), ["open(): void"]);

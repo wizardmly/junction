@@ -168,7 +168,7 @@ pub fn receiver_type(index: &super::store::ProjectIndex, lang: Lang, text: &str,
     // With its type arguments when they are all known.
     let full = match lang {
         Lang::Kotlin => super::kotlin_types::receiver_type(index, &probe, start),
-        _ => super::java_types::receiver_type(index, &probe, start),
+        _ => super::java_types::written_receiver_type(index, &probe, start),
     };
     let full = full.map(|t| if super::kotlin_types::is_complete(&t) { t } else { super::kotlin_types::class_name(&t) });
     full.or_else(|| super::nav::member_receivers(index, lang, &probe, start)?.into_iter().next())

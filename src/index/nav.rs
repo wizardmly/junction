@@ -570,7 +570,10 @@ pub fn type_qualified(lang: Lang, text: &str, start: usize, receiver: &str) -> b
     let before = before.trim_end();
     let begin = before.rfind(|c: char| !is_word_char(c)).map_or(0, |i| i + before[i..].chars().next().unwrap().len_utf8());
     let word = &before[begin..];
-    word.starts_with(|c: char| c.is_uppercase()) && word == receiver
+    // `Dialog.Builder`; not `Repo.INSTANCE`, whose type isn't known, nor
+    // `Repo.Companion`, a value.
+    let nested = || word.contains(char::is_lowercase) && word != "Companion" && receiver.rsplit('.').next() == Some(word);
+    word.starts_with(|c: char| c.is_uppercase()) && (word == receiver || nested())
 }
 
 /// The lines of the type a private declaration on `line` is used in:
@@ -609,11 +612,23 @@ pub fn effectively_internal(symbols: &[super::symbols::Symbol], lines: &[&str], 
 /// member is being accessed, otherwise the receiver's type and its
 /// supertypes, nearest first (empty when unknown).
 pub fn member_receivers(index: &ProjectIndex, lang: Lang, text: &str, start: usize) -> Option<Vec<String>> {
+    let java = || {
+        let types = if lang == Lang::Java { super::java_types::value_types(index, text, start) } else { Vec::new() };
+        let above = types.iter().skip(1).filter(|ty| *ty != "Object");
+        let classes: Vec<String> = types.iter().take(1).chain(above).map(|ty| super::kotlin_types::class_name(ty)).collect();
+        (!classes.is_empty()).then_some(classes)
+    };
     let Some((q, at)) = qualifier(text, start) else {
-        // `"text".`, `(a ?: b).`: no name before the dot.
+        // `"text".`, `(a ?: b).`, `topics[0].`: no name before the dot.
+        if lang == Lang::Java && text[..code_before(text, start)].ends_with('.') {
+            return Some(java().unwrap_or_default());
+        }
         let ty = (lang == Lang::Kotlin && text[..code_before(text, start)].ends_with('.')).then(|| super::kotlin_types::receiver_type(index, text, start))??;
         return Some(with_supers(index, super::kotlin_types::class_name(&ty)));
     };
+    if let Some(types) = java() {
+        return Some(types);
+    }
     if let Some(receiver) = receiver_type(index, lang, text, start, 0) {
         return Some(with_supers(index, receiver));
     }
@@ -1383,7 +1398,7 @@ fn java_accessors(index: &ProjectIndex, text: &str, name: &str, end: usize, rece
 
 /// Whether the file at `path` declares into `package` (`a/b`), by its
 /// folders; `a/Outer` also takes the classes nested in `a/Outer.java`.
-fn in_jvm_package(path: &str, package: &str) -> bool {
+pub(super) fn in_jvm_package(path: &str, package: &str) -> bool {
     let path = format!("/{}", path.replace('\\', "/"));
     let suffix = format!("/{package}");
     let (parent, file) = path.rsplit_once('/').unwrap_or(("", &path));

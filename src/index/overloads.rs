@@ -602,7 +602,9 @@ pub(super) fn java_cost(index: &ProjectIndex, param: &str, ty: &str) -> Option<u
         };
     }
     let (want, has) = (parts(param).0, parts(ty).0);
-    if want == has {
+    // `Entry` and `Dialog.Entry`: as each is written.
+    let same = |a: &str, b: &str| a == b || a.contains('.') != b.contains('.') && a.rsplit('.').next() == b.rsplit('.').next();
+    if same(want, has) {
         return Some(0);
     }
     const WIDER: &[&str] = &["byte", "short", "int", "long", "float", "double"];
@@ -631,7 +633,7 @@ pub(super) fn java_cost(index: &ProjectIndex, param: &str, ty: &str) -> Option<u
     if is_type_parameter(want) {
         return Some(GENERIC);
     }
-    match extensions::above(index, ty).iter().position(|t| parts(t).0 == want) {
+    match extensions::above(index, ty).iter().position(|t| same(parts(t).0, want)) {
         Some(i) => Some(i as u32),
         // Neither class is known to be another: a type parameter with a
         // longer name, `KeyT`.

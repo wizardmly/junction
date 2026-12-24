@@ -12,7 +12,7 @@ use super::kotlin_types::{self, filled, is_complete, unify};
 use super::lang::Lang;
 use super::nav::{self, Target};
 use super::store::ProjectIndex;
-use super::{extensions, implicit_receivers, java_types};
+use super::{extensions, implicit_receivers, java_types, nested_types};
 use crate::domain::java_in_kotlin;
 use crate::domain::parameter_info as pi;
 
@@ -29,6 +29,12 @@ pub struct Declared {
     class_params: Vec<String>,
     /// What a Kotlin extension extends.
     receiver: Option<String>,
+}
+
+/// The class of `Dialog.Entry<K>` by its own name, `Entry`.
+fn simple(ty: &str) -> &str {
+    let class = parts(ty).0;
+    class.rsplit('.').next().unwrap_or(class)
 }
 
 impl Declared {
@@ -74,19 +80,19 @@ impl Declared {
     pub fn shown(&self, call: &Call) -> Vec<String> {
         let bound = self.bound(call);
         let java_in_kotlin = call.lang == Lang::Kotlin && self.lang == Lang::Java;
-        self.params
-            .iter()
-            .map(|p| {
-                let p = if java_in_kotlin { java_in_kotlin::parameter(p) } else { p.clone() };
-                if bound.is_empty() {
-                    return p;
-                }
-                match type_range(if java_in_kotlin { Lang::Kotlin } else { self.lang }, &p) {
-                    Some(ty) => format!("{}{}{}", &p[..ty.start], filled(&p[ty.clone()], &bound).replace("?!", "?"), &p[ty.end..]),
-                    None => p,
-                }
-            })
-            .collect()
+        let java = call.lang == Lang::Java && self.lang == Lang::Java;
+        let shown = self.params.iter().map(|p| {
+            let p = if java_in_kotlin { java_in_kotlin::parameter(p) } else { p.clone() };
+            if bound.is_empty() {
+                return p;
+            }
+            match type_range(if java_in_kotlin { Lang::Kotlin } else { self.lang }, &p) {
+                Some(ty) => format!("{}{}{}", &p[..ty.start], filled(&p[ty.clone()], &bound).replace("?!", "?"), &p[ty.end..]),
+                None => p,
+            }
+        });
+        // As IntelliJ has them, `Entry<K, V> e` for a `Map.Entry<K, V> e`.
+        shown.map(|p| if java { nested_types::presentable(&p) } else { p }).collect()
     }
 
     /// What the type parameters stand for in the call.
@@ -96,7 +102,7 @@ impl Declared {
             return bound;
         }
         // The value's: `List<E>` of a `List<Book>`.
-        if let Some(value) = call.receivers.iter().find(|ty| parts(ty).0 == self.class) {
+        if let Some(value) = call.receivers.iter().find(|ty| simple(ty) == self.class) {
             let args = parts(value).1;
             if args.len() == self.class_params.len() {
                 bound.extend(self.class_params.iter().zip(args).filter(|(p, _)| !p.is_empty()).map(|(p, ty)| (p.clone(), ty.to_owned())));
@@ -127,7 +133,7 @@ impl Declared {
                     (Some(item), Some(ty)) => unify(item, ty, &self.own, &mut one),
                     _ => {
                         let class = parts(&pattern).0;
-                        let Some(ty) = argument.types.iter().find(|ty| parts(ty).0 == class) else { continue };
+                        let Some(ty) = argument.types.iter().find(|ty| simple(ty) == class.rsplit('.').next().unwrap_or(class)) else { continue };
                         unify(&pattern, ty, &self.own, &mut one);
                     }
                 }
@@ -344,6 +350,10 @@ mod tests {
         assert_eq!(of("s.fill(new String[0], null, |);", "fill"), ["String[] a, Map<Book, ? super String> by, String... more"]);
         assert_eq!(of("s.<Long>fill(|);", "fill"), ["Long[] a, Map<Book, ? super Long> by, Long... more"]);
         assert_eq!(of("new Shelf<Book>(|);", "class Shelf"), ["List<? extends Book> all"]);
+        // A nested class, by its own name.
+        let list = "package a;\npublic class Rows {\n  public static class Row {}\n  public static class Adapter<H> {\n    void bind(H holder, Rows.Row row, Level level) {}\n  }\n}\n";
+        let main = "package a;\nclass Main { void f(Rows.Adapter<Rows.Row> s) { s.bind(|); } }\n";
+        assert_eq!(shown(&[("Rows.java", list)], Lang::Java, main, "Rows.java", "void bind"), ["Row holder, Row row, Level level"]);
     }
 
     #[test]
