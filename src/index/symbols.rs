@@ -769,23 +769,45 @@ fn parse_fresh(lang: Lang, text: &str) -> Option<Tree> {
 
 pub fn extract_from(lang: Lang, text: &str, tree: &Tree) -> Vec<Symbol> {
     let mut out = Vec::new();
-    let mut walker = Walker { lang, text, rules: rules(lang), containers: Vec::new(), out: &mut out };
-    walker.walk(tree.root_node(), false);
+    let mut walker = Walker { lang, text, kinds: kinds(lang, tree), containers: Vec::new(), out: &mut out };
+    walker.walk(&mut tree.walk(), false);
     out
+}
+
+/// What the walk does with a node, by its kind's id: a file has far more
+/// nodes than declarations.
+struct Kinds {
+    rules: Vec<Option<Rule>>,
+    bodies: Vec<bool>,
+}
+
+fn kinds(lang: Lang, tree: &Tree) -> std::sync::Arc<Kinds> {
+    use std::sync::{Arc, LazyLock, Mutex};
+    static KINDS: LazyLock<Mutex<std::collections::HashMap<Lang, Arc<Kinds>>>> = LazyLock::new(Default::default);
+    let mut known = KINDS.lock().unwrap_or_else(|e| e.into_inner());
+    let of = || {
+        let language = tree.language();
+        let names: Vec<&str> = (0..language.node_kind_count()).map(|id| language.node_kind_for_id(id as u16).unwrap_or_default()).collect();
+        let rule = |name: &&str| rules(lang).iter().find(|r| r.node == *name).copied();
+        Arc::new(Kinds { rules: names.iter().map(rule).collect(), bodies: names.iter().map(|name| is_body(name)).collect() })
+    };
+    known.entry(lang).or_insert_with(of).clone()
 }
 
 struct Walker<'a> {
     lang: Lang,
     text: &'a str,
-    rules: &'static [Rule],
+    kinds: std::sync::Arc<Kinds>,
     containers: Vec<String>,
     out: &'a mut Vec<Symbol>,
 }
 
 impl Walker<'_> {
-    fn walk(&mut self, node: Node, in_body: bool) {
+    /// Collects what the node at the cursor and those in it declare.
+    fn walk(&mut self, cursor: &mut tree_sitter::TreeCursor, in_body: bool) {
         let mut pushed = false;
-        if let Some(rule) = self.rules.iter().find(|r| r.node == node.kind()).copied() {
+        let node = cursor.node();
+        if let Some(rule) = self.kinds.rules.get(node.kind_id() as usize).copied().flatten() {
             if !(rule.top_only && in_body) {
                 let names = self.names(node, rule.name);
                 let kind = self.refine(node, rule.kind);
@@ -800,9 +822,18 @@ impl Walker<'_> {
                 }
             }
         }
-        let mut cursor = node.walk();
-        for child in node.named_children(&mut cursor) {
-            self.walk(child, in_body || is_body(child.kind()));
+        if cursor.goto_first_child() {
+            loop {
+                let child = cursor.node();
+                if child.is_named() {
+                    let body = self.kinds.bodies.get(child.kind_id() as usize).is_some_and(|b| *b);
+                    self.walk(cursor, in_body || body);
+                }
+                if !cursor.goto_next_sibling() {
+                    break;
+                }
+            }
+            cursor.goto_parent();
         }
         if pushed {
             self.containers.pop();

@@ -100,7 +100,11 @@ pub fn member_texts(lang: Lang, text: &str) -> HashMap<(u32, String), String> {
 /// left to inference as its initializer (expression body) shows it: `= 1`,
 /// `= Repo<Int>()` (`introduce::kotlin_type`). An extension's receiver type
 /// too. By the 0-based line of the name and the name.
-pub fn completion_texts(lang: Lang, text: &str) -> HashMap<(u32, String), CompletionText> {
+///
+/// Not what functions declare in their bodies, but for those around `row`;
+/// with one, only what is seen there by name alone: the top level and the
+/// members of the types around it.
+pub fn completion_texts(lang: Lang, text: &str, row: Option<u32>) -> HashMap<(u32, String), CompletionText> {
     let mut out = HashMap::new();
     if !matches!(lang, Lang::Kotlin | Lang::Java) {
         return out;
@@ -125,7 +129,7 @@ pub fn completion_texts(lang: Lang, text: &str) -> HashMap<(u32, String), Comple
         let jvm = if lang == Lang::Kotlin && !more.is_type { Jvm::of(name, text) } else { Jvm::default() };
         out.insert((name.start_position().row as u32, text[name.byte_range()].to_owned()), CompletionText { params, ty, receiver, class_level, private, protected, package, internal, hidden, deprecated, class_params, jvm, ..more });
     };
-    for node in descendants(tree.root_node()) {
+    for node in reachable(tree.root_node(), row) {
         match (lang, node.kind()) {
             (Lang::Kotlin, "function_declaration") => {
                 let named = children(node);
@@ -201,7 +205,7 @@ pub fn completion_texts(lang: Lang, text: &str) -> HashMap<(u32, String), Comple
                 }
             }
             // A type: only who can use it.
-            (Lang::Kotlin, "class_declaration" | "object_declaration" | "type_alias") => {
+            (Lang::Kotlin, "class_declaration" | "object_declaration" | "companion_object" | "type_alias") => {
                 if let Some(name) = children(node).into_iter().find(|c| c.kind() == "type_identifier") {
                     put(name, None, None, None, CompletionText { is_type: true, ..Default::default() });
                 }
@@ -215,6 +219,36 @@ pub fn completion_texts(lang: Lang, text: &str) -> HashMap<(u32, String), Comple
         }
     }
     out
+}
+
+/// The nodes of a file that can declare what [`completion_texts`] tells
+/// about. Kotlin's lambdas are among them: the parser takes the body of a
+/// class it doesn't understand for one.
+fn reachable(root: Node, row: Option<u32>) -> Vec<Node> {
+    let closed = |node: &Node| {
+        let skipped = match node.kind() {
+            "function_body" | "anonymous_initializer" | "block" | "constructor_body" | "lambda_expression" => true,
+            "class_declaration" | "object_declaration" | "object_literal" | "interface_declaration" | "enum_declaration" | "record_declaration" | "annotation_type_declaration" => row.is_some(),
+            _ => false,
+        };
+        skipped && !row.is_some_and(|row| (node.start_position().row..=node.end_position().row).contains(&(row as usize)))
+    };
+    let mut out = Vec::new();
+    let mut cursor = root.walk();
+    loop {
+        let node = cursor.node();
+        if node.is_named() {
+            out.push(node);
+            if !closed(&node) && cursor.goto_first_child() {
+                continue;
+            }
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                return out;
+            }
+        }
+    }
 }
 
 /// A declaration as the completion list shows it (see [completion_texts]).
@@ -602,7 +636,7 @@ mod tests {
     #[test]
     fn completion_writes_parameters_with_names_and_the_type_at_the_right() {
         let kt = "class Vm {\n    val feed: StateFlow<Feed> = flow\n    val inferred = 1\n    fun update(topicId: String, isChecked: Boolean) {}\n    fun load(vararg ids: Int, force: Boolean = false): List<Int> = ids.toList()\n    fun short() = 1\n}\nfun String.twice(): String = this + this\nval String.size: Int get() = length\n";
-        let texts = completion_texts(Lang::Kotlin, kt);
+        let texts = completion_texts(Lang::Kotlin, kt, None);
         let get = |line: u32, name: &str| {
             let t = texts.get(&(line, name.to_owned())).cloned().unwrap();
             (t.params, t.ty, t.receiver)
@@ -617,7 +651,7 @@ mod tests {
         assert_eq!(get(8, "size"), (None, some("Int"), some("String")));
         // Inferred from what the initializer shows; nothing where it doesn't.
         let kt = "class Vm {\n    val repo = Repo<Int>(1)\n    var name = \"a\" + 1\n    val lazyOne by lazy { 1 }\n    val other = load()\n    private val big = 1L * 2\n    fun make() = Repo()\n}\n";
-        let texts = completion_texts(Lang::Kotlin, kt);
+        let texts = completion_texts(Lang::Kotlin, kt, None);
         let ty = |line: u32, name: &str| texts[&(line, name.to_owned())].ty.clone();
         assert_eq!(ty(1, "repo"), some("Repo<Int>"));
         assert_eq!(ty(2, "name"), some("String"));
@@ -626,7 +660,7 @@ mod tests {
         assert_eq!(ty(5, "big"), some("Long"));
         assert_eq!(ty(6, "make"), some("Repo"));
         let java = "class A {\n    int count;\n    String get(int index, String... rest) { return null; }\n}\n";
-        let texts = completion_texts(Lang::Java, java);
+        let texts = completion_texts(Lang::Java, java, None);
         assert_eq!(texts[&(1, "count".to_owned())], CompletionText { ty: some("int"), package: true, in_kotlin: Some((None, "Int".to_owned())), ..Default::default() });
         assert_eq!(texts[&(2, "get".to_owned())], CompletionText { params: some("(int index, String... rest)"), ty: some("String"), package: true, in_kotlin: Some((some("(index: Int, vararg rest: String!)"), "String!".to_owned())), ..Default::default() });
     }

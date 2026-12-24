@@ -78,7 +78,7 @@ pub(super) fn package(text: &str) -> Option<&str> {
 /// function's receiver and parameters (a stub has their names), a Java
 /// method's parameter types.
 fn signatures(lang: Lang, text: &str) -> std::collections::HashMap<(u32, String), String> {
-    let texts = presentation::completion_texts(lang, text).into_iter();
+    let texts = presentation::completion_texts(lang, text, None).into_iter();
     texts
         .filter(|(_, t)| !t.is_type)
         .map(|(at, t)| {

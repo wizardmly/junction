@@ -423,7 +423,7 @@ fn texts_of(index: &ProjectIndex, path: &str, entry: &FileEntry) -> std::sync::A
     if let Some(texts) = texts_cache().lock().ok().and_then(|mut c| c.get(path, version)) {
         return texts;
     }
-    let texts = std::sync::Arc::new(index.read_text(path).map(|text| presentation::completion_texts(entry.lang, &text)).unwrap_or_default());
+    let texts = std::sync::Arc::new(index.read_text(path).map(|text| presentation::completion_texts(entry.lang, &text, None)).unwrap_or_default());
     if let Ok(mut cache) = texts_cache().lock() {
         cache.put(path, version, texts.clone());
     }
@@ -482,7 +482,7 @@ impl CodeModel for IndexCodeModel<'_> {
 
     fn file_symbols(&self, text: &str, offset: usize) -> Vec<Candidate> {
         let line = text[..offset].matches('\n').count() as u32;
-        let symbols = symbols::extract(self.lang, text);
+        let symbols = symbols::extract_shared(self.lang, text);
         // The types around the caret: their members are `this`'s.
         let enclosing: Vec<&str> = symbols.iter().filter(|s| s.kind.is_type() && s.line <= line && line <= s.end_line).map(|s| s.name.as_str()).collect();
         let visible = self.jvm().then(|| visible_containers(&symbols, text, line));
@@ -490,7 +490,7 @@ impl CodeModel for IndexCodeModel<'_> {
         // where they can't be parsed.
         let bodies = if self.lang == Lang::Java { java_types::bodies(text, offset - text[..offset].chars().rev().take_while(|c| nav::is_word_char(*c)).map(char::len_utf8).sum::<usize>()) } else { Vec::new() };
         let bodies = if enclosing.iter().all(|c| bodies.iter().any(|b| b.ty.split('<').next() == Some(c))) { bodies } else { Vec::new() };
-        let texts = presentation::completion_texts(self.lang, text);
+        let texts = presentation::completion_texts(self.lang, text, Some(line));
         let package = if self.jvm() { package_line(text) } else { None };
         symbols
             .iter()
@@ -498,6 +498,8 @@ impl CodeModel for IndexCodeModel<'_> {
             .filter(|s| !(s.line == line && text[..offset].ends_with(&s.name)))
             // Another class's members need qualifying, as in IntelliJ.
             .filter(|s| visible.as_ref().is_none_or(|v| s.container.as_ref().is_none_or(|c| v.contains(c))))
+            // Nor what an object in another function's body declares.
+            .filter(|s| self.lang != Lang::Kotlin || s.container.is_some() || !matches!(s.kind, SymbolKind::Function | SymbolKind::Property) || texts.contains_key(&(s.line, s.name.clone())))
             .filter(|s| {
                 let place = (s.line, s.name.clone());
                 let class_level = || s.kind.is_type() || s.kind == SymbolKind::EnumMember || texts.get(&place).is_none_or(|t| t.class_level);
@@ -849,7 +851,12 @@ impl CodeModel for IndexCodeModel<'_> {
             } else if let Some(text) = text {
                 describe(c, &self.seen(&path, text), package.as_deref());
             }
-            text.is_none_or(|t| !self.out_of_reach(&path, t))
+            match text {
+                Some(text) => !self.out_of_reach(&path, text),
+                // One that a function declares in its body, where the parser
+                // didn't tell the index so.
+                None => !matches!(c.scope, Scope::Project | Scope::Library) || texts.is_none_or(|t| t.is_empty()),
+            }
         });
     }
 }
@@ -1326,6 +1333,21 @@ mod tests {
             format!("{}{}: {}{import}", c.candidate.name, c.candidate.tail.unwrap_or_default(), c.candidate.type_text.unwrap_or_default())
         };
         out.items.into_iter().filter(|c| !of_any(&c.candidate.name)).map(line).collect()
+    }
+
+    #[test]
+    fn what_a_function_declares_inside_is_its_own() {
+        let inside = "    val o = object : Runnable {\n        override fun zebraRun() {}\n    }\n";
+        let other = format!("package p\n\nfun zebraOut(n: Int) {{\n{inside}}}\nclass Z {{\n    companion object Zebra\n}}\n");
+        let own = |at: &str| format!("package p\n\nfun zebraNear(s: String): Int {{\n{inside}    return 1\n}}\n\nfun g() {{\n    {at}\n}}\n");
+        let files = [("ZebraInside.kt", other.as_str())];
+        // The parameters of the functions that are seen, but not the ones
+        // of an object that a function makes, in this file or another.
+        let names = completed(&files, &own("zebraX"));
+        assert_eq!(names, ["zebraNear(s: String) (p): Int", "zebraOut(n: Int) (p): Unit", "Zebra: "]);
+        // In the object itself.
+        let text = own("").replace("zebraRun() {}", "zebraRun() { zebraRX }");
+        assert!(completed(&files, &text)[0].starts_with("zebraRun()"));
     }
 
     /// Whether every value has it.
