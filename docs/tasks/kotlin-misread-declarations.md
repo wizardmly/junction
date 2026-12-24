@@ -5,7 +5,7 @@ features: 索引 / 跳转 / 补全
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/kotlin-misread-declarations
-pr:
+pr: 745
 claimed: 2026-12-24
 files: src/index/symbols.rs, src/index/introduce.rs, src/index/generate.rs, src/index/surround.rs
 ---
