@@ -5,7 +5,7 @@ features: 性能
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/perf-completion-big-file
-pr:
+pr: 744
 claimed: 2026-12-24
 files: src/index/symbols.rs, src/index/presentation.rs, src/infra/index_code_model.rs
 ---
