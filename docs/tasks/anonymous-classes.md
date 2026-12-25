@@ -5,7 +5,7 @@ features: 代码导航（实现标记、Go to Implementation、Type Hierarchy）
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/anonymous-classes
-pr:
+pr: 771
 claimed: 2026-12-25
 files: src/index/anonymous.rs、src/index/symbols.rs、src/index/store.rs、src/index/hierarchy.rs、src/index/nav.rs
 ---
