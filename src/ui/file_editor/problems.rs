@@ -23,11 +23,12 @@ impl FileEditor {
         }
         let text = self.text(cx);
         let Some(lang) = CodeIndex::lang_of(&self.path, &text) else { return };
+        let checker = TreeSitterSyntax::new(lang, &self.path);
         self.problems_task = Some(cx.spawn(async move |this, cx| {
             if debounce {
                 cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
             }
-            let problems = cx.background_spawn(async move { check_syntax::check(&TreeSitterSyntax { lang }, &text) }).await;
+            let problems = cx.background_spawn(async move { check_syntax::check(&checker, &text) }).await;
             this.update(cx, |this, cx| {
                 this.syntax_problems = problems;
                 this.show_problems(cx);

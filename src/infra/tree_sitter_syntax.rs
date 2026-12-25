@@ -1,28 +1,42 @@
-//! Syntax errors of the file being edited. Java's are IntelliJ's
-//! ([`java_syntax`]); the other languages' come from the tree-sitter parse:
-//! its ERROR and MISSING nodes, as the parser recovers from them.
+//! Syntax errors of the file being edited. Java's and Kotlin's are IntelliJ's
+//! ([`java_syntax`], [`kotlin_syntax`]); the other languages' come from the
+//! tree-sitter parse: its ERROR and MISSING nodes, as the parser recovers from
+//! them.
+
+use std::ops::Range;
 
 use tree_sitter::Node;
 
 use crate::domain::diagnostics::{Origin, Pos, Problem, Severity, SyntaxChecker};
 use crate::index::lang::Lang;
-use crate::index::{java_syntax, symbols};
+use crate::index::{java_syntax, kotlin_syntax, symbols};
 
 pub struct TreeSitterSyntax {
-    pub lang: Lang,
+    lang: Lang,
+    /// A `.kts` file.
+    script: bool,
+}
+
+impl TreeSitterSyntax {
+    pub fn new(lang: Lang, path: &str) -> Self {
+        TreeSitterSyntax { lang, script: path.ends_with(".kts") }
+    }
 }
 
 /// At most this many errors: past a few, recovery reports noise.
 const LIMIT: usize = 20;
-/// Of Java's at most this many: they aren't guesses.
-const JAVA_LIMIT: usize = 500;
+/// Of IntelliJ's at most this many: they aren't guesses.
+const INTELLIJ_LIMIT: usize = 500;
 
 impl SyntaxChecker for TreeSitterSyntax {
     fn check(&self, text: &str) -> Vec<Problem> {
-        if self.lang == Lang::Java
-            && let Some(errors) = java_syntax::syntax_errors(text)
-        {
-            return errors.into_iter().take(JAVA_LIMIT).map(|e| java_problem(text, e)).collect();
+        let of_intellij: Option<Vec<_>> = match self.lang {
+            Lang::Java => java_syntax::syntax_errors(text).map(|errors| errors.into_iter().map(|e| (e.range, e.message)).collect()),
+            Lang::Kotlin => kotlin_syntax::syntax_errors(text, self.script).map(|errors| errors.into_iter().map(|e| (e.range, e.message)).collect()),
+            _ => None,
+        };
+        if let Some(errors) = of_intellij {
+            return errors.into_iter().take(INTELLIJ_LIMIT).map(|(range, message)| intellij_problem(text, range, message)).collect();
         }
         let Some(tree) = symbols::parse(self.lang, text) else { return Vec::new() };
         let root = tree.root_node();
@@ -30,68 +44,16 @@ impl SyntaxChecker for TreeSitterSyntax {
         if root.has_error() {
             collect(root, text, &mut out);
         }
-        if self.lang == Lang::Kotlin && out.len() < LIMIT {
-            keywords_as_names(root, text, &mut out);
-            out.sort_by_key(|p| (p.start, p.end));
-        }
         out
     }
 }
 
 /// What is missing is marked at the end of the code before it, on the
 /// character there or, at a line's end, past it.
-fn java_problem(text: &str, error: java_syntax::SyntaxError) -> Problem {
-    let start = Pos::of(text, error.range.start);
-    let end = if error.range.is_empty() { Pos::new(start.line, start.col + 1) } else { Pos::of(text, error.range.end) };
-    Problem { start, end, severity: Severity::Error, message: error.message.to_owned(), origin: Origin::Syntax, fix: None }
-}
-
-/// Kotlin's hard keywords, which the grammar also takes as names
-/// (`val x = val`, `f(class)`); Kotlin's parser stops at them.
-const HARD_KEYWORDS: &[&str] = &[
-    "as", "break", "class", "continue", "do", "else", "for", "fun", "if", "in", "interface", "is", "object", "package", "return", "throw", "try", "typealias",
-    "typeof", "val", "var", "when", "while",
-];
-
-/// Where a name is a whole value: an argument, an initializer, a returned
-/// or assigned value. (The grammar sometimes reads valid declarations as
-/// infix expressions of their keywords, `private fun` after annotations;
-/// those places aren't checked.)
-const VALUE_PLACES: &[&str] = &["value_argument", "property_declaration", "jump_expression", "assignment", "parenthesized_expression"];
-
-/// A hard keyword where the tree has a name in a value's place: Kotlin's
-/// "Expecting an element". Not inside an ERROR (reported already), nor
-/// after `::` (`Foo::class`).
-fn keywords_as_names(root: Node, text: &str, out: &mut Vec<Problem>) {
-    let mut cursor = root.walk();
-    'walk: loop {
-        let node = cursor.node();
-        let mut descend = !node.is_error();
-        if node.kind() == "simple_identifier" {
-            descend = false;
-            let word = &text[node.byte_range()];
-            let place = node.parent().map(|p| p.kind());
-            if HARD_KEYWORDS.contains(&word) && place.is_some_and(|k| VALUE_PLACES.contains(&k)) && !after_double_colon(node, text) {
-                let (start, end) = (Pos::of(text, node.start_byte()), Pos::of(text, node.end_byte()));
-                out.push(Problem { start, end, severity: Severity::Error, message: "Expecting an element".into(), origin: Origin::Syntax, fix: None });
-                if out.len() >= LIMIT {
-                    return;
-                }
-            }
-        }
-        if descend && cursor.goto_first_child() {
-            continue;
-        }
-        while !cursor.goto_next_sibling() {
-            if !cursor.goto_parent() {
-                break 'walk;
-            }
-        }
-    }
-}
-
-fn after_double_colon(node: Node, text: &str) -> bool {
-    text[..node.start_byte()].trim_end().ends_with("::")
+fn intellij_problem(text: &str, range: Range<usize>, message: &str) -> Problem {
+    let start = Pos::of(text, range.start);
+    let end = if range.is_empty() { Pos::new(start.line, start.col + 1) } else { Pos::of(text, range.end) };
+    Problem { start, end, severity: Severity::Error, message: message.to_owned(), origin: Origin::Syntax, fix: None }
 }
 
 fn collect(node: Node, text: &str, out: &mut Vec<Problem>) {
@@ -136,32 +98,32 @@ fn collect(node: Node, text: &str, out: &mut Vec<Problem>) {
 mod tests {
     use super::*;
 
+    fn problems(lang: Lang, path: &str, text: &str) -> Vec<(u32, u32, u32, String)> {
+        let found = TreeSitterSyntax::new(lang, path).check(text);
+        assert!(found.iter().all(|p| p.severity == Severity::Error && p.origin == Origin::Syntax));
+        found.into_iter().map(|p| (p.start.line, p.start.col, p.end.col, p.message)).collect()
+    }
+
     #[test]
     fn finds_kotlin_and_java_errors() {
-        let ok = TreeSitterSyntax { lang: Lang::Kotlin };
-        assert!(ok.check("fun f() {\n    val x = 1\n}\n").is_empty());
-        let broken = ok.check("fun f() {\n    val x = \n}\nclass A {\n");
-        assert!(!broken.is_empty());
-        assert!(broken.iter().all(|p| p.severity == Severity::Error && p.origin == Origin::Syntax));
-        let p = ok.check("class A {\n    fun f() {\n        val x = (1 + )\n    }\n}\n");
-        assert!(!p.is_empty(), "{p:?}");
-        let java = TreeSitterSyntax { lang: Lang::Java };
-        let p = java.check("class A {\n    void f() {\n        int x = 1\n    }\n}\n");
-        assert_eq!(p.len(), 1, "{p:?}");
-        assert_eq!(p[0].start.line, 2);
-        assert!(p[0].message.contains("';'"), "{p:?}");
+        let kotlin = |text| problems(Lang::Kotlin, "A.kt", text);
+        assert_eq!(kotlin("fun f() {\n    val x = 1\n}\n"), []);
+        // Past the end of the line, not in the code below.
+        assert_eq!(kotlin("class A {\n    fun f() {\n        val x =\n    }\n}\n"), [(2, 15, 16, "Expecting an expression".into())]);
+        assert_eq!(kotlin("fun f() {\n    val x = val\n}\n"), [(1, 11, 12, "Expecting an expression".into()), (1, 15, 16, "Expecting property name or receiver type".into())]);
+        let java = problems(Lang::Java, "A.java", "class A {\n    void f() {\n        int x = 1\n    }\n}\n");
+        assert_eq!(java, [(2, 17, 18, "';' expected".into())]);
     }
 
     #[test]
-    fn kotlin_keywords_are_not_values() {
-        let kt = TreeSitterSyntax { lang: Lang::Kotlin };
-        for text in ["fun f() {\n    val x = val\n}\n", "fun f() {\n    g(class)\n}\n", "fun f(): Int {\n    return while\n}\n"] {
-            let p = kt.check(text);
-            assert_eq!(p.len(), 1, "{text}: {p:?}");
-            assert_eq!((p[0].start.line, p[0].message.as_str()), (1, "Expecting an element"), "{text}");
-        }
-        // Valid uses: `::class`, names that are soft keywords, keywords in strings.
-        assert!(kt.check("fun f() {\n    g(A::class, value, data)\n    val s = \"val\"\n}\n").is_empty());
+    fn statements_are_only_in_scripts() {
+        let text = "plugins {\n    id(\"a\")\n}\n";
+        assert_eq!(problems(Lang::Kotlin, "build.gradle.kts", text), []);
+        assert!(!problems(Lang::Kotlin, "A.kt", text).is_empty());
+    }
+
+    #[test]
+    fn other_languages_have_the_grammars_errors() {
+        assert!(!problems(Lang::Go, "a.go", "package a\n\nfunc f() {\n\tx := (1 + \n}\n").is_empty());
     }
 }
-
