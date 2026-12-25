@@ -38,6 +38,8 @@ impl FileEditor {
     /// Escape closes the documentation first.
     pub(super) fn close_quick_doc(&mut self, cx: &mut Context<Self>) -> bool {
         if self.quick_doc_caret.take().is_none() || !self.state.read(cx).is_hover_pinned() {
+            // The mouse's popup goes too, and Escape does what it does.
+            self.state.update(cx, |state, cx| state.close_hover_popup(cx));
             return false;
         }
         self.state.update(cx, |state, cx| state.clear_hover_state(cx));

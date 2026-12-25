@@ -316,6 +316,10 @@ pub struct DiffSettings {
     /// Problems with Highest Priority (true, IntelliJ's default) or All
     /// Problems (`NEXT_ERROR_ACTION_GOES_TO_ERRORS_FIRST`).
     pub next_error_errors_first: bool,
+    /// Editor › Code Editing › "Show quick documentation on hover".
+    pub quick_doc_on_hover: bool,
+    /// Editor › Code Editing › "Tooltip delay", in milliseconds.
+    pub tooltip_delay_ms: u32,
     /// The editor's inspection widget shows its counts; off is the ⋮ menu's
     /// Compact View (IntelliJ's `showInspectionWidget`).
     pub show_inspection_widget: bool,
@@ -413,6 +417,8 @@ impl Default for DiffSettings {
             highlight_usages_at_caret: true,
             show_code_lens: true,
             next_error_errors_first: true,
+            quick_doc_on_hover: true,
+            tooltip_delay_ms: 500,
             show_inspection_widget: true,
             structure_by_visibility: false,
             structure_alphabetically: false,
@@ -538,7 +544,7 @@ impl Breadcrumbs {
 }
 
 impl DiffSettings {
-    fn fields(&mut self) -> [(&'static str, &mut bool); 51] {
+    fn fields(&mut self) -> [(&'static str, &mut bool); 52] {
         [
             ("diff_smart_end", &mut self.smart_end),
             ("diff_insert_pair_brace", &mut self.insert_pair_brace),
@@ -566,6 +572,7 @@ impl DiffSettings {
             ("diff_structure_alphabetically", &mut self.structure_alphabetically),
             ("diff_structure_narrow_down", &mut self.structure_narrow_down),
             ("diff_next_error_errors_first", &mut self.next_error_errors_first),
+            ("diff_quick_doc_on_hover", &mut self.quick_doc_on_hover),
             ("diff_show_inspection_widget", &mut self.show_inspection_widget),
             ("diff_show_code_lens", &mut self.show_code_lens),
             ("diff_highlight_usages_at_caret", &mut self.highlight_usages_at_caret),
@@ -869,6 +876,11 @@ impl Settings {
                         settings.diff.context_lines = n;
                     }
                 }
+                "diff_tooltip_delay_ms" => {
+                    if let Ok(n) = value.parse::<u32>() {
+                        settings.diff.tooltip_delay_ms = n.clamp(1, 5000);
+                    }
+                }
                 "diff_sticky_lines_limit" => {
                     if let Ok(n) = value.parse::<usize>() {
                         settings.diff.sticky_lines_limit = n.clamp(1, 20);
@@ -1002,6 +1014,7 @@ impl Settings {
         }
         text.push_str(&format!("diff_context_lines={}\n", self.diff.context_lines));
         text.push_str(&format!("diff_tab_limit={}\n", self.diff.tab_limit));
+        text.push_str(&format!("diff_tooltip_delay_ms={}\n", self.diff.tooltip_delay_ms));
         text.push_str(&format!("diff_sticky_lines_limit={}\n", self.diff.sticky_lines_limit));
         text.push_str(&format!("diff_sticky_lines_off={}\n", self.diff.sticky_lines_off.join(",")));
         text.push_str(&self.code_style.lines());

@@ -53,16 +53,29 @@ impl FileEditor {
     /// a problem's end), in the popup hovering it shows; until the caret
     /// moves. Nothing when there's no problem there, as in IntelliJ.
     pub(crate) fn show_error_description(&mut self, cx: &mut Context<Self>) {
-        let shown = self.state.update(cx, |state, cx| {
-            let offset = state.cursor();
-            let entry = state.diagnostics().and_then(|set| set.for_offset(offset).or_else(|| offset.checked_sub(1).and_then(|o| set.for_offset(o)))).cloned();
-            let Some(entry) = entry else { return false };
-            state.present_diagnostic(entry, cx);
-            true
+        let state = self.state.read(cx);
+        let caret = state.cursor();
+        let at = |offset: usize| state.diagnostics().map(|set| set.most_severe_at(offset)).filter(|d| !d.is_empty()).map(|d| (offset, d));
+        let Some((offset, entries)) = at(caret).or_else(|| at(caret.checked_sub(1)?)) else { return };
+        let text = self.text(cx);
+        let mut fix = self.hover_actions(cx.weak_entity(), &text, offset, &entries, cx);
+        // Known at once, unless a language server is asked.
+        let actions = futures::FutureExt::now_or_never(&mut fix);
+        self.state.update(cx, |state, cx| state.present_diagnostic(entries.clone(), offset, actions.clone().flatten(), cx));
+        self.error_popup_at = Some(self.state.read(cx).cursor_position());
+        self.error_popup_fix = actions.is_none().then(|| {
+            cx.spawn(async move |this, cx| {
+                let Some(actions) = fix.await else { return };
+                this.update(cx, |this, cx| {
+                    this.state.update(cx, |state, cx| {
+                        if state.diagnostic_popover().is_some_and(|shown| shown.entries == entries) {
+                            state.present_diagnostic(entries, offset, Some(actions), cx);
+                        }
+                    })
+                })
+                .ok();
+            })
         });
-        if shown {
-            self.error_popup_at = Some(self.state.read(cx).cursor_position());
-        }
     }
 
     /// Hides the description F2 showed once the caret leaves it.
@@ -70,7 +83,8 @@ impl FileEditor {
         let Some(at) = self.error_popup_at else { return };
         if self.state.read(cx).cursor_position() != at {
             self.error_popup_at = None;
-            self.state.update(cx, |state, cx| state.clear_diagnostic_popover(cx));
+            self.error_popup_fix = None;
+            self.state.update(cx, |state, cx| state.close_hover_popup(cx));
         }
     }
 }

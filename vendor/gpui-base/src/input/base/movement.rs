@@ -91,6 +91,8 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.pause_blink_cursor(cx);
         self.update_preferred_column();
         M::hide_context_menu(self, cx);
+        // Junction: the caret moving closes the hover popup.
+        M::close_hover_popup(self, cx);
         M::clear_inline_completion(self, cx);
         cx.notify()
     }

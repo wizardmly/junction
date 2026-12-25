@@ -260,6 +260,13 @@ pub trait InputModeKind: sealed::Sealed + Sized + 'static {
     ) {
     }
 
+    /// Junction: closes the hover popup, keeping the Ctrl-hover link.
+    fn close_hover_popup(
+        _state: &mut InputBaseState<Self>,
+        _cx: &mut gpui::Context<InputBaseState<Self>>,
+    ) {
+    }
+
     /// Drops hover state when the pointer leaves the input.
     fn pointer_left(
         state: &mut InputBaseState<Self>,
@@ -320,9 +327,13 @@ pub trait InputModeKind: sealed::Sealed + Sized + 'static {
     }
 
     /// Reacts to the pointer moving, for the hover popover.
+    ///
+    /// `past_end` is the column past the line's end the pointer is in, 0
+    /// over the text.
     fn on_mouse_move(
         _state: &mut InputBaseState<Self>,
         _offset: usize,
+        _past_end: usize,
         _event: &gpui::MouseMoveEvent,
         _window: &mut Window,
         _cx: &mut gpui::Context<InputBaseState<Self>>,
@@ -367,6 +378,8 @@ pub struct EditorExtras {
     pub(crate) hover_popover: Option<HoverPopoverState>,
     /// The hover was asked for from the keyboard: the pointer leaves it be.
     pub(crate) hover_pinned: bool,
+    /// Junction: where the popup is drawn, and the pointer's last two places.
+    pub(crate) hover_motion: crate::input::HoverMotion,
     pub(crate) hover_definition: HoverDefinition,
     pub(crate) context_menu_task: Task<anyhow::Result<()>>,
 }
@@ -381,6 +394,7 @@ impl Default for EditorExtras {
             context_menu_content: ContextMenuContent::default(),
             hover_popover: None,
             hover_pinned: false,
+            hover_motion: Default::default(),
             hover_definition: HoverDefinition::default(),
             context_menu_task: Task::ready(Ok(())),
         }

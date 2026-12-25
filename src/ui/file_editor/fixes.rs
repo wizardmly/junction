@@ -131,8 +131,36 @@ pub(super) enum Choice {
     Region(String),
 }
 
+/// A choice's icon and text in the popup.
+pub(super) fn choice_label(choice: &Choice, style: crate::domain::imports::ImportStyle) -> (Option<icons::AsIcon>, String) {
+    match choice {
+        Choice::Fix(fix) => (Some(icons::INTENTION_BULB), fix.title.clone()),
+        Choice::Expression(text, _) | Choice::Postfix(text, ..) | Choice::TypeInfo(text, _) => (None, text.clone()),
+        Choice::Surround(s, key, _) => (None, format!("{key}. {}", s.label(style))),
+        Choice::LiveTemplate(t, key) => (None, format!("{key}. {}  {}", t.name, t.description)),
+        Choice::Generate(m) => (None, m.label().to_owned()),
+        Choice::ImportClass(name, _) => (Some(icons::INTENTION_BULB), format!("Import class '{name}'")),
+        Choice::Import(qualified) => (Some(icons::CLASS), qualified.clone()),
+        Choice::ImportFunction(title, _) => (Some(icons::INTENTION_BULB), title.clone()),
+        Choice::ImportMember(qualified) => (Some(icons::FUNCTION), qualified.trim_start_matches("static ").to_owned()),
+        Choice::Intention(i) | Choice::Typed(i, _) => (Some(icons::INTENTION_BULB), i.title.clone()),
+        Choice::InPlace(plan, false) if plan.occurrences > 1 => (None, "Replace this occurrence only".to_owned()),
+        Choice::InPlace(plan, _) => (None, format!("Replace all {} occurrences", plan.occurrences)),
+        Choice::Catalog(fix, _) => (Some(icons::INTENTION_BULB), fix.title.clone()),
+        Choice::LayoutFix(fix) => (Some(icons::INTENTION_BULB), fix.edit.title.clone()),
+        Choice::ExtractString(..) => (Some(icons::INTENTION_BULB), "Extract string resource".to_owned()),
+        Choice::Unwrap(i) => (None, i.title.clone()),
+        Choice::Region(label) => (None, label.clone()),
+        Choice::Server(action) => (Some(icons::INTENTION_BULB), action.title.clone()),
+        Choice::Refactor(action, _) => (None, action.title.clone()),
+        Choice::Override(false) => (None, "Override Methods…".to_owned()),
+        Choice::Override(true) => (None, "Implement Methods…".to_owned()),
+        Choice::Test => (None, "Test…".to_owned()),
+    }
+}
+
 /// The byte offset of a line and character column.
-fn offset_of(text: &str, pos: Pos) -> usize {
+pub(super) fn offset_of(text: &str, pos: Pos) -> usize {
     let line_start = text.split_inclusive('\n').take(pos.line as usize).map(str::len).sum::<usize>();
     let line = &text[line_start.min(text.len())..];
     line_start + line.char_indices().nth(pos.col as usize).map_or(line.find('\n').unwrap_or(line.len()), |(i, _)| i)
@@ -144,7 +172,7 @@ impl FileEditor {
             return;
         }
         // The import hint's question answered: its class imported.
-        if self.accept_import_hint(window, cx) {
+        if self.accept_import_hint(window, cx) || self.show_hover_fixes(window, cx) {
             return;
         }
         let text = self.text(cx);
@@ -166,23 +194,8 @@ impl FileEditor {
             items.push((fix.edit.range.clone(), Choice::LayoutFix(fix)));
         }
         // Import class on a name the file doesn't see, then the intentions.
-        if let (Some((lang, style)), Some(index)) = (self.jvm_style(), self.code_index.clone()) {
-            let index = index.read(cx).index.clone();
-            let found = index.read().ok().and_then(|index| {
-                let model = crate::infra::index_code_model::IndexCodeModel::new(&index, lang, &self.path);
-                crate::usecase::import_class::candidates(&model, &text, cursor)
-            });
-            if let Some((name, classes)) = found {
-                items.push((cursor..cursor, Choice::ImportClass(name, classes)));
-            }
-            // Import function (Kotlin) or Import static method (Java).
-            let found = index.read().ok().and_then(|index| match style {
-                crate::domain::imports::ImportStyle::Kotlin => crate::index::import_function::candidates(&index, &self.path, &text, cursor),
-                crate::domain::imports::ImportStyle::Java => crate::index::import_function::static_methods(&index, &self.path, &text, cursor),
-            });
-            if let Some(f) = found {
-                items.push((cursor..cursor, Choice::ImportFunction(f.title, f.qualified)));
-            }
+        if let (Some((lang, style)), Some(_)) = (self.jvm_style(), &self.code_index) {
+            items.extend(self.import_choices(&text, cursor, cx));
             // Extract string resource, in an Android module.
             if let Some(module) = android_module(&self.absolute_path()) {
                 let classes = |n: &str| self.class_texts(n, false, cx);
@@ -280,6 +293,30 @@ impl FileEditor {
         self.context_actions = Some(ContextActions { items, title: None, selected: 0, at, caret: None });
         window.focus(&self.context_focus, cx);
         cx.notify();
+    }
+
+    /// Import class, then Import function (Kotlin) or Import static method
+    /// (Java), for the name at `cursor` the file doesn't see.
+    pub(super) fn import_choices(&self, text: &str, cursor: usize, cx: &gpui_kit::App) -> Vec<(std::ops::Range<usize>, Choice)> {
+        let mut items = Vec::new();
+        let (Some((lang, style)), Some(index)) = (self.jvm_style(), &self.code_index) else { return items };
+        let index = index.read(cx).index.clone();
+        let found = index.read().ok().and_then(|index| {
+            let model = crate::infra::index_code_model::IndexCodeModel::new(&index, lang, &self.path);
+            crate::usecase::import_class::candidates(&model, text, cursor)
+        });
+        if let Some((name, classes)) = found {
+            items.push((cursor..cursor, Choice::ImportClass(name, classes)));
+        }
+        // Import function (Kotlin) or Import static method (Java).
+        let found = index.read().ok().and_then(|index| match style {
+            crate::domain::imports::ImportStyle::Kotlin => crate::index::import_function::candidates(&index, &self.path, text, cursor),
+            crate::domain::imports::ImportStyle::Java => crate::index::import_function::static_methods(&index, &self.path, text, cursor),
+        });
+        if let Some(f) = found {
+            items.push((cursor..cursor, Choice::ImportFunction(f.title, f.qualified)));
+        }
+        items
     }
 
     /// "Use version catalog instead" at the caret of a build script, with
@@ -471,6 +508,15 @@ impl FileEditor {
             popup.selected = (popup.selected as isize + delta).rem_euclid(popup.items.len() as isize) as usize;
             cx.notify();
         }
+    }
+
+    /// Runs a fix chosen elsewhere than in the popup; a chooser it opens
+    /// goes under the caret.
+    pub(super) fn apply_choice(&mut self, item: (std::ops::Range<usize>, Choice), window: &mut Window, cx: &mut Context<Self>) {
+        let cursor = self.state.read(cx).cursor();
+        let at = self.state.read(cx).range_to_bounds(&(cursor..cursor)).map_or(point(px(80.), px(80.)), |b| b.bottom_left() + point(px(0.), px(4.)));
+        self.context_actions = Some(ContextActions { items: vec![item], title: None, selected: 0, at, caret: None });
+        self.apply_context_action(0, window, cx);
     }
 
     fn apply_context_action(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -928,32 +974,10 @@ impl FileEditor {
     pub(super) fn render_context_actions(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let popup = self.context_actions.as_ref()?;
         let palette = cx.palette().clone();
+        let style = self.jvm_style().map_or(crate::domain::imports::ImportStyle::Java, |(_, style)| style);
         let rows = popup.items.iter().enumerate().map(|(ix, (_, choice))| {
             let selected = ix == popup.selected;
-            let (icon, label) = match choice {
-                Choice::Fix(fix) => (Some(icons::INTENTION_BULB), fix.title.clone()),
-                Choice::Expression(text, _) | Choice::Postfix(text, ..) | Choice::TypeInfo(text, _) => (None, text.clone()),
-                Choice::Surround(s, key, _) => (None, format!("{key}. {}", s.label(self.jvm_style().map_or(crate::domain::imports::ImportStyle::Java, |(_, style)| style)))),
-                Choice::LiveTemplate(t, key) => (None, format!("{key}. {}  {}", t.name, t.description)),
-                Choice::Generate(m) => (None, m.label().to_owned()),
-                Choice::ImportClass(name, _) => (Some(icons::INTENTION_BULB), format!("Import class '{name}'")),
-                Choice::Import(qualified) => (Some(icons::CLASS), qualified.clone()),
-                Choice::ImportFunction(title, _) => (Some(icons::INTENTION_BULB), title.clone()),
-                Choice::ImportMember(qualified) => (Some(icons::FUNCTION), qualified.trim_start_matches("static ").to_owned()),
-                Choice::Intention(i) | Choice::Typed(i, _) => (Some(icons::INTENTION_BULB), i.title.clone()),
-                Choice::InPlace(plan, false) if plan.occurrences > 1 => (None, "Replace this occurrence only".to_owned()),
-                Choice::InPlace(plan, _) => (None, format!("Replace all {} occurrences", plan.occurrences)),
-                Choice::Catalog(fix, _) => (Some(icons::INTENTION_BULB), fix.title.clone()),
-                Choice::LayoutFix(fix) => (Some(icons::INTENTION_BULB), fix.edit.title.clone()),
-                Choice::ExtractString(..) => (Some(icons::INTENTION_BULB), "Extract string resource".to_owned()),
-                Choice::Unwrap(i) => (None, i.title.clone()),
-                Choice::Region(label) => (None, label.clone()),
-                Choice::Server(action) => (Some(icons::INTENTION_BULB), action.title.clone()),
-                Choice::Refactor(action, _) => (None, action.title.clone()),
-                Choice::Override(false) => (None, "Override Methods…".to_owned()),
-                Choice::Override(true) => (None, "Implement Methods…".to_owned()),
-                Choice::Test => (None, "Test…".to_owned()),
-            };
+            let (icon, label) = choice_label(choice, style);
             h_flex()
                 .id(("context-action", ix))
                 .gap_1p5()

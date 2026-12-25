@@ -37,6 +37,7 @@ impl InputModeKind for EditorMode {
 
     fn reset_annotations(state: &mut InputBaseState<Self>) {
         state.extras.hover_popover = None;
+        state.diagnostic_popover = None;
         state.extras.decorations.clear();
         state.extras.range_decorations.clear();
     }
@@ -50,6 +51,8 @@ impl InputModeKind for EditorMode {
         range: &std::ops::Range<usize>,
         new_len: usize,
     ) {
+        // Junction: typing closes the hover popup.
+        state.drop_hover_popup();
         state.extras.decorations.adjust_for_edit(range, new_len);
         state
             .extras
@@ -93,6 +96,13 @@ impl InputModeKind for EditorMode {
         cx: &mut gpui::Context<InputBaseState<Self>>,
     ) {
         state.clear_hover_state(cx);
+    }
+
+    fn close_hover_popup(
+        state: &mut InputBaseState<Self>,
+        cx: &mut gpui::Context<InputBaseState<Self>>,
+    ) {
+        state.close_hover_popup(cx);
     }
 
     fn pointer_left(
@@ -153,11 +163,12 @@ impl InputModeKind for EditorMode {
     fn on_mouse_move(
         state: &mut InputBaseState<Self>,
         offset: usize,
+        past_end: usize,
         event: &gpui::MouseMoveEvent,
         window: &mut Window,
         cx: &mut gpui::Context<InputBaseState<Self>>,
     ) {
-        state.handle_mouse_move(offset, event, window, cx);
+        state.handle_mouse_move(offset, past_end, event, window, cx);
     }
 
     fn drive_highlighter(
