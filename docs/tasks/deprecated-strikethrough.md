@@ -1,12 +1,12 @@
 ---
 id: deprecated-strikethrough
-title: "用到 @Deprecated 的名字画删除线"
+title: "用到 @Deprecated 的名字标出来"
 features: 编辑器
-status: open
-owner:
-branch:
+status: claimed
+owner: Claude（项目线程）/ 替 Megan 干活
+branch: task/deprecated-strikethrough
 pr:
-claimed:
+claimed: 2026-12-25
 files: [src/index/kotlin_reference_colors.rs, src/index/java_reference_colors.rs, src/ui/file_editor/reference_colors.rs]
 ---
 
@@ -19,3 +19,7 @@ IntelliJ 给用到的 `@Deprecated` 声明画删除线（`DEPRECATED_ATTRIBUTES`
 - 和 Kotlin / Java 编译器的过时警告核对。
 
 ## 进度
+
+### 2026-12-25
+
+- 认领。
