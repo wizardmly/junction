@@ -109,7 +109,7 @@ mod tests {
         ]);
         let mut index = ProjectIndex::default();
         for (path, text) in &texts {
-            index.insert_for_test(path, FileEntry { lang: Lang::Kotlin, mtime: 0, size: 0, symbols: symbols::extract(Lang::Kotlin, text), bridges: Vec::new() });
+            index.insert_for_test(path, FileEntry { lang: Lang::Kotlin, mtime: 0, size: 0, symbols: symbols::extract(Lang::Kotlin, text), bridges: Vec::new(), anonymous: Vec::new() });
         }
         let read = |p: &str| texts.get(p).map(|t| t.to_string());
         let deps = dependencies(&index, &["app/src/a/Main.kt".to_owned()], &read);

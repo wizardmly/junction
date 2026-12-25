@@ -12,9 +12,10 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::domain::imports::{self, Header};
 
+use super::anonymous::{self, Anonymous};
 use super::nav::Target;
 use super::store::{FileEntry, ProjectIndex};
-use super::symbols::{Symbol, SymbolKind};
+use super::symbols::{Declared, Symbol, SymbolKind};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MarkKind {
@@ -160,14 +161,33 @@ fn owner_of(s: &Symbol) -> Option<&str> {
 }
 
 fn target(path: &str, entry: &FileEntry, s: &Symbol) -> Target {
+    let container = if is_anonymous(s) {
+        entry.anonymous.iter().find(|a| (a.class.line, a.class.col) == (s.line, s.col)).and_then(Anonymous::container)
+    } else {
+        entry.anonymous_of(s).map(Anonymous::member_container).or_else(|| s.container.clone())
+    };
     Target {
         path: path.to_owned(),
         line: s.line,
         col: s.col,
         name: s.name.clone(),
         label: format!("{} · {}", s.kind.label(), entry.lang.name()),
-        container: s.container.clone(),
+        container,
     }
+}
+
+fn is_anonymous(s: &Symbol) -> bool {
+    s.detail.as_deref() == Some(anonymous::DETAIL)
+}
+
+/// The members of a class, one of `entry`'s, anonymous too.
+fn members_of<'a>(entry: &'a FileEntry, class: &Symbol) -> Vec<&'a Symbol> {
+    if is_anonymous(class) {
+        let own = entry.anonymous.iter().find(|a| (a.class.line, a.class.col) == (class.line, class.col));
+        return own.into_iter().flat_map(|a| &a.members).filter_map(|at| entry.symbols.get(*at as usize)).filter(|m| is_member(m.kind)).collect();
+    }
+    let within: HashSet<u32> = entry.anonymous.iter().flat_map(|a| a.members.iter().copied()).collect();
+    entry.symbols.iter().enumerate().filter(|(at, m)| is_member(m.kind) && owner_of(m) == Some(class.name.as_str()) && !within.contains(&(*at as u32))).map(|(_, m)| m).collect()
 }
 
 type Decl<'a> = (&'a str, &'a FileEntry, &'a Symbol);
@@ -280,7 +300,7 @@ impl<'a> Scopes<'a> {
 }
 
 /// Every project type extending `name` (declared at `decl`, when known),
-/// directly or further down.
+/// directly or further down, those without a name too.
 fn subtypes<'a>(scopes: &mut Scopes<'a>, name: &str, decl: Option<(&str, u32)>) -> Vec<Decl<'a>> {
     let index = scopes.index;
     let mut out = Vec::new();
@@ -297,6 +317,16 @@ fn subtypes<'a>(scopes: &mut Scopes<'a>, name: &str, decl: Option<(&str, u32)>) 
             seen.insert((path, s.line));
             out.push((path, entry, s));
             queue.push_back((s.name.clone(), Some((path.to_owned(), s.line))));
+            if out.len() >= LIMIT {
+                return out;
+            }
+        }
+        // Nothing extends an anonymous class.
+        for (path, entry, a) in index.anonymous_subtypes_of(&parent) {
+            if decl.as_ref().is_some_and(|(p, l)| !scopes.refers_to(path, a.class.line, &parent, p, *l)) {
+                continue;
+            }
+            out.push((path, entry, &a.class));
             if out.len() >= LIMIT {
                 return out;
             }
@@ -340,17 +370,20 @@ pub fn inheritors(index: &ProjectIndex, name: &str) -> Vec<Target> {
     let mut scopes = Scopes::new(index, &read);
     subtypes(&mut scopes, name, None)
         .into_iter()
-        .filter(|(path, _, _)| !ProjectIndex::is_external(path) && (path.ends_with(".kt") || path.ends_with(".java")))
+        .filter(|(path, _, s)| !is_anonymous(s) && !ProjectIndex::is_external(path) && (path.ends_with(".kt") || path.ends_with(".java")))
         .map(|(path, entry, s)| target(path, entry, s))
         .collect()
 }
 
-pub fn gutter_marks(index: &ProjectIndex, path: &str, text: &str, symbols: &[Symbol]) -> Vec<GutterMark> {
+pub fn gutter_marks(index: &ProjectIndex, path: &str, text: &str, declared: &Declared) -> Vec<GutterMark> {
     let read = |p: &str| if p == path { Some(text.to_owned()) } else { read_text(index, p) };
-    marks_with(index, path, symbols, &read)
+    marks_with(index, path, declared, None, &read)
 }
 
-fn marks_with(index: &ProjectIndex, path: &str, symbols: &[Symbol], read: &dyn Fn(&str) -> Option<String>) -> Vec<GutterMark> {
+/// The marks of `only` one of the symbols, by position, or of all.
+fn marks_with(index: &ProjectIndex, path: &str, declared: &Declared, only: Option<usize>, read: &dyn Fn(&str) -> Option<String>) -> Vec<GutterMark> {
+    let symbols = &declared.symbols;
+    let nameless: HashMap<u32, &Symbol> = declared.anonymous.iter().flat_map(|a| a.members.iter().map(|m| (*m, &a.class))).collect();
     let mut out = Vec::new();
     let mut scopes = Scopes::new(index, read);
     // Subtypes per type name, shared by the type and its members.
@@ -360,7 +393,10 @@ fn marks_with(index: &ProjectIndex, path: &str, symbols: &[Symbol], read: &dyn F
     let mut parents: HashMap<(String, Vec<String>), Parent> = HashMap::new();
     let types_here: HashMap<&str, &Symbol> = symbols.iter().filter(|s| is_class_like(s.kind)).map(|s| (s.name.as_str(), s)).collect();
 
-    for s in symbols {
+    for (at, s) in symbols.iter().enumerate() {
+        if only.is_some_and(|only| only != at) {
+            continue;
+        }
         if is_class_like(s.kind) {
             let subs = below.entry(s.name.clone()).or_insert_with(|| subtypes(&mut scopes, &s.name, Some((path, s.line))));
             let mut targets: Vec<Target> = subs.iter().map(|(p, e, sub)| target(p, e, sub)).collect();
@@ -388,16 +424,18 @@ fn marks_with(index: &ProjectIndex, path: &str, symbols: &[Symbol], read: &dyn F
             continue;
         }
         let Some(owner) = owner_of(s) else { continue };
-        let owner_type = types_here.get(owner).copied();
+        let nameless = nameless.get(&(at as u32)).copied();
+        let owner_type = nameless.or_else(|| types_here.get(owner).copied());
         let abstract_owner = owner_type.is_some_and(|t| is_abstract(t.kind));
 
-        // Down: the same member in subtypes (Rust: in impls of the trait).
-        let members = members_below.entry(owner.to_owned()).or_insert_with(|| {
+        // Down: the same member in subtypes (Rust: in impls of the trait);
+        // an anonymous class has none.
+        let members = (nameless.is_none()).then(|| members_below.entry(owner.to_owned()).or_insert_with(|| {
             let subs = below.entry(owner.to_owned()).or_insert_with(|| subtypes(&mut scopes, owner, owner_type.map(|t| (path, t.line))));
             let mut members: MembersBelow = HashMap::new();
             for (p, _, sub) in subs.iter() {
                 let Some(entry) = index.file(p) else { continue };
-                for m in entry.symbols.iter().filter(|m| is_member(m.kind) && owner_of(m) == Some(sub.name.as_str())) {
+                for m in members_of(entry, sub) {
                     members.entry(m.name.as_str()).or_default().push((p, entry, m));
                 }
             }
@@ -409,8 +447,8 @@ fn marks_with(index: &ProjectIndex, path: &str, symbols: &[Symbol], read: &dyn F
                 }
             }
             members
-        });
-        let mut targets: Vec<Target> = members.get(s.name.as_str()).into_iter().flatten().map(|(p, e, m)| target(p, e, m)).collect();
+        }));
+        let mut targets: Vec<Target> = members.and_then(|members| members.get(s.name.as_str())).into_iter().flatten().map(|(p, e, m)| target(p, e, m)).collect();
         if !targets.is_empty() {
             sort(&mut targets);
             let kind = if s.decl || abstract_owner { MarkKind::Implemented } else { MarkKind::Overridden };
@@ -429,7 +467,7 @@ fn marks_with(index: &ProjectIndex, path: &str, symbols: &[Symbol], read: &dyn F
         let namesakes = by_owner.entry(s.name.as_str()).or_insert_with(|| {
             let mut map: ByOwner = HashMap::new();
             for (p, e, m) in index.symbols_named(&s.name) {
-                if is_member(m.kind) {
+                if is_member(m.kind) && e.anonymous_of(m).is_none() {
                     if let Some(owner) = owner_of(m) {
                         map.entry(owner).or_default().push((p, e, m));
                     }
@@ -437,7 +475,7 @@ fn marks_with(index: &ProjectIndex, path: &str, symbols: &[Symbol], read: &dyn F
             }
             map
         });
-        let mut seen: HashSet<String> = HashSet::from([owner.to_owned()]);
+        let mut seen: HashSet<String> = if nameless.is_some() { HashSet::new() } else { HashSet::from([owner.to_owned()]) };
         let mut found: Vec<(Target, bool)> = Vec::new();
         while let Some((parent, from, by)) = queue.pop_front() {
             if !seen.insert(parent.clone()) || seen.len() > 64 {
@@ -528,8 +566,8 @@ pub fn enclosing(symbols: &[Symbol], line: u32) -> Option<(&Symbol, SuperOf)> {
 /// from a member, what it overrides or implements (the gutter's I↑ / O↑);
 /// from a type, the types it extends or implements, as listed. Empty when
 /// there is none.
-pub fn super_targets(index: &ProjectIndex, path: &str, text: &str, symbols: &[Symbol], line: u32) -> Option<(SuperOf, Vec<Target>)> {
-    let (s, of) = enclosing(symbols, line)?;
+pub fn super_targets(index: &ProjectIndex, path: &str, text: &str, declared: &Declared, line: u32) -> Option<(SuperOf, Vec<Target>)> {
+    let (s, of) = enclosing(&declared.symbols, line)?;
     let read = |p: &str| if p == path { Some(text.to_owned()) } else { read_text(index, p) };
     if of == SuperOf::Class {
         let mut scopes = Scopes::new(index, &read);
@@ -547,14 +585,9 @@ pub fn super_targets(index: &ProjectIndex, path: &str, text: &str, symbols: &[Sy
         }
         return Some((of, targets));
     }
-    // The member with its owner type, for the gutter's upward marks.
-    let owner = owner_of(s);
-    let ours: Vec<Symbol> = symbols
-        .iter()
-        .filter(|t| std::ptr::eq(*t, s) || is_class_like(t.kind) && Some(t.name.as_str()) == owner && t.line <= s.line && s.line <= t.end_line)
-        .cloned()
-        .collect();
-    let targets = marks_with(index, path, &ours, &read)
+    // The gutter's upward marks.
+    let at = declared.symbols.iter().position(|t| std::ptr::eq(t, s))?;
+    let targets = marks_with(index, path, declared, Some(at), &read)
         .into_iter()
         .find(|m| m.line == s.line && m.name == s.name && !m.kind.goes_down())
         .map(|m| m.targets)
@@ -627,6 +660,7 @@ fn subtype_tree(index: &ProjectIndex, name: &str, seen: &mut HashSet<String>, bu
             found.push((p, e, s));
         }
     }
+    found.extend(index.anonymous_subtypes_of(name).map(|(p, e, a)| (p, e, &a.class)));
     found.sort_by(|a, b| (ProjectIndex::is_external(a.0), &a.2.name).cmp(&(ProjectIndex::is_external(b.0), &b.2.name)));
     let mut out = Vec::new();
     for (p, e, s) in found {
@@ -635,7 +669,7 @@ fn subtype_tree(index: &ProjectIndex, name: &str, seen: &mut HashSet<String>, bu
         }
         *budget -= 1;
         let mut node = TypeNode { name: s.name.clone(), target: Some(target(p, e, s)), symbol: Some(s.clone()), kotlin: e.lang == super::lang::Lang::Kotlin, children: Vec::new(), method: None, package: None };
-        if seen.insert(s.name.clone()) {
+        if !is_anonymous(s) && seen.insert(s.name.clone()) {
             node.children = subtype_tree(index, &s.name, seen, budget);
         }
         out.push(node);
@@ -717,12 +751,19 @@ pub fn type_hierarchy(index: &ProjectIndex, name: &str, view: TypeView) -> TypeN
 
 /// The member `method` of the type named `owner`.
 fn member_of<'a>(index: &'a ProjectIndex, owner: &str, method: &str) -> Option<(&'a str, &'a FileEntry, &'a Symbol)> {
-    index.symbols_named(method).find(|(_, _, m)| is_member(m.kind) && owner_of(m) == Some(owner))
+    index.symbols_named(method).find(|(_, e, m)| is_member(m.kind) && owner_of(m) == Some(owner) && e.anonymous_of(m).is_none())
+}
+
+/// The member `method` of a hierarchy's type.
+fn member_of_node<'a>(index: &'a ProjectIndex, node: &TypeNode, method: &str) -> Option<(&'a str, &'a FileEntry, &'a Symbol)> {
+    let (Some(class), Some(at)) = (node.symbol.as_ref().filter(|s| is_anonymous(s)), &node.target) else { return member_of(index, &node.name, method) };
+    let (path, entry) = index.files.get_key_value(&at.path)?;
+    members_of(entry, class).into_iter().find(|m| m.name == method).map(|m| (path.as_str(), entry, m))
 }
 
 fn mark_method(index: &ProjectIndex, node: &mut TypeNode, method: &str, must_define: bool) {
     let concrete = node.symbol.as_ref().is_some_and(|s| !is_abstract(s.kind) && s.detail.as_deref() != Some("abstract"));
-    let (mark, must_define) = match member_of(index, &node.name, method) {
+    let (mark, must_define) = match member_of_node(index, node, method) {
         Some((p, e, m)) => {
             node.method = Some((MethodMark::Defined, Some(target(p, e, m))));
             // An interface's or abstract member: subclasses must define it.
@@ -775,23 +816,27 @@ mod tests {
     fn index_of(files: &[(&str, Lang, &str)]) -> ProjectIndex {
         let mut index = ProjectIndex::default();
         for (path, lang, text) in files {
-            let entry = FileEntry { lang: *lang, mtime: 0, size: 0, symbols: symbols::extract(*lang, text), bridges: Vec::new() };
+            let Declared { symbols, anonymous } = symbols::declared(*lang, text);
+            let entry = FileEntry { lang: *lang, mtime: 0, size: 0, symbols, bridges: Vec::new(), anonymous };
             index.insert_for_test(path, entry);
         }
         index
     }
 
+    fn declared(index: &ProjectIndex, path: &str) -> Declared {
+        let entry = &index.files[path];
+        Declared { symbols: entry.symbols.clone(), anonymous: entry.anonymous.clone() }
+    }
+
     fn marks(index: &ProjectIndex, path: &str) -> Vec<(u32, MarkKind, Vec<String>)> {
-        let symbols = index.files[path].symbols.clone();
-        marks_with(index, path, &symbols, &|_| None)
+        marks_with(index, path, &declared(index, path), None, &|_| None)
             .into_iter()
             .map(|m| (m.line, m.kind, m.targets.iter().map(|t| format!("{}:{}", t.path, t.line)).collect()))
             .collect()
     }
 
     fn supers(index: &ProjectIndex, path: &str, line: u32) -> Option<(SuperOf, Vec<String>)> {
-        let symbols = index.files[path].symbols.clone();
-        super_targets(index, path, "", &symbols, line).map(|(of, targets)| (of, targets.iter().map(|t| format!("{}:{}", t.path, t.line)).collect()))
+        super_targets(index, path, "", &declared(index, path), line).map(|(of, targets)| (of, targets.iter().map(|t| format!("{}:{}", t.path, t.line)).collect()))
     }
 
     #[test]
@@ -858,8 +903,7 @@ mod tests {
         let index = index_of(&files);
         let texts: HashMap<&str, &str> = files.iter().map(|(p, _, t)| (*p, *t)).collect();
         let marks = |path: &str| {
-            let symbols = index.files[path].symbols.clone();
-            marks_with(&index, path, &symbols, &|p| texts.get(p).map(|t| t.to_string()))
+            marks_with(&index, path, &declared(&index, path), None, &|p| texts.get(p).map(|t| t.to_string()))
                 .into_iter()
                 .map(|m| (m.line, m.targets.iter().map(|t| t.path.clone()).collect::<Vec<_>>()))
                 .collect::<Vec<_>>()
@@ -878,8 +922,7 @@ mod tests {
         let index = index_of(&files);
         let texts: HashMap<&str, &str> = files.iter().map(|(p, _, t)| (*p, *t)).collect();
         let marks = |path: &str| {
-            let symbols = index.files[path].symbols.clone();
-            marks_with(&index, path, &symbols, &|p| texts.get(p).map(|t| t.to_string())).into_iter().map(|m| (m.line, m.targets.len())).collect::<Vec<_>>()
+            marks_with(&index, path, &declared(&index, path), None, &|p| texts.get(p).map(|t| t.to_string())).into_iter().map(|m| (m.line, m.targets.len())).collect::<Vec<_>>()
         };
         assert_eq!(marks("j/Job.kt"), [(2, 1), (3, 1)]);
         assert_eq!(marks("k/Other.kt"), []);

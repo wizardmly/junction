@@ -2,6 +2,7 @@
 //! a bridge index linking code across languages (JNI, FFI, C ABI, Swift and
 //! Objective-C).
 
+pub mod anonymous;
 pub mod lambda_names;
 pub mod lang;
 pub mod light_members;

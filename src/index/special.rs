@@ -502,7 +502,7 @@ mod tests {
     fn index_of(files: &[(&str, Lang, &str)]) -> ProjectIndex {
         let mut index = ProjectIndex::default();
         for (path, lang, text) in files {
-            let entry = FileEntry { lang: *lang, mtime: 0, size: 0, symbols: symbols::extract(*lang, text), bridges: Vec::new() };
+            let entry = FileEntry { lang: *lang, mtime: 0, size: 0, symbols: symbols::extract(*lang, text), bridges: Vec::new(), anonymous: Vec::new() };
             index.insert_for_test(path, entry);
         }
         index

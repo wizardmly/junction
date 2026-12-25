@@ -62,7 +62,10 @@ impl Workspace {
             .iter()
             .map(|t| {
                 let member = t.container.is_some() && matches!(t.label.split(' ').next(), Some("method" | "function" | "property" | "field" | "constructor"));
+                // "Anonymous in f() in Main": the name says it all.
+                let nameless = |shown: &str| crate::index::anonymous::names_one(shown);
                 let (name, outer) = match (&t.container, member) {
+                    (Some(c), true) if nameless(c) => (c.clone(), None),
                     (Some(c), true) => match c.rsplit_once('.') {
                         Some((outer, owner)) => (owner.to_owned(), Some(outer.to_owned())),
                         None => (c.clone(), None),
@@ -80,6 +83,8 @@ impl Workspace {
                 };
                 let symbol = index.file(&t.path).and_then(|e| e.symbols.iter().find(|s| s.kind.is_type() && s.name == name && (member || s.line == t.line)).cloned());
                 let icon: gpui_kit::component::Icon = match &symbol {
+                    None if nameless(&name) && kotlin => crate::ui::as_icons::OBJECT_KOTLIN.into(),
+                    None if nameless(&name) => crate::ui::as_icons::CLASS_ANONYMOUS.into(),
                     Some(s) => crate::ui::project_view::type_icon(s, kotlin).into(),
                     None => crate::ui::navigate::symbol_icon(crate::index::symbols::SymbolKind::Class),
                 };

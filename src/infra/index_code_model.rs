@@ -295,7 +295,7 @@ impl<'a> IndexCodeModel<'a> {
                 // The class's own have the same container.
                 let texts = self.completion_texts(path, entry);
                 let symbols = entry.symbols.iter().filter(|s| texts.get(&(s.line, s.name.clone())).is_some_and(|t| t.class_level)).cloned().collect();
-                let companion = FileEntry { symbols, ..entry.clone() };
+                let companion = FileEntry { symbols, anonymous: Vec::new(), ..entry.clone() };
                 out.extend(self.light_members(ctx, path, &companion, Holder::Companion, &class, "Companion"));
             }
             return out;
@@ -1250,7 +1250,7 @@ mod tests {
             std::fs::write(&full, text).unwrap();
             let lang = Lang::from_path(path).unwrap();
             let path = if path.starts_with('/') { full.to_string_lossy().into_owned() } else { path.to_string() };
-            index.insert_for_test(&path, FileEntry { lang, mtime: 0, size: 0, symbols: symbols::extract(lang, text), bridges: Vec::new() });
+            index.insert_for_test(&path, FileEntry { lang, mtime: 0, size: 0, symbols: symbols::extract(lang, text), bridges: Vec::new(), anonymous: Vec::new() });
         }
         (dir, index)
     }

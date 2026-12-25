@@ -115,7 +115,7 @@ mod tests {
     fn index() -> ProjectIndex {
         let mut index = ProjectIndex::default();
         let text = "object Deps {\n    const val coreKtx = \"a:b:1\"\n    object Android {\n        const val minSdk = 24\n    }\n}\n";
-        let entry = FileEntry { lang: Lang::Kotlin, mtime: 0, size: 0, symbols: super::super::symbols::extract(Lang::Kotlin, text), bridges: Vec::new() };
+        let entry = FileEntry { lang: Lang::Kotlin, mtime: 0, size: 0, symbols: super::super::symbols::extract(Lang::Kotlin, text), bridges: Vec::new(), anonymous: Vec::new() };
         index.insert_for_test("buildSrc/src/main/kotlin/Deps.kt", entry);
         index
     }

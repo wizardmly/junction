@@ -5,6 +5,7 @@
 use serde::{Deserialize, Serialize};
 use tree_sitter::{Node, Parser, Tree};
 
+use super::anonymous::{self, Anonymous};
 use super::lang::Lang;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -828,17 +829,29 @@ pub fn extract_shared(lang: Lang, text: &str) -> std::sync::Arc<Vec<Symbol>> {
     symbols
 }
 
+/// What a file declares: its symbols, and its classes without a name.
+#[derive(Clone, Debug, Default)]
+pub struct Declared {
+    pub symbols: Vec<Symbol>,
+    pub anonymous: Vec<Anonymous>,
+}
+
 pub fn extract(lang: Lang, text: &str) -> Vec<Symbol> {
-    let Some(tree) = parse(lang, text) else { return Vec::new() };
-    let symbols = extract_from(lang, text, &tree);
+    declared(lang, text).symbols
+}
+
+pub fn declared(lang: Lang, text: &str) -> Declared {
+    let Some(tree) = parse(lang, text) else { return Declared::default() };
+    let first = declared_in(lang, text, &tree);
     if !misses(lang, text, &tree) {
-        return symbols;
+        return first;
     }
     // One unfinished line (`val x = (1 + )`) can make the parser's
     // recovery swallow the rest of the file; IntelliJ's PSI keeps the
     // declarations around an error.
-    let Some((repaired, tree)) = recovered(lang, text, &tree) else { return symbols };
-    let more = extract_from(lang, &repaired, &tree);
+    let Some((repaired, tree)) = recovered(lang, text, &tree) else { return first };
+    let again = declared_in(lang, &repaired, &tree);
+    let (symbols, more) = (&first.symbols, &again.symbols);
     // What was swallowed can look like fields and functions, more of them
     // than there are: it is enough that no more than the unfinished one is
     // blanked.
@@ -846,7 +859,7 @@ pub fn extract(lang: Lang, text: &str) -> Vec<Symbol> {
     let declares = |s: &&Symbol| s.kind.is_type() || s.kind.is_callable();
     let lost = symbols.iter().filter(declares).filter(|s| blanked.get(s.line as usize).is_some_and(|b| *b)).count();
     let types = |all: &[Symbol]| all.iter().filter(|s| s.kind.is_type()).count();
-    if more.len() > symbols.len() || lost <= 1 && (!tree.root_node().has_error() || types(&more) >= types(&symbols)) { more } else { symbols }
+    if more.len() > symbols.len() || lost <= 1 && (!tree.root_node().has_error() || types(more) >= types(symbols)) { again } else { first }
 }
 
 /// Whether `tree` can lack declarations that `text` has.
@@ -953,9 +966,14 @@ pub(super) fn parse_fresh(lang: Lang, text: &str) -> Option<Tree> {
     Some(if lang == Lang::Kotlin { kotlin_reread(&blanked, &tree).unwrap_or(tree) } else { tree })
 }
 
+#[cfg(test)]
 pub fn extract_from(lang: Lang, text: &str, tree: &Tree) -> Vec<Symbol> {
-    let mut out = Vec::new();
-    let mut walker = Walker { lang, text, kinds: kinds(lang, tree), containers: Vec::new(), out: &mut out };
+    declared_in(lang, text, tree).symbols
+}
+
+fn declared_in(lang: Lang, text: &str, tree: &Tree) -> Declared {
+    let mut out = Declared::default();
+    let mut walker = Walker { lang, text, kinds: kinds(lang, tree), containers: Vec::new(), within: None, out: &mut out.symbols, anonymous: &mut out.anonymous };
     walker.walk(&mut tree.walk(), false);
     out
 }
@@ -965,6 +983,8 @@ pub fn extract_from(lang: Lang, text: &str, tree: &Tree) -> Vec<Symbol> {
 struct Kinds {
     rules: Vec<Option<Rule>>,
     bodies: Vec<bool>,
+    /// It may be a class without a name.
+    anonymous: Vec<bool>,
 }
 
 fn kinds(lang: Lang, tree: &Tree) -> std::sync::Arc<Kinds> {
@@ -975,7 +995,7 @@ fn kinds(lang: Lang, tree: &Tree) -> std::sync::Arc<Kinds> {
         let language = tree.language();
         let names: Vec<&str> = (0..language.node_kind_count()).map(|id| language.node_kind_for_id(id as u16).unwrap_or_default()).collect();
         let rule = |name: &&str| rules(lang).iter().find(|r| r.node == *name).copied();
-        Arc::new(Kinds { rules: names.iter().map(rule).collect(), bodies: names.iter().map(|name| is_body(name)).collect() })
+        Arc::new(Kinds { rules: names.iter().map(rule).collect(), bodies: names.iter().map(|name| is_body(name)).collect(), anonymous: names.iter().map(|name| anonymous::may_be(lang, name)).collect() })
     };
     known.entry(lang).or_insert_with(of).clone()
 }
@@ -985,7 +1005,11 @@ struct Walker<'a> {
     text: &'a str,
     kinds: std::sync::Arc<Kinds>,
     containers: Vec<String>,
+    /// The anonymous class whose members come next, by position, and how
+    /// many bodies its own is read as.
+    within: Option<(usize, usize)>,
     out: &'a mut Vec<Symbol>,
+    anonymous: &'a mut Vec<Anonymous>,
 }
 
 impl Walker<'_> {
@@ -993,7 +1017,9 @@ impl Walker<'_> {
     fn walk(&mut self, cursor: &mut tree_sitter::TreeCursor, in_body: bool) {
         let mut pushed = false;
         let node = cursor.node();
+        let within = self.within;
         if let Some(rule) = self.kinds.rules.get(node.kind_id() as usize).copied().flatten() {
+            let from = self.out.len();
             if !(rule.top_only && in_body) {
                 let names = self.names(node, rule.name);
                 let kind = self.refine(node, rule.kind);
@@ -1007,13 +1033,35 @@ impl Walker<'_> {
                     }
                 }
             }
+            if let Some((class, _)) = self.within.take() {
+                self.anonymous[class].members.extend(from as u32..self.out.len() as u32);
+            }
+        }
+        if self.kinds.anonymous.get(node.kind_id() as usize).is_some_and(|a| *a)
+            && let Some(found) = anonymous::found(node, self.text)
+        {
+            let mut supers = Vec::new();
+            match found.supers {
+                Some(ty) if self.lang == Lang::Java => self.type_refs(ty, &mut supers),
+                Some(object) => supers = self.supertypes(object),
+                None => supers.extend(self.containers.last().cloned()),
+            }
+            let container = (!self.containers.is_empty()).then(|| self.containers.join("."));
+            self.within = Some((self.anonymous.len(), found.bodies));
+            self.anonymous.push(anonymous::anonymous(&found, self.text, node.end_position().row as u32, container, supers));
         }
         if cursor.goto_first_child() {
             loop {
                 let child = cursor.node();
                 if child.is_named() {
                     let body = self.kinds.bodies.get(child.kind_id() as usize).is_some_and(|b| *b);
+                    let around = self.within;
+                    if body {
+                        // What a function's body declares is its own.
+                        self.within = around.and_then(|(class, bodies)| Some((class, bodies.checked_sub(1)?)));
+                    }
                     self.walk(cursor, in_body || body);
+                    self.within = around;
                 }
                 if !cursor.goto_next_sibling() {
                     break;
@@ -1024,6 +1072,7 @@ impl Walker<'_> {
         if pushed {
             self.containers.pop();
         }
+        self.within = within;
     }
 
     /// The declaration carries this modifier (`abstract`, `annotation`…).
