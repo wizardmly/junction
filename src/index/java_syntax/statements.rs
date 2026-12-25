@@ -1,9 +1,10 @@
 //! `StatementParser` and `PatternParser`: blocks of code.
 
-use super::Parser;
+use super::{Block, Parser};
 use super::declarations::{Context, Element, List};
 use super::expressions::Expr;
 use super::lexer::T;
+use super::names::Declared;
 use super::references::{EAT_LAST_DOT, VAR_TYPE, WILDCARD};
 
 impl Parser<'_> {
@@ -14,7 +15,7 @@ impl Parser<'_> {
         }
         let (block, closed) = self.balanced(self.at);
         self.at = block.end;
-        self.blocks.push(block);
+        self.blocks.push(Block { tokens: block, class_body: self.class_body.clone() });
         if !closed {
             self.greedy = Some(self.at);
         }
@@ -63,7 +64,11 @@ impl Parser<'_> {
         match kind {
             T::If => self.if_statement(),
             T::While => self.with_condition(false),
-            T::For => self.for_statement(),
+            T::For => {
+                let start = self.mark();
+                self.for_statement();
+                self.end_scope(start);
+            }
             T::Do => self.do_while(),
             T::Switch | T::Synchronized => self.with_condition(true),
             T::Case | T::Default => self.switch_label(),
@@ -72,7 +77,10 @@ impl Parser<'_> {
                 self.eat(T::Ident);
                 self.semicolon();
             }
-            T::Ident if self.is_yield() => self.then_expression(),
+            T::Ident if self.is_yield() => {
+                self.keyword(1);
+                self.then_expression();
+            }
             T::Return => {
                 self.advance();
                 self.expression();
@@ -360,7 +368,10 @@ impl Parser<'_> {
         if case {
             self.greedy = Some(self.at);
             loop {
-                if !self.case_label() {
+                let start = self.at;
+                if self.case_label() {
+                    self.uses_case(start);
+                } else {
                     self.missing("Expression, pattern, 'default' or 'null' expected");
                 }
                 if !self.eat(T::Comma) {
@@ -407,12 +418,15 @@ impl Parser<'_> {
     }
 
     fn try_statement(&mut self) {
+        let start = self.mark();
         self.advance();
         let resources = self.is(T::LParen);
         if resources {
             self.element_list(List::Resource);
         }
-        if !self.code_block() {
+        let body = self.code_block();
+        self.end_scope(start);
+        if !body {
             self.missing("'{' expected");
             return;
         }
@@ -432,6 +446,7 @@ impl Parser<'_> {
 
     /// Whether it is whole.
     fn catch(&mut self) -> bool {
+        let start = self.mark();
         self.advance();
         if !self.expect(T::LParen, "'(' expected") {
             return false;
@@ -443,6 +458,7 @@ impl Parser<'_> {
             return false;
         }
         let body = self.code_block();
+        self.end_scope(start);
         if !body {
             self.missing("'{' expected");
         }
@@ -499,6 +515,8 @@ impl Parser<'_> {
             self.record_components();
         }
         if self.is(T::Ident) && !(record && self.is_word("when")) {
+            let fixed = self.tokens[start..self.at].iter().any(|t| t.kind == T::Final);
+            self.declares(self.at, Declared::Parameter, fixed);
             self.advance();
         }
         self.depth -= 1;

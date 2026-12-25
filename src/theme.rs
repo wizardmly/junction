@@ -338,28 +338,38 @@ pub(crate) fn editor_colors(dark: bool) -> gpui_kit::component::highlighter::Hig
             },
         },
     });
-    // Kotlin's own (Default_Kotlin.xml and the "expUI" schemes).
+    // Kotlin's and Java's own (Default_Kotlin.xml and the "expUI" schemes).
     let underline = |color: &str| serde_json::json!({ "underline": color });
-    let of_kotlin = if dark {
+    let of_languages = if dark {
         [
             ("argument", style("#56c1d6")),
             ("comment.doc.link", style("#abadb3")),
+            ("comment.doc.markup", italic("#68a67e")),
+            ("comment.doc.reference", italic(text)),
             ("comment.doc.tag", italic("#67a37c")),
+            ("function.static", serde_json::json!({ "font_style": "italic" })),
             ("label.name", style("#32b8af")),
             ("type.parameter", style("#16baac")),
+            ("variable.captured", serde_json::json!({ "color": field, "underline": "#9e6294" })),
             ("variable.mutable", underline("#84868c")),
+            ("variable.reassigned", underline("#84868c")),
         ]
     } else {
         [
             ("argument", style("#4a86e8")),
             ("comment.doc.link", italic("#3d3d3d")),
+            ("comment.doc.markup", serde_json::json!({ "background": "#e2ffe2" })),
+            ("comment.doc.reference", italic("#000000")),
             ("comment.doc.tag", underline("#999999")),
+            ("function.static", serde_json::json!({ "font_style": "italic" })),
             ("label.name", style("#4a86e8")),
             ("type.parameter", style("#007e8a")),
+            ("variable.captured", style("#851691")),
             ("variable.mutable", underline("#000000")),
+            ("variable.reassigned", underline("#909090")),
         ]
     };
-    for (name, style) in of_kotlin {
+    for (name, style) in of_languages {
         json["style"]["syntax"][name] = style;
     }
     serde_json::from_value(json).expect("editor colors")

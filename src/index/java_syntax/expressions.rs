@@ -75,11 +75,13 @@ impl Parser<'_> {
     }
 
     fn binary(&mut self, most: u8, lambda: bool) -> Option<Expr> {
+        let start = self.at;
         let mut left = self.unary(lambda)?;
         while let Some(operator) = self.operator() {
             let Some(precedence) = precedence(operator).filter(|p| *p <= most) else { break };
             match precedence {
                 ASSIGNMENT => {
+                    self.writes(start, operator != T::Eq);
                     self.advance_operator(operator);
                     if self.expression_up_to(ASSIGNMENT, lambda).is_none() {
                         self.missing("Expression expected");
@@ -163,10 +165,13 @@ impl Parser<'_> {
 
     fn unary_at(&mut self, lambda: bool) -> Option<Expr> {
         match self.next()? {
-            T::PlusPlus | T::MinusMinus | T::Plus | T::Minus | T::Tilde | T::Not => {
+            kind @ (T::PlusPlus | T::MinusMinus | T::Plus | T::Minus | T::Tilde | T::Not) => {
                 self.advance();
+                let start = self.at;
                 if self.unary(lambda).is_none() {
                     self.missing("Expression expected");
+                } else if matches!(kind, T::PlusPlus | T::MinusMinus) {
+                    self.writes(start, true);
                 }
                 Some(Expr::Other)
             }
@@ -198,7 +203,11 @@ impl Parser<'_> {
     }
 
     fn postfix(&mut self, lambda: bool) -> Option<Expr> {
+        let start = self.at;
         let mut expr = self.primary(None, lambda)?;
+        if self.is_any(&[T::PlusPlus, T::MinusMinus]) {
+            self.writes(start, true);
+        }
         while self.eat_any(&[T::PlusPlus, T::MinusMinus]) {
             expr = Expr::Other;
         }
@@ -260,6 +269,10 @@ impl Parser<'_> {
                                 self.type_arguments(false, false);
                                 self.missing("Identifier expected");
                                 return Some(Expr::Reference);
+                            }
+                            if self.tokens[self.at - 1].kind == T::Ident {
+                                let of = dot.at.checked_sub(1).filter(|of| expr == Expr::Reference && self.tokens[*of].kind == T::Ident);
+                                self.uses_member(expr == Expr::This, of);
                             }
                             expr = Expr::Reference;
                         }
@@ -351,6 +364,7 @@ impl Parser<'_> {
                 return self.lambda(false).then_some(Expr::Other);
             }
             self.advance();
+            self.uses_name();
             return Some(Expr::Reference);
         }
         self.back_to(start);
@@ -405,10 +419,13 @@ impl Parser<'_> {
     }
 
     fn method_reference(&mut self) {
+        let of = self.at.checked_sub(1).filter(|of| self.tokens[*of].kind == T::Ident);
         self.advance();
         self.type_arguments(false, false);
         if !self.eat_any(&[T::Ident, T::New]) {
             self.missing("Identifier expected");
+        } else if let Some(of) = of.filter(|_| self.tokens[self.at - 1].kind == T::Ident) {
+            self.uses_method_reference(of);
         }
     }
 
@@ -431,9 +448,14 @@ impl Parser<'_> {
             return;
         }
         if class && self.is(T::LParen) {
+            let arguments = self.at;
             self.argument_list();
+            let arguments = arguments..self.at;
             if self.is(T::LBrace) {
-                self.class_body(false, false);
+                let (header, body) = (start.at..arguments.start, self.at);
+                self.anonymous_body();
+                self.class_known(header, body, false);
+                self.anonymous_region(start.at, arguments);
             }
             return;
         }
@@ -567,6 +589,8 @@ impl Parser<'_> {
         if !self.code_block() && self.expression().is_none() {
             self.missing("'{' expected");
         }
+        self.end_scope(start);
+        self.lambda_region(start.at);
         true
     }
 }

@@ -15,13 +15,15 @@ use anyhow::Result;
 
 use crate::{ActiveTheme, DEFAULT_THEME_COLORS, ThemeMode, highlighter::languages};
 
-pub(super) const HIGHLIGHT_NAMES: [&str; 47] = [
+pub(super) const HIGHLIGHT_NAMES: [&str; 52] = [
     "argument",
     "attribute",
     "boolean",
     "comment",
     "comment.doc",
     "comment.doc.link",
+    "comment.doc.markup",
+    "comment.doc.reference",
     "comment.doc.tag",
     "constant",
     "constructor",
@@ -30,6 +32,7 @@ pub(super) const HIGHLIGHT_NAMES: [&str; 47] = [
     "emphasis.strong",
     "enum",
     "function",
+    "function.static",
     "hint",
     "keyword",
     "label",
@@ -60,7 +63,9 @@ pub(super) const HIGHLIGHT_NAMES: [&str; 47] = [
     "type",
     "type.parameter",
     "variable",
+    "variable.captured",
     "variable.mutable",
+    "variable.reassigned",
     "variable.special",
     "variant",
 ];
@@ -129,6 +134,10 @@ pub struct SyntaxColors {
     pub comment_doc: Option<ThemeStyle>,
     #[serde(rename = "comment.doc.link")]
     pub comment_doc_link: Option<ThemeStyle>,
+    #[serde(rename = "comment.doc.markup")]
+    pub comment_doc_markup: Option<ThemeStyle>,
+    #[serde(rename = "comment.doc.reference")]
+    pub comment_doc_reference: Option<ThemeStyle>,
     #[serde(rename = "comment.doc.tag")]
     pub comment_doc_tag: Option<ThemeStyle>,
     pub constant: Option<ThemeStyle>,
@@ -140,6 +149,8 @@ pub struct SyntaxColors {
     #[serde(rename = "enum")]
     pub enum_: Option<ThemeStyle>,
     pub function: Option<ThemeStyle>,
+    #[serde(rename = "function.static")]
+    pub function_static: Option<ThemeStyle>,
     pub hint: Option<ThemeStyle>,
     pub keyword: Option<ThemeStyle>,
     pub label: Option<ThemeStyle>,
@@ -186,8 +197,12 @@ pub struct SyntaxColors {
     #[serde(rename = "type.parameter")]
     pub type_parameter: Option<ThemeStyle>,
     pub variable: Option<ThemeStyle>,
+    #[serde(rename = "variable.captured")]
+    pub variable_captured: Option<ThemeStyle>,
     #[serde(rename = "variable.mutable")]
     pub variable_mutable: Option<ThemeStyle>,
+    #[serde(rename = "variable.reassigned")]
+    pub variable_reassigned: Option<ThemeStyle>,
     #[serde(rename = "variable.special")]
     pub variable_special: Option<ThemeStyle>,
     pub variant: Option<ThemeStyle>,
@@ -249,6 +264,9 @@ pub struct ThemeStyle {
     /// Junction: the color of a line under the text.
     #[serde(default)]
     underline: Option<Hsla>,
+    /// Junction.
+    #[serde(default)]
+    background: Option<Hsla>,
 }
 
 impl From<ThemeStyle> for HighlightStyle {
@@ -257,6 +275,7 @@ impl From<ThemeStyle> for HighlightStyle {
             color: style.color,
             font_weight: style.font_weight.map(Into::into),
             font_style: style.font_style.map(Into::into),
+            background_color: style.background,
             underline: style.underline.map(|color| gpui::UnderlineStyle {
                 color: Some(color),
                 thickness: gpui::px(1.),
@@ -280,6 +299,8 @@ impl SyntaxColors {
             "comment" => self.comment,
             "comment.doc" => self.comment_doc,
             "comment.doc.link" => self.comment_doc_link,
+            "comment.doc.markup" => self.comment_doc_markup,
+            "comment.doc.reference" => self.comment_doc_reference,
             "comment.doc.tag" => self.comment_doc_tag,
             "constant" => self.constant,
             "constructor" => self.constructor,
@@ -288,6 +309,7 @@ impl SyntaxColors {
             "emphasis.strong" => self.emphasis_strong,
             "enum" => self.enum_,
             "function" => self.function,
+            "function.static" => self.function_static,
             "hint" => self.hint,
             "keyword" => self.keyword,
             "label" => self.label,
@@ -318,7 +340,9 @@ impl SyntaxColors {
             "type" => self.type_,
             "type.parameter" => self.type_parameter,
             "variable" => self.variable,
+            "variable.captured" => self.variable_captured,
             "variable.mutable" => self.variable_mutable,
+            "variable.reassigned" => self.variable_reassigned,
             "variable.special" => self.variable_special,
             "variant" => self.variant,
             _ => None,

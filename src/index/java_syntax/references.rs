@@ -2,6 +2,7 @@
 
 use super::Parser;
 use super::lexer::T;
+use super::names::Declared;
 
 /// What a type can have.
 pub(super) const EAT_LAST_DOT: u8 = 0x01;
@@ -136,6 +137,7 @@ impl Parser<'_> {
     pub(super) fn reference_of(&mut self, how: Reference, info: &mut TypeInfo) -> bool {
         let start = self.mark();
         self.annotations();
+        let name = self.at;
         if !self.eat(T::Ident) {
             self.back_to(start);
             if how.import {
@@ -143,6 +145,9 @@ impl Parser<'_> {
             }
             info.errors = true;
             return false;
+        }
+        if !how.import {
+            self.uses_type(name);
         }
         if how.parameters {
             info.parameterized = self.type_arguments(true, how.diamonds);
@@ -227,6 +232,9 @@ impl Parser<'_> {
         if !wildcard && !self.eat(T::Ident) {
             self.back_to(start);
             return false;
+        }
+        if !wildcard {
+            self.declares(self.at - 1, Declared::TypeParameter, true);
         }
         self.reference_list(T::Extends, T::And);
         if wildcard {

@@ -4,6 +4,7 @@
 use super::Parser;
 use super::expressions::Expr;
 use super::lexer::T;
+use super::names::{ANNOTATION, Declared, FUNCTION};
 use super::references::{DISJUNCTIONS, EAT_LAST_DOT, ELLIPSIS, Reference, TypeInfo, VAR_TYPE, WILDCARD};
 
 /// Where a declaration is.
@@ -127,6 +128,7 @@ impl Parser<'_> {
         let is_static = self.eat(T::Static);
         let mut info = TypeInfo::default();
         self.reference_of(Reference { eat_last_dot: true, import: true, ..Reference::default() }, &mut info);
+        self.imports_name(is_static);
         if info.errors {
             return;
         }
@@ -138,26 +140,45 @@ impl Parser<'_> {
     }
 
     /// `{ … }` of a class.
-    pub(super) fn class_body(&mut self, annotation: bool, is_enum: bool) {
+    fn class_body(&mut self, annotation: bool, is_enum: bool) {
         if !self.deeper() {
             return;
         }
         let (body, closed) = self.balanced(self.at);
         let outer = std::mem::replace(&mut self.stop, if closed { body.end - 1 } else { body.end });
+        let outer_scope = (self.scope_end, std::mem::replace(&mut self.class_body, body.clone()));
+        self.scope_end = body.end;
         self.advance();
         if is_enum {
             self.enum_constants();
         }
         self.members(if annotation { Context::AnnotationInterface } else { Context::Class });
         self.stop = outer;
+        (self.scope_end, self.class_body) = outer_scope;
         self.expect(T::RBrace, "'}' expected");
         self.depth -= 1;
     }
 
+    /// The body of `new Name() { … }` or of an enum constant.
+    pub(super) fn anonymous_body(&mut self) {
+        let outer = std::mem::replace(&mut self.in_interface, false);
+        self.class_body(false, false);
+        self.in_interface = outer;
+    }
+
     /// Whether it is a class, `modifiers` past its modifiers.
     fn class(&mut self, annotation: bool, context: Context) {
+        let start = self.mark();
+        self.class_at(annotation, context, start);
+        self.end_scope(start);
+        self.class_region(start.at);
+    }
+
+    fn class_at(&mut self, annotation: bool, context: Context, start: super::Mark) {
+        let interface = self.is(T::Interface);
         let mut is_enum = false;
         if self.is_record() {
+            self.keyword(1);
             if self.ahead(1) != Some(T::Ident) {
                 self.advance();
                 self.missing("Identifier expected");
@@ -175,6 +196,8 @@ impl Parser<'_> {
         if !self.expect(T::Ident, "Identifier expected") {
             return;
         }
+        self.declares(self.at - 1, Declared::Class, true);
+        let name = self.at - 1;
         self.type_parameters();
         if self.is(T::LParen) {
             self.element_list(List::Record);
@@ -183,6 +206,7 @@ impl Parser<'_> {
         self.reference_list(T::Implements, T::Comma);
         if self.is_word("permits") {
             // As a list of its own: the word is its keyword here.
+            self.keyword(1);
             self.reference_list(T::Ident, T::Comma);
         }
         if !self.is(T::LBrace) {
@@ -191,7 +215,12 @@ impl Parser<'_> {
             self.wrong(start..self.at, "'{' expected");
         }
         if self.is(T::LBrace) {
+            self.record_components_in(start, self.balanced(self.at).0);
+            let outer = std::mem::replace(&mut self.in_interface, interface);
+            let body = self.at;
             self.class_body(annotation, is_enum);
+            self.class_known(name..body, body, true);
+            self.in_interface = outer;
         }
     }
 
@@ -231,11 +260,15 @@ impl Parser<'_> {
             self.back_to(start);
             return false;
         }
+        self.declares(self.at - 1, Declared::Field { is_static: true }, true);
+        let (name, arguments) = (self.at - 1, self.at);
         if self.is(T::LParen) {
             self.argument_list();
         }
+        let arguments = arguments..self.at;
         if self.is(T::LBrace) {
-            self.class_body(false, false);
+            self.anonymous_body();
+            self.anonymous_region(name, arguments);
         }
         true
     }
@@ -327,8 +360,14 @@ impl Parser<'_> {
                     self.wrong(self.at..self.at + 1, "Identifier expected");
                     self.advance();
                 }
+                if self.is_any(&[T::LParen, T::LBrace, T::Throws]) && self.tokens[self.at - 1].kind == T::Ident {
+                    self.style_from(self.at - 1, FUNCTION);
+                }
                 match self.next() {
-                    Some(T::LParen) => self.method(false, true),
+                    Some(T::LParen) => {
+                        self.method(false, true);
+                        self.end_scope(start);
+                    }
                     Some(T::LBrace) => self.method_body(),
                     Some(T::Throws) => {
                         self.reference_list(T::Throws, T::Comma);
@@ -358,13 +397,23 @@ impl Parser<'_> {
             return true;
         }
         if self.is(T::LParen) && context != Context::CodeBlock {
+            self.declares(self.at - 1, Declared::Method { is_static: self.has_modifier(start, T::Static) }, true);
+            if self.has_modifier(start, T::Private) {
+                self.declared_private();
+            }
             self.method(context == Context::AnnotationInterface, false);
+            self.end_scope(start);
             return true;
         }
         if let Some(list) = type_parameters {
             self.wrong(list, "Unexpected token");
         }
         self.variables(start, context)
+    }
+
+    /// Whether it is among the tokens since `start`, up to a name.
+    fn has_modifier(&self, start: super::Mark, modifier: T) -> bool {
+        self.tokens[start.at..self.at].iter().any(|t| t.kind == modifier)
     }
 
     /// `record` where a record starts, whole or not.
@@ -380,8 +429,12 @@ impl Parser<'_> {
     pub(super) fn modifiers(&mut self) {
         while let Some(kind) = self.next() {
             if self.is_non_sealed() {
+                self.keyword(3);
                 self.advance_by(3);
-            } else if kind.is_modifier() || self.is_word("sealed") {
+            } else if self.is_word("sealed") {
+                self.keyword(1);
+                self.advance();
+            } else if kind.is_modifier() {
                 self.advance();
             } else if kind == T::At && !self.ahead(1).is_some_and(T::is_keyword) {
                 self.annotation();
@@ -459,7 +512,8 @@ impl Parser<'_> {
             } else {
                 let start = self.at;
                 let element = match list {
-                    List::Record | List::Method => self.parameter(ELLIPSIS),
+                    List::Record => self.record_component(),
+                    List::Method => self.parameter(ELLIPSIS),
                     List::Resource => self.resource(),
                     List::TypedLambda | List::Lambda => self.list_element(list == List::TypedLambda, ELLIPSIS | VAR_TYPE, false),
                 };
@@ -498,6 +552,10 @@ impl Parser<'_> {
         self.list_element(true, flags, false)
     }
 
+    fn record_component(&mut self) -> Option<Element> {
+        self.list_element_of(true, ELLIPSIS, false, Declared::Field { is_static: false })
+    }
+
     /// The parameter of a `catch`.
     pub(super) fn catch_parameter(&mut self) -> bool {
         self.parameter(DISJUNCTIONS).is_some()
@@ -510,10 +568,14 @@ impl Parser<'_> {
             return Some(Element::Whole);
         }
         self.back_to(start);
-        self.list_element(true, VAR_TYPE, true)
+        self.list_element_of(true, VAR_TYPE, true, Declared::Local { assigned: true })
     }
 
     fn list_element(&mut self, typed: bool, flags: u8, resource: bool) -> Option<Element> {
+        self.list_element_of(typed, flags, resource, Declared::Parameter)
+    }
+
+    fn list_element_of(&mut self, typed: bool, flags: u8, resource: bool, what: Declared) -> Option<Element> {
         let start = self.mark();
         if typed {
             self.modifiers();
@@ -540,6 +602,7 @@ impl Parser<'_> {
         if !self.expect(T::Ident, "Identifier expected") {
             return Some(Element::Unfinished);
         }
+        self.declares(self.at - 1, what, self.has_modifier(start, T::Final));
         if !resource {
             self.brackets(None);
         } else if self.expect(T::Eq, "'=' expected") && self.expression().is_none() {
@@ -551,15 +614,26 @@ impl Parser<'_> {
     /// Fields or local variables, past the first one's name.
     fn variables(&mut self, start: super::Mark, context: Context) -> bool {
         let (mut unclosed, mut eats_semicolon) = (false, true);
-        let mut assigned;
+        let is_static = self.in_interface || context == Context::AnnotationInterface || self.has_modifier(start, T::Static);
+        let fixed = self.has_modifier(start, T::Final);
+        let (mut assigned, mut bare);
         loop {
             assigned = false;
+            let is_assigned = self.is(T::Eq);
+            let what = if context == Context::CodeBlock { Declared::Local { assigned: is_assigned } } else { Declared::Field { is_static } };
+            self.declares(self.at - 1, what, fixed);
+            if self.has_modifier(start, T::Private) {
+                self.declared_private();
+            }
+            let name = self.at;
             if !self.brackets(None) {
                 unclosed = true;
             }
+            bare = self.at == name && !is_assigned;
             if self.eat(T::Eq) {
                 if self.expression().is_none() {
                     self.missing("Expression expected");
+                    self.declared_unassigned();
                     unclosed = true;
                     break;
                 }
@@ -592,6 +666,9 @@ impl Parser<'_> {
         }
         if !unclosed {
             self.missing("';' expected");
+            if bare {
+                self.declared_unfinished();
+            }
         }
         true
     }
@@ -639,9 +716,18 @@ impl Parser<'_> {
     }
 
     fn annotation(&mut self) {
+        let start = self.at;
         self.advance();
         if !self.is(T::Ident) || !self.reference(Reference { eat_last_dot: true, ..Reference::default() }) {
             self.missing("Class reference expected");
+        } else {
+            // `@a.` ends before its `.`.
+            let end = self.at;
+            if self.tokens[end - 1].kind == T::Dot {
+                self.at -= 1;
+            }
+            self.style_from(start, ANNOTATION);
+            self.at = end;
         }
         if !self.eat(T::LParen) || self.eat(T::RParen) {
             return;

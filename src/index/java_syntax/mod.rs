@@ -5,14 +5,19 @@
 
 mod declarations;
 mod expressions;
+mod colors;
+mod javadoc;
 mod lexer;
+mod names;
 mod references;
 mod statements;
 
 use std::collections::HashMap;
 use std::ops::Range;
 
-use lexer::{T, Token};
+pub use colors::colors;
+use lexer::{T, Token, Unclosed};
+use names::{Names, NamesMark};
 
 /// An error over `range`, empty where something is missing.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -24,15 +29,7 @@ pub struct SyntaxError {
 /// The errors in a Java file, in order. None when they aren't known: a
 /// `module-info.java`, or code nested too deep.
 pub fn syntax_errors(text: &str) -> Option<Vec<SyntaxError>> {
-    let (tokens, unclosed) = lexer::tokens(text);
-    let (stop, braces) = (tokens.len(), braces(&tokens));
-    let mut parser = Parser { text, tokens, braces, at: 0, stop, errors: Vec::new(), blocks: Vec::new(), greedy: None, depth: 0, steps: 0, gave_up: false };
-    parser.file();
-    // The blocks of code, on their own: what's wrong in one stays in it.
-    while let Some(block) = parser.blocks.pop() {
-        (parser.at, parser.stop, parser.greedy) = (block.start, block.end, None);
-        parser.code_block_deep(true);
-    }
+    let (parser, unclosed) = parse(text);
     if parser.gave_up {
         return None;
     }
@@ -41,6 +38,36 @@ pub fn syntax_errors(text: &str) -> Option<Vec<SyntaxError>> {
     out.sort_by_key(|e| (e.range.start, e.range.end));
     out.dedup();
     Some(out)
+}
+
+fn parse(text: &str) -> (Parser<'_>, Vec<Unclosed>) {
+    let (tokens, unclosed) = lexer::tokens(text);
+    let (stop, braces) = (tokens.len(), braces(&tokens));
+    let mut parser = Parser {
+        text,
+        tokens,
+        braces,
+        at: 0,
+        stop,
+        errors: Vec::new(),
+        blocks: Vec::new(),
+        greedy: None,
+        depth: 0,
+        steps: 0,
+        gave_up: false,
+        names: Names::default(),
+        scope_end: stop,
+        class_body: 0..stop,
+        in_interface: false,
+    };
+    parser.file();
+    // The blocks of code, on their own: what's wrong in one stays in it.
+    while let Some(Block { tokens, class_body }) = parser.blocks.pop() {
+        (parser.at, parser.stop, parser.greedy) = (tokens.start, tokens.end, None);
+        (parser.scope_end, parser.class_body, parser.in_interface) = (tokens.end, class_body, false);
+        parser.code_block_deep(true);
+    }
+    (parser, unclosed)
 }
 
 /// Code nested deeper isn't looked at.
@@ -57,6 +84,12 @@ struct Error {
     message: &'static str,
 }
 
+struct Block {
+    tokens: Range<usize>,
+    /// The body of the class it is in.
+    class_body: Range<usize>,
+}
+
 struct Parser<'a> {
     text: &'a str,
     tokens: Vec<Token>,
@@ -67,7 +100,7 @@ struct Parser<'a> {
     stop: usize,
     errors: Vec<Error>,
     /// The blocks of code still to be parsed.
-    blocks: Vec<Range<usize>>,
+    blocks: Vec<Block>,
     /// An error before this token is marked right before it, not right after
     /// the one before: an unclosed list or block has the white space, or an
     /// empty element comes after it.
@@ -76,6 +109,12 @@ struct Parser<'a> {
     /// How many tokens were gone past.
     steps: usize,
     gave_up: bool,
+    names: Names,
+    /// Where the block or class body around the next token ends.
+    scope_end: usize,
+    class_body: Range<usize>,
+    /// Whose fields are static.
+    in_interface: bool,
 }
 
 /// A place to go back to.
@@ -85,6 +124,7 @@ struct Mark {
     errors: usize,
     blocks: usize,
     greedy: Option<usize>,
+    names: NamesMark,
 }
 
 impl Parser<'_> {
@@ -166,7 +206,7 @@ impl Parser<'_> {
     }
 
     fn mark(&self) -> Mark {
-        Mark { at: self.at, errors: self.errors.len(), blocks: self.blocks.len(), greedy: self.greedy }
+        Mark { at: self.at, errors: self.errors.len(), blocks: self.blocks.len(), greedy: self.greedy, names: self.names.mark() }
     }
 
     fn back_to(&mut self, mark: Mark) {
@@ -177,6 +217,7 @@ impl Parser<'_> {
         self.errors.truncate(mark.errors);
         self.blocks.truncate(mark.blocks);
         self.greedy = mark.greedy;
+        self.names.back_to(mark.names);
     }
 
     /// Something isn't there before the next token.
