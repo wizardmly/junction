@@ -5,7 +5,7 @@ features: 编辑器
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/deprecated-strikethrough
-pr:
+pr: 762
 claimed: 2026-12-25
 files: [src/index/deprecated_uses.rs, src/ui/file_editor/deprecated.rs, src/ui/file_editor/reference_colors.rs, src/index/locals.rs, src/index/kotlin_types.rs]
 ---
