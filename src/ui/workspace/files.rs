@@ -497,7 +497,7 @@ impl Workspace {
                 .into_iter()
                 .filter_map(|path| {
                     let text = files.read(&path).ok()?;
-                    let syntax = crate::index::lang::Lang::from_path(&path).map(|lang| crate::infra::tree_sitter_syntax::TreeSitterSyntax { lang });
+                    let syntax = crate::index::lang::Lang::from_path(&path).map(|lang| crate::infra::tree_sitter_syntax::TreeSitterSyntax::new(lang, &path));
                     let found = usecase::inspect(&path, &text, syntax.as_ref().map(|s| s as &dyn crate::domain::diagnostics::SyntaxChecker));
                     (!found.is_empty()).then(|| (root.join(&path), found.into_iter().map(|f| f.problem).collect()))
                 })
