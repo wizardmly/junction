@@ -277,8 +277,7 @@ impl FileEditor {
         let start = self.state.read(cx).text().line_start_offset(line as usize);
         self.state.update(cx, |state, cx| {
             let cursor = state.cursor();
-            state.set_selected_range(start + range.start..start + range.end, cx);
-            state.replace(&new, window, cx);
+            state.edit_range(start + range.start..start + range.end, &new, window, cx);
             state.set_selected_range(cursor..cursor, cx);
         });
     }

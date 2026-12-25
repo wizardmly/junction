@@ -1305,6 +1305,36 @@ impl<M: InputModeKind> InputBaseState<M> {
         });
     }
 
+    /// Junction: how many steps Undo has, for [`Self::join_undo_since`].
+    pub fn undo_depth(&self) -> usize {
+        self.undo_manager.depth()
+    }
+
+    /// Junction: what was edited since `depth` steps becomes one step, which
+    /// Undo takes back leaving the caret at `caret`.
+    pub fn join_undo_since(&mut self, depth: usize, caret: usize) {
+        self.undo_manager.join_since(depth, (caret..caret).into());
+    }
+
+    /// Junction: replaces `range`, not selecting it first, so that Undo puts
+    /// the caret back where the user had it. The caret goes after the text.
+    pub fn edit_range(
+        &mut self,
+        range: std::ops::Range<usize>,
+        text: impl Into<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let text: SharedString = text.into();
+        self.with_edits_allowed(|this| {
+            this.undo_manager.set_pending_intent(EditIntent::Atomic);
+            let range_utf16 = this.range_to_utf16(&range);
+            this.replace_text_in_range_silent(Some(range_utf16), &text, window, cx);
+            let end = this.active_selection().end;
+            this.set_cursor_to(end);
+        });
+    }
+
     fn replace_text(
         &mut self,
         text: impl Into<SharedString>,
@@ -5762,11 +5792,26 @@ impl<M: InputModeKind> InputBaseState<M> {
         let old_text = text.slice(range.clone()).to_string();
         let new_range = range.start..range.start + new_text.len();
 
+        // Junction: text typed over the selection starts an undo step that
+        // the typing after it joins, as IntelliJ's typing commands merge.
+        let typed_over = requested_intent.is_none()
+            && !self.silent_replace_text
+            && self.ime_marked_range.is_none()
+            && !self.undo_manager.has_open_transaction()
+            && !range.is_empty()
+            && (selection_before.start..selection_before.end) == range
+            && !new_text.is_empty()
+            && !new_text.contains(['\n', '\r']);
+        if typed_over {
+            self.undo_manager.break_transaction_coalescing();
+        }
+
         let intent = requested_intent.unwrap_or_else(|| {
             if range.is_empty()
                 && old_text.is_empty()
                 && !new_text.is_empty()
                 && !new_text.contains(['\n', '\r'])
+                || typed_over
                 || self.rewrites_typed_char(selection_before, &range, &old_text, new_text)
             {
                 EditIntent::Typing
@@ -10318,6 +10363,60 @@ mod tests {
         });
     }
 
+    /// Junction: a name typed over the selected one is one undo step, and
+    /// steps joined undo together.
+    #[gpui::test]
+    fn test_undo_of_typing_over_a_selection(cx: &mut TestAppContext) {
+        let input_view = InputView::build(cx, |state| state.default_value("one two one"));
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+        let input = input_view.input;
+
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_selected_range(0..3, cx);
+                for typed in ["n", "e", "w"] {
+                    state.replace_text_in_range(None, typed, window, cx);
+                }
+                assert_eq!(state.value().as_ref(), "new two one");
+                state.undo(&Undo, window, cx);
+                assert_eq!((state.value().as_ref(), state.selected_range()), ("one two one", 0..3));
+                state.redo(&Redo, window, cx);
+                assert_eq!(state.value().as_ref(), "new two one");
+
+                let depth = state.undo_depth();
+                state.edit_range(8..11, "new", window, cx);
+                state.edit_range(3..4, "", window, cx);
+                state.join_undo_since(depth, 5);
+                state.replace_text_in_range(None, "!", window, cx);
+                assert_eq!(state.value().as_ref(), "new!two new");
+                state.undo(&Undo, window, cx);
+                assert_eq!(state.value().as_ref(), "newtwo new");
+                state.undo(&Undo, window, cx);
+                assert_eq!((state.value().as_ref(), state.selected_range()), ("new two one", 5..5));
+                state.redo(&Redo, window, cx);
+                assert_eq!(state.value().as_ref(), "newtwo new");
+            });
+        });
+    }
+
+    /// Junction: `edit_range` undone puts the caret back, selecting nothing.
+    #[gpui::test]
+    fn test_undo_of_edit_range_restores_the_caret(cx: &mut TestAppContext) {
+        let input_view = InputView::build(cx, |state| state.default_value("one two three"));
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+        let input = input_view.input;
+
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_selected_range(10..10, cx);
+                state.edit_range(4..7, "2", window, cx);
+                assert_eq!((state.value().as_ref(), state.selected_range()), ("one 2 three", 5..5));
+                state.undo(&Undo, window, cx);
+                assert_eq!((state.value().as_ref(), state.selected_range()), ("one two three", 10..10));
+            });
+        });
+    }
+
     #[gpui::test]
     fn test_undo_manager_cursor_movement_splits_typing(cx: &mut TestAppContext) {
         let input_view = InputView::build(cx, |state| state);
@@ -10893,7 +10992,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn test_undo_manager_selected_replacement_is_atomic(cx: &mut TestAppContext) {
+    fn test_undo_manager_selected_replacement_starts_a_step(cx: &mut TestAppContext) {
         let input_view = InputView::build(cx, |state| state);
         let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
         let input = input_view.input;
@@ -10906,8 +11005,8 @@ mod tests {
                 state.replace_text_in_range(None, "z", window, cx);
                 assert_eq!(state.value(), "aXzc");
 
-                state.undo(&Undo, window, cx);
-                assert_eq!(state.value(), "aXc");
+                // Junction: the typing after it joins it, as IntelliJ's
+                // `CommandMerger` merges typing commands by document.
                 state.undo(&Undo, window, cx);
                 assert_eq!(state.value(), "abc");
                 state.undo(&Undo, window, cx);

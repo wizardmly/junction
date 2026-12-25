@@ -965,6 +965,17 @@ impl FindPopup {
             ("pagedown", false, false, false) => self.move_selection(8, window, cx),
             ("pageup", false, false, false) => self.move_selection(-8, window, cx),
             ("enter", false, true, false) => self.open_in_find_window(cx),
+            // Between the two fields, before the buttons in them (IntelliJ's `focusOrder`).
+            ("tab", false, false, back) if self.replace_mode => {
+                let (from, to) = if back { (&self.replacement, &self.query) } else { (&self.query, &self.replacement) };
+                if !gpui_kit::Focusable::focus_handle(from.read(cx), cx).contains_focused(window, cx) {
+                    return false;
+                }
+                to.update(cx, |s, cx| {
+                    s.focus(window, cx);
+                    s.select_all(window, cx);
+                });
+            }
             ("enter", false, false, false) => {
                 if self.replace_mode && gpui_kit::Focusable::focus_handle(self.replacement.read(cx), cx).is_focused(window) {
                     self.replace_selected(window, cx)

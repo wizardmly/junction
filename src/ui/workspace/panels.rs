@@ -69,6 +69,7 @@ impl Workspace {
             ToolWindow::Git if self.bottom_tab == BottomTab::Log => gpui_kit::Focusable::focus_handle(self.log.read(cx), cx),
             ToolWindow::Project => gpui_kit::Focusable::focus_handle(self.project.read(cx), cx),
             ToolWindow::Structure => gpui_kit::Focusable::focus_handle(self.structure_view.read(cx), cx),
+            ToolWindow::Find => gpui_kit::Focusable::focus_handle(self.find.read(cx), cx),
             ToolWindow::Bookmarks => gpui_kit::Focusable::focus_handle(self.bookmarks_view.read(cx), cx),
             ToolWindow::Terminal => match self.terminal.update(cx, |t, cx| t.focus_handle(cx)) {
                 Some(handle) => handle,

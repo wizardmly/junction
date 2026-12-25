@@ -1348,9 +1348,53 @@ impl FileEditor {
             let suffix = own.bytes().rev().zip(text.bytes().rev()).take_while(|(a, b)| a == b).count().min(own.len().min(text.len()) - prefix);
             // A caret after the edit moves with the text after it.
             let caret = if caret >= own.len() - suffix { caret + text.len() - own.len() } else { caret.min(prefix) };
+            // Only the split typed in scrolls to its caret.
+            let scroll = self.state.read(cx).scroll_offset();
             self.replace_text(&own, text, caret, window, cx);
+            self.state.update(cx, |state, cx| state.set_scroll_offset(scroll, cx));
         }
         cx.notify();
+    }
+
+    /// Takes the file's text from disk after something else wrote it, as
+    /// IntelliJ's `FileDocumentManagerImpl.reloadFromDisk`: the selection
+    /// stays at its text and the view where it is, the keyboard isn't
+    /// taken, and Undo undoes it (without `undoable`, the history goes).
+    pub fn take_from_disk(&mut self, disk: String, undoable: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only() || self.error.is_some() || disk == self.saved {
+            return;
+        }
+        self.format = TextFormat::of(&disk);
+        self.apply_indent(&disk, cx);
+        self.saved = disk.clone();
+        let own = self.text(cx);
+        let (selection, scroll) = (self.state.read(cx).selected_range(), self.state.read(cx).scroll_offset());
+        let start = diff::follow_offset(&own, &disk, selection.start);
+        let end = if selection.is_empty() { start } else { diff::follow_offset(&own, &disk, selection.end).max(start) };
+        if undoable {
+            self.replace_text(&own, &disk, start, window, cx);
+        } else {
+            (self.global_undo, self.global_redo) = (None, None);
+            self.set_text(disk, window, cx);
+        }
+        self.state.update(cx, |state, cx| {
+            state.set_selected_range(start..end, cx);
+            state.set_scroll_offset(scroll, cx);
+        });
+        self.update_markers(cx);
+        cx.notify();
+    }
+
+    /// The same for the file as it is on disk now.
+    pub fn reload_from_disk(&mut self, undoable: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Ok(bytes) = std::fs::read(self.disk_path()) {
+            self.take_from_disk(String::from_utf8_lossy(&bytes).into_owned(), undoable, window, cx);
+        }
+    }
+
+    /// An image, or a file that couldn't be read: shown anew, not edited in place.
+    pub fn has_text(&self) -> bool {
+        self.image.is_none() && self.error.is_none()
     }
 
     /// Replaces the text (unsaved), e.g. a moved file's edits.
@@ -1565,8 +1609,15 @@ impl FileEditor {
     /// size the editor is shown at then), as IntelliJ's `MAKE_VISIBLE`: for
     /// carets put back (Back, a restored session, a reloaded tab).
     pub fn go_to(&mut self, line: u32, col: u32, window: &mut Window, cx: &mut Context<Self>) {
+        self.put_caret(line, col, cx);
+        self.focus(window, cx);
+    }
+
+    /// `go_to` that leaves the keyboard where it is.
+    pub fn put_caret(&mut self, line: u32, col: u32, cx: &mut Context<Self>) {
         self.state.update(cx, |state, cx| {
-            state.set_cursor_position(lsp_position(line, col), window, cx);
+            let at = state.text().position_to_offset(&lsp_position(line, col));
+            state.set_selected_range(at..at, cx);
             state.scroll_caret_to_center_on_layout(false, cx);
         });
     }
@@ -3147,12 +3198,7 @@ impl FileEditor {
                     cx.emit(FileEditorEvent::Deleted);
                     return;
                 };
-                if disk != this.saved {
-                    this.format = TextFormat::of(&disk);
-                    this.apply_indent(&disk, cx);
-                    this.saved = disk.clone();
-                    this.state.update(cx, |state, cx| state.set_value(disk, window, cx));
-                }
+                this.take_from_disk(disk, true, window, cx);
                 this.unversioned = base.is_none();
                 this.base = base.unwrap_or_default().into();
                 this.update_markers(cx);

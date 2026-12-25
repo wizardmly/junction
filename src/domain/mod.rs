@@ -97,6 +97,7 @@ pub mod signing;
 pub mod test_history;
 pub mod testing;
 pub mod translations;
+pub mod tree_keys;
 pub mod todo;
 pub mod sync;
 pub mod vector_drawable;

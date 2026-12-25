@@ -39,7 +39,7 @@ impl Workspace {
                     FindEvent::ShowInFindWindow(request) => {
                         let request = request.clone();
                         this.find.update(cx, |view, cx| view.find_text(request, cx));
-                        this.show_find_window(cx);
+                        this.show_find_window(window, cx);
                         cx.notify();
                     }
                     FindEvent::FilesChanged(paths) => this.files_changed(paths.clone(), window, cx),
@@ -394,13 +394,13 @@ impl Workspace {
                     SeEvent::FindWindowText(request) => {
                         let request = request.clone();
                         this.find.update(cx, |view, cx| view.find_text(request, cx));
-                        this.show_find_window(cx);
+                        this.show_find_window(window, cx);
                         cx.notify();
                     }
                     SeEvent::FindWindowItems(title, items) => {
                         let (title, items) = (title.clone(), items.clone());
                         this.find.update(cx, |view, cx| view.show_items(title, items, cx));
-                        this.show_find_window(cx);
+                        this.show_find_window(window, cx);
                         cx.notify();
                     }
                 }

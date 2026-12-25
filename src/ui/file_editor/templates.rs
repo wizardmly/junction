@@ -445,11 +445,17 @@ impl FileEditor {
                 // name it had just before.
                 let typed = t.session.stops.first().and_then(|g| g.first()).and_then(|r| t.text.get(r.clone())).unwrap_or_default().to_owned();
                 self.template = None;
-                if self.renaming.is_some() {
+                if self.renaming.as_ref().is_some_and(|r| r.is_original(&text)) {
+                    // Undone: nothing is renamed.
+                    self.renaming = None;
+                } else if self.renaming.is_some() {
                     self.rename_ended(typed, window, cx);
                 }
             }
-            Some(None) => t.text = text,
+            Some(None) => {
+                t.text = text;
+                self.join_rename(cx);
+            }
             Some(Some(mirror)) => {
                 let mut after = text.clone();
                 after.replace_range(mirror.range.clone(), &mirror.text);
@@ -460,6 +466,7 @@ impl FileEditor {
                     state.replace(mirror.text.clone(), window, cx);
                     state.set_selected_range(mirror.caret..mirror.caret, cx);
                 });
+                self.join_rename(cx);
             }
         }
         cx.notify();

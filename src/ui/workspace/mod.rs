@@ -477,7 +477,7 @@ impl Workspace {
         let prs = cx.new(|cx| crate::ui::pull_requests::PullRequestsView::new(model.clone(), window, cx));
         let changes = cx.new(|cx| crate::ui::changes_view::ChangesView::new(model.clone(), cx));
         let code_index = cx.new(CodeIndex::new);
-        let find = cx.new(|_| crate::ui::find_view::FindView::new(code_index.clone()));
+        let find = cx.new(|cx| crate::ui::find_view::FindView::new(code_index.clone(), cx));
         let hierarchy = cx.new(|_| crate::ui::hierarchy_view::HierarchyView::new(code_index.clone()));
         let coverage = cx.new(crate::ui::coverage_view::CoverageView::new);
         let terminal = {
@@ -1322,7 +1322,13 @@ impl Render for Workspace {
                 Some(merge) => merge.update(cx, |m, cx| m.previous_difference(cx)),
                 None => this.diff.update(cx, |d, cx| d.previous_difference(cx)),
             }))
-            .on_action(cx.listener(|this, _: &JumpToSource, _, cx| this.diff.update(cx, |d, cx| d.jump_to_source(cx))))
+            .on_action(cx.listener(|this, _: &JumpToSource, window, cx| {
+                // The other tool windows' F4 opens what is selected in them.
+                if this.focused_tool(window, cx).is_some_and(|w| !matches!(w, ToolWindow::Git | ToolWindow::Commit | ToolWindow::Changes | ToolWindow::PullRequests)) {
+                    return cx.propagate();
+                }
+                this.diff.update(cx, |d, cx| d.jump_to_source(cx))
+            }))
             .on_action(cx.listener(|this, _: &CompareNextFile, _, cx| this.diff.update(cx, |d, cx| d.compare_next_file(cx))))
             .on_action(cx.listener(|this, _: &ComparePreviousFile, _, cx| this.diff.update(cx, |d, cx| d.compare_previous_file(cx))))
             .size_full()

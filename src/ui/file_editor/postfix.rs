@@ -38,8 +38,7 @@ impl FileEditor {
     /// caret, made `with`.
     fn replace_postfix_key(&mut self, end: usize, with: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.state.update(cx, |state, cx| {
-            state.set_selected_range(end..state.cursor(), cx);
-            state.replace(with, window, cx);
+            state.edit_range(end..state.cursor(), with, window, cx);
         });
     }
 

@@ -285,6 +285,26 @@ pub fn commit_hunks(old: &str, new: &str) -> Vec<Hunk> {
     compute(old, new, DiffOptions { ignore_whitespace: IgnoreWhitespace::None, highlight: HighlightMode::None, context: None }).hunks
 }
 
+/// Where a caret at `offset` of `old` is in `new`: with its line, at the
+/// same column of the line in its place when the line changed.
+pub fn follow_offset(old: &str, new: &str, offset: usize) -> usize {
+    let before = old.get(..offset).unwrap_or(old);
+    let (line, column) = (before.matches('\n').count(), before.len() - before.rfind('\n').map_or(0, |i| i + 1));
+    let hunks = commit_hunks(old, new);
+    let to = match hunks.iter().rev().find(|h| h.old.start <= line) {
+        Some(h) if h.old.contains(&line) => (h.new.start + (line - h.old.start)).min(h.new.end.max(h.new.start + 1) - 1),
+        Some(h) => h.new.end + (line - h.old.end),
+        None => line,
+    };
+    let start = new.split_inclusive('\n').take(to).map(str::len).sum::<usize>();
+    let text = new[start..].split('\n').next().unwrap_or_default();
+    let mut column = column.min(text.len());
+    while !text.is_char_boundary(column) {
+        column -= 1;
+    }
+    start + column
+}
+
 /// Identifies one line of a change block left out of a commit ("Exclude
 /// Lines from Commit"): the block's signature, its side and its offset.
 pub fn line_id(signature: u64, new_side: bool, offset: usize) -> u64 {
@@ -649,6 +669,22 @@ fn read_work_tree(repository: &Repository, path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_caret_follows_its_line() {
+        let old = "a\nbcd\ne\nf";
+        let at = |new: &str, offset| {
+            let to = follow_offset(old, new, offset);
+            new[..to].to_owned() + "|" + &new[to..]
+        };
+        assert_eq!(at("x\ny\na\nbcd\ne\nf", 4), "x\ny\na\nbc|d\ne\nf", "lines above");
+        assert_eq!(at("a\nBCD!\ne\nf", 4), "a\nBC|D!\ne\nf", "its line changed");
+        assert_eq!(at("a\nb\ne\nf", 5), "a\nb|\ne\nf");
+        assert_eq!(at("a\ne\nf", 4), "a\ne|\nf", "its line gone");
+        assert_eq!(at("a\nbcd\ne\nf", old.len()), "a\nbcd\ne\nf|");
+        assert_eq!((at("", 4), at("é", 1)), ("|".into(), "|é".into()));
+        assert_eq!(follow_offset("", "a\nb", 0), 3);
+    }
 
     #[test]
     fn revision_titles_shorten_hashes() {

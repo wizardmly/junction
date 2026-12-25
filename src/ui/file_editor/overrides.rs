@@ -137,8 +137,7 @@ impl FileEditor {
         let replaced = prefix..text.len() - suffix;
         let replacement = new_text[prefix..new_text.len() - suffix].to_owned();
         self.state.update(cx, |state, cx| {
-            state.set_selected_range(replaced, cx);
-            state.replace(replacement, window, cx);
+            state.edit_range(replaced, replacement, window, cx);
             state.set_selected_range(at..at, cx);
         });
         cx.notify();

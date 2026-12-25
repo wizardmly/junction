@@ -9,7 +9,7 @@ impl Workspace {
     pub(super) fn on_repo_event(this: &mut Self, event: &RepoEvent, window: &mut Window, cx: &mut Context<Self>) {
         if let RepoEvent::Reloaded = event {
             // Open files follow what git did to the working tree.
-            for tab in &this.editors {
+            for tab in this.editors.iter().chain(this.split.iter().flat_map(|s| s.editors.iter())) {
                 tab.view.update(cx, |editor, cx| editor.sync_with_disk(window, cx));
             }
             // What git (or another program) changed goes into Local History.

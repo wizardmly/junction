@@ -23,12 +23,20 @@ pub(super) struct RenameInPlace {
     name: String,
     /// Uses in other files wait for the new name (`RenamedInPlace`).
     others: bool,
+    /// Undo's steps before it, and where the caret was: one Undo takes all
+    /// of the rename back.
+    undo_depth: usize,
+    caret: usize,
 }
 
 impl RenameInPlace {
     /// The name it had.
     pub(super) fn name(&self) -> &str {
         &self.name
+    }
+
+    pub(super) fn is_original(&self, text: &str) -> bool {
+        self.original == text
     }
 
     /// Whether `typed` can be the new name where the old one is: in Kotlin's
@@ -71,10 +79,19 @@ impl FileEditor {
             Some((lang, _)) => crate::index::name_suggestions::suggestions(lang, &text, &ranges, &|n| self.class_texts(n, false, cx)),
             None => Vec::new(),
         };
+        let undo_depth = self.state.read(cx).undo_depth();
         self.state.update(cx, |state, cx| state.set_selected_range(first.clone(), cx));
         self.start_template_with_lookup(Session { stops: vec![ranges], current: 0, end: first.end }, vec![names], cx);
-        self.renaming = Some(RenameInPlace { original: text, name: name.to_owned(), others });
+        self.renaming = Some(RenameInPlace { original: text, name: name.to_owned(), others, undo_depth, caret: cursor });
         true
+    }
+
+    /// The name was typed on: one step of Undo with the typing before.
+    pub(super) fn join_rename(&mut self, cx: &mut Context<Self>) {
+        if let Some(rename) = &self.renaming {
+            let (depth, caret) = (rename.undo_depth, rename.caret);
+            self.state.update(cx, |state, _| state.join_undo_since(depth, caret));
+        }
     }
 
     /// Whether a name is being renamed in place.

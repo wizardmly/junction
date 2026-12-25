@@ -367,6 +367,33 @@ impl UndoManager {
         Some(replay)
     }
 
+    /// Junction: how many entries Undo has.
+    pub(super) fn depth(&self) -> usize {
+        self.undo_transactions.len()
+    }
+
+    /// Junction: the entries after the first `depth` become one, undone to
+    /// `before`; what follows isn't part of it.
+    pub(super) fn join_since(&mut self, depth: usize, before: CursorSelection) {
+        self.commit_all_transactions();
+        if self.undo_transactions.len() <= depth {
+            return;
+        }
+        let mut entries = self.undo_transactions.split_off(depth).into_iter();
+        let Some(mut joined) = entries.next() else { return };
+        for entry in entries {
+            joined.changes.extend(entry.changes);
+            joined.selections_after = entry.selections_after;
+            joined.auto_closed_pairs_after = entry.auto_closed_pairs_after;
+        }
+        joined.intent = EditIntent::Atomic;
+        joined.last_batch_len = joined.changes.len();
+        joined.recorded_changes = joined.changes.len();
+        joined.selections_before = Some(vec![before]);
+        self.undo_transactions.push(joined);
+        self.coalescing_boundary = true;
+    }
+
     #[cfg(test)]
     pub(super) fn has_undos(&self) -> bool {
         !self.undo_transactions.is_empty()
@@ -445,8 +472,8 @@ fn is_adjacent(intent: EditIntent, previous: &Change, current: &Change) -> bool 
     }
     match intent {
         EditIntent::Typing => {
-            previous.old_range.is_empty()
-                && !previous.new_text.contains(['\n', '\r'])
+            // Junction: also after text typed over a selection.
+            !previous.new_text.contains(['\n', '\r'])
                 && !current.new_text.contains(['\n', '\r'])
                 && previous.new_range.start <= current.old_range.start
                 && previous.new_range.end == current.old_range.end
