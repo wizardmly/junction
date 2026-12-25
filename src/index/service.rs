@@ -1360,14 +1360,18 @@ impl CodeIndex {
         super::hierarchy::enclosing(&index.file(path)?.symbols, line).map(|(_, of)| of)
     }
 
-    /// The colors of the names in a Kotlin file that take knowing what they
+    /// The colors of the names in a Kotlin or Java file that take knowing what they
     /// refer to; None when `wanted` is dropped before they are found.
     pub fn reference_colors(&self, path: String, text: impl FnOnce() -> String + Send + 'static, wanted: std::sync::Weak<()>, cx: &App) -> Task<Option<Vec<super::kotlin_reference_colors::Colored>>> {
         let index = self.index.clone();
         cx.background_spawn(async move {
             // One lock for each name: the index can change in between.
             let index = || (wanted.strong_count() > 0).then(|| index.read().ok())?;
-            super::kotlin_reference_colors::colors(index, &path, &text(), path.ends_with(".kts"), &mut Default::default())
+            let text = text();
+            if path.ends_with(".java") {
+                return super::java_reference_colors::colors(index, &path, &text);
+            }
+            super::kotlin_reference_colors::colors(index, &path, &text, path.ends_with(".kts"), &mut Default::default())
         })
     }
 

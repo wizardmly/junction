@@ -187,7 +187,7 @@ impl Looks {
             // Another function that isn't known has its name.
             Declared::Variable { .. } if reference.called && extension => None,
             Declared::Variable { mutable, .. } => {
-                let of_object = if java { self.has(index, path, symbol, "static") } else { !member || extension };
+                let of_object = if java { self.has(index, path, symbol, "static") || overloads::in_interface(index, path, symbol) } else { !member || extension };
                 Some(Look { style: if of_object || symbol.kind == S::EnumMember { STATIC } else { PROPERTY }, mutable })
             }
             Declared::Class { annotation } => Some(look(if annotation && !reference.called { ANNOTATION } else { PLAIN })),

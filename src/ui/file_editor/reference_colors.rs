@@ -1,5 +1,6 @@
-//! The colors of Kotlin's names by what they refer to: extension functions,
-//! `@Composable` calls, properties… (`index/kotlin_reference_colors.rs`).
+//! The colors of Kotlin's and Java's names by what they refer to: extension
+//! functions, `@Composable` calls, inherited fields…
+//! (`index/kotlin_reference_colors.rs`, `index/java_reference_colors.rs`).
 //! IntelliJ finds them once typing pauses; until then the colors found
 //! before stay on their names.
 
@@ -55,7 +56,7 @@ impl FileEditor {
     }
 
     fn has_reference_colors(&self) -> bool {
-        self.path.ends_with(".kt") || self.path.ends_with(".kts")
+        [".kt", ".kts", ".java"].iter().any(|extension| self.path.ends_with(extension))
     }
 
     /// Finds the colors of the text as it is now.
