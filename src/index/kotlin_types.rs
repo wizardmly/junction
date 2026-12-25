@@ -1717,7 +1717,14 @@ fn declaration(text: &str, at: usize, name: &str) -> Option<(usize, Declared)> {
     let many = text[..i].trim_end().strip_suffix("vararg").is_some_and(|b| !b.ends_with(is_word_char));
     let declared = match text[after..].strip_prefix(':').and_then(|t| type_text(t.trim_start())) {
         Some((ty, _)) if many => Declared::Written(vararg(&ty)),
-        Some((ty, _)) => Declared::Written(ty),
+        // `field = MutableStateFlow(0)`: here, the property is that.
+        Some((ty, len)) => match super::context_parameters::backing_field(text, i, text.len() - text[after + 1..].trim_start().len() + len) {
+            Some(field) => match text[field..].trim_start().strip_prefix(':').and_then(|t| type_text(t.trim_start())) {
+                Some((ty, _)) => Declared::Written(ty),
+                None => Declared::Value(signature::value(text, field)),
+            },
+            None => Declared::Written(ty),
+        },
         None => Declared::Value(signature::value(text, end)),
     };
     Some((scope, declared))
@@ -1768,6 +1775,9 @@ fn scope(text: &str, i: usize, at: usize, property: bool, open: &[usize], blocks
                 Some(open) => is_initializer(text, open, blocks.iter().copied().filter(|b| *b > open).min().unwrap_or(at)).then_some(open + 2),
                 None => Some(paren),
             };
+        }
+        if cached_regex(r"\bcontext\s*$")?.is_match(head) {
+            return super::context_parameters::sees(text, i, at).then_some(paren);
         }
         // `when (val x = …) {`, `catch (e: IOException) {`.
         if !property && !head.trim_end().ends_with("catch") {
@@ -2047,6 +2057,16 @@ fun <T> choose(from: List<T>, onPick: (T) -> Unit, title: () -> String) {}
         assert_eq!(local("val name = topics.find { it.id == \"\" }?.name\nname|").as_deref(), Some("String?"));
         assert_eq!(local("val first = topics.firstOrNull()!!\nfirst|").as_deref(), Some("Topic"));
         assert_eq!(local("val byId = topics.associateBy { it.id }\nbyId[\"\"]|").as_deref(), Some("Topic?"));
+    }
+
+    #[test]
+    fn context_parameters_and_backing_fields() {
+        assert_eq!(typed("context(repository: Repository, one: Topic)\nprivate fun f(a: Int) = repository.getTopics().first() + one|\n").as_deref(), Some("Topic"));
+        assert_eq!(typed("context(repository: Repository)\nprivate val Topic.all get() = repository.getTopics()|\n").as_deref(), Some("Flow<List<Topic>>"));
+        assert_eq!(typed("context(one: Topic)\nfun f() = 1\nfun g() = one|\n"), None);
+        assert_eq!(typed("class A {\n    val all: Collection<Topic>\n        field = sampleTopics\n    fun f() = all|\n}\n").as_deref(), Some("List<Topic>"));
+        assert_eq!(typed("class A {\n    val all: Collection<Topic>\n        field: List<Topic> = g()\n    fun f() = all|\n}\n").as_deref(), Some("List<Topic>"));
+        assert_eq!(typed("class A {\n    var all: Collection<Topic>\n        set(value) {\n            field = sampleTopics\n        }\n    fun f() = all|\n}\n").as_deref(), Some("Collection<Topic>"));
     }
 
     #[test]

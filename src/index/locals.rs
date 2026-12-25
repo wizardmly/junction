@@ -7,7 +7,7 @@
 use tree_sitter::Node;
 
 use super::lang::Lang;
-use super::{pattern_variables, symbols};
+use super::{context_parameters, pattern_variables, symbols};
 
 /// What the identifier at an offset is, locally.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -109,6 +109,9 @@ fn binding_of(node: Node) -> Option<Node> {
     if let Some(pattern) = pattern_variables::pattern(node) {
         return Some(pattern);
     }
+    if is_bare_parameter(node) {
+        return Some(node);
+    }
     let mut cur = node;
     let mut parent = node.parent()?;
     while is_wrapper(parent.kind()) && !is_binding(parent.kind()) {
@@ -136,6 +139,18 @@ fn binding_of(node: Node) -> Option<Node> {
         // `a = 1` binds in Python only, and only the left side.
         "assignment" => parent.child_by_field_name("left").filter(|l| l.start_byte() <= node.start_byte() && node.end_byte() <= l.end_byte()).map(|_| parent),
         _ => Some(parent),
+    }
+}
+
+/// Java's `x -> …`, JavaScript's `x => …`, and Kotlin's `fun(x) { … }`,
+/// which the grammar wants a type in: the name is all there is.
+fn is_bare_parameter(node: Node) -> bool {
+    let Some(parent) = node.parent() else { return false };
+    match parent.kind() {
+        "lambda_expression" => parent.child_by_field_name("parameters") == Some(node),
+        "arrow_function" => parent.child_by_field_name("parameter") == Some(node),
+        "ERROR" => node.kind() == "simple_identifier" && parent.parent().is_some_and(|p| p.kind() == "function_value_parameters" && p.parent().is_some_and(|f| f.kind() == "anonymous_function")),
+        _ => false,
     }
 }
 
@@ -220,10 +235,10 @@ fn scope_of(binding: Node) -> Option<Node> {
     }
 }
 
-/// A member access (`x.name`, `x->name`), not a local.
-fn is_member_access(text: &str, start: usize) -> bool {
+/// A member access (`x.name`, C's `x->name`), not a local.
+fn is_member_access(lang: Lang, text: &str, start: usize) -> bool {
     let before = &text[..super::nav::code_before(text, start)];
-    (before.ends_with('.') && !before.ends_with("..")) || before.ends_with("->") || before.ends_with("::")
+    (before.ends_with('.') && !before.ends_with("..")) || before.ends_with("->") && matches!(lang, Lang::C | Lang::Cpp | Lang::ObjC) || before.ends_with("::")
 }
 
 fn collect<'t>(node: Node<'t>, word: &str, text: &str, out: &mut Vec<Node<'t>>) {
@@ -292,7 +307,11 @@ pub fn visible_in(lang: Lang, tree: &tree_sitter::Tree, text: &str, offset: usiz
         } else {
             None
         };
-        found.push((scope.end_byte() - scope.start_byte(), Visible { name: name.to_owned(), param: is_parameter(binding.kind()), read_only, ty }));
+        found.push((scope.end_byte() - scope.start_byte(), Visible { name: name.to_owned(), param: binding == ident || is_parameter(binding.kind()), read_only, ty }));
+    }
+    if lang == Lang::Kotlin && context_parameters::mentioned(text) {
+        let seen = context_parameters::declared(tree, text).into_iter().filter(|(_, on)| on.start_byte() <= offset && offset <= on.end_byte());
+        found.extend(seen.map(|(p, on)| (on.end_byte() - on.start_byte(), Visible { name: text[p.name].to_owned(), param: true, read_only: None, ty: Some(p.ty) })));
     }
     if lang == Lang::Kotlin {
         if let Some(lambda) = implicit_it_lambda(tree.root_node(), text, offset) {
@@ -486,7 +505,7 @@ pub fn resolve(lang: Lang, text: &str, offset: usize) -> Option<Local> {
         word.remove(0);
         range.start += 1;
     }
-    if is_member_access(text, range.start) {
+    if is_member_access(lang, text, range.start) {
         return None;
     }
     let tree = symbols::parse(lang, text)?;
@@ -501,7 +520,10 @@ pub fn resolve(lang: Lang, text: &str, offset: usize) -> Option<Local> {
     if let Some(parameter) = super::type_parameters::resolve(lang, text, at) {
         return Some(parameter);
     }
-    if !is_ident(at.kind()) || is_argument_label(lang, at, text) {
+    // Kotlin's `context(word: T)`: not in the tree.
+    let contexts = if lang == Lang::Kotlin && context_parameters::mentioned(text) { context_parameters::declared(&tree, text) } else { Vec::new() };
+    let of_context = contexts.iter().find(|(p, _)| p.name == range);
+    if of_context.is_none() && (!is_ident(at.kind()) || is_argument_label(lang, at, text)) {
         return None;
     }
     let mut same: Vec<Node> = Vec::new();
@@ -527,12 +549,17 @@ pub fn resolve(lang: Lang, text: &str, offset: usize) -> Option<Local> {
             best = Some((one, width));
         }
     }
+    let holds = |on: &Node| on.start_byte() <= range.start && range.end <= on.end_byte() && best.is_none_or(|(_, width)| on.end_byte() - on.start_byte() < width);
+    if let Some(of) = of_context.or_else(|| contexts.iter().filter(|(p, on)| text[p.name.clone()] == word && holds(on)).min_by_key(|(_, on)| on.end_byte() - on.start_byte())) {
+        let hidden = |n: Node, width: usize| is_member_access(lang, text, n.start_byte()) || is_argument_label(lang, n, text) || bound.iter().any(|one| one.0.id() == n.id() || width_at(one, n, text).is_some_and(|w| w < width));
+        return Some(Local { decl: of.0.name.start, on_decl: of.0.name == range, uses: context_parameters::uses(of, &same, hidden), member: false, type_parameter: false });
+    }
     let own = best?.0;
     let (decl, binding, scope) = *own;
     let uses = same
         .iter()
         .filter(|n| n.id() != decl.id())
-        .filter(|n| !is_member_access(text, n.start_byte()))
+        .filter(|n| !is_member_access(lang, text, n.start_byte()))
         // `f(key = key)`: the left one names the callee's parameter.
         .filter(|n| !is_argument_label(lang, **n, text))
         // A nearer declaration of the same name shadows this one.
@@ -552,6 +579,22 @@ pub fn resolve(lang: Lang, text: &str, offset: usize) -> Option<Local> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_after_an_arrow() {
+        for (lang, text) in [(Lang::Java, "class A { F f = one -> one.g(one); }\n"), (Lang::Kotlin, "val f = { one: Int -> one.g(one) }\n")] {
+            let local = resolve(lang, text, text.find("one.g").unwrap()).unwrap();
+            assert_eq!((local.decl, local.uses.len()), (text.find("one").unwrap(), 2));
+        }
+        for (lang, text) in [(Lang::JavaScript, "const f = one => one.g(one);\n"), (Lang::Kotlin, "val f = v(fun(one) { one.g(one) })\n"), (Lang::Java, "class A { void m() { a(one -> { b(one); return one; }); a(one -> 1); } }\n")] {
+            let local = resolve(lang, text, text.rfind("one)").unwrap()).unwrap();
+            assert_eq!((local.decl, local.uses.len()), (text.find("one").unwrap(), 2), "{text}");
+            let seen = visible(lang, text, text.rfind("one)").unwrap());
+            assert!(seen.iter().any(|v| v.name == "one" && v.param), "{seen:?}");
+        }
+        let text = "int f(struct s *one) { int g = 1; return one->g; }\n";
+        assert!(resolve(Lang::C, text, text.find("g; }").unwrap()).is_none());
+    }
 
     #[test]
     fn named_in_a_doc_comment() {
