@@ -265,6 +265,7 @@ impl Workspace {
         TitleBar::new().child(
             h_flex()
                 .w_full()
+                .on_any_mouse_down(super::keep_focus)
                 .pr_2()
                 .gap_1()
                 .child(
@@ -335,6 +336,7 @@ impl Workspace {
                     Popover::new("branches-popover")
                         .anchor(gpui_kit::Anchor::TopLeft)
                         .open(self.branches_open)
+                        .track_focus(&popup.read(cx).search_focus(cx))
                         .on_open_change({
                             let entity = entity.clone();
                             move |open, window, cx| {
@@ -654,6 +656,7 @@ impl Workspace {
         }
         h_flex()
             .h(px(if compact { 20. } else { 24. }))
+            .on_any_mouse_down(super::keep_focus)
             .px_3()
             .gap_3()
             .border_t_1()

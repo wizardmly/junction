@@ -332,8 +332,16 @@ impl BundledKeymaps {
                 ("Vcs.Push", "ctrl-shift-k"),
                 ("ChangesView.AddUnversioned", "ctrl-alt-a"),
                 ("ChangesView.ShelveSilently", "ctrl-shift-h"),
+                ("RecentChanges", "alt-shift-c"),
+                ("Git.Branches", "ctrl-shift-`"),
             ] {
                 default.actions.entry(id.to_owned()).or_insert_with(|| vec![key.to_owned()]);
+            }
+        }
+        // macOS switches windows with it (intellij.vcs.git.backend.xml).
+        for mac in [MAC_OS_CLASSIC, MAC_OS] {
+            if let Some(mac) = files.get_mut(mac) {
+                mac.actions.entry("Git.Branches".to_owned()).or_default();
             }
         }
         Self { files }
@@ -710,6 +718,9 @@ mod tests {
             assert_eq!(b.shortcuts(GNOME, id), [win], "{id}");
             assert_eq!(b.shortcuts(MAC_OS, id), [mac], "{id}");
         }
+        assert_eq!(b.shortcuts(GNOME, "RecentChanges"), ["alt-shift-c"]);
+        assert_eq!(b.shortcuts(XWIN, "Git.Branches"), ["ctrl-shift-`"]);
+        assert!(b.shortcuts(MAC_OS, "Git.Branches").is_empty());
         assert_eq!(b.shortcuts("Visual Studio", "Vcs.ShowMessageHistory"), ["ctrl-h"]);
         assert!(b.shortcuts("Emacs", "Vcs.ShowMessageHistory").is_empty());
         assert!(b.shortcuts("Eclipse", "ChangesView.Move").is_empty());
