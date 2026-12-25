@@ -2,12 +2,12 @@
 id: kotlin-syntax-error-places
 title: "Kotlin 语法错误的波浪线画在代码没写完的地方"
 features: Problems
-status: open
-owner:
-branch:
+status: claimed
+owner: Claude（项目线程）/ 替 Megan 干活
+branch: task/kotlin-syntax-error-places
 pr:
-claimed:
-files: [src/index/, src/infra/tree_sitter_syntax.rs]
+claimed: 2026-12-25
+files: [src/index/kotlin_syntax/, src/infra/tree_sitter_syntax.rs]
 ---
 
 ## 要做什么
@@ -18,3 +18,7 @@ syntax-error-places 的 Kotlin 部分。现在 Kotlin 的错误还是 tree-sitte
 - 用 Kotlin 编译器 jar 里的解析器（`KtPsiFactory` 或 `PsiFileFactory`）在没写完的真实文件上给出答案，逐个核对；没有错误的文件不能有误报。
 
 ## 进度
+
+### 2026-12-25
+
+- 认领。
