@@ -582,6 +582,11 @@ fn row(id: impl Into<SharedString>, palette: &Palette) -> gpui_kit::Stateful<gpu
 }
 
 impl BranchesPopup {
+    /// The search field's, which the popover gives the focus to.
+    pub fn search_focus(&self, cx: &gpui_kit::App) -> gpui_kit::FocusHandle {
+        gpui_kit::Focusable::focus_handle(self.search.read(cx), cx)
+    }
+
     pub fn focus_search(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.search.update(cx, |search, cx| search.focus(window, cx));
     }

@@ -161,6 +161,12 @@ pub const APP_NAME: &str = "Junction Studio";
 /// The editor area while it shows a file: Alt+Left / Right switch tabs there.
 const TABS_CONTEXT: &str = "EditorTabs";
 
+/// For the bars around the panels: a click on them leaves the focus where it
+/// is, as in IntelliJ.
+fn keep_focus(_: &gpui_kit::MouseDownEvent, window: &mut Window, _: &mut gpui_kit::App) {
+    window.prevent_default();
+}
+
 /// IntelliJ's default keymap for the VCS actions.
 pub fn init(cx: &mut gpui_kit::App) {
     let (apply_changes, apply_code) = crate::domain::keymap::apply_changes_shortcuts(crate::ui::keymap::os());
@@ -451,6 +457,8 @@ pub struct Workspace {
     tool_focus: HashMap<ToolWindow, gpui_kit::FocusHandle>,
     /// What had the focus when Search Everywhere or Find in Files opened.
     popup_opener: Option<gpui_kit::FocusHandle>,
+    /// The open file that can't take the focus (an image).
+    unfocusable: Option<gpui_kit::EntityId>,
     /// The tool window activated last (opened or focused).
     last_tool: Option<ToolWindow>,
     _subscriptions: Vec<Subscription>,
@@ -869,7 +877,19 @@ impl Workspace {
         window.focus(&focus, cx);
         subscriptions.push(cx.on_focus_lost(window, |this, window, cx| {
             // An image has no text to focus.
-            if this.center_focused(window, cx) { window.focus(&this.focus, cx) } else { this.focus_center(window, cx) }
+            if this.center_focused(window, cx) {
+                this.unfocusable = this.editor().map(|e| e.entity_id());
+                window.focus(&this.focus, cx)
+            } else {
+                this.focus_center(window, cx)
+            }
+        }));
+        // A menu or popup gave the focus back to the workspace: the editor's.
+        subscriptions.push(cx.on_focus(&focus, window, |this, window, cx| {
+            let editor = this.editor().map(|e| e.entity_id());
+            if editor.is_none() || editor != this.unfocusable {
+                this.focus_center(window, cx);
+            }
         }));
         // The editor session is kept when the app quits or the window closes.
         subscriptions.push(cx.on_app_quit(|this, cx| {
@@ -996,6 +1016,7 @@ impl Workspace {
             focus,
             tool_focus,
             popup_opener: None,
+            unfocusable: None,
             last_tool: None,
             bottom_tab: BottomTab::Log,
             _subscriptions: subscriptions,

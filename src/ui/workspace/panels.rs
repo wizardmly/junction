@@ -212,6 +212,7 @@ impl Workspace {
                 }))
         };
         let mut stripe = v_flex()
+            .on_any_mouse_down(super::keep_focus)
             .w(px(if compact { 32. } else { 40. }))
             .flex_shrink_0()
             .h_full()
