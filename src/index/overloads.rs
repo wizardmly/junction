@@ -232,11 +232,18 @@ pub fn imported_from_elsewhere(index: &ProjectIndex, imports: &[(String, String)
     packages.all(|p| p != own)
 }
 
-/// Whether the declaration's line has the modifier before the name.
+/// Whether the declaration has the modifier on the name's line.
 pub(super) fn modified(text: &str, symbol: &Symbol, modifier: &str) -> bool {
     let Some(at) = crate::domain::rename::offset_of(text, symbol.line, symbol.col) else { return false };
-    let line = text[..at].rfind('\n').map_or(0, |i| i + 1);
-    text[line..at].split_whitespace().any(|w| w == modifier)
+    // Not what is before it on that line: `static class A { int b; }`.
+    let start = text[..at].rfind(['\n', '{', '}', ';']).map_or(0, |i| i + 1);
+    text[start..at].split_whitespace().any(|w| w == modifier)
+}
+
+/// Whether it is declared right in an interface.
+pub(super) fn in_interface(index: &ProjectIndex, path: &str, symbol: &Symbol) -> bool {
+    let Some((entry, container)) = index.file(path).zip(symbol.container.as_deref()) else { return false };
+    entry.symbols.iter().any(|s| s.kind == SymbolKind::Interface && s.line <= symbol.line && symbol.line <= s.end_line && super::nested_types::path_of(s) == container)
 }
 
 /// The types of the value the name is used on, nearest first; of every

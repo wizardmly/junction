@@ -16,6 +16,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 pub use colors::colors;
+pub use names::{Kind, Unsure};
 use lexer::{T, Token, Unclosed};
 use names::{Names, NamesMark};
 
@@ -38,6 +39,11 @@ pub fn syntax_errors(text: &str) -> Option<Vec<SyntaxError>> {
     out.sort_by_key(|e| (e.range.start, e.range.end));
     out.dedup();
     Some(out)
+}
+
+/// The names whose color ([`colors`]) takes the project's other files.
+pub fn unsure(text: &str) -> Vec<Unsure> {
+    parse(text).0.unsure()
 }
 
 fn parse(text: &str) -> (Parser<'_>, Vec<Unclosed>) {

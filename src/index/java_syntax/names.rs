@@ -83,6 +83,27 @@ enum Use {
     Type,
 }
 
+/// What a name may be that the file alone doesn't tell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Kind {
+    /// An inherited field.
+    Field,
+    /// An inherited method, or one of several of the class's own.
+    Method,
+    /// `….A::a`, of the class A.
+    MethodOf,
+    /// A class, which may be an annotation's.
+    Class,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unsure {
+    pub range: Range<usize>,
+    pub kind: Kind,
+    /// The classes whose member it may be, the innermost first.
+    pub classes: std::rc::Rc<[String]>,
+}
+
 /// What a name must not go out of to be the local variable's own.
 struct Region {
     tokens: Range<usize>,
@@ -262,6 +283,11 @@ impl Parser<'_> {
         self.names.regions.push(Region { tokens: start..self.at, kind: RegionKind::Anonymous(arguments) });
     }
 
+    /// The names that take other files to be told.
+    pub(super) fn unsure(self) -> Vec<Unsure> {
+        Lookup::new(self.text, &self.tokens, &self.names).unsure()
+    }
+
     /// Every token's type and the names with a color.
     pub(super) fn named(self) -> (Vec<Token>, Vec<(Range<usize>, Style)>) {
         let styled = Lookup::new(self.text, &self.tokens, &self.names).styles();
@@ -400,6 +426,87 @@ impl<'a> Lookup<'a> {
             };
             out.extend(style.map(|style| (name..name + 1, style)));
         }
+        out
+    }
+
+    fn unsure(self) -> Vec<Unsure> {
+        let mut around: HashMap<Option<usize>, std::rc::Rc<[String]>> = HashMap::new();
+        let mut out = Vec::new();
+        let mut add = |name: usize, kind: Kind, classes: std::rc::Rc<[String]>| out.push(Unsure { range: self.tokens[name].start..self.tokens[name].end, kind, classes });
+        for (name, is_static) in &self.names.imports {
+            if !is_static && self.word(*name).starts_with(char::is_uppercase) {
+                add(*name, Kind::Class, [].into());
+            }
+        }
+        for (name, what) in &self.names.uses {
+            let name = *name;
+            let kind = match what {
+                Use::Name if self.variable(name).is_none() && !self.is_imported_field(name) && !self.is_constant(name) && !self.is_class(name) => Kind::Field,
+                Use::Call if self.is_unsure_call(name) => Kind::Method,
+                Use::Type | Use::Name if self.is_class(name) && self.find(name, |d| d == Declared::TypeParameter).is_none() => {
+                    add(name, Kind::Class, [].into());
+                    continue;
+                }
+                Use::MethodReference { of } if self.is_class(*of) && !self.is_class_here(*of) => {
+                    let mut first = *of;
+                    while self.word_before(first).is_some_and(is_class_name) {
+                        first -= 2;
+                    }
+                    let class: Vec<&str> = (first..=*of).step_by(2).map(|at| self.word(at)).collect();
+                    add(name, Kind::MethodOf, [class.join(".")].into());
+                    continue;
+                }
+                _ => continue,
+            };
+            let classes = &self.names.classes;
+            let innermost = (0..classes.len()).filter(|c| classes[*c].body.contains(&name)).max_by_key(|c| classes[*c].body.start);
+            let classes = around.entry(innermost).or_insert_with(|| self.classes_around(name).into()).clone();
+            add(name, kind, classes);
+        }
+        out
+    }
+
+    /// Whether the method called by its name alone isn't one of the file's,
+    /// or one of several, not all of them static.
+    fn is_unsure_call(&self, name: usize) -> bool {
+        let Some(known) = self.by_name.get(self.word(name)) else { return self.imports.get(self.word(name)) != Some(&true) };
+        let of = |known: &Known| self.names.declarations[known.declaration].what;
+        let mut here = known.iter().filter(|known| known.scope.contains(&name) && matches!(of(known), Declared::Method { .. })).map(of);
+        match here.next() {
+            Some(first) => here.any(|other| other != first),
+            None => self.imports.get(self.word(name)) != Some(&true),
+        }
+    }
+
+    fn is_class_here(&self, name: usize) -> bool {
+        self.names.classes.iter().any(|class| class.named && self.word(class.header.start) == self.word(name))
+    }
+
+    /// The classes around `name`, the innermost first: `Dialog.Builder`, an
+    /// anonymous one by what it extends.
+    fn classes_around(&self, name: usize) -> Vec<String> {
+        let mut around: Vec<&ClassBody> = self.names.classes.iter().filter(|class| class.body.contains(&name)).collect();
+        around.sort_by_key(|class| class.body.start);
+        let mut outer = String::new();
+        let mut out = Vec::new();
+        for class in around {
+            let start = class.header.start;
+            if class.named {
+                if !outer.is_empty() {
+                    outer.push('.');
+                }
+                outer.push_str(self.word(start));
+                out.push(outer.clone());
+            } else {
+                let mut last = start;
+                while self.is_name_after_dot(last + 2) {
+                    last += 2;
+                }
+                out.push((start..=last).step_by(2).map(|at| self.word(at)).collect::<Vec<_>>().join("."));
+                outer.clear();
+            }
+        }
+        out.reverse();
         out
     }
 
