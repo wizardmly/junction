@@ -5,7 +5,7 @@ features: 编辑器
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/kotlin-reference-colors
-pr:
+pr: 760
 claimed: 2026-12-25
 files: [src/index/kotlin_syntax/, src/index/kotlin_reference_colors.rs, src/index/file_facts.rs, src/index/nav.rs, src/theme.rs, src/ui/file_editor/reference_colors.rs, vendor/gpui-component/src/highlighter/registry.rs]
 ---
