@@ -5,7 +5,7 @@ features: Problems
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/kotlin-syntax-error-places
-pr:
+pr: 757
 claimed: 2026-12-25
 files: [src/index/kotlin_syntax/, src/infra/tree_sitter_syntax.rs]
 ---
