@@ -5,7 +5,7 @@ features: "窗口与布局：工具窗口"
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/focus-back-to-editor
-pr:
+pr: 768
 claimed: 2026-12-25
 files: src/ui/workspace/panels.rs、src/ui/workspace/tabs.rs、src/ui/workspace/mod.rs、src/ui/workspace/search.rs、src/ui/file_editor.rs、src/ui/diff_view.rs
 ---
