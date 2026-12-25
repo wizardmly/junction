@@ -337,7 +337,7 @@ fn is_body(kind: &str) -> bool {
 /// it with a small edit, as while typing) reuses that tree: the same text
 /// gets it back, an edit is parsed incrementally from it.
 pub fn parse(lang: Lang, text: &str) -> Option<Tree> {
-    let blanked = if lang == Lang::Kotlin { blank_type_annotations(text) } else { std::borrow::Cow::Borrowed(text) };
+    let blanked = readable(lang, text);
     let text = blanked.as_ref();
     let tree = parse_reusing(lang, text)?;
     Some(if lang == Lang::Kotlin { kotlin_reread(text, &tree).unwrap_or(tree) } else { tree })
@@ -356,6 +356,88 @@ fn parse_reusing(lang: Lang, text: &str) -> Option<Tree> {
     let tree = parser.parse(text, old.as_ref().map(|(t, _)| t))?;
     remember_tree(lang, text, &tree);
     Some(tree)
+}
+
+/// `text` without what the grammars can't read, every offset the same.
+fn readable(lang: Lang, text: &str) -> std::borrow::Cow<'_, str> {
+    match lang {
+        Lang::Kotlin => blank_type_annotations(text),
+        Lang::Java => blank_unread(text),
+        _ => std::borrow::Cow::Borrowed(text),
+    }
+}
+
+/// What Java's grammar doesn't have, blanked out: annotations on the array
+/// of a variable arity parameter (`String @NotNull ... names`), with which
+/// it loses the parameter, or the end of the class; the class around a
+/// record in a pattern (`case Shape.Point(int x)`), the `module` of an import.
+fn blank_unread(text: &str) -> std::borrow::Cow<'_, str> {
+    let bytes = text.as_bytes();
+    let mut out: Option<Vec<u8>> = None;
+    let is_name = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$') || !b.is_ascii();
+    for keyword in ["instanceof ", "case "] {
+        for (at, _) in text.match_indices(keyword) {
+            if at > 0 && is_name(bytes[at - 1]) {
+                continue;
+            }
+            // `A.B(`, and those in its parentheses.
+            let (mut i, mut depth) = (at + keyword.len(), 0);
+            while i < bytes.len() {
+                let end = i + bytes[i..].iter().take_while(|b| is_name(**b) || **b == b'.').count();
+                if end > i {
+                    let dot = text[i..end].rfind('.');
+                    if let Some(dot) = dot.filter(|_| bytes.get(end) == Some(&b'(')) {
+                        out.get_or_insert_with(|| bytes.to_vec())[i..=i + dot].fill(b' ');
+                    }
+                    if depth == 0 && bytes.get(end) != Some(&b'(') {
+                        break;
+                    }
+                    i = end;
+                    continue;
+                }
+                match bytes[i] {
+                    // `Box(@NonNull String text)`.
+                    b'@' if depth > 0 => {
+                        let name = 1 + bytes[i + 1..].iter().take_while(|b| is_name(**b) || **b == b'.').count();
+                        out.get_or_insert_with(|| bytes.to_vec())[i..i + name].fill(b' ');
+                        i += name - 1;
+                    }
+                    b'(' => depth += 1,
+                    b')' => depth -= 1,
+                    b' ' | b',' | b'\n' | b'\r' | b'\t' | b'<' | b'>' | b'?' | b'[' | b']' => {}
+                    _ => break,
+                }
+                i += 1;
+                if depth <= 0 {
+                    break;
+                }
+            }
+        }
+    }
+    for (at, import) in text.match_indices("import module ") {
+        let name = at + import.len();
+        if (at == 0 || bytes[at - 1] == b'\n') && bytes.get(name).is_some_and(|b| is_name(*b)) {
+            out.get_or_insert_with(|| bytes.to_vec())[at + "import ".len()..name].fill(b' ');
+        }
+    }
+    for (dots, _) in text.match_indices("...") {
+        let mut end = dots;
+        loop {
+            let code = text[..end].trim_end();
+            // `@Size(max = 2)`: its name is before the parentheses.
+            let name = if code.ends_with(')') { code.rfind('(').map_or(code, |open| code[..open].trim_end()) } else { code };
+            let from = name.trim_end_matches(|c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '.')).len();
+            // What it is on comes before it.
+            let after_type = |at: usize| text[..at].trim_end().ends_with(|c: char| super::nav::is_word_char(c) || matches!(c, '>' | ']' | ')'));
+            if from == name.len() || !name[..from].ends_with('@') || !after_type(from - 1) {
+                break;
+            }
+            let blanked = out.get_or_insert_with(|| bytes.to_vec());
+            blanked[from - 1..code.len()].iter_mut().filter(|b| !b.is_ascii_whitespace()).for_each(|b| *b = b' ');
+            end = from - 1;
+        }
+    }
+    out.and_then(|out| String::from_utf8(out).ok()).map_or(std::borrow::Cow::Borrowed(text), std::borrow::Cow::Owned)
 }
 
 /// Kotlin's annotations on a function type, `content: @Composable () ->
@@ -856,7 +938,7 @@ pub(super) fn blank_line(bytes: &mut [u8], row: usize) -> bool {
 
 /// A parse of `text` that neither uses nor fills the recent trees.
 pub(super) fn parse_fresh(lang: Lang, text: &str) -> Option<Tree> {
-    let blanked = if lang == Lang::Kotlin { blank_type_annotations(text) } else { std::borrow::Cow::Borrowed(text) };
+    let blanked = readable(lang, text);
     let mut parser = Parser::new();
     parser.set_language(&lang.grammar()).ok()?;
     let tree = parser.parse(blanked.as_ref(), None)?;
@@ -1571,6 +1653,17 @@ mod tests {
         let other = &text[text.find("fun other").unwrap()..];
         let tree = parse(Lang::Kotlin, other).unwrap();
         assert!(tree.root_node().to_sexp().contains("call_suffix"), "{}", tree.root_node().to_sexp());
+    }
+
+    #[test]
+    fn what_javas_grammar_does_not_have() {
+        let text = "import module java.sql;\nclass A {\n    void f(int a, @X String @NotNull @Size(max = 2) ... all) {}\n    void g(Object o) {\n        if (o instanceof Shape.Point(B.Of(int x), @A var y)) {}\n        switch (o) { case a.b.Box(String s) -> {} case A.B -> {} default -> {} }\n    }\n    /** {@code a ...} */\n    void h(String... b) { x.f(\"...\"); }\n}\n";
+        let blanked = blank_unread(text);
+        assert_eq!(blanked.len(), text.len());
+        assert!(blanked.contains(&format!("@X String{}... all", " ".repeat(25))) && blanked.contains("instanceof       Point(  Of(int x),    var y)") && blanked.contains("case     Box(String s)"), "{blanked}");
+        assert!(blanked.contains("case A.B ->") && blanked.contains("{@code a ...}") && blanked.starts_with("import        java.sql;"), "{blanked}");
+        assert!(!parse(Lang::Java, text).unwrap().root_node().has_error());
+        assert!(matches!(blank_unread("class A { void f(String... a) {} }"), std::borrow::Cow::Borrowed(_)));
     }
 
     #[test]

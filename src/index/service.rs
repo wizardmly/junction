@@ -1680,7 +1680,8 @@ fn binding_doc(index: &RwLock<ProjectIndex>, root: &Path, lang: Lang, source: &s
         let doc = doc.map(|d| d + "\n\n").unwrap_or_default();
         return Some(format!("```{}\n{shown}\n```\n{doc}type parameter · {} · {path}", lang.language_id(), lang.name()));
     }
-    let (mut shown, list) = super::quick_doc::binding(source, at)?;
+    let pattern = (lang == Lang::Java).then(|| super::pattern_variables::shown(source, at)).flatten().map(|shown| (shown, None));
+    let (mut shown, list) = pattern.or_else(|| super::quick_doc::binding(source, at))?;
     // Kotlin's (K2's) rendering: `local val name: Type`, `name: Type`,
     // with the type inferred when not written.
     if lang == Lang::Kotlin {

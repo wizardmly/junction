@@ -7,7 +7,7 @@
 use tree_sitter::Node;
 
 use super::lang::Lang;
-use super::symbols;
+use super::{pattern_variables, symbols};
 
 /// What the identifier at an offset is, locally.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -106,6 +106,9 @@ pub fn is_parameter(kind: &str) -> bool {
 
 /// The declaration node an identifier names, when it declares a local.
 fn binding_of(node: Node) -> Option<Node> {
+    if let Some(pattern) = pattern_variables::pattern(node) {
+        return Some(pattern);
+    }
     let mut cur = node;
     let mut parent = node.parent()?;
     while is_wrapper(parent.kind()) && !is_binding(parent.kind()) {
@@ -146,7 +149,14 @@ fn in_own_value(binding: Node, node: Node) -> bool {
 
 /// How wide the scope is in which `at` sees a declaration (its name, the
 /// declaration, its scope), None when it doesn't: the narrowest one counts.
-fn width_at((_, binding, scope): &(Node, Node, Node), at: Node, text: &str) -> Option<usize> {
+fn width_at((ident, binding, scope): &(Node, Node, Node), at: Node, text: &str) -> Option<usize> {
+    if pattern_variables::is_pattern(*binding) {
+        if ident.id() == at.id() {
+            return Some(0);
+        }
+        let seen = pattern_variables::seen_in(*binding);
+        return seen.iter().filter(|r| r.start <= at.start_byte() && at.end_byte() <= r.end).map(|r| r.len()).min();
+    }
     let holds = |outer: Node| outer.start_byte() <= at.start_byte() && at.end_byte() <= outer.end_byte();
     if !holds(*scope) || in_own_value(*binding, at) {
         return None;
@@ -265,7 +275,11 @@ pub fn visible_in(lang: Lang, tree: &tree_sitter::Tree, text: &str, offset: usiz
         }
         let Some(binding) = binding_of(ident) else { continue };
         let Some(scope) = scope_of(binding) else { continue };
-        if !(scope.start_byte() <= offset && offset <= scope.end_byte()) || matches!(scope.kind(), "class_declaration" | "class_body") {
+        let is_pattern = pattern_variables::is_pattern(binding);
+        if is_pattern && !pattern_variables::seen_in(binding).iter().any(|r| r.start <= offset && offset <= r.end) {
+            continue;
+        }
+        if !is_pattern && !(scope.start_byte() <= offset && offset <= scope.end_byte()) || matches!(scope.kind(), "class_declaration" | "class_body") {
             continue;
         }
         if ident.start_byte() > offset && !binds_whole_scope(binding.kind()) {
@@ -334,6 +348,9 @@ fn one_parameter_call(lambda: Node, text: &str) -> bool {
 /// `Foo x`. Java's `var` declares none.
 fn declared_type(binding: Node, text: &str) -> Option<String> {
     let is_type = |k: &str| k.ends_with("_type") && k != "inferred_type" || matches!(k, "type_identifier" | "generic_type" | "scoped_type_identifier");
+    if pattern_variables::is_pattern(binding) {
+        return pattern_variables::written_type(binding).map(|ty| squeeze(&text[ty.byte_range()])).filter(|ty| ty != "var");
+    }
     let mut cursor = binding.walk();
     let own = binding.named_children(&mut cursor).find(|c| matches!(c.kind(), "user_type" | "nullable_type" | "function_type" | "parenthesized_type" | "non_nullable_type"));
     let java = binding
@@ -528,7 +545,7 @@ pub fn resolve(lang: Lang, text: &str, offset: usize) -> Option<Local> {
         .collect();
     // `class A(b: C)`: only a parameter.
     let is_property = binding.kind() != "class_parameter" || symbols::binding_keyword(binding, text).is_some();
-    let member = is_property && matches!(scope.kind(), "class_declaration" | "class_body");
+    let member = is_property && !pattern_variables::is_pattern(binding) && matches!(scope.kind(), "class_declaration" | "class_body");
     Some(Local { decl: decl.start_byte(), on_decl: decl.id() == at.id(), uses, member, type_parameter: false })
 }
 
