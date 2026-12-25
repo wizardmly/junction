@@ -449,6 +449,8 @@ pub struct Workspace {
     /// Each tool window's content tracks focus, so Shift+Escape knows the
     /// active one.
     tool_focus: HashMap<ToolWindow, gpui_kit::FocusHandle>,
+    /// What had the focus when Search Everywhere or Find in Files opened.
+    popup_opener: Option<gpui_kit::FocusHandle>,
     /// The tool window activated last (opened or focused).
     last_tool: Option<ToolWindow>,
     _subscriptions: Vec<Subscription>,
@@ -640,7 +642,7 @@ impl Workspace {
             cx.subscribe_in(&terminal, window, |this, _, event: &crate::ui::terminal_view::TerminalPanelEvent, window, cx| match event {
                 crate::ui::terminal_view::TerminalPanelEvent::Hide => {
                     this.tools.hide(ToolWindow::Terminal);
-                    window.focus(&this.focus, cx);
+                    this.focus_center(window, cx);
                     cx.notify();
                 }
             }),
@@ -862,10 +864,13 @@ impl Workspace {
         ];
         // Shortcuts work from the start, and keep working when the focused
         // element goes away (a tool window hidden, a popup closed): focus
-        // falls back to the workspace, as IntelliJ returns it to the editor.
+        // falls back to the editor, as in IntelliJ.
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        subscriptions.push(cx.on_focus_lost(window, |this, window, cx| window.focus(&this.focus, cx)));
+        subscriptions.push(cx.on_focus_lost(window, |this, window, cx| {
+            // An image has no text to focus.
+            if this.center_focused(window, cx) { window.focus(&this.focus, cx) } else { this.focus_center(window, cx) }
+        }));
         // The editor session is kept when the app quits or the window closes.
         subscriptions.push(cx.on_app_quit(|this, cx| {
             crate::ui::file_editor::documents::save_all_documents_now(cx);
@@ -990,6 +995,7 @@ impl Workspace {
             branches_open: false,
             focus,
             tool_focus,
+            popup_opener: None,
             last_tool: None,
             bottom_tab: BottomTab::Log,
             _subscriptions: subscriptions,
@@ -1132,6 +1138,13 @@ impl Render for Workspace {
             .id("workspace")
             .key_context(CONTEXT)
             .track_focus(&self.focus)
+            // Escape in a tool window (IntelliJ's `FocusEditor`).
+            .on_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, window, cx| {
+                if crate::ui::common::is_plain_escape(&event.keystroke) && this.focused_tool(window, cx).is_some() {
+                    this.focus_center(window, cx);
+                    cx.stop_propagation();
+                }
+            }))
             .on_action(cx.listener(Self::on_commit))
             .on_action(cx.listener(Self::on_push))
             .on_action(cx.listener(Self::on_update))
@@ -1180,7 +1193,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ToggleCommitWindow, window, cx| this.toggle_commit_window(window, cx)))
             .on_action(cx.listener(|this, _: &HideAllToolWindows, window, cx| {
                 this.tools.toggle_all();
-                window.focus(&this.focus, cx);
+                this.focus_center(window, cx);
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &HideActiveToolWindow, window, cx| this.hide_active_tool_window(window, cx)))

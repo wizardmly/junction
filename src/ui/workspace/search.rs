@@ -27,6 +27,7 @@ impl Workspace {
         if self.model.read(cx).repository().is_none() {
             return;
         }
+        self.remember_opener(window, cx);
         if self.find_popup.is_none() {
             let index = self.code_index.clone();
             let popup = cx.new(|cx| crate::ui::find_popup::FindPopup::new(index, window, cx));
@@ -78,10 +79,23 @@ impl Workspace {
         .detach();
     }
 
+    /// Remembers the focus for [`Self::close_popups`].
+    fn remember_opener(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if !self.show_find_popup && !self.show_search_everywhere {
+            self.popup_opener = window.focused(cx);
+        }
+    }
+
     pub(super) fn close_popups(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_find_popup = false;
         self.show_search_everywhere = false;
-        window.focus(&self.focus, cx);
+        // Unless what was picked has the focus, back to where it was.
+        let opener = self.popup_opener.take();
+        let moved = self.center_focused(window, cx);
+        match opener.filter(|o| *o != self.focus && !moved) {
+            Some(opener) => window.focus(&opener, cx),
+            None => self.focus_center(window, cx),
+        }
         cx.notify();
     }
 
@@ -364,6 +378,7 @@ impl Workspace {
                 return;
             }
         }
+        self.remember_opener(window, cx);
         if self.search_everywhere.is_none() {
             let index = self.code_index.clone();
             let se = cx.new(|cx| crate::ui::search_everywhere::SearchEverywhere::new(index, window, cx));

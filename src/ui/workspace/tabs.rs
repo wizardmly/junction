@@ -382,6 +382,30 @@ impl Workspace {
         }
     }
 
+    /// Gives the keyboard to the editor area, as IntelliJ does when a tool
+    /// window or a popup goes away (`activateEditorComponent`): to the open
+    /// file or diff, else to the workspace, whose shortcuts still work.
+    pub(super) fn focus_center(&self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.front {
+            // What is typed doesn't go to the file behind a dialog.
+            _ if gpui_kit::component::WindowExt::has_active_dialog(window, cx) => window.focus(&self.focus, cx),
+            Front::Editor(ix) if ix < self.editors.len() => self.editors[ix].view.clone().update(cx, |editor, cx| editor.focus(window, cx)),
+            Front::Diff if self.diff.read(cx).source().is_some() => self.diff.update(cx, |diff, cx| diff.focus(window, cx)),
+            Front::DiffTab(ix) if ix < self.diff_tabs.len() => self.diff_tabs[ix].0.clone().update(cx, |diff, cx| diff.focus(window, cx)),
+            _ => window.focus(&self.focus, cx),
+        }
+    }
+
+    /// Whether the open file or diff has the focus.
+    pub(super) fn center_focused(&self, window: &Window, cx: &gpui_kit::App) -> bool {
+        match self.front {
+            Front::Editor(ix) => self.editors.get(ix).is_some_and(|t| t.view.read(cx).is_focused(window, cx)),
+            Front::Diff => self.diff.read(cx).is_focused(window),
+            Front::DiffTab(ix) => self.diff_tabs.get(ix).is_some_and(|t| t.0.read(cx).is_focused(window)),
+            _ => false,
+        }
+    }
+
     /// Removes a tab without saving; keeps `front` pointing at the same tab.
     pub(super) fn remove_tab(&mut self, ix: usize, cx: &mut Context<Self>) {
         if ix >= self.editors.len() {
