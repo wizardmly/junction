@@ -5,7 +5,7 @@ features: "窗口与布局：工具窗口"
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/focus-from-toolbar
-pr:
+pr: 769
 claimed: 2026-12-25
 files: src/ui/workspace/mod.rs、src/ui/workspace/chrome.rs、src/ui/workspace/panels.rs、src/domain/keymap.rs、src/ui/branches_popup.rs
 ---
