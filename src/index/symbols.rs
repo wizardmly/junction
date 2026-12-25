@@ -361,7 +361,13 @@ fn parse_reusing(lang: Lang, text: &str) -> Option<Tree> {
 /// `text` without what the grammars can't read, every offset the same.
 fn readable(lang: Lang, text: &str) -> std::borrow::Cow<'_, str> {
     match lang {
-        Lang::Kotlin => blank_type_annotations(text),
+        Lang::Kotlin => match super::context_parameters::unread(text) {
+            unread if unread.is_empty() => blank_type_annotations(text),
+            unread => {
+                let blanked = blanked(text, unread);
+                std::borrow::Cow::Owned(blank_type_annotations(&blanked).into_owned())
+            }
+        },
         Lang::Java => blank_unread(text),
         _ => std::borrow::Cow::Borrowed(text),
     }
@@ -476,15 +482,17 @@ pub fn blank_type_annotations(text: &str) -> std::borrow::Cow<'_, str> {
             from = end;
         }
     }
-    if spans.is_empty() {
-        return std::borrow::Cow::Borrowed(text);
-    }
-    let mut out = bytes.to_vec();
+    if spans.is_empty() { std::borrow::Cow::Borrowed(text) } else { std::borrow::Cow::Owned(blanked(text, spans)) }
+}
+
+/// `text` with spaces, but its line breaks, for the `spans`.
+fn blanked(text: &str, spans: Vec<std::ops::Range<usize>>) -> String {
+    let mut out = text.as_bytes().to_vec();
     for span in spans {
         out[span].iter_mut().filter(|b| !b.is_ascii_whitespace()).for_each(|b| *b = b' ');
     }
-    // Only ASCII bytes were replaced, with ASCII.
-    std::borrow::Cow::Owned(String::from_utf8(out).unwrap_or_else(|_| text.to_owned()))
+    // Whole characters were replaced.
+    String::from_utf8(out).unwrap_or_else(|_| text.to_owned())
 }
 
 /// Kotlin's modifiers, which the grammar also reads as identifiers.
