@@ -339,8 +339,10 @@ impl BundledKeymaps {
             }
         }
         // macOS switches windows with it (intellij.vcs.git.backend.xml).
-        if let Some(mac) = files.get_mut(MAC_OS_CLASSIC) {
-            mac.actions.entry("Git.Branches".to_owned()).or_default();
+        for mac in [MAC_OS_CLASSIC, MAC_OS] {
+            if let Some(mac) = files.get_mut(mac) {
+                mac.actions.entry("Git.Branches".to_owned()).or_default();
+            }
         }
         Self { files }
     }
