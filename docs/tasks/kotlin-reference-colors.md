@@ -2,12 +2,12 @@
 id: kotlin-reference-colors
 title: "Kotlin 里调用和引用的颜色照 IntelliJ"
 features: 编辑器
-status: open
-owner:
-branch:
+status: claimed
+owner: Claude（项目线程）/ 替 Megan 干活
+branch: task/kotlin-reference-colors
 pr:
-claimed:
-files: [src/index/kotlin_syntax/, src/ui/file_editor.rs]
+claimed: 2026-12-25
+files: [src/index/kotlin_syntax/, src/index/kotlin_reference_colors.rs, src/theme.rs, src/ui/file_editor.rs, vendor/gpui-component/src/highlighter/]
 ---
 
 ## 要做什么
@@ -21,3 +21,7 @@ docs/tasks/kotlin-colors.md 做了不用解析引用就知道的颜色。剩下�
 不能拖慢输入：在后台算，编辑后旧的颜色跟着文字移动。
 
 ## 进度
+
+### 2026-12-25
+
+- 认领。
