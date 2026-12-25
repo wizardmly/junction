@@ -108,7 +108,7 @@ fn collect<'t>(node: Node<'t>, word: &str, text: &str, out: &mut Vec<Node<'t>>) 
 
 /// The name declaring the type parameter `word` that `at` sees, and the
 /// nodes it is seen in.
-fn declaration<'t>(lang: Lang, at: Node<'t>, word: &str, text: &str) -> Option<(Node<'t>, Vec<Node<'t>>)> {
+pub(super) fn declaration<'t>(lang: Lang, at: Node<'t>, word: &str, text: &str) -> Option<(Node<'t>, Vec<Node<'t>>)> {
     let mut found = None;
     let is_word = |n: &Node| &text[n.byte_range()] == word;
     scopes(lang, false, at, text, &mut |names, scope| {

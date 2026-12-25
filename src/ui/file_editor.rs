@@ -2486,7 +2486,7 @@ impl FileEditor {
             // Imports and plain field writes go with it (IntelliJ's safe usages).
             let (safe, unsafe_uses): (Vec<_>, Vec<_>) = usages
                 .into_iter()
-                .filter(|u| u.group != "Declarations" && !(u.path == path && (first..=last).contains(&u.line)))
+                .filter(|u| u.group != "Declarations" && u.group != crate::index::usage_types::COMMENT && !(u.path == path && (first..=last).contains(&u.line)))
                 .partition(|u| crate::index::safe_delete::safe_use(decl.kind, &decl.name, &u.text).is_some());
             let mut uses: Vec<String> = unsafe_uses.iter().map(|u| format!("{}:{}", u.path, u.line + 1)).collect();
             // Several uses on one line are listed once.

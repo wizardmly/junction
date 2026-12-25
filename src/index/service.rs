@@ -856,12 +856,21 @@ impl CodeIndex {
                         Some(if object { super::usage_types::Target::Object } else { super::usage_types::Target::of(symbol.kind) })
                     })
                     .unwrap_or(super::usage_types::Target::Unknown);
+                let mut texts: std::collections::HashMap<String, Option<String>> = std::collections::HashMap::new();
                 if let Some(mut same) = declaration.as_ref().and_then(|(p, l)| nav::SameSymbol::new(&index, p, *l, &word)) {
-                    let mut texts: std::collections::HashMap<String, Option<String>> = std::collections::HashMap::new();
                     found.retain(|u| {
                         let file = texts.entry(u.path.clone()).or_insert_with(|| if u.path == path { Some(text.clone()) } else { Self::read_file(Some(&root), &documents, &u.path) });
                         let at = file.as_deref().and_then(|t| crate::domain::rename::offset_of(t, u.line, u.col).map(|o| (t, o)));
                         at.is_none_or(|(t, o)| same.other_at(&u.path, t, o).is_none())
+                    });
+                } else {
+                    // A library's symbol: a doc comment that names another isn't told by the word alone.
+                    let ours = nav::definitions(&index, &path, lang, &text, offset);
+                    found.retain(|u| {
+                        let file = texts.entry(u.path.clone()).or_insert_with(|| if u.path == path { Some(text.clone()) } else { Self::read_file(Some(&root), &documents, &u.path) });
+                        let (Some(t), Some(lang)) = (file.as_deref(), index.file(&u.path).map(|e| e.lang)) else { return true };
+                        let Some((_, named)) = crate::domain::rename::offset_of(t, u.line, u.col).and_then(|at| super::doc_links::at(&index, &u.path, lang, t, at)) else { return true };
+                        named.iter().any(|n| ours.iter().any(|o| (&o.path, o.line) == (&n.path, n.line)))
                     });
                 }
                 if let Some((p, l)) = accessor.as_ref().or(declaration.as_ref()) {
@@ -946,14 +955,14 @@ impl CodeIndex {
                 let source = if t.path == path { text.clone() } else { std::fs::read_to_string(root.join(&t.path)).map_err(|_| not_found())? };
                 let decl = super::special::byte_offset(&source, t.line, t.col).ok_or_else(not_found)?;
                 let target_lang = index.file(&t.path).map_or(lang, |e| e.lang);
-                let uses = super::locals::resolve(target_lang, &source, decl).map(|l| l.uses).unwrap_or_default();
+                let uses = super::locals::resolve(target_lang, &source, decl).map(|l| l.uses_and_docs(target_lang, &source)).unwrap_or_default();
                 let mut occurrences = local_occurrences(&t.path, &source, decl, &uses);
                 occurrences.extend(named_argument_occurrences(&index, &root, &t.path, &source, decl, target_lang));
                 Ok(RenameTarget { name: word, kind: "parameter".into(), declaration: t.path.clone(), occurrences })
             });
         }
         if let Some(local) = super::locals::resolve(lang, &text, offset).filter(|l| !l.member) {
-            let occurrences = local_occurrences(&path, &text, local.decl, &local.uses);
+            let occurrences = local_occurrences(&path, &text, local.decl, &local.uses_and_docs(lang, &text));
             if local.type_parameter {
                 return Task::ready(Ok(RenameTarget { name: word, kind: "type parameter".into(), declaration: path, occurrences }));
             }
@@ -1003,6 +1012,8 @@ impl CodeIndex {
             if let Some(hits) = server_hits.filter(|h| !h.is_empty()) {
                 // The server's for code; the index's in comments and strings.
                 occurrences.retain(|o| !o.code);
+                nav::mark_other_symbols(&index, &root, &declaration, line, &word, &mut occurrences);
+                occurrences.retain(|o| !hits.iter().any(|h| (&h.path, h.line, h.col) == (&o.path, o.line, o.col)));
                 occurrences.extend(hits);
             } else {
                 nav::mark_other_symbols(&index, &root, &declaration, line, &word, &mut occurrences);
@@ -1650,7 +1661,7 @@ fn parameter_usages(index: &ProjectIndex, root: &Path, path: &str, source: &str,
         let end = source[at..].find('\n').map_or(source.len(), |i| at + i);
         source[start..end].trim().to_owned()
     };
-    let uses = super::locals::resolve(lang, source, decl).map(|l| l.uses).unwrap_or_default();
+    let uses = super::locals::resolve(lang, source, decl).map(|l| l.uses_and_docs(lang, source)).unwrap_or_default();
     let mut found = Vec::new();
     for (at, group) in std::iter::once((decl, "Declarations")).chain(uses.iter().map(|u| (*u, lang.name()))) {
         let (line, col) = nav::position(source, at);

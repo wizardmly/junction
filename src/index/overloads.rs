@@ -496,7 +496,7 @@ pub(super) fn unmarked(mut ty: &str) -> &str {
 }
 
 /// `T`, `K`, `T1`, `E`.
-fn is_type_parameter(class: &str) -> bool {
+pub(super) fn is_type_parameter(class: &str) -> bool {
     let mut chars = class.chars();
     chars.next().is_some_and(|c| c.is_ascii_uppercase()) && chars.all(|c| c.is_ascii_digit())
 }

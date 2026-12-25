@@ -19,11 +19,20 @@ pub struct Local {
     /// Byte offsets of every use in the declaration's scope (not the
     /// declaration).
     pub uses: Vec<usize>,
-    /// A class member (Kotlin `class A(val x: Int)`): used outside the
-    /// class too, so Find Usages searches the project.
+    /// A class member (Kotlin `class A(val x: Int)`, not a parameter
+    /// without `val` or `var`): used outside the class too, so Find Usages
+    /// searches the project.
     pub member: bool,
     /// Java's or Kotlin's `T` (see [`super::type_parameters`]).
     pub type_parameter: bool,
+}
+
+impl Local {
+    /// Its uses, and where doc comments name it.
+    pub fn uses_and_docs(&self, lang: Lang, text: &str) -> Vec<usize> {
+        let docs = super::nav::name_at(lang, text, self.decl).map(|(word, _)| super::doc_references::uses_of_local(lang, text, &word, self.decl));
+        self.uses.iter().copied().chain(docs.unwrap_or_default()).collect()
+    }
 }
 
 /// Identifier node kinds that can name a local.
@@ -466,6 +475,12 @@ pub fn resolve(lang: Lang, text: &str, offset: usize) -> Option<Local> {
     let tree = symbols::parse(lang, text)?;
     let root = tree.root_node();
     let at = root.descendant_for_byte_range(range.start, range.end)?;
+    if at.kind().ends_with("_comment") {
+        // `@param key`, `[key]`: the parameter of what the comment is about.
+        let name = super::doc_references::at(lang, text, &[at.byte_range()], range.start)?;
+        let decl = super::doc_references::local(lang, &tree, text, &at.byte_range(), &name)?;
+        return resolve(lang, text, decl).map(|local| Local { on_decl: false, ..local });
+    }
     if let Some(parameter) = super::type_parameters::resolve(lang, text, at) {
         return Some(parameter);
     }
@@ -496,7 +511,7 @@ pub fn resolve(lang: Lang, text: &str, offset: usize) -> Option<Local> {
         }
     }
     let own = best?.0;
-    let (decl, _, scope) = *own;
+    let (decl, binding, scope) = *own;
     let uses = same
         .iter()
         .filter(|n| n.id() != decl.id())
@@ -511,13 +526,31 @@ pub fn resolve(lang: Lang, text: &str, offset: usize) -> Option<Local> {
         })
         .map(|n| n.start_byte())
         .collect();
-    let member = matches!(scope.kind(), "class_declaration" | "class_body");
+    // `class A(b: C)`: only a parameter.
+    let is_property = binding.kind() != "class_parameter" || symbols::binding_keyword(binding, text).is_some();
+    let member = is_property && matches!(scope.kind(), "class_declaration" | "class_body");
     Some(Local { decl: decl.start_byte(), on_decl: decl.id() == at.id(), uses, member, type_parameter: false })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn named_in_a_doc_comment() {
+        let text = "/**\n * Adds [a] to [b], not [c] or a.\n * @param a one\n */\nfun <T> add(a: Int, b: T) = a\n";
+        let found = resolve(Lang::Kotlin, text, text.find("a one").unwrap()).unwrap();
+        assert_eq!((found.decl, found.on_decl), (text.find("a: Int").unwrap(), false));
+        let mut all = found.uses_and_docs(Lang::Kotlin, text);
+        all.sort();
+        assert_eq!(all, [text.find("a] to").unwrap(), text.find("a one").unwrap(), text.len() - 2]);
+        assert!(resolve(Lang::Kotlin, text, text.find("c]").unwrap()).is_none());
+        assert!(resolve(Lang::Kotlin, text, text.find("a.\n").unwrap()).is_none(), "a word");
+        let java = "class Box {\n    /** @param <T> what\n     *  @param all them */\n    <T> void add(T... all) { all[0] = null; }\n}\n";
+        let at = |word: &str| java.find(word).unwrap();
+        assert_eq!(resolve(Lang::Java, java, at("T> what")).unwrap().decl, at("T> void"));
+        assert_eq!(resolve(Lang::Java, java, at("all them")).unwrap().decl, at("all)"));
+    }
 
     #[test]
     fn named_argument_labels_are_not_uses() {

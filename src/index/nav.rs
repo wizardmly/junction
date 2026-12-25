@@ -187,6 +187,9 @@ pub(super) fn definitions_until(index: &ProjectIndex, path: &str, lang: Lang, te
         return bridged;
     }
     let jvm = matches!(lang, Lang::Java | Lang::Kotlin);
+    if jvm && let Some((_, found)) = super::doc_links::at(index, path, lang, text, offset) {
+        return found;
+    }
     if jvm && (super::java_interop::is_prose(text, lang, offset) || lang == Lang::Kotlin && super::java_interop::is_modifier(text, &range)) {
         return Vec::new();
     }
@@ -657,7 +660,9 @@ pub fn private_lines(lang: Lang, symbols: &[super::symbols::Symbol], lines: &[&s
             inner
         }
     };
-    Some(ty.map_or((0, u32::MAX), |s| (s.line, s.end_line)))
+    // Its doc comment and annotations are the type's too.
+    let above = |line: &&&str| line.trim().ends_with("*/") || line.trim().starts_with(['*', '@']) || line.trim().starts_with("/**");
+    Some(ty.map_or((0, u32::MAX), |s| (s.line - lines[..(s.line as usize).min(lines.len())].iter().rev().take_while(above).count() as u32, s.end_line)))
 }
 
 /// Whether the declaration of `word` on `line` is `internal` in effect: it
@@ -1790,7 +1795,8 @@ fn word_columns<'a>(line: &'a str, word: &'a str, from: usize) -> impl Iterator<
 }
 
 /// The usages among `hits` (0-based line, byte column, line text) in one
-/// file: not in its comments or strings, its declarations marked.
+/// file: not in its comments or strings but where a doc comment refers to
+/// something, its declarations marked.
 fn usages_in_file(source: &str, path: &str, entry: &super::store::FileEntry, hits: &[(u32, usize, String)], word: &str) -> Vec<Usage> {
     let starts: Vec<usize> = std::iter::once(0).chain(source.match_indices('\n').map(|(i, _)| i + 1)).collect();
     let skip = comments_and_strings(source, entry.lang);
@@ -1808,7 +1814,7 @@ fn usages_in_file(source: &str, path: &str, entry: &super::store::FileEntry, hit
         }
         if let Some(start) = starts.get(*line0 as usize) {
             let at = start + byte_col;
-            if skip.binary_search_by(|r| if r.end <= at { std::cmp::Ordering::Less } else if r.start > at { std::cmp::Ordering::Greater } else { std::cmp::Ordering::Equal }).is_ok() {
+            if skip.binary_search_by(|r| if r.end <= at { std::cmp::Ordering::Less } else if r.start > at { std::cmp::Ordering::Greater } else { std::cmp::Ordering::Equal }).is_ok() && !super::doc_references::is_at(entry.lang, source, at) {
                 continue;
             }
         }
@@ -2069,8 +2075,12 @@ impl<'a> SameSymbol<'a> {
             return (!ours).then(|| self.describe(&s.container));
         }
         let targets = definitions(index, path, lang, text, offset);
-        if targets.is_empty() || targets.iter().any(|t| self.is_ours(t)) {
+        if targets.iter().any(|t| self.is_ours(t)) {
             return None;
+        }
+        if targets.is_empty() {
+            // Only a word, in a doc comment.
+            return super::doc_references::is_at(lang, text, offset).then(|| "an unresolved name".into());
         }
         let related = targets.iter().any(|t| self.related(&t.path, &t.container));
         // Constructors aren't inherited: another class's of the same name is another symbol.
@@ -2088,15 +2098,20 @@ fn is_named_argument(text: &str, offset: usize, len: usize) -> bool {
 
 /// Marks the code occurrences that name another symbol of the same name
 /// than the one declared at `declaration`:`line` (see [`SameSymbol`]), as
-/// Android Studio leaves them out of a rename.
+/// Android Studio leaves them out of a rename. Where a doc comment refers
+/// to it is code; the rest of a comment is only text.
 pub fn mark_other_symbols(index: &ProjectIndex, _root: &Path, declaration: &str, line: u32, word: &str, occurrences: &mut [crate::domain::rename::Occurrence]) {
     let Some(mut same) = SameSymbol::new(index, declaration, line, word) else { return };
     let mut texts: std::collections::HashMap<String, Option<String>> = std::collections::HashMap::new();
-    for o in occurrences.iter_mut().filter(|o| o.code) {
+    for o in occurrences {
         let text = texts.entry(o.path.clone()).or_insert_with(|| index.read_text(&o.path));
         let Some(text) = text.as_deref() else { continue };
         let Some(offset) = crate::domain::rename::offset_of(text, o.line, o.col) else { continue };
-        o.other = same.other_at(&o.path, text, offset);
+        if o.code {
+            o.other = same.other_at(&o.path, text, offset);
+        } else if index.file(&o.path).is_some_and(|e| super::doc_references::is_at(e.lang, text, offset)) {
+            o.code = same.other_at(&o.path, text, offset).is_none();
+        }
     }
 }
 
@@ -2965,6 +2980,29 @@ pub(super) mod tests {
         let mut found = rename_hits(&index, &dir, "Calc");
         mark_other_symbols(&index, &dir, "ex/Calc.kt", 2, "Calc", &mut found);
         assert!(found.iter().all(|o| o.other.is_none()), "{found:?}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn doc_comments_refer_to_what_they_name() {
+        let topic = "package ex\n\n/**\n * A topic, see [Topic.title] and [title]; Topic is a word.\n * @property title [Other.title] of the Topic\n */\nclass Topic(private val title: String) {\n    /** [load] and [Other.load]. */\n    fun load() = title\n}\n";
+        let other = "package ex\n\n/** Not a [Topic], [ex.Topic] or [b.Topic]. */\nclass Other(val title: String) {\n    fun load() = 1\n}\n";
+        let java = "package ex;\n\n/**\n * {@link Topic#load() Topic}, {@code Topic}.\n * @see Other#load\n */\nclass Use {}\n";
+        let (dir, index) = project(&[("ex/Topic.kt", topic), ("ex/Other.kt", other), ("ex/Use.java", java)]);
+        let renamed = |line: u32, word: &str| -> Vec<(String, u32, u32)> {
+            let mut found = rename_hits(&index, &dir, word);
+            mark_other_symbols(&index, &dir, "ex/Topic.kt", line, word, &mut found);
+            let mut ours: Vec<_> = found.into_iter().filter(|o| o.code && o.other.is_none()).map(|o| (o.path.trim_start_matches("ex/").to_owned(), o.line, o.col)).collect();
+            ours.sort();
+            ours
+        };
+        let at = |path: &str, line: u32, col: u32| (path.to_owned(), line, col);
+        assert_eq!(renamed(6, "Topic"), [at("Other.kt", 2, 11), at("Other.kt", 2, 23), at("Topic.kt", 3, 17), at("Topic.kt", 6, 6), at("Use.java", 3, 10)]);
+        assert_eq!(renamed(6, "title"), [at("Topic.kt", 3, 23), at("Topic.kt", 3, 35), at("Topic.kt", 4, 13), at("Topic.kt", 6, 24), at("Topic.kt", 8, 17)]);
+        assert_eq!(renamed(8, "load"), [at("Topic.kt", 7, 9), at("Topic.kt", 8, 8), at("Use.java", 3, 16)]);
+        // Find Usages has them, and no other words of a comment.
+        let found = usages(&index, &dir, "Topic", Some(Lang::Kotlin));
+        assert_eq!(found.iter().filter(|u| u.path == "ex/Topic.kt").map(|u| (u.line, u.col)).collect::<Vec<_>>(), [(6, 6), (3, 17)]);
         std::fs::remove_dir_all(&dir).ok();
     }
 

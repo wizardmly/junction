@@ -12,6 +12,8 @@ use super::lang::Lang;
 use super::symbols::SymbolKind;
 
 pub const UNCLASSIFIED: &str = "Unclassified";
+/// Where a doc comment refers to it.
+pub const COMMENT: &str = "Usage in comments";
 
 /// What the searched symbol is, which decides the questions asked of a
 /// use (the providers branch on the resolved symbol).
@@ -44,6 +46,10 @@ impl Target {
 /// declarations in this file (a call inside one is a Java Recursion).
 pub fn usage_type(lang: Lang, tree: &Tree, text: &str, at: usize, target: Target, declarations: &[usize]) -> &'static str {
     let Some(node) = tree.root_node().descendant_for_byte_range(at, at + 1) else { return UNCLASSIFIED };
+    // `UsageTypeGroupingRule`: before the languages are asked.
+    if node.kind().ends_with("comment") {
+        return COMMENT;
+    }
     match lang {
         Lang::Kotlin => kotlin(node, text, target),
         Lang::Java => java(node, text, target, declarations),
