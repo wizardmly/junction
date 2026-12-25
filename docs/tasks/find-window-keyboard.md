@@ -5,7 +5,7 @@ features: "Find Usages（Alt+F7）"
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/find-window-keyboard
-pr:
+pr: 770
 claimed: 2026-12-25
 files: src/ui/find_view.rs、src/domain/tree_keys.rs（新）、src/ui/workspace/files.rs、src/ui/workspace/search.rs、src/ui/workspace/mod.rs
 ---
