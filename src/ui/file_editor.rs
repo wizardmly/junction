@@ -338,6 +338,10 @@ pub(crate) fn register_grammars() {
         };
         registry.register(name, &LanguageConfig::new(name, language, injection_languages, &highlights, injections, ""));
     }
+    use crate::index::kotlin_syntax::{colors, file_colors, script_colors};
+    registry.register_token_colors("kotlin", colors);
+    registry.register_token_colors("kt", file_colors);
+    registry.register_token_colors("kts", script_colors);
 }
 
 /// Android Studio colors built-in types (`int`, `i32`) as keywords; the
@@ -395,6 +399,15 @@ pub fn preview_tab_size(path: &str, language: &str, text: &str, cx: &gpui_kit::A
     let style = &crate::settings::Settings::get(cx).code_style;
     let indent = style.detected_indent(language, path, None, text).unwrap_or_else(|| style.configured_indent(language, path, None));
     gpui_kit::component::input::TabSize { tab_size: indent.size, hard_tabs: indent.tab }
+}
+
+/// The name an editor of `path` highlights `language` by: Kotlin's alias for
+/// the file, since a script's code means something else.
+fn highlighted_as(language: String, path: &str) -> String {
+    match path.rsplit_once('.') {
+        Some((_, extension @ ("kt" | "kts"))) if language == "kotlin" => extension.to_owned(),
+        _ => language,
+    }
 }
 
 /// The tree-sitter language for a file name (plain text when unknown).
@@ -799,7 +812,7 @@ impl FileEditor {
     /// `.editorconfig`, the file's own indent, else Code Style's.
     fn apply_indent(&mut self, text: &str, cx: &mut Context<Self>) {
         let (editorconfig, max_line) = crate::infra::editorconfig::style_for(self.repository.root(), &self.absolute_path());
-        let language = self.state.read(cx).language_name();
+        let language = self.language(cx);
         let style = &crate::settings::Settings::get(cx).code_style;
         let configured = style.configured_indent(&language, &self.path, editorconfig.as_deref());
         let mut rejected = self.format.indent_source.rejected;
@@ -878,10 +891,15 @@ impl FileEditor {
         cx.notify();
     }
 
+    fn language(&self, cx: &gpui_kit::App) -> gpui_kit::SharedString {
+        let language = self.state.read(cx).language_name();
+        if matches!(language.as_ref(), "kt" | "kts") { "kotlin".into() } else { language }
+    }
+
     /// The language's name as the popup says it ("Configure Indents for
     /// Kotlin…").
     pub fn language_display_name(&self, cx: &gpui_kit::App) -> String {
-        let language = self.state.read(cx).language_name();
+        let language = self.language(cx);
         match language.as_ref() {
             "plaintext" => "Plain text".to_owned(),
             "xml" | "json" | "yaml" | "toml" | "html" | "css" | "sql" | "php" => language.to_uppercase(),
@@ -953,7 +971,7 @@ impl FileEditor {
         default_folds.extend(gpui_kit::component::input::custom_regions_folded_by_default(&initial, view.fold_custom_regions));
         let state = cx.new(|cx| {
             EditorState::new(window, cx)
-                .language(language)
+                .language(highlighted_as(language, &path))
                 .line_number(view.show_line_numbers)
                 .show_whitespaces(view.show_whitespaces)
                 .indent_guides(view.show_indent_guides)
@@ -1265,6 +1283,7 @@ impl FileEditor {
 
     /// Override File Type: highlight as `language` from now on.
     pub fn set_language(&mut self, language: String, cx: &mut Context<Self>) {
+        let language = highlighted_as(language, &self.path);
         self.state.update(cx, |state, cx| state.set_highlighter(language, cx));
         cx.notify();
     }
@@ -4734,6 +4753,34 @@ fn every_language_highlights() {
         let color = styles.iter().find(|(r, _)| r.start <= at && at < r.end).and_then(|(_, s)| s.color);
         assert!(color.is_some() && (color == tag || color == keyword), "{name}: {styles:?}");
     }
+}
+
+/// A `.kt` and a `.kts` each get their own reading, over any part of the
+/// text and after an edit.
+#[cfg(test)]
+#[test]
+fn kotlin_is_highlighted_by_its_parser() {
+    use gpui_kit::component::highlighter::SyntaxHighlighter;
+    register_grammars();
+    let theme = crate::theme::editor_colors(true);
+    let color = |name: &str| theme.style(name).and_then(|s| s.color);
+    let colors_in = |highlighter: &SyntaxHighlighter, range: std::ops::Range<usize>, text: &str| -> Vec<(String, Option<gpui_kit::Hsla>)> {
+        let styles = highlighter.styles(&range, &theme);
+        styles.into_iter().filter(|(_, s)| s.color.is_some()).map(|(r, s)| (text[r].to_owned(), s.color)).collect()
+    };
+    for (path, property) in [("a/B.kt", "constant"), ("build.gradle.kts", "property")] {
+        let mut highlighter = SyntaxHighlighter::new(&highlighted_as("kotlin".to_owned(), path));
+        assert_eq!(highlighter.language().as_ref(), "kotlin");
+        for text in ["val data = 1\nfoo(\n", "/* a\nb */ val data = null\n"] {
+            highlighter.update(None, &gpui_kit::component::Rope::from_str(text), None);
+            assert!(highlighter.tree().is_some());
+            let at = text.find("val").unwrap();
+            let line = colors_in(&highlighter, at..at + 8, text);
+            assert_eq!(line, [("val".to_owned(), color("keyword")), ("data".to_owned(), color(property))], "{path}: {text}");
+        }
+        assert_eq!(colors_in(&highlighter, 3..6, "/* a\nb */ val data = null\n"), [("a\nb".to_owned(), color("comment"))]);
+    }
+    assert_eq!(highlighted_as("java".to_owned(), "A.kt"), "java");
 }
 
 /// The gutter's marks sorted by line with their slots, at most two a line:

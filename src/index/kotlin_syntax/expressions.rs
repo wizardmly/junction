@@ -3,6 +3,7 @@
 use super::declarations::{
     Annotations, Declared, Destructuring, MODIFIERS, Modifiers, Name, Place,
 };
+use super::colors::{ACCESS, ARGUMENT, BOLD, CALL, LABEL};
 use super::lexer::{T, hard_keyword};
 use super::types::PARAMETER_NAME_RECOVERY;
 use super::{CodeKind, Edge, Parser, Set, set};
@@ -182,16 +183,26 @@ impl Parser<'_> {
 
     fn postfix(&mut self) {
         let (mut mark, mut done) = (self.mark(), false);
+        let name = self.at(T::Ident).then_some(self.at);
         let mut right = if self.at(T::ColonColon) {
             self.mark();
             self.double_colon()
         } else {
             self.atom()
         };
+        if let Some(name) = name {
+            let word = &self.text[self.tokens[name].start..self.tokens[name].end];
+            if (self.inside.lambda && word == "it") || (self.inside.accessor && word == "field") {
+                self.styled.push((name..name + 1, BOLD));
+            }
+        }
         while !self.interrupted() {
             if self.at(T::LBracket) {
                 self.elements(false, "Expecting an index element");
             } else if self.call_suffix() {
+                if let Some(name) = name.filter(|_| !done) {
+                    self.styled.push((name..name + 1, CALL));
+                }
             } else if self.at(T::Dot) || self.at(T::SafeAccess) {
                 self.advance();
                 if !right {
@@ -234,8 +245,12 @@ impl Parser<'_> {
 
     fn selector(&mut self) {
         let mark = self.mark();
+        let name = self.at(T::Ident).then_some(self.at);
         self.atom();
         let call = !self.newline() && self.call_suffix();
+        if let Some(name) = name {
+            self.styled.push((name..name + 1, if call { CALL } else { ACCESS }));
+        }
         self.done_if(mark, call);
     }
 
@@ -638,12 +653,15 @@ impl Parser<'_> {
         }
         let (whole, open) = (self.mark(), self.at);
         let literal = self.mark();
+        let outside = self.inside;
         self.in_newlines(true, |p| {
+            p.style(1, BOLD);
             p.advance();
             let parameters = match p.kind() {
                 Some(T::Arrow) => {
                     p.mark();
                     p.done();
+                    p.style(1, BOLD);
                     p.advance();
                     true
                 }
@@ -651,7 +669,9 @@ impl Parser<'_> {
                     let mark = p.mark();
                     let sure = matches!(p.ahead(1), Some(T::Comma | T::Colon));
                     p.lambda_parameters();
-                    if p.eat(T::Arrow) {
+                    if p.at(T::Arrow) {
+                        p.style(1, BOLD);
+                        p.advance();
                         p.drop(mark);
                         true
                     } else if sure && p.at(T::RBrace) {
@@ -666,6 +686,8 @@ impl Parser<'_> {
                 _ => false,
             };
             if !parameters && prefer_block {
+                // Not the lambda's `{`.
+                p.unstyle(open);
                 p.drop(literal);
                 p.statements(false);
                 p.expect(T::RBrace, "Expecting '}'");
@@ -673,14 +695,19 @@ impl Parser<'_> {
             } else if later {
                 p.code(whole, open, CodeKind::Lambda);
             } else {
+                p.inside.lambda |= !parameters;
                 p.mark();
                 p.statements(false);
                 p.done();
+                if p.at(T::RBrace) {
+                    p.style(1, BOLD);
+                }
                 p.expect(T::RBrace, "Expecting '}'");
                 p.done();
                 p.done();
             }
         });
+        self.inside = outside;
         self.depth -= 1;
     }
 
@@ -714,7 +741,7 @@ impl Parser<'_> {
     }
 
     fn short_or_val(&self) -> Destructuring {
-        if self.ahead(1) == Some(T::Val) { Destructuring::ValOnly } else { Destructuring::Short }
+        if self.ahead(1) == Some(T::Val) { Destructuring::ValOnly } else { Destructuring::Short { mutable: false } }
     }
 
     pub fn statements(&mut self, script: bool) {
@@ -912,6 +939,7 @@ impl Parser<'_> {
             return self.wrong("Label must be named", 1);
         }
         self.mark();
+        self.style(2, LABEL);
         self.advance();
         self.advance();
         self.done();
@@ -922,6 +950,7 @@ impl Parser<'_> {
             return self.wrong("Expecting identifier before '@' in label definition", 1);
         }
         self.mark();
+        self.style(2, LABEL);
         self.advance();
         self.advance();
         self.done();
@@ -953,13 +982,17 @@ impl Parser<'_> {
     }
 
     pub fn value_arguments(&mut self) {
+        self.value_arguments_of(false);
+    }
+
+    pub fn value_arguments_of(&mut self, annotation: bool) {
         self.mark();
         self.in_newlines(false, |p| {
             if !p.expect_or(T::LPar, "Expecting an argument list", EXPRESSION_FOLLOW) {
                 return;
             }
             while !p.at(T::RPar) {
-                p.value_argument();
+                p.value_argument(annotation);
                 if p.at(T::Colon) && p.ahead(1) == Some(T::Ident) {
                     p.wrong("Unexpected type specification", 2);
                 }
@@ -976,11 +1009,15 @@ impl Parser<'_> {
         self.done();
     }
 
-    fn value_argument(&mut self) {
+    fn value_argument(&mut self, annotation: bool) {
         self.mark();
         if self.at(T::Ident) && self.ahead(1) == Some(T::Eq) {
+            let start = self.at;
             self.one_token();
             self.advance();
+            if !annotation {
+                self.style_from(start, ARGUMENT);
+            }
         }
         self.eat(T::Mul);
         self.expression_or("Expecting an argument");

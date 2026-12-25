@@ -2124,7 +2124,7 @@ fn pane_text(
             .left(px(-scroll_x))
             .pl(px(TEXT_PADDING))
             .whitespace_nowrap()
-            .text_color(palette.text)
+            .text_color(palette.editor_text)
             .child(StyledText::new(display).with_highlights(highlights)),
     )
 }

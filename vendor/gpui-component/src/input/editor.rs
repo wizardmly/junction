@@ -154,6 +154,9 @@ impl RenderOnce for Editor {
             .font_family(cx.theme().mono_font_family.clone())
             .text_size(cx.theme().mono_font_size)
             .line_height(relative(EDITOR_LINE_HEIGHT))
+            // Junction: code has the color scheme's text color, not the
+            // window's.
+            .when_some(cx.theme().highlight_theme.style.editor_foreground, |this, color| this.text_color(color))
             .appearance(self.appearance)
             .bordered(self.bordered)
             .focus_bordered(false)
