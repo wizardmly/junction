@@ -5,7 +5,7 @@ features: 编辑器
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/java-colors
-pr:
+pr: 759
 claimed: 2026-12-25
 files: [src/index/java_syntax/, src/theme.rs, src/ui/file_editor.rs, vendor/gpui-component/src/highlighter/]
 ---
