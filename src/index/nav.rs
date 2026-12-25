@@ -2060,8 +2060,8 @@ impl<'a> SameSymbol<'a> {
         if lang == Lang::Kotlin && is_named_argument(text, offset, self.word.len()) && !self.is_constructor_parameter() {
             return Some("a parameter (named argument)".into());
         }
-        if super::locals::resolve(lang, text, offset).is_some_and(|l| !l.member) {
-            return Some("a parameter or local variable".into());
+        if let Some(local) = super::locals::resolve(lang, text, offset).filter(|l| !l.member) {
+            return Some(if local.type_parameter { "a type parameter" } else { "a parameter or local variable" }.into());
         }
         // Another declaration of the name: an override, or another symbol.
         if let Some(s) = entry.symbols.iter().find(|s| s.name == self.word && s.line == line && s.col == col) {

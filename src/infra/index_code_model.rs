@@ -541,9 +541,12 @@ impl CodeModel for IndexCodeModel<'_> {
     }
 
     fn locals(&self, text: &str, offset: usize) -> Vec<Candidate> {
-        crate::index::locals::visible(self.lang, text, offset)
+        let Some(tree) = symbols::parse(self.lang, text) else { return Vec::new() };
+        crate::index::locals::visible_in(self.lang, &tree, text, offset)
             .into_iter()
             .map(|v| Candidate { flavor: Flavor { read_only: v.read_only, ..Flavor::default() }, type_text: v.ty, ..Candidate::new(v.name, if v.param { CandidateKind::Parameter } else { CandidateKind::Local }, Scope::Local) })
+            // A type parameter has a class's icon (`KotlinIconProvider`).
+            .chain(crate::index::type_parameters::visible(self.lang, &tree, text, offset).into_iter().map(|name| Candidate::new(name, CandidateKind::Class, Scope::Local)))
             .map(|c| self.shown(c))
             .collect()
     }

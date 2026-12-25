@@ -577,7 +577,7 @@ impl CodeIndex {
                 }
                 let (line, col) = nav::position(&text, local.decl);
                 let name = nav::name_at(lang, &text, offset).map(|(w, _)| w).unwrap_or_default();
-                return Nav::Targets(vec![Target { path, line, col, name, label: format!("local · {}", lang.name()), container: None }]);
+                return Nav::Targets(vec![Target { path, line, col, name, label: format!("{} · {}", if local.type_parameter { "type parameter" } else { "local" }, lang.name()), container: None }]);
             }
             // `this`, `super`, `it`, `field`, a named argument.
             if let Some(special) = super::special::classify(lang, &text, offset) {
@@ -789,7 +789,8 @@ impl CodeIndex {
             if let Some((lang, local)) = lang.and_then(|lang| super::locals::resolve(lang, &text, offset).map(|l| (lang, l))).filter(|(_, l)| !l.member) {
                 let index = index.read().unwrap();
                 let mut found = parameter_usages(&index, &root, &path, &text, local.decl, lang);
-                classify_usages(&index, &mut found, super::usage_types::Target::Variable, |_| Some(text.clone()));
+                let target = if local.type_parameter { super::usage_types::Target::Class } else { super::usage_types::Target::Variable };
+                classify_usages(&index, &mut found, target, |_| Some(text.clone()));
                 return (word, found);
             }
             // The open files as the editors have them, unsaved changes and all.
@@ -953,6 +954,9 @@ impl CodeIndex {
         }
         if let Some(local) = super::locals::resolve(lang, &text, offset).filter(|l| !l.member) {
             let occurrences = local_occurrences(&path, &text, local.decl, &local.uses);
+            if local.type_parameter {
+                return Task::ready(Ok(RenameTarget { name: word, kind: "type parameter".into(), declaration: path, occurrences }));
+            }
             // A parameter: the calls naming it (`f(key = …)`) too, as IntelliJ renames them.
             if super::special::function_of_parameter(&text, local.decl).is_none() {
                 return Task::ready(Ok(RenameTarget { name: word, kind: "variable".into(), declaration: path, occurrences }));
@@ -1659,6 +1663,12 @@ fn parameter_usages(index: &ProjectIndex, root: &Path, path: &str, source: &str,
 /// Quick Documentation for a parameter or local variable named at byte `at`
 /// of `source`: its declaration, and a parameter's `@param` text.
 fn binding_doc(index: &RwLock<ProjectIndex>, root: &Path, lang: Lang, source: &str, at: usize, path: &str) -> Option<String> {
+    if let Some((shown, line)) = super::type_parameters::shown(lang, source, at) {
+        let name = nav::name_at(lang, source, at)?.0;
+        let doc = super::quick_doc::parameter_doc(source, line, &if lang == Lang::Java { format!("<{name}>") } else { name });
+        let doc = doc.map(|d| d + "\n\n").unwrap_or_default();
+        return Some(format!("```{}\n{shown}\n```\n{doc}type parameter · {} · {path}", lang.language_id(), lang.name()));
+    }
     let (mut shown, list) = super::quick_doc::binding(source, at)?;
     // Kotlin's (K2's) rendering: `local val name: Type`, `name: Type`,
     // with the type inferred when not written.
