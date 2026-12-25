@@ -17,6 +17,8 @@ pub enum Origin {
     Compiler,
     /// An inspection of the file (a newer dependency version).
     Inspection,
+    /// Kotlin code using what is deprecated, struck through.
+    Deprecated,
     /// The file's language server (`textDocument/publishDiagnostics`).
     Server,
 }

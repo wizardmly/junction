@@ -30,6 +30,7 @@ pub(crate) mod overrides;
 mod problems;
 mod test_marks;
 mod caret_usages;
+mod deprecated;
 mod reference_colors;
 mod usages_in_file;
 pub use usages_in_file::FindUsagesInFile;
@@ -597,6 +598,7 @@ pub struct FileEditor {
     usages_in_file: Option<usages_in_file::UsagesInFile>,
     braces: brace_match::BraceHighlight,
     reference_colors: reference_colors::ReferenceColors,
+    deprecated: deprecated::DeprecatedUses,
     stripe_lens: stripe_lens::StripeLens,
     /// Where F2 left the caret with a problem's description showing.
     error_popup_at: Option<gpui_kit::component::input::Position>,
@@ -1210,6 +1212,7 @@ impl FileEditor {
             usages_in_file: None,
             braces: Default::default(),
             reference_colors: Default::default(),
+            deprecated: Default::default(),
             stripe_lens: Default::default(),
             error_popup_at: None,
             import_hint_dismissed: Vec::new(),

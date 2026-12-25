@@ -1375,6 +1375,13 @@ impl CodeIndex {
         })
     }
 
+    /// Where a Kotlin or Java file uses what is deprecated; None when
+    /// `wanted` is dropped before that is found.
+    pub fn deprecated_uses(&self, path: String, text: impl FnOnce() -> String + Send + 'static, wanted: std::sync::Weak<()>, cx: &App) -> Task<Option<Vec<super::deprecated_uses::DeprecatedUse>>> {
+        let index = self.index.clone();
+        cx.background_spawn(async move { super::deprecated_uses::uses(|| (wanted.strong_count() > 0).then(|| index.read().ok())?, &path, &text()) })
+    }
+
     /// The editor gutter's implementation markers for a file's current text.
     pub fn gutter_marks(&self, path: String, text: String, cx: &App) -> Task<Vec<super::hierarchy::GutterMark>> {
         let Some(lang) = Self::lang_of(&path, &text) else { return Task::ready(Vec::new()) };

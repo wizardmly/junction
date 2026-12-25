@@ -2,7 +2,8 @@
 //! functions, `@Composable` calls, inherited fields…
 //! (`index/kotlin_reference_colors.rs`, `index/java_reference_colors.rs`).
 //! IntelliJ finds them once typing pauses; until then the colors found
-//! before stay on their names.
+//! before stay on their names. Then what they refer to that is
+//! `@Deprecated` (`index/deprecated_uses.rs`).
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -74,6 +75,7 @@ impl FileEditor {
             if let Some(shown) = &colors.shown {
                 shown.clear(cx);
             }
+            self.show_deprecated(Vec::new(), cx);
             return;
         }
         let path = self.path.clone();
@@ -81,9 +83,17 @@ impl FileEditor {
             if typing {
                 cx.background_executor().timer(DELAY).await;
             }
-            let Ok(found) = this.update(cx, |_, cx| index.read(cx).reference_colors(path, move || text.to_string(), while_wanted, cx)) else { return };
-            if let Some(found) = found.await {
-                this.update(cx, |this, cx| this.show_reference_colors(found, cx)).ok();
+            let (of, colored, wanted) = (path.clone(), text.clone(), while_wanted.clone());
+            let Ok(found) = this.update(cx, |_, cx| index.read(cx).reference_colors(of, move || colored.to_string(), wanted, cx)) else { return };
+            let Some(found) = found.await else { return };
+            let Ok(deprecated) = this.update(cx, |this, cx| {
+                this.show_reference_colors(found, cx);
+                index.read(cx).deprecated_uses(path, move || text.to_string(), while_wanted, cx)
+            }) else {
+                return;
+            };
+            if let Some(uses) = deprecated.await {
+                this.update(cx, |this, cx| this.show_deprecated(uses, cx)).ok();
             }
         }));
     }

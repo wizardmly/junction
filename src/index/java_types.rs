@@ -1415,7 +1415,7 @@ fn component(lang: Lang, text: &str, class: &Symbol, name: &str) -> Option<Symbo
     let found = signature::split_code(text, list).into_iter().find(|p| text[p.clone()].trim_end().strip_suffix(name).is_some_and(|b| b.ends_with(char::is_whitespace)))?;
     let start = found.start + text[found].trim_end().len() - name.len();
     let (line, col) = super::nav::position(text, start);
-    Some(Symbol { name: name.to_owned(), kind: SymbolKind::Variable, line, col, end_line: line, container: Some(class.name.clone()), decl: false, detail: None, supers: Vec::new() })
+    Some(Symbol { name: name.to_owned(), kind: SymbolKind::Variable, line, col, end_line: line, container: Some(class.name.clone()), decl: false, detail: None, supers: Vec::new(), deprecated: false })
 }
 
 #[cfg(test)]
