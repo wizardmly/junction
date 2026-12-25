@@ -5,7 +5,7 @@ features: "代码导航：Go to Declaration、Find Usages；重构：Rename；�
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/type-parameter-nav
-pr:
+pr: 764
 claimed: 2026-12-25
 files: src/index/type_parameters.rs（新）、src/index/locals.rs、src/index/service.rs、src/infra/index_code_model.rs
 ---
