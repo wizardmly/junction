@@ -27,6 +27,13 @@ pub struct SyntaxError {
     pub message: &'static str,
 }
 
+/// The names in the Javadoc comment `text` that refer to something: each
+/// whether a `@param` is about it, and whether no `A#` is before it.
+pub fn doc_names(text: &str) -> Vec<(Range<usize>, bool, bool)> {
+    let parts = javadoc::parts(text).into_iter().filter(|(_, part)| matches!(part, javadoc::Part::Value | javadoc::Part::Reference));
+    parts.map(|(name, part)| (name.clone(), part == javadoc::Part::Value, !text[..name.start].ends_with('#'))).collect()
+}
+
 /// The errors in a Java file, in order. None when they aren't known: a
 /// `module-info.java`, or code nested too deep.
 pub fn syntax_errors(text: &str) -> Option<Vec<SyntaxError>> {

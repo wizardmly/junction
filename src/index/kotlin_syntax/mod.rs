@@ -32,6 +32,15 @@ pub fn syntax_errors(text: &str, script: bool) -> Option<Vec<SyntaxError>> {
     parse(text, if script { CodeKind::Script } else { CodeKind::File }).errors
 }
 
+/// The names in the KDoc comment `text` that refer to something, with their
+/// brackets: each whether a `@param` is about it, and that it is whole.
+pub fn doc_names(text: &str) -> Vec<(Range<usize>, bool, bool)> {
+    let parts = kdoc::parts(text);
+    let is_param = |i: usize| i.checked_sub(1).map(|i| &parts[i]).is_some_and(|(tag, part)| *part == kdoc::Part::Tag && text[tag.clone()].eq_ignore_ascii_case("@param") && text[tag.end..parts[i].0.start].trim().is_empty());
+    let links = parts.iter().enumerate().filter(|(_, (link, part))| *part == kdoc::Part::Link && !text[link.clone()].contains('`'));
+    links.map(|(i, (link, _))| (link.clone(), is_param(i), true)).collect()
+}
+
 struct Parsed {
     tokens: Vec<Token>,
     /// The tokens' types, soft keywords among them.

@@ -2,7 +2,8 @@
 //! General › Highlight on Caret Movement, on by default): a moment after
 //! the caret stops on an identifier, its occurrences in the file get a
 //! background, writes (declarations, assignments) in another color than
-//! reads. Typing clears them; comments and strings don't count.
+//! reads. Typing clears them; of comments and strings only what a doc
+//! comment refers to something by counts.
 //!
 //! Also Highlight Usages in File (Ctrl+Shift+F7, ⇧⌘F7 on macOS): the same
 //! occurrences in IntelliJ's search-result colors, kept while the caret
@@ -65,7 +66,10 @@ pub fn usages_at(text: &str, lang: Lang, caret: usize) -> Vec<(Range<usize>, boo
     if word.is_empty() || word.starts_with(|c: char| c.is_ascii_digit() || c == '$') || KEYWORDS.contains(&word.as_str()) {
         return Vec::new();
     }
-    let found = crate::index::nav::occurrence_ranges(text, lang, &word);
+    let mut found = crate::index::nav::occurrence_ranges(text, lang, &word);
+    for (range, code) in found.iter_mut().filter(|(_, code)| !code) {
+        *code = crate::index::doc_references::is_at(lang, text, range.start);
+    }
     // Not on a word in a comment or string.
     if !found.iter().any(|(r, code)| *code && *r == at) {
         return Vec::new();
@@ -114,7 +118,7 @@ fn same_symbol(index: &ProjectIndex, path: &str, lang: Lang, text: &str, caret: 
     // One parse, however many there are: a name common as a parameter
     // (`threadId` 410 times in Signal's MessageTable.kt) is mostly locals.
     if let Some(local) = crate::index::locals::resolve(lang, text, caret).filter(|l| !l.member) {
-        let ours: std::collections::HashSet<usize> = std::iter::once(local.decl).chain(local.uses).collect();
+        let ours: std::collections::HashSet<usize> = std::iter::once(local.decl).chain(local.uses_and_docs(lang, text)).collect();
         return found.into_iter().filter(|(r, _)| ours.contains(&r.start)).collect();
     }
     if found.len() > MAX_RESOLVED {
@@ -127,6 +131,7 @@ fn same_symbol(index: &ProjectIndex, path: &str, lang: Lang, text: &str, caret: 
     } else {
         match nav::definitions(index, path, lang, text, at.start).into_iter().next() {
             Some(t) => (t.path, t.line),
+            None if crate::index::doc_references::is_at(lang, text, at.start) => return Vec::new(),
             None => return found,
         }
     };
@@ -407,6 +412,19 @@ mod tests {
         index.update(&|_, _| {});
         let found = same_symbol(&index, "ex/Vm.kt", Lang::Kotlin, text, text.find("selected =").unwrap(), usages_at(text, Lang::Kotlin, text.find("selected =").unwrap()));
         assert_eq!(found.iter().map(|(r, _)| nav::position(text, r.start).0).collect::<Vec<_>>(), [3, 4]);
+        // What a doc comment refers to is highlighted with it.
+        let text = "package ex\n\n/** [selected] of [Vm]: selected, [gone].\n * @param size [selected] */\nclass Vm(size: Int) {\n    val selected = size\n}\n";
+        std::fs::write(dir.join("ex/Vm.kt"), text).unwrap();
+        index.update(&|_, _| {});
+        let lines = |word: &str| -> Vec<u32> {
+            let caret = text.find(word).unwrap();
+            same_symbol(&index, "ex/Vm.kt", Lang::Kotlin, text, caret, usages_at(text, Lang::Kotlin, caret)).iter().map(|(r, _)| nav::position(text, r.start).0).collect()
+        };
+        assert_eq!(lines("selected ="), [2, 3, 5]);
+        assert_eq!(lines("selected]"), [2, 3, 5]);
+        assert_eq!(lines("size [sel"), [3, 4, 5]);
+        assert_eq!(lines("Vm]"), [2, 4]);
+        assert_eq!(lines("selected, "), [0u32; 0]);
         std::fs::remove_dir_all(&dir).ok();
     }
 }
