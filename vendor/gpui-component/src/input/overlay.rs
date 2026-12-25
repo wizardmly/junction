@@ -5,7 +5,7 @@ use ropey::Rope;
 
 use super::{
     InputBaseState, InputModeKind,
-    popovers::{CodeActionMenu, CompletionMenu, DiagnosticPopover, HoverPopover},
+    popovers::{CodeActionMenu, CompletionMenu, HoverPopover},
     search::SearchPanel,
 };
 
@@ -66,11 +66,10 @@ pub(crate) struct LspOverlays {
     completion: Entity<CompletionMenu>,
     code_actions: Entity<CodeActionMenu>,
     hover: Option<Entity<HoverPopover>>,
-    diagnostic: Option<Entity<DiagnosticPopover>>,
     completion_signature: OverlaySignature,
     code_action_signature: OverlaySignature,
     hover_signature: Option<std::ops::Range<usize>>,
-    diagnostic_signature: Option<std::rc::Rc<gpui_base::input::DiagnosticEntry>>,
+    diagnostic_signature: Option<std::rc::Rc<gpui_base::input::DiagnosticPopoverState>>,
 }
 
 /// What the state read out of the engine for one sync pass.
@@ -83,7 +82,7 @@ pub(crate) struct LspSnapshot {
     completion_start: Option<usize>,
     code_action: OverlaySignature,
     hover: Option<std::ops::Range<usize>>,
-    diagnostic: Option<std::rc::Rc<gpui_base::input::DiagnosticEntry>>,
+    diagnostic: Option<std::rc::Rc<gpui_base::input::DiagnosticPopoverState>>,
     cursor: usize,
 }
 
@@ -189,7 +188,6 @@ impl OverlayMode for crate::input::EditorMode {
             completion: CompletionMenu::new(state.clone(), window, cx),
             code_actions: CodeActionMenu::new(state.clone(), window, cx),
             hover: None,
-            diagnostic: None,
             completion_signature: OverlaySignature::default(),
             code_action_signature: OverlaySignature::default(),
             hover_signature: None,
@@ -244,32 +242,26 @@ impl OverlayMode for crate::input::EditorMode {
             });
         }
 
-        // A hover popover is anchored to one symbol, so a new range means new
-        // content and the same range means the same content.
-        if snapshot.hover != lsp.hover_signature {
-            lsp.hover_signature = snapshot.hover.clone();
-            let popover = state
-                .read(cx)
-                .hover_popover()
-                .map(|popover| (popover.symbol_range.clone(), popover.hover.clone()));
-            lsp.hover = popover.map(|(symbol_range, hover)| {
-                HoverPopover::new(state.clone(), symbol_range, &hover, cx)
-            });
-        }
-
-        // The engine hands out the diagnostic behind an `Rc`, so pointer
-        // identity already answers "is this the same entry".
+        // Junction: the problem and the documentation are one popup. The
+        // engine hands out the problems behind an `Rc`, so pointer identity
+        // answers "are these the same". A hover popover is anchored to one
+        // symbol, so a new range means new content and the same range means
+        // the same content.
         let diagnostic_changed = match (&snapshot.diagnostic, &lsp.diagnostic_signature) {
             (Some(new), Some(old)) => !std::rc::Rc::ptr_eq(new, old),
             (None, None) => false,
             _ => true,
         };
-        if diagnostic_changed {
+        if diagnostic_changed || snapshot.hover != lsp.hover_signature {
+            lsp.hover_signature = snapshot.hover.clone();
             lsp.diagnostic_signature = snapshot.diagnostic.clone();
-            lsp.diagnostic = snapshot
-                .diagnostic
-                .as_deref()
-                .map(|entry| DiagnosticPopover::new(entry, state.clone(), cx));
+            let documentation = state
+                .read(cx)
+                .hover_popover()
+                .map(|popover| (popover.symbol_range.clone(), popover.hover.clone()));
+            let problem = snapshot.diagnostic.clone();
+            lsp.hover = (problem.is_some() || documentation.is_some())
+                .then(|| HoverPopover::new(state.clone(), problem, documentation, cx));
         }
     }
 }
@@ -379,9 +371,6 @@ impl<M: OverlayMode> InputOverlayHost<M> {
             }
             if let Some(hover) = lsp.hover.as_ref() {
                 floating.push(hover.clone().into_any_element());
-            }
-            if let Some(diagnostic) = lsp.diagnostic.as_ref() {
-                floating.push(diagnostic.clone().into_any_element());
             }
         }
         InputOverlays { search, floating }
@@ -644,6 +633,7 @@ mod tests {
                     }],
                     cx,
                 );
+                state.present_diagnostic(vec![DiagnosticEntry::default()], 0, None, cx);
                 state.present_hover(
                     0..1,
                     Hover {
@@ -652,15 +642,15 @@ mod tests {
                     },
                     cx,
                 );
-                state.present_diagnostic(DiagnosticEntry::default(), cx);
             });
 
             let mut host = InputOverlayHost::new(state.clone(), window, cx);
             let overlays = host.sync(&state, window, cx);
             assert!(overlays.search.is_some());
-            assert_eq!(overlays.floating.len(), 4);
-            assert_eq!(overlays.len(), 5);
-            assert_eq!(render_overlays(&state, window, cx).len(), 5);
+            // The problem and the documentation are one popup.
+            assert_eq!(overlays.floating.len(), 3);
+            assert_eq!(overlays.len(), 4);
+            assert_eq!(render_overlays(&state, window, cx).len(), 4);
             assert!(
                 cx.global::<InputOverlayRegistry<crate::input::EditorMode>>()
                     .hosts
@@ -673,7 +663,6 @@ mod tests {
                 state.dismiss_code_action_overlay(cx);
                 state.close_search(cx);
                 state.clear_hover_state(cx);
-                state.clear_diagnostic_popover(cx);
             });
             assert!(host.sync(&state, window, cx).is_empty());
             assert!(render_overlays(&state, window, cx).is_empty());

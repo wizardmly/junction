@@ -619,7 +619,7 @@ pub struct InputBaseState<M: InputModeKind> {
     pub(super) placeholder: SharedString,
 
     /// Diagnostic currently requested by pointer hover; applications render it.
-    pub(super) diagnostic_popover: Option<Rc<crate::input::DiagnosticEntry>>,
+    pub(crate) diagnostic_popover: Option<Rc<crate::input::DiagnosticPopoverState>>,
 
     context_menu_handler: Option<
         Rc<dyn Fn(NativeMenu, InputContextMenuCapabilities, Point<Pixels>, &mut Window, &mut App)>,
@@ -751,7 +751,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.last_bounds
     }
 
-    pub fn diagnostic_popover(&self) -> Option<Rc<crate::input::DiagnosticEntry>> {
+    pub fn diagnostic_popover(&self) -> Option<Rc<crate::input::DiagnosticPopoverState>> {
         self.diagnostic_popover.clone()
     }
 
@@ -5237,42 +5237,12 @@ impl<M: InputModeKind> InputBaseState<M> {
             return;
         }
 
-        // Show diagnostic popover on mouse move
         let (offset, _) = self.index_for_mouse_position(event.position);
         // Junction: the column past the line's end the pointer is in, 0 over
         // the text. There is no symbol out there.
         let half = self.last_layout.as_ref().map_or(px(0.), |layout| layout.space_width / 2.);
         let past_end = self.resolve_mouse_position(event.position + point(half, px(0.))).2;
-        if past_end == 0 {
-            M::on_mouse_move(self, offset, event, window, cx);
-        } else {
-            M::pointer_left(self, cx);
-        }
-
-        if self.is_code_editor() {
-            // Keep the current popover while the pointer stays on the same
-            // diagnostic, so moving over a squiggle neither repaints nor
-            // rebuilds the popover.
-            match self
-                .mode
-                .diagnostics()
-                // Junction: one at a line's end is a column wide there.
-                .filter(|_| past_end <= 1)
-                .and_then(|set| set.for_offset(offset))
-            {
-                Some(diagnostic) => {
-                    if self.diagnostic_popover.as_deref() != Some(diagnostic) {
-                        self.diagnostic_popover = Some(Rc::new(diagnostic.clone()));
-                        cx.notify();
-                    }
-                }
-                None => {
-                    if self.diagnostic_popover.take().is_some() {
-                        cx.notify();
-                    }
-                }
-            }
-        }
+        M::on_mouse_move(self, offset, past_end, event, window, cx);
     }
 
     pub(super) fn on_scroll_wheel(
@@ -5296,8 +5266,12 @@ impl<M: InputModeKind> InputBaseState<M> {
             cx.stop_propagation();
         }
 
-        if self.diagnostic_popover.take().is_some() {
-            cx.notify();
+        // Junction: scrolling closes the popup, as in IntelliJ; Quick
+        // Documentation asked for from the keyboard stays.
+        if self.diagnostic_popover.is_some() {
+            M::clear_hover_state(self, cx);
+        } else {
+            M::pointer_left(self, cx);
         }
         // The handles follow the text; the menu would sit over whatever
         // scrolls underneath it, so it steps aside until the finger lifts.
@@ -6548,7 +6522,6 @@ impl<M: InputModeKind> InputBaseState<M> {
         // Because maybe user want to copy the selected text by AppMenuBar (will take focus handle).
 
         M::clear_hover_state(self, cx);
-        self.diagnostic_popover = None;
         M::clear_inline_completion(self, cx);
         self.dismiss_touch_selection(cx);
         self.blink_cursor.update(cx, |cursor, cx| {
@@ -8863,6 +8836,134 @@ mod tests {
         });
     }
 
+    /// Junction: the problem and the documentation come up together after
+    /// the tooltip delay, and another symbol closes them.
+    #[gpui::test]
+    fn test_hover_popup(cx: &mut TestAppContext) {
+        use crate::input::{Diagnostic, DiagnosticActions, DiagnosticEntry, HoverProvider};
+        use std::{cell::Cell, rc::Rc, time::Duration};
+
+        struct Provider(Rc<Cell<u64>>);
+        impl HoverProvider for Provider {
+            fn hover(
+                &self,
+                _: &Rope,
+                offset: usize,
+                _: &mut Window,
+                _: &mut App,
+            ) -> gpui::Task<anyhow::Result<Option<lsp_types::Hover>>> {
+                gpui::Task::ready(Ok((offset < 4).then(|| lsp_types::Hover {
+                    contents: lsp_types::HoverContents::Scalar(lsp_types::MarkedString::String(
+                        "docs".into(),
+                    )),
+                    range: None,
+                })))
+            }
+
+            fn diagnostic_actions(
+                &self,
+                _: &Rope,
+                _: usize,
+                _: &[DiagnosticEntry],
+                _: &mut Window,
+                cx: &mut App,
+            ) -> gpui::Task<Option<DiagnosticActions>> {
+                let timer = cx
+                    .background_executor()
+                    .timer(Duration::from_millis(self.0.get()));
+                cx.spawn(async move |_| {
+                    timer.await;
+                    Some(DiagnosticActions {
+                        fix: "Fix".into(),
+                        fix_shortcut: "".into(),
+                        more_shortcut: "".into(),
+                        run_fix: Rc::new(|_, _| {}),
+                        show_more: Rc::new(|_, _| {}),
+                    })
+                })
+            }
+        }
+
+        cx.update(crate::init);
+        let mut input = None;
+        let window = cx.open_window(size(px(400.), px(100.)), |window, cx| {
+            input = Some(cx.new(|cx| crate::input::EditorState::new(window, cx)));
+            gpui::EmptyView
+        });
+        let input = input.unwrap();
+        let wait = Rc::new(Cell::new(0));
+        window
+            .update(cx, |_, window, cx| {
+                input.update(cx, |state, cx| {
+                    state.set_value("name other bad", window, cx);
+                    state.lsp_mut().hover_provider = Some(Rc::new(Provider(wait.clone())));
+                    let text = state.text.clone();
+                    let set = state.diagnostics_mut().unwrap();
+                    set.reset(&text);
+                    let at = |a, b| crate::input::Position::new(0, a)..crate::input::Position::new(0, b);
+                    set.push(Diagnostic::new(at(0, 4), "Deprecated"));
+                    set.push(Diagnostic::new(at(11, 14), "Bad"));
+                });
+            })
+            .unwrap();
+        let hover = |offset: usize, cx: &mut TestAppContext| {
+            window
+                .update(cx, |_, window, cx| {
+                    input.update(cx, |state, cx| {
+                        let event = gpui::MouseMoveEvent {
+                            position: point(px(offset as f32), px(0.)),
+                            ..Default::default()
+                        };
+                        state.handle_mouse_move(offset, 0, &event, window, cx);
+                    })
+                })
+                .unwrap();
+        };
+        // Whether the documentation is there, and the problem with its fix.
+        let shown = |cx: &mut TestAppContext| {
+            input.read_with(cx, |state, _| {
+                let problem = state
+                    .diagnostic_popover()
+                    .map(|p| (p.entries[0].message.to_string(), p.actions.is_some()));
+                (state.hover_popover().is_some(), problem)
+            })
+        };
+        let wait_for = |ms: u64, cx: &mut TestAppContext| {
+            cx.executor().advance_clock(Duration::from_millis(ms));
+            cx.run_until_parked();
+        };
+
+        hover(1, cx);
+        wait_for(400, cx);
+        assert_eq!(shown(cx), (false, None));
+        wait_for(110, cx);
+        assert_eq!(shown(cx), (true, Some(("Deprecated".into(), true))));
+        hover(2, cx);
+        assert!(shown(cx).0, "the same symbol keeps it");
+        hover(7, cx);
+        assert_eq!(shown(cx), (false, None), "another one closes it");
+        wait_for(600, cx);
+        assert_eq!(shown(cx), (false, None), "nothing to say there");
+
+        // A slow quick fix comes after the problem.
+        wait.set(1000);
+        hover(12, cx);
+        wait_for(510, cx);
+        assert_eq!(shown(cx), (false, None));
+        wait_for(310, cx);
+        assert_eq!(shown(cx), (false, Some(("Bad".into(), false))));
+        wait_for(800, cx);
+        assert_eq!(shown(cx), (false, Some(("Bad".into(), true))));
+
+        // Typing closes it.
+        window
+            .update(cx, |_, window, cx| {
+                input.update(cx, |state, cx| state.replace_text_in_range(None, "x", window, cx))
+            })
+            .unwrap();
+        assert_eq!(shown(cx), (false, None));
+    }
+
     #[gpui::test]
     fn test_noop_scroll_notifies_diagnostic_dismissal(cx: &mut TestAppContext) {
         use std::{cell::Cell, rc::Rc};
@@ -8877,7 +8978,7 @@ mod tests {
         input.update(cx, |state, cx| {
             state.input_bounds = Bounds::new(Point::default(), size(px(100.), px(20.)));
             state.scroll_size = size(px(100.), px(20.));
-            state.present_diagnostic(crate::input::DiagnosticEntry::default(), cx);
+            state.present_diagnostic(vec![crate::input::DiagnosticEntry::default()], 0, None, cx);
         });
         let notifications = Rc::new(Cell::new(0));
         let count = notifications.clone();

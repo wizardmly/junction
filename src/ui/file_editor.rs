@@ -35,6 +35,7 @@ mod reference_colors;
 mod usages_in_file;
 pub use usages_in_file::FindUsagesInFile;
 pub(crate) mod goto_error;
+mod hover_fix;
 pub(crate) mod method_nav;
 pub(crate) mod custom_folding;
 mod rename_in_place;
@@ -57,7 +58,7 @@ use std::rc::Rc;
 use gpui_kit::component::{
     h_flex,
     input::{
-        Copy, Cut, DefinitionProvider, Editor, EditorState, HoverProvider, InputEvent, Paste, Rope, RopeExt as _,
+        Copy, Cut, DefinitionProvider, DiagnosticActions, DiagnosticEntry, Editor, EditorState, HoverProvider, HoverSettings, InputEvent, Paste, Rope, RopeExt as _,
         ShowDocumentHandler,
     },
     native_menu::NativeMenu,
@@ -166,6 +167,7 @@ pub fn init(cx: &mut gpui_kit::App) {
     breakpoints::init(cx);
     editing::init(cx);
     cx.bind_keys(goto_error::bindings(CONTEXT));
+    cx.bind_keys(hover_fix::bindings(CONTEXT));
     cx.bind_keys(method_nav::bindings(CONTEXT));
     cx.bind_keys(custom_folding::bindings(CONTEXT));
     cx.bind_keys(brace_match::bindings(CONTEXT));
@@ -602,6 +604,8 @@ pub struct FileEditor {
     stripe_lens: stripe_lens::StripeLens,
     /// Where F2 left the caret with a problem's description showing.
     error_popup_at: Option<gpui_kit::component::input::Position>,
+    /// Its quick fix, asked of a language server.
+    error_popup_fix: Option<gpui_kit::Task<()>>,
     import_hint_dismissed: Vec<String>,
     /// The test classes and methods of a test file, for the gutter's run
     /// icons, and the popup a click on one opens.
@@ -674,6 +678,7 @@ pub struct FileEditor {
 
 /// Ctrl+click / Ctrl+hover and Quick Documentation through the code index.
 struct IndexProvider {
+    editor: gpui_kit::WeakEntity<FileEditor>,
     index: Entity<CodeIndex>,
     path: String,
     /// All targets of the last lookup: the editor follows only the first,
@@ -745,6 +750,16 @@ impl HoverProvider for IndexProvider {
     fn completion_documentation(&self, text: &Rope, offset: usize, _: &mut Window, cx: &mut gpui_kit::App) -> gpui_kit::Task<anyhow::Result<Option<lsp_types::Hover>>> {
         let task = self.index.read(cx).preview_hover(self.path.clone(), text.to_string(), offset, cx);
         markdown_hover(task, cx)
+    }
+
+    fn diagnostic_actions(&self, text: &Rope, offset: usize, problems: &[DiagnosticEntry], _: &mut Window, cx: &mut gpui_kit::App) -> gpui_kit::Task<Option<DiagnosticActions>> {
+        let Some(editor) = self.editor.upgrade() else { return gpui_kit::Task::ready(None) };
+        editor.read(cx).hover_actions(self.editor.clone(), &text.to_string(), offset, problems, cx)
+    }
+
+    fn hover_settings(&self, cx: &gpui_kit::App) -> HoverSettings {
+        let settings = &crate::settings::Settings::get(cx).diff;
+        HoverSettings { delay: std::time::Duration::from_millis(settings.tooltip_delay_ms.into()), documentation: settings.quick_doc_on_hover }
     }
 }
 
@@ -1215,6 +1230,7 @@ impl FileEditor {
             deprecated: Default::default(),
             stripe_lens: Default::default(),
             error_popup_at: None,
+            error_popup_fix: None,
             import_hint_dismissed: Vec::new(),
             test_marks: Vec::new(),
             test_marks_task: None,
@@ -1398,7 +1414,7 @@ impl FileEditor {
     pub fn attach_index(&mut self, index: Entity<CodeIndex>, cx: &mut Context<Self>) {
         let last: Rc<RefCell<Vec<Target>>> = Rc::default();
         let declaration: Rc<RefCell<Option<(String, usize)>>> = Rc::default();
-        let provider = Rc::new(IndexProvider { index: index.clone(), path: self.path.clone(), last: last.clone(), declaration: declaration.clone() });
+        let provider = Rc::new(IndexProvider { editor: cx.weak_entity(), index: index.clone(), path: self.path.clone(), last: last.clone(), declaration: declaration.clone() });
         let editor = cx.entity().downgrade();
         // Ctrl+click: several targets, or a declaration's usages, list in a
         // popup where the mouse is (IntelliJ on Windows).
@@ -4202,6 +4218,7 @@ impl Render for FileEditor {
             .on_action(cx.listener(|this, _: &overrides::ImplementMethods, window, cx| this.override_methods(true, window, cx)))
             .on_action(cx.listener(Self::save))
             .on_action(cx.listener(Self::show_context_actions))
+            .on_action(cx.listener(Self::apply_hover_fix))
             .on_action(cx.listener(Self::run_test_at_caret))
             .on_action(cx.listener(Self::debug_test_at_caret))
             .on_action(cx.listener(Self::toggle_line_breakpoint))

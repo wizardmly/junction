@@ -5,9 +5,6 @@ pub use gpui_base::input::{
 };
 pub(crate) use language_name::language_name;
 
-mod diagnostic_styles;
-pub(crate) use diagnostic_styles::*;
-
 #[cfg(feature = "tree-sitter")]
 mod fold_rules;
 #[cfg(feature = "tree-sitter")]

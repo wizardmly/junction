@@ -1,12 +1,10 @@
 mod code_action_menu;
 mod completion_menu;
-mod diagnostic_popover;
 mod hover_popover;
 
 pub(crate) use code_action_menu::*;
 pub(crate) use completion_menu::*;
 pub use completion_menu::CompletionKindIcons;
-pub(crate) use diagnostic_popover::*;
 pub(crate) use hover_popover::*;
 
 use gpui::{

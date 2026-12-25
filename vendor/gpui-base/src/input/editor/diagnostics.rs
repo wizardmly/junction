@@ -255,6 +255,25 @@ impl DiagnosticSet {
         self.range(offset..offset + 1).next()
     }
 
+    /// Junction: the problems of the highest severity at `offset` or ending
+    /// there, which are those IntelliJ's popup shows.
+    pub fn most_severe_at(&self, offset: usize) -> Vec<DiagnosticEntry> {
+        let at: Vec<_> = self
+            .range(offset..offset + 1)
+            .filter(|d| d.range.start <= offset && offset <= d.range.end)
+            .collect();
+        let rank = |d: &DiagnosticEntry| match d.severity {
+            DiagnosticSeverity::Error => 0,
+            DiagnosticSeverity::Warning => 1,
+            DiagnosticSeverity::Info => 2,
+            DiagnosticSeverity::Hint => 3,
+        };
+        let Some(top) = at.iter().map(|d| rank(d)).min() else {
+            return Vec::new();
+        };
+        at.into_iter().filter(|d| rank(d) == top).cloned().collect()
+    }
+
     #[allow(unused)]
     pub fn iter(&self) -> impl Iterator<Item = &DiagnosticEntry> {
         self.diagnostics.iter()
@@ -298,6 +317,21 @@ mod tests {
         let items = diagnostics.range(6..48).collect::<Vec<_>>();
         assert_eq!(items.len(), 2);
 
+        // The most severe ones at an offset, their end included.
+        diagnostics.push(
+            Diagnostic::new(Position::new(2, 9)..Position::new(2, 12), "Unused")
+                .with_severity(DiagnosticSeverity::Warning),
+        );
+        let at = |offset| {
+            let at = diagnostics.most_severe_at(offset);
+            at.iter().map(|d| d.message.to_string()).collect::<Vec<_>>()
+        };
+        assert_eq!(at(6), Vec::<String>::new());
+        assert_eq!(at(7), ["Spelling mistake"]);
+        assert_eq!(at(19), ["Spelling mistake"]);
+        assert_eq!(at(20), Vec::<String>::new());
+        assert_eq!(at(46), ["Syntax error"]);
+
         let item = diagnostics.for_offset(10).unwrap();
         assert_eq!(item.message.as_str(), "Spelling mistake");
 
@@ -311,7 +345,7 @@ mod tests {
             Diagnostic::new(Position::new(1, 5)..Position::new(1, 7), "Info message")
                 .with_severity(DiagnosticSeverity::Info),
         );
-        assert_eq!(diagnostics.len(), 3);
+        assert_eq!(diagnostics.len(), 4);
 
         diagnostics.clear();
         assert_eq!(diagnostics.len(), 0);

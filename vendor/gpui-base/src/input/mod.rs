@@ -108,7 +108,7 @@ pub use language_config::{AutoClosingPair, BracketPair, IndentationRules};
 pub use lsp::{
     CodeActionItem, CodeActionMenuState, CodeActionProvider, CompletionMenuOptions,
     CompletionMenuState, CompletionProvider, DefinitionProvider, DocumentColorProvider,
-    DocumentRangeSemanticTokensProvider, HoverPopoverState, HoverProvider, InputOverlayKind, Lsp,
+    DocumentRangeSemanticTokensProvider, DiagnosticActions, DiagnosticPopoverState, HoverMotion, HoverPopoverState, HoverProvider, HoverSettings, InputOverlayKind, Lsp,
     ShowDocumentHandler,
 };
 pub use lsp_types::Position;

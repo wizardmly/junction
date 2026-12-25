@@ -55,6 +55,28 @@ pub struct HoverPopoverState {
     pub hover: Hover,
 }
 
+/// Junction: the problems the hover popup shows on top.
+#[derive(Clone)]
+pub struct DiagnosticPopoverState {
+    /// The problems of the highest severity at `offset`.
+    pub entries: Vec<crate::input::DiagnosticEntry>,
+    /// Where the pointer was when the popup came up.
+    pub offset: usize,
+    pub actions: Option<DiagnosticActions>,
+}
+
+/// Junction: the line of links under a problem: its first quick fix, and
+/// "More actions…".
+#[derive(Clone)]
+pub struct DiagnosticActions {
+    /// The quick fix's text.
+    pub fix: gpui::SharedString,
+    pub fix_shortcut: gpui::SharedString,
+    pub more_shortcut: gpui::SharedString,
+    pub run_fix: Rc<dyn Fn(&mut Window, &mut gpui::App)>,
+    pub show_more: Rc<dyn Fn(&mut Window, &mut gpui::App)>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ContextMenuContent {
     pub(crate) completion: CompletionMenuState,
@@ -166,19 +188,24 @@ impl InputBaseState<EditorMode> {
         cx.notify();
     }
 
+    /// Junction: shows problems at `offset`, asked for from the keyboard:
+    /// without the documentation, and kept while the pointer moves
+    /// (IntelliJ's `showInfoTooltip` with `keepPopupOnMouseMove`).
     pub fn present_diagnostic(
         &mut self,
-        diagnostic: crate::input::DiagnosticEntry,
+        entries: Vec<crate::input::DiagnosticEntry>,
+        offset: usize,
+        actions: Option<DiagnosticActions>,
         cx: &mut Context<Self>,
     ) {
-        self.diagnostic_popover = Some(Rc::new(diagnostic));
+        self.clear_hover_state(cx);
+        self.extras.hover_pinned = true;
+        self.diagnostic_popover = Some(Rc::new(DiagnosticPopoverState {
+            entries,
+            offset,
+            actions,
+        }));
         cx.notify();
-    }
-
-    pub fn clear_diagnostic_popover(&mut self, cx: &mut Context<Self>) {
-        if self.diagnostic_popover.take().is_some() {
-            cx.notify();
-        }
     }
 
     pub fn route_overlay_action(

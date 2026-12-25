@@ -43,7 +43,7 @@ pub use gpui_base::input::{
 };
 pub use gpui_base::input::{EditorMode, InputMode, InputModeKind, TextareaMode};
 // Junction: the host highlights problems (syntax and compiler errors).
-pub use gpui_base::input::{Diagnostic, DiagnosticSeverity};
+pub use gpui_base::input::{Diagnostic, DiagnosticActions, DiagnosticEntry, DiagnosticSeverity, HoverSettings};
 #[doc(hidden)]
 mod editor;
 mod group;

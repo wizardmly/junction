@@ -173,7 +173,7 @@ impl Page {
             Page::EditorGeneral => &["Soft Wraps", "Soft-wrap", "Highlight on Caret Movement", "Highlight usages of element at caret", "Sticky Lines", "Show sticky lines while scrolling", "Maximum number of lines:", "Languages:"],
             Page::EditorAppearance => &["Show line numbers", "Show whitespaces", "Show indent guides", "Diff", "Merge", "Code Assistance", "Show code lens on scrollbar hover"],
             Page::Console => &["Console", "Override console cycle buffer size", "Cycle buffer"],
-            Page::CodeEditing => &["Code Editing", "Refactorings", "Specify refactoring options", "In modal dialogs", "In the editor"],
+            Page::CodeEditing => &["Code Editing", "Quick Documentation", "Show quick documentation on hover", "Editor Tooltips", "Tooltip delay", "Refactorings", "Specify refactoring options", "In modal dialogs", "In the editor"],
             Page::AutoImport => &["Auto Import", "Java", "Kotlin", "Optimize imports on the fly", "Imports"],
             Page::CodeFolding => &["Code Folding", "Fold", "Collapse", "Fold by default", "File header", "Imports", "Custom folding regions", "Android", "String References", "Strings"],
             Page::EditorFont => &["Font", "Size", "Line height"],
@@ -250,6 +250,7 @@ pub struct SettingsView {
     tab_limit: Entity<InputState>,
     /// Editor › General › Sticky Lines: Maximum number of lines.
     sticky_limit: Entity<InputState>,
+    tooltip_delay: Entity<InputState>,
     /// Code Style: each language's indent and continuation indent.
     indents: Vec<(StyleLang, Entity<InputState>, Entity<InputState>)>,
     /// Blank Lines: in declarations, in code, before `}` (not XML).
@@ -320,6 +321,7 @@ impl SettingsView {
         let fetch_interval = input(initial.fetch_interval_minutes.max(1).to_string(), window, cx);
         let font_size = input(format!("{}", initial.editor_font_size()), window, cx);
         let tab_limit = input(initial.diff.tab_limit.to_string(), window, cx);
+        let tooltip_delay = input(initial.diff.tooltip_delay_ms.to_string(), window, cx);
         let sticky_limit = input(initial.diff.sticky_lines_limit.to_string(), window, cx);
         let indents = StyleLang::ALL
             .into_iter()
@@ -437,6 +439,7 @@ impl SettingsView {
             font_size,
             tab_limit,
             sticky_limit,
+            tooltip_delay,
             indents,
             keep_blank,
             min_blank,
@@ -509,6 +512,9 @@ impl SettingsView {
         }
         if let Ok(limit) = self.tab_limit.read(cx).value().trim().parse::<usize>() {
             next.diff.tab_limit = limit.clamp(1, 100);
+        }
+        if let Ok(delay) = self.tooltip_delay.read(cx).value().trim().parse::<u32>() {
+            next.diff.tooltip_delay_ms = delay.clamp(1, 5000);
         }
         if let Ok(limit) = self.sticky_limit.read(cx).value().trim().parse::<usize>() {
             next.diff.sticky_lines_limit = limit.clamp(1, 20);
@@ -624,6 +630,7 @@ fn copy_options(from: &Settings, to: &mut Settings) {
     to.diff.optimize_imports_java = from.diff.optimize_imports_java;
     to.diff.optimize_imports_kotlin = from.diff.optimize_imports_kotlin;
     to.diff.refactor_in_editor = from.diff.refactor_in_editor;
+    to.diff.quick_doc_on_hover = from.diff.quick_doc_on_hover;
     to.diff.fold_android_strings = from.diff.fold_android_strings;
     to.diff.smart_home = from.diff.smart_home;
     to.diff.pair_brackets = from.diff.pair_brackets;
@@ -642,6 +649,7 @@ fn copy_options(from: &Settings, to: &mut Settings) {
     to.diff.xml_sync_tags = from.diff.xml_sync_tags;
     to.diff.sticky_lines = from.diff.sticky_lines;
     to.diff.sticky_lines_limit = from.diff.sticky_lines_limit;
+    to.diff.tooltip_delay_ms = from.diff.tooltip_delay_ms;
     to.diff.sticky_lines_off = from.diff.sticky_lines_off.clone();
     to.disabled_intentions = from.disabled_intentions.clone();
     to.project.preview_tab = from.project.preview_tab;
@@ -1724,6 +1732,8 @@ impl SettingsView {
         let entity = cx.entity();
         v_flex()
             .gap_2()
+            .child(self.section("Quick Documentation", cx))
+            .child(self.check("settings-quick-doc-hover", "Show quick documentation on hover", self.draft.diff.quick_doc_on_hover, query, |s, v| s.diff.quick_doc_on_hover = v, cx))
             .child(self.section("Refactorings", cx))
             .child(self.row(
                 "Specify refactoring options:",
@@ -1738,6 +1748,8 @@ impl SettingsView {
                 cx,
             ))
             .child(self.note("In the editor, Introduce Variable names the variable where it is declared, every use following", cx))
+            .child(self.section("Editor Tooltips", cx))
+            .child(self.row("Tooltip delay:", query, h_flex().gap_1().child(div().w(px(60.)).child(Input::new(&self.tooltip_delay).small())).child("ms"), cx))
     }
 
     /// Editor › Intentions: each intention Alt+Enter offers, by language,
