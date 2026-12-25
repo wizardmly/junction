@@ -1403,7 +1403,7 @@ impl ImportedPackages {
 
 /// Where a JVM type named `word` at `start` is looked for, in order (each a
 /// `/`-separated package, or an outer class `a/Outer`).
-fn jvm_type_scopes(lang: Lang, text: &str, start: usize, word: &str) -> Vec<Vec<String>> {
+pub(super) fn jvm_type_scopes(lang: Lang, text: &str, start: usize, word: &str) -> Vec<Vec<String>> {
     let facts = super::file_facts::of(lang, text);
     let mut out = Vec::new();
     // `a.b.Name`: a lowercase dotted prefix is a package.
@@ -1440,7 +1440,7 @@ fn jvm_type_scopes(lang: Lang, text: &str, start: usize, word: &str) -> Vec<Vec<
 /// Whether Java sees what the Kotlin file at `path` declares at its top
 /// level as members of `class`: `Utils.kt`'s of `UtilsKt`, or of the class
 /// it names with `@file:JvmName`.
-fn is_facade(index: &ProjectIndex, path: &str, class: &str) -> bool {
+pub(super) fn is_facade(index: &ProjectIndex, path: &str, class: &str) -> bool {
     let stem = path.rsplit(['/', '\\']).next().unwrap_or(path).trim_end_matches(".kt");
     path.ends_with(".kt")
         && (class.strip_suffix("Kt").is_some_and(|c| c.eq_ignore_ascii_case(stem)) || index.read_text(path).is_some_and(|text| text.contains("@file:") && text.contains(&format!("JvmName(\"{class}\")"))))
@@ -1478,7 +1478,18 @@ fn java_accessors(index: &ProjectIndex, text: &str, name: &str, end: usize, rece
         // Not what a Kotlin type of the same name has no part in.
         let seen = |p: &str, s: &Symbol| s.container.as_deref().is_some_and(|c| super::java_interop::Seen::of(index, Lang::Kotlin, p, c).has(name, receivers));
         let all: Vec<_> = index.symbols_named(name).filter(|(p, e, s)| e.lang == Lang::Java && seen(p, s)).collect();
-        let of = |r: &String| all.iter().filter(|(_, e, s)| owned_by(s.container.as_deref(), r) && e.holding_member(s).is_none()).map(|(p, _, s)| (*p, *s)).collect::<Vec<_>>();
+        let of = |r: &String| {
+            let mut found: Vec<_> = all.iter().filter(|(_, e, s)| owned_by(s.container.as_deref(), r) && e.holding_member(s).is_none()).map(|(p, _, s)| (*p, *s)).collect();
+            // `java.security.cert.X509Certificate`, not `javax`'s.
+            for packages in jvm_type_scopes(Lang::Kotlin, text, 0, r) {
+                let inside = |(p, _): &(&str, &Symbol)| packages.iter().any(|package| in_jvm_package(p, package));
+                if found.iter().any(inside) {
+                    found.retain(inside);
+                    break;
+                }
+            }
+            found
+        };
         receivers.iter().map(of).find(|found| !found.is_empty()).unwrap_or_default()
     };
     let Some((getter, found)) = java_in_kotlin::getters(name).into_iter().find_map(|getter| {

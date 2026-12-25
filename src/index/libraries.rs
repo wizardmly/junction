@@ -19,7 +19,7 @@ use super::lang::Lang;
 use super::store::{self, FileEntry};
 
 /// Bumped whenever extraction changes, so stale caches are rebuilt.
-const CACHE_VERSION: u32 = 18;
+const CACHE_VERSION: u32 = 19;
 /// Per library; bigger ones are cut (generated or vendored code).
 const MAX_LIBRARY_FILES: usize = 12_000;
 /// Headers reached through `#include` from the project.
@@ -1220,7 +1220,7 @@ fn stubs(archive: &Path, name: &str, coordinate: Option<&str>, classes: &dyn Fn(
         }
     };
     // The stubs' format version: a change redoes them.
-    let stamp = store::stat(archive).map(|(size, mtime)| format!("7:{size}:{mtime}"))?;
+    let stamp = store::stat(archive).map(|(size, mtime)| format!("8:{size}:{mtime}"))?;
     if read(&marker) == stamp {
         write_coordinate();
         return Some(dest);

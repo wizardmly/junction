@@ -2498,8 +2498,11 @@ impl<M: InputModeKind> TextElement<M> {
             flush_range(start_line, line, false, &mut styles);
         }
 
+        // Junction: what is deprecated is struck through, by a decoration.
+        let deprecated = lsp_types::DiagnosticTag::DEPRECATED;
         let diagnostic_styles: Vec<_> = diagnostics
             .range(visible_byte_range.clone())
+            .filter(|entry| !entry.tags.as_ref().is_some_and(|tags| tags.contains(&deprecated)))
             .map(|entry| {
                 (
                     entry.range.clone(),

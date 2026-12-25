@@ -1701,7 +1701,8 @@ fn declaration(text: &str, at: usize, name: &str) -> Option<(usize, Declared)> {
     let after = found.partition_point(|(i, _)| *i < at);
     let mut best: Option<(usize, usize)> = None;
     for &(i, property) in found[..after].iter().rev().chain(&found[after..]).take(MAX_DECLARATIONS) {
-        if i < at && best.is_some_and(|(s, _)| s > i) {
+        // A constructor's parameter may still hide a member.
+        if i < at && property && best.is_some_and(|(s, _)| s > i) {
             continue;
         }
         let Some(open) = around(i) else { continue };
@@ -1753,9 +1754,20 @@ fn scope(text: &str, i: usize, at: usize, property: bool, open: &[usize], blocks
         if cached_regex(r"\b(?:class|constructor)\b[^(){}=]*(?:\([^()]*\)[^(){}=]*)*$")?.is_match(head) {
             // `: Base(x), Other {`.
             let rest = &text[close + 1..];
-            let open = rest.find('{').filter(|o| !rest[..*o].contains("\n\n") && !rest[..*o].contains(';')).map(|o| close + 1 + o);
-            let to = open.map_or(close, |o| closing(text, o).unwrap_or(text.len()));
-            return (paren < at && at <= to).then_some(paren);
+            // `constructor(a: Int) : this(a, 1)` has no body.
+            let call = cached_regex(r"^\s*:\s*(?:this|super)\s*\(")?.find(rest).and_then(|m| closing(text, close + m.end()));
+            let after = call.unwrap_or(close) + 1;
+            let open = text[after..].find('{').filter(|o| !text[after..after + o].contains("\n\n") && !text[after..after + o].contains(';')).map(|o| after + o);
+            let to = open.map_or(after - 1, |o| closing(text, o).unwrap_or(text.len()));
+            if !(paren < at && at <= to) {
+                return None;
+            }
+            // `class A(x: B) { val x = x.c() }`: what isn't a property is
+            // seen where the class is initialized only, over the members.
+            return match open.filter(|o| *o < at && !property && is_class_body(text, *o)) {
+                Some(open) => is_initializer(text, open, blocks.iter().copied().filter(|b| *b > open).min().unwrap_or(at)).then_some(open + 2),
+                None => Some(paren),
+            };
         }
         // `when (val x = …) {`, `catch (e: IOException) {`.
         if !property && !head.trim_end().ends_with("catch") {
@@ -1787,12 +1799,26 @@ fn scope(text: &str, i: usize, at: usize, property: bool, open: &[usize], blocks
     }
 }
 
+/// Whether `at`, right in the class body that `open` starts, is in what
+/// makes an instance: a property's value or delegate, an `init` block.
+fn is_initializer(text: &str, open: usize, at: usize) -> bool {
+    let Some(re) = cached_regex(r"\b(?:val|var|fun|init|constructor|class|object|interface|[gs]et\s*\()") else { return false };
+    let words: Vec<_> = re.find_iter(&text[open..at]).collect();
+    let direct = |start: usize| unmatched_before(text, start, '{', '}') == Some(open) && unmatched_before(text, start, '(', ')').is_none_or(|p| p < open);
+    words.into_iter().rev().find(|m| direct(open + m.start())).is_some_and(|m| matches!(m.as_str(), "val" | "var" | "init"))
+}
+
 /// Whether the brace at `brace` opens a class's body, not a function's.
 pub(super) fn is_class_body(text: &str, brace: usize) -> bool {
     let head = text[..brace].trim_end();
     let from = head.rfind(['{', '}', ';']).map_or(0, |i| i + 1);
     let Some(re) = cached_regex(r"\b(fun|class|object|interface|init|get|set|constructor)\b") else { return false };
-    let first = re.find_iter(&head[from..]).map(|m| m.as_str()).find(|k| *k != "constructor");
+    // Not `"set-cookie"`.
+    let in_code = |at: usize| {
+        let line = head[..at].rfind('\n').map_or(0, |n| n + 1);
+        nav::code_chars(&head[line..]).into_iter().any(|(i, _)| line + i == at)
+    };
+    let first = re.find_iter(&head[from..]).find(|m| m.as_str() != "constructor" && in_code(from + m.start())).map(|m| m.as_str());
     matches!(first, Some("class" | "object" | "interface"))
 }
 
@@ -2192,6 +2218,15 @@ fun <T> choose(from: List<T>, onPick: (T) -> Unit, title: () -> String) {}
         assert_eq!(imports(&index, ImportStyle::Kotlin, "package ui\nimport data.*\n", "Map<Topic, State.Shown>"), Vec::<String>::new());
         assert_eq!(imports(&index, ImportStyle::Kotlin, "package app\n", "Map<Topic, State.Shown>"), ["data.Topic", "ui.State"]);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn constructor_parameters_hide_members_where_the_class_is_made() {
+        let text = "class Reader @Some constructor(\n    from: Source,\n    val kept: Source\n) : Base(from/*0*/) {\n    val header = \"set-cookie\"\n    val from: Buffer = from/*1*/.buffer()\n    val late by lazy { from/*2*/ }\n    val got get() = from/*3*/\n    \
+                    init { from/*4*/ }\n    fun read() = from/*5*/\n    fun keep() = kept/*6*/\n    constructor(sink: Sink) : this(sink/*7*/, 1)\n}\n";
+        let index = ProjectIndex::default();
+        let types: Vec<_> = (0..8).map(|n| type_ending(&index, text, text.find(&format!("/*{n}*/")).unwrap()).unwrap()).collect();
+        assert_eq!(types, ["Source", "Source", "Source", "Buffer", "Source", "Buffer", "Source", "Sink"]);
     }
 
     #[test]

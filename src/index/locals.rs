@@ -133,6 +133,34 @@ fn in_own_value(binding: Node, node: Node) -> bool {
         .any(|f| binding.child_by_field_name(f).is_some_and(|v| v.start_byte() <= node.start_byte() && node.end_byte() <= v.end_byte()))
 }
 
+/// How wide the scope is in which `at` sees a declaration (its name, the
+/// declaration, its scope), None when it doesn't: the narrowest one counts.
+fn width_at((_, binding, scope): &(Node, Node, Node), at: Node, text: &str) -> Option<usize> {
+    let holds = |outer: Node| outer.start_byte() <= at.start_byte() && at.end_byte() <= outer.end_byte();
+    if !holds(*scope) || in_own_value(*binding, at) {
+        return None;
+    }
+    let width = scope.end_byte() - scope.start_byte();
+    if binding.kind() == "variable_declaration" && scope.kind() != "class_body" {
+        // Kotlin's `val a = a(1)`.
+        let property = binding.parent().filter(|p| p.kind() == "property_declaration" && holds(*p) && at.start_byte() >= binding.end_byte());
+        return property.is_none().then_some(width);
+    }
+    // Kotlin's `class A(b: C) { val b = b.d() }`: what isn't a property is
+    // seen where the class is initialized only, over the members.
+    if binding.kind() != "class_parameter" || symbols::binding_keyword(*binding, text).is_some() {
+        return Some(width);
+    }
+    let around: Vec<Node> = std::iter::successors(Some(at), |n| n.parent()).take_while(|n| n.id() != scope.id()).collect();
+    let Some(body) = around.last().filter(|n| n.kind().ends_with("class_body")) else { return Some(width) };
+    let initializes = around.iter().rev().nth(1).is_some_and(|member| match member.kind() {
+        "anonymous_initializer" => true,
+        "property_declaration" => !around.iter().rev().nth(2).is_some_and(|n| matches!(n.kind(), "getter" | "setter")),
+        _ => false,
+    });
+    initializes.then(|| body.end_byte() - body.start_byte() - 1)
+}
+
 /// The first identifier under a node, skipping modifiers and annotations.
 fn first_ident(node: Node) -> Option<Node> {
     let mut cursor = node.walk();
@@ -439,39 +467,39 @@ pub fn resolve(lang: Lang, text: &str, offset: usize) -> Option<Local> {
     collect(root, &word, text, &mut same);
     // Declarations visible here, innermost scope first, then the nearest
     // one before the use.
-    let mut best: Option<(Node, Node)> = None;
-    for ident in &same {
-        let Some(binding) = binding_of(*ident) else { continue };
-        let Some(scope) = scope_of(binding) else { continue };
-        if !(scope.start_byte() <= at.start_byte() && at.end_byte() <= scope.end_byte()) {
-            continue;
-        }
-        if ident.start_byte() > at.start_byte() && !binds_whole_scope(binding.kind()) || in_own_value(binding, at) {
+    let bound: Vec<(Node, Node, Node)> = same.iter().filter_map(|ident| binding_of(*ident).and_then(|binding| Some((*ident, binding, scope_of(binding)?)))).collect();
+    let mut best: Option<(&(Node, Node, Node), usize)> = None;
+    for one in &bound {
+        let (ident, binding, _) = one;
+        let Some(width) = width_at(one, at, text) else { continue };
+        if ident.start_byte() > at.start_byte() && !binds_whole_scope(binding.kind()) {
             continue;
         }
         let better = match best {
             None => true,
-            Some((b_ident, b_scope)) => {
-                let inner = scope.end_byte() - scope.start_byte() < b_scope.end_byte() - b_scope.start_byte();
-                let same_scope = scope.id() == b_scope.id();
-                inner || same_scope && ident.start_byte() > b_ident.start_byte() && ident.start_byte() <= at.start_byte()
-            }
+            // The declaration itself.
+            Some((b, _)) if b.0.id() == at.id() => false,
+            _ if ident.id() == at.id() => true,
+            Some((b, narrowest)) => width < narrowest || width == narrowest && ident.start_byte() > b.0.start_byte() && ident.start_byte() <= at.start_byte(),
         };
         if better {
-            best = Some((*ident, scope));
+            best = Some((one, width));
         }
     }
-    let (decl, scope) = best?;
-    let own = binding_of(decl);
+    let own = best?.0;
+    let (decl, _, scope) = *own;
     let uses = same
         .iter()
-        .filter(|n| n.id() != decl.id() && scope.start_byte() <= n.start_byte() && n.end_byte() <= scope.end_byte() && n.start_byte() >= decl.start_byte().min(scope.start_byte()))
+        .filter(|n| n.id() != decl.id())
         .filter(|n| !is_member_access(text, n.start_byte()))
         // `f(key = key)`: the left one names the callee's parameter.
         .filter(|n| !is_argument_label(lang, **n, text))
         // A nearer declaration of the same name shadows this one.
         .filter(|n| binding_of(**n).is_none())
-        .filter(|n| !own.is_some_and(|b| in_own_value(b, **n)))
+        .filter(|n| {
+            let nearer = |one: &&(Node, Node, Node), width: usize| one.0.id() != decl.id() && (one.0.start_byte() < n.start_byte() || binds_whole_scope(one.1.kind())) && width_at(one, **n, text).is_some_and(|w| w < width);
+            width_at(own, **n, text).is_some_and(|width| !bound.iter().any(|one| nearer(&one, width)))
+        })
         .map(|n| n.start_byte())
         .collect();
     let member = matches!(scope.kind(), "class_declaration" | "class_body");
@@ -504,6 +532,20 @@ mod tests {
         assert!(resolve(Lang::Rust, text, text.find("area(").unwrap()).is_none());
         let local = resolve(Lang::Rust, text, text.find("area =").unwrap()).unwrap();
         assert_eq!(local.uses, [text.find("area);").unwrap()]);
+    }
+
+    #[test]
+    fn constructor_parameters_hide_members_where_the_class_is_made() {
+        let text = "class A(b: C, val d: C) : E(b) {\n    val b = b.x()\n    val f by lazy { b }\n    val g get() = b\n    init { b }\n    fun h() = b\n    fun i(b: C) = b\n}\nclass J(b: C) : E() {\n    fun k() = b\n}\n";
+        let on = |n| at(Lang::Kotlin, text, "b", n).map(|(line, _, _)| line);
+        assert_eq!(at(Lang::Kotlin, text, "b", 0), Some((0, true, vec![0, 1, 2, 4])));
+        assert_eq!(at(Lang::Kotlin, text, "b", 2), Some((1, true, vec![3, 5])));
+        assert_eq!([3, 4, 5, 6, 7, 9].map(on), [Some(0), Some(0), Some(1), Some(0), Some(1), Some(6)]);
+        // Inherited, not the parameter.
+        assert_eq!(on(11), None);
+        let text = "fun a() = 1\nfun f() {\n    val a = a()\n    a\n}\n";
+        assert_eq!(at(Lang::Kotlin, text, "a", 2), None);
+        assert_eq!(at(Lang::Kotlin, text, "a", 1), Some((2, true, vec![3])));
     }
 
     #[test]

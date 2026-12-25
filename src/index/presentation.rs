@@ -621,7 +621,7 @@ fn typed(name: String, ty: Option<String>) -> String {
 }
 
 /// A type written over several lines, on one.
-fn squash(s: &str) -> String {
+pub(super) fn squash(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ").replace("< ", "<").replace(" >", ">").replace("( ", "(").replace(" )", ")")
 }
 

@@ -216,10 +216,13 @@ impl FileEditor {
 
     /// What the editor marks, in order: syntax errors (the language
     /// server's problems instead once it has published for the file, as
-    /// they include them), the compiler's problems and the inspections'.
+    /// they include them), the compiler's problems, the inspections' and
+    /// what is deprecated, once when the compiler says so too.
     pub fn problems(&self) -> Vec<Problem> {
         let own = self.server_problems.as_ref().unwrap_or(&self.syntax_problems);
-        let mut all: Vec<Problem> = own.iter().chain(&self.compiler_problems).chain(&self.inspection_problems).cloned().collect();
+        let deprecated = &self.deprecated.problems;
+        let twice = |p: &&Problem| p.message.contains("deprecat") && deprecated.iter().any(|d| d.start == p.start);
+        let mut all: Vec<Problem> = own.iter().chain(&self.compiler_problems).filter(|p| !twice(p)).chain(&self.inspection_problems).chain(deprecated).cloned().collect();
         all.sort_by_key(|p| (p.start, p.end));
         // The file's highlighting level (the inspection widget's popup).
         super::inspection_popup::shown_at(self.highlight_level(), all, &self.syntax_problems)
@@ -231,6 +234,7 @@ impl FileEditor {
     }
 
     pub(super) fn show_problems(&mut self, cx: &mut Context<Self>) {
+        self.follow_deprecated(cx);
         let all = self.problems();
         self.state.update(cx, |state, cx| {
             let text = state.text().clone();
@@ -246,7 +250,9 @@ impl FileEditor {
                 let e = if p.origin == Origin::Compiler { token_end(&text, s).max(e) } else { e };
                 // A problem at a line's end still underlines one character.
                 let end = text.offset_to_position(if e <= s { (s + 1).min(text.len()) } else { e });
-                set.push(Diagnostic::new(start..end, p.message.clone()).with_severity(severity(p.severity)));
+                let mut shown = Diagnostic::new(start..end, p.message.clone()).with_severity(severity(p.severity));
+                shown.tags = (p.origin == Origin::Deprecated).then(|| vec![lsp_types::DiagnosticTag::DEPRECATED]);
+                set.push(shown);
             }
             cx.notify();
         });

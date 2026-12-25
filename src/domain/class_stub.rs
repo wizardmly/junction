@@ -39,7 +39,8 @@ pub struct Member {
     pub parameters: Vec<String>,
     /// The exceptions it declares: `java/io/IOException`.
     pub throws: Vec<String>,
-    pub deprecated: bool,
+    /// `@Deprecated ` as Java's stub writes it, empty when it isn't.
+    pub deprecated: String,
 }
 
 /// An annotation as a class file or a `.kotlin_builtins` keeps it, written
@@ -124,7 +125,7 @@ pub struct ClassInfo {
     pub metadata: Option<Metadata>,
     /// A Kotlin class's others, without the compiler's own.
     pub annotations: Vec<Annotation>,
-    pub deprecated: bool,
+    pub deprecated: String,
     /// The generic signature: `<T:Ljava/lang/Object;>Ljava/util/AbstractList<TT;>;`.
     pub signature: Option<String>,
 }
@@ -208,7 +209,7 @@ pub fn parse(data: &[u8]) -> Option<ClassInfo> {
             let descriptor = text(r.u16()?)?;
             let mut signature = None;
             let mut annotated = Vec::new();
-            let (mut parameters, mut throws, mut deprecated) = (Vec::new(), Vec::new(), false);
+            let (mut parameters, mut throws, mut deprecated) = (Vec::new(), Vec::new(), String::new());
             for _ in 0..r.u16()? {
                 let attr = r.u16()?;
                 let len = r.u32()? as usize;
@@ -218,7 +219,8 @@ pub fn parse(data: &[u8]) -> Option<ClassInfo> {
                     Some("RuntimeVisibleAnnotations" | "RuntimeInvisibleAnnotations") if kotlin => {
                         annotated.extend(annotations(&mut Reader { data: body, at: 0 }, &text, &number).unwrap_or_default());
                     }
-                    Some("Deprecated") => deprecated = true,
+                    Some("RuntimeVisibleAnnotations") => deprecated = written_deprecated(body, &text, &number).unwrap_or(deprecated),
+                    Some("Deprecated") if deprecated.is_empty() => deprecated = "@Deprecated ".to_owned(),
                     Some("Exceptions") => {
                         let mut r = Reader { data: body, at: 0 };
                         throws = (0..r.u16()?).filter_map(|_| r.u16().and_then(class)).collect();
@@ -236,7 +238,7 @@ pub fn parse(data: &[u8]) -> Option<ClassInfo> {
     let fields = members(&mut r)?;
     let methods = members(&mut r)?;
     // The class's annotations: `kotlin.Metadata` and its own.
-    let (mut metadata, mut signature, mut annotated, mut deprecated) = (None, None, Vec::new(), false);
+    let (mut metadata, mut signature, mut annotated, mut deprecated) = (None, None, Vec::new(), String::new());
     for _ in 0..r.u16().unwrap_or(0) {
         let (Some(attr), Some(len)) = (r.u16(), r.u32()) else { break };
         let Some(body) = r.bytes(len as usize) else { break };
@@ -251,7 +253,8 @@ pub fn parse(data: &[u8]) -> Option<ClassInfo> {
                 }
             }
             Some("Signature") if body.len() == 2 => signature = text(u16::from_be_bytes([body[0], body[1]])),
-            Some("Deprecated") => deprecated = true,
+            Some("RuntimeVisibleAnnotations") => deprecated = written_deprecated(body, &text, &number).unwrap_or(deprecated),
+            Some("Deprecated") if deprecated.is_empty() => deprecated = "@Deprecated ".to_owned(),
             _ => {}
         }
     }
@@ -339,6 +342,22 @@ fn modified_utf8(bytes: &[u8]) -> String {
 fn shown_annotation(a: &Annotation) -> bool {
     !matches!(a.class.as_str(), "org/jetbrains/annotations/NotNull" | "org/jetbrains/annotations/Nullable" | "java/lang/Deprecated" | "kotlin/jvm/internal/SourceDebugExtension" | "kotlin/coroutines/jvm/internal/DebugMetadata")
         && !a.class.starts_with("java/lang/annotation/")
+}
+
+/// Java's `@Deprecated(since="9", forRemoval=true) ` among the annotations
+/// in `body`, as IntelliJ's decompiled classes have it.
+fn written_deprecated(body: &[u8], text: &dyn Fn(u16) -> Option<String>, number: &dyn Fn(u16) -> Option<String>) -> Option<String> {
+    let found = annotations(&mut Reader { data: body, at: 0 }, text, number)?.into_iter().find(|a| a.class == "java/lang/Deprecated")?;
+    let args: Vec<String> = found
+        .args
+        .iter()
+        .filter_map(|(name, value)| match value {
+            Value::Text(text) => Some(format!("{name}={text:?}")),
+            Value::Bool(yes) => Some(format!("{name}={yes}")),
+            _ => None,
+        })
+        .collect();
+    Some(if args.is_empty() { "@Deprecated ".to_owned() } else { format!("@Deprecated({}) ", args.join(", ")) })
 }
 
 /// A `Runtime(In)visibleAnnotations` attribute's.
@@ -692,7 +711,7 @@ fn render_kotlin(class: &ClassInfo, all: &BTreeMap<String, ClassInfo>, indent: &
     }
     // Enum constants first.
     if class.access & ACC_ENUM != 0 {
-        let constants: Vec<&str> = class.fields.iter().filter(|f| f.access & ACC_ENUM != 0).map(|f| f.name.as_str()).collect();
+        let constants: Vec<String> = class.fields.iter().filter(|f| f.access & ACC_ENUM != 0).map(|f| format!("{}{}", f.deprecated, f.name)).collect();
         if !constants.is_empty() {
             out.push_str(&format!("{body_indent}{};\n", constants.join(", ")));
         }
@@ -739,10 +758,6 @@ fn render_kotlin(class: &ClassInfo, all: &BTreeMap<String, ClassInfo>, indent: &
     }
 }
 
-fn deprecated(yes: bool) -> &'static str {
-    if yes { "@Deprecated " } else { "" }
-}
-
 /// Java parameters as `types` has them, named as the class file does, else
 /// by their types: `int i, Collection<? extends E> collection`.
 fn java_params(types: &[String], names: &[String], varargs: bool) -> String {
@@ -779,7 +794,7 @@ fn render_java(class: &ClassInfo, all: &BTreeMap<String, ClassInfo>, indent: &st
     };
     let mods = format!(
         "{}{}{}{}",
-        deprecated(class.deprecated),
+        class.deprecated,
         // A private nested class's file says no more than a package's own.
         if class.access & ACC_PUBLIC != 0 { "public " } else { "" },
         if class.access & ACC_ABSTRACT != 0 && class.access & ACC_INTERFACE == 0 { "abstract " } else { "" },
@@ -801,14 +816,14 @@ fn render_java(class: &ClassInfo, all: &BTreeMap<String, ClassInfo>, indent: &st
     out.push_str(&format!("{indent}{mods}{keyword} {simple_name}{type_params}{extends}{implements} {{\n"));
     let inner = format!("{indent}    ");
     if class.access & ACC_ENUM != 0 {
-        let constants: Vec<&str> = class.fields.iter().filter(|f| f.access & ACC_ENUM != 0).map(|f| f.name.as_str()).collect();
+        let constants: Vec<String> = class.fields.iter().filter(|f| f.access & ACC_ENUM != 0).map(|f| format!("{}{}", f.deprecated, f.name)).collect();
         out.push_str(&format!("{inner}{};\n", constants.join(", ")));
     }
     for f in class.fields.iter().filter(|f| visible(f.access) && f.access & ACC_ENUM == 0) {
         let stat = if f.access & ACC_STATIC != 0 { "static " } else { "" };
         let fin = if f.access & ACC_FINAL != 0 { "final " } else { "" };
         let ty = f.signature.as_deref().and_then(field_generic).unwrap_or_else(|| type_name(&f.descriptor, false));
-        out.push_str(&format!("{inner}{}{}{stat}{fin}{ty} {};\n", deprecated(f.deprecated), modifier(f.access, false), f.name));
+        out.push_str(&format!("{inner}{}{}{stat}{fin}{ty} {};\n", f.deprecated, modifier(f.access, false), f.name));
     }
     for m in class.methods.iter().filter(|m| visible(m.access) && m.name != "<clinit>" && !m.name.contains("lambda$")) {
         let Some((descriptor_params, ret)) = signature(&m.descriptor) else { continue };
@@ -823,7 +838,7 @@ fn render_java(class: &ClassInfo, all: &BTreeMap<String, ClassInfo>, indent: &st
         let ps = java_params(&types, &m.parameters, varargs);
         let throws: Vec<String> = m.throws.iter().map(|t| simple(t)).collect();
         let throws = if throws.is_empty() { String::new() } else { format!(" throws {}", throws.join(", ")) };
-        let old = deprecated(m.deprecated);
+        let old = &m.deprecated;
         if m.name == "<init>" {
             out.push_str(&format!("{inner}{old}{}{type_params}{simple_name}({ps}){throws} {BODY}\n", modifier(m.access, false)));
             continue;
@@ -1017,7 +1032,7 @@ mod tests {
         assert!(pair.contains("    fun copy(first: A = COMPILED_CODE, second: B = COMPILED_CODE): Pair<A, B> { /* compiled code */ }"), "{pair}");
         let (_, unit) = one(load("Unit.class"), vec![]);
         assert!(unit.contains("object Unit {"), "{unit}");
-        let regex = ClassInfo { name: "kotlin/text/Regex".into(), access: ACC_PUBLIC | ACC_FINAL, super_name: Some("java/lang/Object".into()), interfaces: vec![], fields: vec![], methods: vec![], kotlin: true, metadata: None, annotations: vec![], signature: None, deprecated: false };
+        let regex = ClassInfo { name: "kotlin/text/Regex".into(), access: ACC_PUBLIC | ACC_FINAL, super_name: Some("java/lang/Object".into()), interfaces: vec![], fields: vec![], methods: vec![], kotlin: true, metadata: None, annotations: vec![], signature: None, deprecated: String::new() };
         let (_, text) = one(regex, vec![load("Regex$Companion.class")]);
         assert!(text.contains("class Regex {\n    companion object {\n") && text.contains("        fun escape(literal: String): String { /* compiled code */ }"), "{text}");
     }
@@ -1118,13 +1133,13 @@ mod tests {
             access: ACC_PUBLIC,
             super_name: Some("java/lang/Object".into()),
             interfaces: vec![],
-            fields: vec![Member { name: "items".into(), descriptor: "Ljava/util/List;".into(), access: ACC_PUBLIC, signature: Some("Ljava/util/List<TT;>;".into()), annotations: vec![], parameters: vec![], throws: vec![], deprecated: false }],
-            methods: vec![Member { name: "of".into(), descriptor: "([Ljava/lang/Object;)Lp/Box;".into(), access: ACC_PUBLIC | ACC_STATIC | ACC_VARARGS, signature: Some("<T:Ljava/lang/Object;>([TT;)Lp/Box<TT;>;".into()), annotations: vec![], parameters: vec![], throws: vec![], deprecated: false }],
+            fields: vec![Member { name: "items".into(), descriptor: "Ljava/util/List;".into(), access: ACC_PUBLIC, signature: Some("Ljava/util/List<TT;>;".into()), annotations: vec![], parameters: vec![], throws: vec![], deprecated: String::new() }],
+            methods: vec![Member { name: "of".into(), descriptor: "([Ljava/lang/Object;)Lp/Box;".into(), access: ACC_PUBLIC | ACC_STATIC | ACC_VARARGS, signature: Some("<T:Ljava/lang/Object;>([TT;)Lp/Box<TT;>;".into()), annotations: vec![], parameters: vec![], throws: vec![], deprecated: String::new() }],
             kotlin: false,
             metadata: None,
             annotations: vec![],
             signature: Some("<T:Ljava/lang/Object;>Ljava/lang/Object;".into()),
-            deprecated: false,
+            deprecated: String::new(),
         };
         let (_, text) = one(class, vec![]);
         assert!(text.contains("public class Box<T> {") && text.contains("    public List<T> items;") && text.contains("    public static <T> Box<T> of(T... ts) { /* compiled code */ }"), "{text}");

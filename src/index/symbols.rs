@@ -98,6 +98,8 @@ pub struct Symbol {
     /// in a Rust `impl Trait for T`, the trait; for a Kotlin extension, the
     /// class it extends after [`EXTENDS`].
     pub supers: Vec<String>,
+    /// Kotlin's and Java's `@Deprecated`, or Javadoc's `@deprecated`.
+    pub deprecated: bool,
 }
 
 /// How a rule reads the declared name.
@@ -1066,7 +1068,17 @@ impl Walker<'_> {
         if node.kind() == "impl_item" || (decl && matches!(node.kind(), "struct_specifier" | "union_specifier" | "enum_specifier" | "class_specifier")) {
             return;
         }
-        self.out.push(Symbol { name, kind, line: pos.row as u32, col, end_line: node.end_position().row as u32, container, decl, detail, supers });
+        self.out.push(Symbol { name, kind, line: pos.row as u32, col, end_line: node.end_position().row as u32, container, decl, detail, supers, deprecated: self.is_deprecated(node) });
+    }
+
+    fn is_deprecated(&self, node: Node) -> bool {
+        if !matches!(self.lang, Lang::Kotlin | Lang::Java) {
+            return false;
+        }
+        let mut cursor = node.walk();
+        let modifiers = node.children(&mut cursor).find(|c| c.kind() == "modifiers");
+        modifiers.is_some_and(|m| deprecation(self.text_of(m)).is_some())
+            || self.lang == Lang::Java && node.prev_sibling().is_some_and(|doc| doc.kind() == "block_comment" && self.text_of(doc).starts_with("/**") && self.text_of(doc).contains("@deprecated"))
     }
 
     /// The class a Kotlin extension extends, by its simple name (`*` for a
