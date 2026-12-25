@@ -5,7 +5,7 @@ features: "代码导航：Go to Declaration、Find Usages；重构：Rename"
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/param-doc-references
-pr:
+pr: 765
 claimed: 2026-12-25
 files: src/index/doc_references.rs（新）、src/index/doc_links.rs（新）、src/index/locals.rs、src/index/nav.rs、src/index/service.rs、src/ui/file_editor/caret_usages.rs
 ---
