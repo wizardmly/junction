@@ -5,7 +5,7 @@ features: 1.4
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/hover-problem-and-doc
-pr:
+pr: 763
 claimed: 2026-12-25
 files: vendor/gpui-component/src/input/popovers, vendor/gpui-base/src/input/editor/lsp/hover.rs, src/ui/file_editor/hover_fix.rs
 ---
