@@ -178,17 +178,17 @@ pub(super) fn is_complete(ty: &str) -> bool {
 
 /// The type of the expression ending at `end`.
 pub(super) fn full_type(index: &ProjectIndex, text: &str, end: usize, depth: usize) -> Option<String> {
-    Infer::new(index).full(text, end, depth)
+    Infer::new(index, text).full(text, end, depth)
 }
 
 /// The implicit receivers at `at` (see [`implicit_receivers::at`]).
 pub(super) fn implicit_receivers(index: &ProjectIndex, text: &str, at: usize) -> Vec<Receiver> {
-    Infer::new(index).implicit(text, at, 0)
+    Infer::new(index, text).implicit(text, at, 0)
 }
 
 /// What is `this` in the lambda opened at `brace`, when it has its own.
 pub(super) fn lambda_receiver(index: &ProjectIndex, text: &str, brace: usize) -> Option<String> {
-    Infer::new(index).lambda_receiver(text, brace, 0)
+    Infer::new(index, text).lambda_receiver(text, brace, 0)
 }
 
 /// The type of the receiver of the member at `start`.
@@ -202,14 +202,14 @@ pub(super) fn receiver_type(index: &ProjectIndex, text: &str, start: usize) -> O
 /// The type of the expression ending at `end`, as code there can write it:
 /// None when a part of it isn't known.
 pub fn type_ending(index: &ProjectIndex, text: &str, end: usize) -> Option<String> {
-    let infer = Infer::new(index);
+    let infer = Infer::new(index, text);
     infer.full(text, end, 0).filter(|t| is_writable(index, t)).map(|t| infer.written_at(text, end, &t))
 }
 
 /// The type of the whole expression at `range`, with the classes it names
 /// that the file must import.
 pub fn type_of(index: &ProjectIndex, text: &str, range: Range<usize>) -> Option<Typed> {
-    let infer = Infer::new(index);
+    let infer = Infer::new(index, text);
     let at = range.start;
     let ty = infer.expression(text, range, 0).filter(|t| is_writable(index, t)).map(|t| infer.written_at(text, at, &t))?;
     let imports = imports(index, ImportStyle::Kotlin, text, &ty);
@@ -219,24 +219,24 @@ pub fn type_of(index: &ProjectIndex, text: &str, range: Range<usize>) -> Option<
 /// The class that `end` ends the name of, in what is typed: `Dialog.Builder`
 /// for an imported `Builder`.
 pub(super) fn class_ending(index: &ProjectIndex, text: &str, end: usize) -> Option<String> {
-    Infer::new(index).class_ending(text, end)
+    Infer::new(index, text).class_ending(text, end)
 }
 
 /// The type `ty` written at `at`, its nested classes with those they are in.
 pub(super) fn scoped(index: &ProjectIndex, text: &str, at: usize, ty: &str) -> String {
-    Infer::new(index).scoped(text, at, ty)
+    Infer::new(index, text).scoped(text, at, ty)
 }
 
 /// The type of the whole expression at `range`, `?` standing for a type
 /// argument that can't be told.
 pub fn expression_type(index: &ProjectIndex, text: &str, range: Range<usize>) -> Option<String> {
-    Infer::new(index).expression(text, range, 0)
+    Infer::new(index, text).expression(text, range, 0)
 }
 
 /// The type of the `if`, `when` or `try` at `range`; None when it is
 /// something else.
 pub fn branches_type(index: &ProjectIndex, text: &str, range: Range<usize>) -> Option<String> {
-    let ty = branches::starts(&text[range.clone()]).then(|| Infer::new(index).expression(text, range, 0))??;
+    let ty = branches::starts(&text[range.clone()]).then(|| Infer::new(index, text).expression(text, range, 0))??;
     Some(if is_complete(&ty) { ty } else { class_name(&ty) })
 }
 
@@ -247,8 +247,8 @@ pub fn smart_cast_at(index: &ProjectIndex, text: &str, range: Range<usize>) -> O
         return None;
     }
     let shown = |t: &String| !t.is_empty() && is_complete(t);
-    let cast = Infer::new(index).full(text, range.end, 0).filter(shown)?;
-    let declared = Infer { uncast: Some(range.end), ..Infer::new(index) }.full(text, range.end, 0).filter(shown)?;
+    let cast = Infer::new(index, text).full(text, range.end, 0).filter(shown)?;
+    let declared = Infer { uncast: Some(range.end), ..Infer::new(index, text) }.full(text, range.end, 0).filter(shown)?;
     (cast != declared).then_some((cast, declared))
 }
 
@@ -287,12 +287,12 @@ pub fn iterates(index: &ProjectIndex, ty: &str) -> Option<bool> {
 /// passed to; None when it is passed to none, or takes a receiver. `named`
 /// of them have their names.
 pub fn lambda_parameters(index: &ProjectIndex, text: &str, brace: usize, named: usize) -> Option<Vec<LambdaParameter>> {
-    Infer::new(index).lambda_parameters(text, brace, named)
+    Infer::new(index, text).lambda_parameters(text, brace, named)
 }
 
 /// The brace of the lambda whose implicit parameter the `it` at `at` is.
 pub fn it_lambda(index: &ProjectIndex, text: &str, at: usize) -> Option<usize> {
-    Infer::new(index).lambda_parameter(text, at, "it", 0).map(|(brace, _)| brace)
+    Infer::new(index, text).lambda_parameter(text, at, "it", 0).map(|(brace, _)| brace)
 }
 
 /// Whether each class `ty` names has the type arguments it needs:
@@ -360,8 +360,10 @@ enum Passed {
     Position(usize),
 }
 
-struct Infer<'a> {
-    index: &'a ProjectIndex,
+/// What was found out for a question, or for all of those about one text
+/// while [`keep`] holds it.
+#[derive(Default)]
+struct Found {
     /// The receivers of the lambdas asked for, by text and brace.
     lambdas: RefCell<HashMap<(*const u8, usize), Option<String>>>,
     texts: RefCell<HashMap<String, Option<Rc<str>>>>,
@@ -369,45 +371,74 @@ struct Infer<'a> {
     trees: RefCell<Vec<(*const u8, usize, Option<tree_sitter::Tree>)>>,
     /// The symbols of the texts that aren't the index's, by their address.
     own: RefCell<Vec<(*const u8, usize, Arc<Vec<Symbol>>)>>,
-    /// What [`outer`](Self::outer) found, by the text, the class and the
+    /// What [`outer`](Infer::outer) found, by the text, the class and the
     /// name; None while it is looked for.
     outers: RefCell<HashMap<(*const u8, Option<Around>, String), Option<String>>>,
+    /// The types of the expressions that end there.
+    types: RefCell<HashMap<(*const u8, usize), Option<String>>>,
+}
+
+thread_local! {
+    static KEPT: RefCell<Option<((*const u8, usize), Rc<Found>)>> = const { RefCell::new(None) };
+}
+
+/// While it is there, what is found out about a text and the declarations
+/// it uses is kept for the next question about it on this thread.
+pub(super) struct Keeping<'a>(std::marker::PhantomData<&'a str>);
+
+pub(super) fn keep(text: &str) -> Keeping<'_> {
+    KEPT.set(Some(((text.as_ptr(), text.len()), Rc::default())));
+    Keeping(std::marker::PhantomData)
+}
+
+impl Drop for Keeping<'_> {
+    fn drop(&mut self) {
+        KEPT.set(None);
+    }
+}
+
+struct Infer<'a> {
+    index: &'a ProjectIndex,
+    found: Rc<Found>,
+    /// Whether it outlives the question.
+    kept: bool,
     /// Where the expression ends whose declared type is asked for.
     uncast: Option<usize>,
     _question: Question,
 }
 
 impl<'a> Infer<'a> {
-    fn new(index: &'a ProjectIndex) -> Self {
-        Infer { index, lambdas: RefCell::default(), texts: RefCell::default(), trees: RefCell::default(), own: RefCell::default(), outers: RefCell::default(), uncast: None, _question: Question::new() }
+    fn new(index: &'a ProjectIndex, text: &str) -> Self {
+        let kept = KEPT.with_borrow(|kept| kept.as_ref().filter(|(of, _)| *of == (text.as_ptr(), text.len())).map(|(_, found)| found.clone()));
+        Infer { index, kept: kept.is_some(), found: kept.unwrap_or_default(), uncast: None, _question: Question::new() }
     }
 
     fn read(&self, path: &str) -> Option<Rc<str>> {
-        self.texts.borrow_mut().entry(path.to_owned()).or_insert_with(|| self.index.read_text(path).map(Rc::from)).clone()
+        self.found.texts.borrow_mut().entry(path.to_owned()).or_insert_with(|| self.index.read_text(path).map(Rc::from)).clone()
     }
 
     fn tree(&self, text: &str) -> Option<tree_sitter::Tree> {
         let key = (text.as_ptr(), text.len());
-        let parsed = self.trees.borrow().iter().find(|t| (t.0, t.1) == key).map(|t| t.2.clone());
+        let parsed = self.found.trees.borrow().iter().find(|t| (t.0, t.1) == key).map(|t| t.2.clone());
         parsed.unwrap_or_else(|| {
             let tree = symbols::parse(Lang::Kotlin, text);
-            self.trees.borrow_mut().push((key.0, key.1, tree.clone()));
+            self.found.trees.borrow_mut().push((key.0, key.1, tree.clone()));
             tree
         })
     }
 
     /// The path of the index's file whose text `text` is.
     fn path_of(&self, text: &str) -> Option<String> {
-        self.texts.borrow().iter().find(|(_, t)| t.as_ref().is_some_and(|t| std::ptr::eq(t.as_ptr(), text.as_ptr()))).map(|(path, _)| path.clone())
+        self.found.texts.borrow().iter().find(|(_, t)| t.as_ref().is_some_and(|t| std::ptr::eq(t.as_ptr(), text.as_ptr()))).map(|(path, _)| path.clone())
     }
 
     /// The symbols of a text that isn't the index's.
     fn own(&self, text: &str) -> Arc<Vec<Symbol>> {
         let key = (text.as_ptr(), text.len());
-        let found = self.own.borrow().iter().find(|t| (t.0, t.1) == key).map(|t| t.2.clone());
+        let found = self.found.own.borrow().iter().find(|t| (t.0, t.1) == key).map(|t| t.2.clone());
         found.unwrap_or_else(|| {
             let symbols = symbols::extract_shared(Lang::Kotlin, text);
-            self.own.borrow_mut().push((key.0, key.1, symbols.clone()));
+            self.found.own.borrow_mut().push((key.0, key.1, symbols.clone()));
             symbols
         })
     }
@@ -430,17 +461,17 @@ impl<'a> Infer<'a> {
         let around = symbols.iter().filter(|s| s.kind.is_type() && (s.line, s.col) <= place && place.0 <= s.end_line).max_by_key(|s| (s.line, s.col));
         let around = nested_types::chain(around.map(nested_types::path_of).as_deref());
         let key = (text.as_ptr(), around.first().cloned(), name.to_owned());
-        if let Some(found) = self.outers.borrow().get(&key) {
+        if let Some(found) = self.found.outers.borrow().get(&key) {
             return found.clone();
         }
-        self.outers.borrow_mut().insert(key.clone(), None);
+        self.found.outers.borrow_mut().insert(key.clone(), None);
         let above = |class: &str| match own.as_ref().and_then(|own| own.iter().find(|s| s.kind.is_type() && nested_types::path_of(s) == class)) {
             Some(s) => std::iter::once(class.to_owned()).chain(super_types::classes_in(self.index, Lang::Kotlin, text, symbols, s).iter().flat_map(|ty| extensions::above(self.index, ty))).collect(),
             None => extensions::above(self.index, class),
         };
         let file = path.as_deref().map_or(File::Typed(text), File::Indexed);
         let found = nested_types::outer(self.index, &nested_types::Place { file, symbols, around }, name, &above);
-        self.outers.borrow_mut().insert(key, found.clone());
+        self.found.outers.borrow_mut().insert(key, found.clone());
         found
     }
 
@@ -481,7 +512,22 @@ impl<'a> Infer<'a> {
         if depth > DEPTH || used > STEPS {
             return None;
         }
+        let key = (text.as_ptr(), end);
+        let memorable = self.kept && self.uncast.is_none();
+        if let Some(known) = self.found.types.borrow().get(&key).filter(|_| memorable) {
+            return known.clone();
+        }
         USED.set(Some(used + 1));
+        let ty = self.ending(text, end, depth);
+        // None may only mean that it took too much.
+        if memorable && (ty.is_some() || depth == 0 && used < STEPS / 2) {
+            self.found.types.borrow_mut().insert(key, ty.clone());
+        }
+        ty
+    }
+
+    /// [`full`](Self::full), found out.
+    fn ending(&self, text: &str, end: usize, depth: usize) -> Option<String> {
         let ty = match tail(text, end)?.0 {
             Tail::Text => Some("String".to_owned()),
             Tail::Literal(ty) => Some(ty.to_owned()),
@@ -596,6 +642,12 @@ impl<'a> Infer<'a> {
                 _ if matches!(of.as_str(), "Int" | "Long" | "Char") => Some(format!("{of}{}", if op == " downTo " { "Progression" } else { "Range" })),
                 _ => None,
             };
+        }
+        for op in [" and ", " or ", " xor ", " shl ", " shr ", " ushr "] {
+            if let Some(at) = find_top(text, &range, op) {
+                let left = self.expression(text, range.start..at, depth + 1)?;
+                return Some(left).filter(|t| matches!(t.as_str(), "Int" | "Long" | "UInt" | "ULong" | "Boolean"));
+            }
         }
         for op in [" + ", " - ", " * ", " / ", " % "] {
             if let Some(at) = find_top(text, &range, op) {
@@ -737,7 +789,11 @@ impl<'a> Infer<'a> {
                     _ if of_type(|k| k == SymbolKind::EnumMember) => ty,
                     // Other classes may have a `Success` too.
                     _ if of_type(SymbolKind::is_type) => format!("{ty}.{name}{}", segment.type_args.as_ref().map(|a| format!("<{a}>")).unwrap_or_default()),
-                    _ => name.to_owned(),
+                    // `val Color = Keys.Primary`, which isn't a class.
+                    _ => {
+                        let told = (!segment.is_call()).then(|| self.callee(text, segment, Some(&ty), depth).and_then(|c| self.returned(c, text, segment, depth))).flatten();
+                        told.unwrap_or_else(|| name.to_owned())
+                    }
                 });
             }
             return self.returned(self.callee(text, segment, Some(&ty), depth)?, text, segment, depth);
@@ -1303,13 +1359,13 @@ impl<'a> Infer<'a> {
     /// What is `this` in the lambda opened at `brace`, when it has its own.
     fn lambda_receiver(&self, text: &str, brace: usize, depth: usize) -> Option<String> {
         let key = (text.as_ptr(), brace);
-        if let Some(known) = self.lambdas.borrow().get(&key) {
+        if let Some(known) = self.found.lambdas.borrow().get(&key) {
             return known.clone();
         }
         // Asked for again while it is worked out: not known.
-        self.lambdas.borrow_mut().insert(key, None);
+        self.found.lambdas.borrow_mut().insert(key, None);
         let found = self.find_lambda_receiver(text, brace, depth).map(|ty| ty.trim_end_matches('?').to_owned());
-        self.lambdas.borrow_mut().insert(key, found.clone());
+        self.found.lambdas.borrow_mut().insert(key, found.clone());
         found
     }
 
@@ -1530,7 +1586,8 @@ impl<'a> Infer<'a> {
 
     /// The type of `name` as the variable of a `for` around `at`.
     fn loop_variable(&self, text: &str, at: usize, name: &str, depth: usize) -> Option<Option<String>> {
-        if !text.contains("for") {
+        let named = |(i, _): (usize, &str)| text[..i].trim_end().strip_suffix('(').is_some_and(|b| b.trim_end().ends_with("for"));
+        if !text[..at].match_indices(name).any(named) {
             return None;
         }
         let re = cached_regex(&format!(r"\bfor\s*\(\s*{}\s*(?::\s*([\w.<>?, ]+?)\s*)?\bin\s+", regex::escape(name)))?;

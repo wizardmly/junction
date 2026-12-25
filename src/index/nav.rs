@@ -55,8 +55,18 @@ pub fn word_at(text: &str, offset: usize) -> Option<(String, std::ops::Range<usi
 /// (`` `loads the user` ``) is one, whatever is in it; the range is inside
 /// the backticks.
 pub fn name_at(lang: impl Into<Option<Lang>>, text: &str, offset: usize) -> Option<(String, std::ops::Range<usize>)> {
-    let quoted = (lang.into() == Some(Lang::Kotlin)).then(|| quoted_at(text, offset)).flatten();
-    quoted.map(|range| (text[range.clone()].to_owned(), range)).or_else(|| word_at(text, offset))
+    let kotlin = lang.into() == Some(Lang::Kotlin);
+    let quoted = kotlin.then(|| quoted_at(text, offset)).flatten();
+    let found = quoted.map(|range| (text[range.clone()].to_owned(), range)).or_else(|| word_at(text, offset));
+    let (word, range) = found?;
+    if !kotlin || !word.contains('$') {
+        return Some((word, range));
+    }
+    // `"$first$last"`: the name in a template.
+    let at = (offset + usize::from(text[offset..].starts_with('$'))).clamp(range.start, range.end) - range.start;
+    let start = word[..at].rfind('$').map_or(0, |i| i + 1);
+    let end = word[at..].find('$').map_or(word.len(), |i| at + i);
+    (start < end).then(|| (word[start..end].to_owned(), range.start + start..range.start + end))
 }
 
 /// The Kotlin name in backticks that `offset` is in, or at one of the
@@ -158,6 +168,13 @@ pub fn bridge_definitions(index: &ProjectIndex, path: &str, text: &str, offset: 
 
 /// Go to Declaration for the identifier at `offset` in `path`.
 pub fn definitions(index: &ProjectIndex, path: &str, lang: Lang, text: &str, offset: usize) -> Vec<Target> {
+    definitions_until(index, path, lang, text, offset, &mut |_| false)
+}
+
+/// [`definitions`], without choosing between overloads when what is left
+/// before that is `enough`: which one is called takes the types of the
+/// arguments.
+pub(super) fn definitions_until(index: &ProjectIndex, path: &str, lang: Lang, text: &str, offset: usize, enough: &mut dyn FnMut(&[&Target]) -> bool) -> Vec<Target> {
     let Some((word, range)) = name_at(lang, text, offset) else { return Vec::new() };
     if lang == Lang::Kotlin && crate::domain::rename::is_kotlin_keyword(&word) && !after_open_quote(text, range.start) {
         return Vec::new();
@@ -180,15 +197,21 @@ pub fn definitions(index: &ProjectIndex, path: &str, lang: Lang, text: &str, off
     // Kinds of the candidates, by position: (type, constructor).
     let mut kinds: Vec<(bool, bool)> = Vec::new();
     let mut on_definition = false;
-    let mut hints = import_hints(lang, text);
-    if matches!(lang, Lang::C | Lang::Cpp | Lang::ObjC) {
-        hints = included_hints(index, hints);
-    }
+    let facts = super::file_facts::of(lang, text);
+    let included = matches!(lang, Lang::C | Lang::Cpp | Lang::ObjC).then(|| included_hints(index, facts.hints().to_vec()));
+    let hints = included.as_deref().unwrap_or(facts.hints());
     // `x.name`: the type of `x` picks among same-named members.
-    let as_type = used_as_type(text, range.start, range.end);
+    let as_type = used_as_type(lang, text, range.start, range.end);
     let call = text[after_name(text, range.end)..].trim_start().starts_with('(');
     // The receiver's type and its supertypes, nearest first.
-    let receivers: Vec<String> = match receiver_type(index, lang, text, range.start, 0) {
+    let infix = (lang == Lang::Kotlin && !as_type).then(|| super::overloads::infix(text, &range)).flatten();
+    let on_left = infix.and_then(|(left, _)| super::kotlin_types::type_ending(index, text, left)).map(|ty| super::kotlin_types::class_name(&ty));
+    // `(a + b).toLong()`, `names[0].length`.
+    let unnamed = || {
+        let value = lang == Lang::Kotlin && text[..code_before(text, range.start)].ends_with('.') && qualifier(text, range.start).is_none();
+        value.then(|| super::kotlin_types::receiver_type(index, text, range.start)).flatten().map(|ty| super::kotlin_types::class_name(&ty))
+    };
+    let mut receivers: Vec<String> = match on_left.or_else(|| receiver_type(index, lang, text, range.start, 0)).or_else(unnamed) {
         Some(receiver) => with_supers(index, receiver),
         None => match qualifier(text, range.start) {
             // `this.x`, `super.x`, `self.x`; `this` in `x.apply { … }` is `x`.
@@ -208,6 +231,19 @@ pub fn definitions(index: &ProjectIndex, path: &str, lang: Lang, text: &str, off
     let before = &text[..code_before(text, range.start)];
     let accessed = before.ends_with('.') || before.ends_with("::");
     let implied = !accessed || qualifier(text, range.start).is_some_and(|(q, at)| q == "this" && !text[..code_before(text, at)].ends_with('.'));
+    // `Any?` has extensions of these names.
+    let mut nullable = false;
+    if lang == Lang::Kotlin && accessed && !receivers.is_empty() && matches!(word.as_str(), "equals" | "hashCode" | "toString") {
+        let end = before.trim_end_matches(['.', '?', '!', ':']).len();
+        match super::kotlin_types::type_ending(index, text, end) {
+            Some(ty) if ty.ends_with('?') && !before.ends_with("?.") => {
+                receivers.clear();
+                nullable = word != "equals";
+            }
+            None if !before.ends_with("?.") => {}
+            _ => receivers.push("Any".into()),
+        }
+    }
     // `topic.copy(…)`, which the compiler writes: the data class.
     if lang == Lang::Kotlin
         && word == "copy"
@@ -219,6 +255,9 @@ pub fn definitions(index: &ProjectIndex, path: &str, lang: Lang, text: &str, off
     let usage = super::java_interop::Use::new(index, lang, text, &range, &receivers);
     for (p, e, s) in index.symbols_named(&word) {
         if !family.contains(&e.lang) || jvm && p != path && s.container.is_none() && e.is_local(s) {
+            continue;
+        }
+        if nullable && s.container.is_some() {
             continue;
         }
         if p == path && s.line == line && s.col == col {
@@ -233,10 +272,10 @@ pub fn definitions(index: &ProjectIndex, path: &str, lang: Lang, text: &str, off
         } else {
             // A library symbol: the file's imports and the types it
             // mentions decide, since the index knows no types.
-            if hinted(p, &hints, jvm) {
+            if hinted(p, hints, jvm) {
                 score += IMPORTED;
             }
-            if s.container.as_deref().and_then(|c| c.rsplit('.').next()).is_some_and(|c| mentions(text, c)) {
+            if s.container.as_deref().and_then(|c| c.rsplit('.').next()).is_some_and(|c| facts.mentions(c)) {
                 score += 25;
             }
         }
@@ -341,6 +380,14 @@ pub fn definitions(index: &ProjectIndex, path: &str, lang: Lang, text: &str, off
             let in_package = |t: &Target| format!("/{}", t.path.replace('\\', "/")).contains(&dir);
             if candidates.iter().any(|(_, t)| in_package(t)) {
                 candidates.retain(|(_, t)| in_package(t));
+                // Not a member of a class there.
+                if candidates.iter().any(|(_, t)| t.container.is_none()) {
+                    candidates.retain(|(_, t)| t.container.is_none());
+                }
+            } else {
+                // An object's member, or a class in one.
+                let holder = package.rsplit('/').next();
+                candidates.retain(|(_, t)| t.container.as_deref().is_none_or(|c| c.rsplit(['.', ':']).next() == holder));
             }
         } else {
             // A class name elsewhere, as the compiler resolves it: a
@@ -359,13 +406,18 @@ pub fn definitions(index: &ProjectIndex, path: &str, lang: Lang, text: &str, off
     // `Text` that the file imports from a library not on this machine isn't
     // another package's `Text`.
     if jvm && qualifier(text, range.start).is_none() {
-        let imports = crate::domain::imports::header(text).imports;
+        let imports = &facts.header().imports;
         if imports.iter().any(|(name, _)| *name == word) {
-            candidates.retain(|(_, t)| !super::overloads::imported_from_elsewhere(index, &imports, &word, t));
+            candidates.retain(|(_, t)| !super::overloads::imported_from_elsewhere(index, imports, &word, t));
         }
     }
     // The overload a Kotlin or Java call means.
     let mut seen = false;
+    let left: Vec<&Target> = candidates.iter().filter(|(score, _)| *score >= RECEIVER).map(|(_, target)| target).collect();
+    let left = if left.is_empty() { candidates.iter().map(|(_, target)| target).collect() } else { left };
+    if candidates.len() > 1 && enough(&left) {
+        return left.into_iter().cloned().collect();
+    }
     if candidates.len() > 1 && jvm && !as_type {
         let at = super::overloads::Use { index, path, lang, text, word: &word, range: range.clone(), receivers: &receivers };
         let found: Vec<super::overloads::Found> = candidates.iter().map(|(score, target)| super::overloads::Found { target, member: *score >= RECEIVER }).collect();
@@ -459,17 +511,9 @@ const RECEIVER: i32 = 1000;
 /// Most targets offered in the chooser.
 const MAX_CHOICES: usize = 40;
 
-fn mentions(text: &str, word: &str) -> bool {
-    text.match_indices(word).any(|(i, _)| {
-        let before = text[..i].chars().next_back();
-        let after = text[i + word.len()..].chars().next();
-        !before.is_some_and(is_word_char) && !after.is_some_and(is_word_char)
-    })
-}
-
 /// `List<String> x`, `Foo bar =`, `name: Foo`, `-> Foo`: the word at
 /// `start..end` names a type.
-fn used_as_type(text: &str, start: usize, end: usize) -> bool {
+fn used_as_type(lang: Lang, text: &str, start: usize, end: usize) -> bool {
     let before = text[..start].trim_end_matches([' ', '\t']);
     if (before.ends_with(':') && !before.ends_with("::") && !before.ends_with("?:")) || before.ends_with('<') {
         return true;
@@ -486,7 +530,7 @@ fn used_as_type(text: &str, start: usize, end: usize) -> bool {
     if trimmed.starts_with('<') || trimmed.starts_with("[]") {
         return true;
     }
-    if trimmed.len() == rest.len() {
+    if trimmed.len() == rest.len() || lang == Lang::Kotlin {
         return false;
     }
     let ident = trimmed.find(|c: char| !is_word_char(c)).unwrap_or(trimmed.len());
@@ -782,6 +826,14 @@ pub(super) fn smart_cast(text: &str, at: usize, name: &str) -> Option<String> {
     if !text.contains(" is ") && !text.contains("!is ") || !name.chars().all(is_word_char) {
         return None;
     }
+    // It is checked, or the subject of a `when`.
+    let checked = text.match_indices(name).any(|(i, _)| {
+        let after = text[i + name.len()..].trim_start();
+        !text[..i].ends_with(is_word_char) && (after.len() < text.len() - i - name.len() && (after.starts_with("is") || after.starts_with("!is")) || after.starts_with(')') || text[..i].trim_end().ends_with("val"))
+    });
+    if !checked {
+        return None;
+    }
     const TY: &str = r"([A-Za-z_][\w.]*)";
     let simple = |c: regex::Captures| c.get(1).map(|t| t.as_str().to_owned());
     let name_re = regex::escape(name);
@@ -797,6 +849,9 @@ pub(super) fn smart_cast(text: &str, at: usize, name: &str) -> Option<String> {
     // A branch whose condition is at the end of `head` (before its `{`) or,
     // with `line`, at the start of the line (`is T -> name.x`).
     let branch = |head: &str, line: bool, entry_brace: Option<usize>| -> Option<String> {
+        if !head.contains("is") || !head.contains("->") {
+            return None;
+        }
         let (subject_form, plain_form) = if line {
             (format!(r"^\s*is\s+{TY}\s*->"), format!(r"^\s*{name_re}\s+is\s+{TY}\s*->"))
         } else {
@@ -815,8 +870,8 @@ pub(super) fn smart_cast(text: &str, at: usize, name: &str) -> Option<String> {
         return Some(ty);
     }
     // `name is T && name.x`: the right of `&&` in the same condition.
-    let and_re = cached_regex(&format!(r"\b{name_re}\s+is\s+{TY}\s*&&"))?;
-    if let Some(c) = and_re.captures_iter(&text[line_start..at]).last() {
+    let and_re = if text[line_start..at].contains("&&") { cached_regex(&format!(r"\b{name_re}\s+is\s+{TY}\s*&&")) } else { None };
+    if let Some(c) = and_re.and_then(|re| re.captures_iter(&text[line_start..at]).last()) {
         let rest = &text[line_start + c.get(0)?.end()..at];
         let mut open = 0i32;
         let inside = rest.chars().all(|ch| {
@@ -831,13 +886,14 @@ pub(super) fn smart_cast(text: &str, at: usize, name: &str) -> Option<String> {
             return simple(c);
         }
     }
-    let if_re = cached_regex(&format!(r"(?:^|&&)\s*{name_re}\s+is\s+{TY}\s*(?:&&|$)"))?;
+    let if_re = || cached_regex(&format!(r"(?:^|&&)\s*{name_re}\s+is\s+{TY}\s*(?:&&|$)"));
     // `if (name !is T) return` (or `throw`, `continue`, `break`) earlier in a block.
-    let exit_re = cached_regex(&format!(r"(?m)^\s*if\s*\(\s*{name_re}\s+!is\s+{TY}\s*\)\s*\{{?\s*(?:return|throw|continue|break)\b"))?;
+    let exits = text[..at].contains("!is");
+    let exit_re = exits.then(|| cached_regex(&format!(r"(?m)^\s*if\s*\(\s*{name_re}\s+!is\s+{TY}\s*\)\s*\{{?\s*(?:return|throw|continue|break)\b"))).flatten();
     let mut end = at;
     for _ in 0..16 {
         let brace = unmatched_before(text, end, '{', '}')?;
-        let exit = exit_re.captures_iter(&text[brace + 1..end]).filter(|c| unmatched_before(text, brace + 1 + c.get(0).map_or(0, |m| m.start()), '{', '}') == Some(brace)).last();
+        let exit = exit_re.as_ref().and_then(|re| re.captures_iter(&text[brace + 1..end]).filter(|c| unmatched_before(text, brace + 1 + c.get(0).map_or(0, |m| m.start()), '{', '}') == Some(brace)).last());
         if let Some(c) = exit {
             return simple(c);
         }
@@ -852,7 +908,7 @@ pub(super) fn smart_cast(text: &str, at: usize, name: &str) -> Option<String> {
             let before = inner[..open].trim_end();
             let condition = &inner[open + 1..];
             if before.ends_with("if") && !before[..before.len() - 2].ends_with(is_word_char) && !condition.contains("||") {
-                if let Some(c) = if_re.captures(condition.trim()) {
+                if let Some(c) = Some(condition).filter(|c| c.contains("is")).and_then(|c| if_re()?.captures(c.trim())) {
                     return simple(c);
                 }
             }
@@ -940,23 +996,33 @@ pub(super) fn code_chars(line: &str) -> Vec<(usize, char)> {
 pub(super) fn unmatched_before(text: &str, end: usize, open: char, close: char) -> Option<usize> {
     let mut depth = 0;
     let mut line_end = end;
-    loop {
+    // The lines before the first one with nothing left to close.
+    let mut passed = Vec::new();
+    let found = 'found: loop {
+        if depth == 0 && line_end < end {
+            if let Some(known) = super::file_facts::known_around(text, line_end, open) {
+                break known;
+            }
+            passed.push(line_end);
+        }
         let line_start = text[..line_end].rfind('\n').map_or(0, |i| i + 1);
         for (i, c) in code_chars(&text[line_start..line_end]).into_iter().rev() {
             if c == close {
                 depth += 1;
             } else if c == open {
                 if depth == 0 {
-                    return Some(line_start + i);
+                    break 'found Some(line_start + i);
                 }
                 depth -= 1;
             }
         }
         if line_start == 0 {
-            return None;
+            break None;
         }
         line_end = line_start - 1;
-    }
+    };
+    super::file_facts::remember_around(text, &passed, open, found);
+    found
 }
 
 /// The call a Kotlin lambda is passed to: `name(…) { … }` or `name { … }`.
@@ -1158,16 +1224,17 @@ fn generic_type(text: &str, name: &str) -> Option<(String, String)> {
 
 /// A regex built from `pattern`, compiled once per thread: the resolvers
 /// build theirs around a name and ask about the same names again and again.
-pub(crate) fn cached_regex(pattern: &str) -> Option<regex::Regex> {
+pub(crate) fn cached_regex(pattern: &str) -> Option<std::rc::Rc<regex::Regex>> {
     use std::cell::RefCell;
+    use std::rc::Rc;
     thread_local! {
-        static COMPILED: RefCell<HashMap<String, regex::Regex>> = RefCell::new(HashMap::new());
+        static COMPILED: RefCell<HashMap<String, Rc<regex::Regex>>> = RefCell::new(HashMap::new());
     }
     COMPILED.with(|compiled| {
         if let Some(re) = compiled.borrow().get(pattern) {
             return Some(re.clone());
         }
-        let re = regex::Regex::new(pattern).ok()?;
+        let re = Rc::new(regex::Regex::new(pattern).ok()?);
         let mut compiled = compiled.borrow_mut();
         if compiled.len() >= 1024 {
             compiled.clear();
@@ -1315,14 +1382,29 @@ pub fn import_hints(lang: Lang, text: &str) -> Vec<String> {
     out
 }
 
-/// The package of a JVM `import a.b.Name` whose last segment is the word
-/// at `start`, as a path: "a/b".
+/// What a JVM file imports and its package, as paths.
+pub(super) struct ImportedPackages {
+    /// The class or, for `a.b.*`, the package, and whether it is one.
+    imports: Vec<(String, bool)>,
+    package: Option<String>,
+}
+
+impl ImportedPackages {
+    pub(super) fn of(text: &str) -> Self {
+        use std::sync::LazyLock;
+        static IMPORT: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"(?m)^\s*import\s+([\w.]+?)(\.\*)?\s*(?:;|$)").unwrap());
+        static PACKAGE: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"(?m)^\s*package\s+([\w.]+)").unwrap());
+        ImportedPackages {
+            imports: IMPORT.captures_iter(text).map(|c| (c[1].replace('.', "/"), c.get(2).is_some())).collect(),
+            package: PACKAGE.captures(text).map(|c| c[1].replace('.', "/")),
+        }
+    }
+}
+
 /// Where a JVM type named `word` at `start` is looked for, in order (each a
 /// `/`-separated package, or an outer class `a/Outer`).
 fn jvm_type_scopes(lang: Lang, text: &str, start: usize, word: &str) -> Vec<Vec<String>> {
-    use std::sync::LazyLock;
-    static IMPORT: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"(?m)^\s*import\s+([\w.]+?)(\.\*)?\s*(?:;|$)").unwrap());
-    static PACKAGE: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"(?m)^\s*package\s+([\w.]+)").unwrap());
+    let facts = super::file_facts::of(lang, text);
     let mut out = Vec::new();
     // `a.b.Name`: a lowercase dotted prefix is a package.
     let before = &text[..start];
@@ -1334,10 +1416,9 @@ fn jvm_type_scopes(lang: Lang, text: &str, start: usize, word: &str) -> Vec<Vec<
         }
     }
     let (mut single, mut star) = (Vec::new(), Vec::new());
-    for c in IMPORT.captures_iter(text) {
-        let path = c[1].replace('.', "/");
-        if c.get(2).is_some() {
-            star.push(path);
+    for (path, all) in &facts.scopes().imports {
+        if *all {
+            star.push(path.clone());
         } else if let Some((parent, name)) = path.rsplit_once('/') {
             if name == word {
                 single.push(parent.to_owned());
@@ -1345,9 +1426,7 @@ fn jvm_type_scopes(lang: Lang, text: &str, start: usize, word: &str) -> Vec<Vec<
         }
     }
     out.push(single);
-    if let Some(c) = PACKAGE.captures(text) {
-        out.push(vec![c[1].replace('.', "/")]);
-    }
+    out.extend(facts.scopes().package.clone().map(|package| vec![package]));
     out.push(star);
     // Imported by default; the JDK's after Kotlin's own.
     let kotlin = lang == Lang::Kotlin;
@@ -1426,13 +1505,15 @@ fn java_accessors(index: &ProjectIndex, text: &str, name: &str, end: usize, rece
 /// Whether the file at `path` declares into `package` (`a/b`), by its
 /// folders; `a/Outer` also takes the classes nested in `a/Outer.java`.
 pub(super) fn in_jvm_package(path: &str, package: &str) -> bool {
-    let path = format!("/{}", path.replace('\\', "/"));
-    let suffix = format!("/{package}");
+    let path = if path.contains('\\') { std::borrow::Cow::Owned(path.replace('\\', "/")) } else { std::borrow::Cow::Borrowed(path) };
+    let ends = |path: &str| path.strip_suffix(package).is_some_and(|before| before.is_empty() || before.ends_with('/'));
     let (parent, file) = path.rsplit_once('/').unwrap_or(("", &path));
     let stem = file.rsplit_once('.').map_or(file, |(s, _)| s);
-    parent.ends_with(&suffix) || format!("{parent}/{stem}").ends_with(&suffix)
+    ends(parent) || ends(&path[..path.len() - (file.len() - stem.len())])
 }
 
+/// The package of a JVM `import a.b.Name` whose last segment is the word
+/// at `start`, as a path: "a/b".
 fn imported_package(text: &str, start: usize, word: &str) -> Option<String> {
     let line_start = text[..start].rfind('\n').map_or(0, |i| i + 1);
     let line = &text[line_start..start];
@@ -1472,8 +1553,13 @@ fn hinted(path: &str, hints: &[String], direct: bool) -> bool {
         normal.push_str(segment);
     }
     hints.iter().any(|h| {
-        let needle = format!("/{h}");
-        normal.match_indices(&needle).any(|(i, _)| !(direct && h.ends_with('/')) || !normal[i + needle.len()..].contains('/'))
+        let at_segment = |i: usize| normal[..i].ends_with('/') && (!(direct && h.ends_with('/')) || !normal[i + h.len()..].contains('/'));
+        // Most hints are of other places altogether.
+        if direct && h.ends_with('/') {
+            let folder = normal.rfind('/').map_or("", |i| &normal[..=i]);
+            return folder.strip_suffix(h.as_str()).is_some_and(|before| before.ends_with('/'));
+        }
+        normal.match_indices(h.as_str()).any(|(i, _)| at_segment(i))
     })
 }
 
@@ -2801,6 +2887,27 @@ pub(super) mod tests {
         // Base's own first, then Named's that Base doesn't declare; not
         // what Child overrides, nor nested types.
         assert_eq!(found, [(1, "load".to_owned(), "Base".to_owned()), (1, "count".to_owned(), "Base".to_owned())]);
+    }
+
+    #[test]
+    fn kotlin_operands_and_templates_lead_to_their_declarations() {
+        let text = "package ex\n\nclass A(val name: String) {\n    override fun hashCode() = 1\n    infix fun and(b: A) = this\n    fun of(size: Int) = size\n    fun wide() = 1\n    fun show() = \"$name ${name}\"\n}\n\n\
+                    class B {\n    fun and(b: B) = 1\n    fun wide() = 2\n    val name = 2\n}\n\noperator fun A.plus(b: A) = b\n\nfun use(a: A, all: List<A>, n: Any) {\n    a and a\n    (a + a).wide()\n    all[0].wide()\n    val name = \"\"\n    \"$name\"\n}\n";
+        let (dir, index) = project(&[("ex/A.kt", text)]);
+        let line_of = |place: &str, skip: usize| -> Vec<u32> {
+            let at = text.find(place).unwrap() + skip;
+            definitions(&index, "ex/A.kt", Lang::Kotlin, text, at).iter().map(|t| t.line).collect()
+        };
+        assert_eq!(line_of("$name ${", 1), [2]);
+        assert_eq!(line_of("${name}", 2), [2]);
+        assert_eq!(line_of("a and a", 2), [4]);
+        assert_eq!(line_of("(a + a).wide", 8), [6]);
+        assert_eq!(line_of("all[0].wide", 7), [6]);
+        let uses = "package other\n\nimport ex.A\nimport ex.plus\n";
+        let at = uses.find("plus").unwrap();
+        let found = definitions(&index, "other/Use.kt", Lang::Kotlin, uses, at);
+        assert_eq!(found.iter().map(|t| t.line).collect::<Vec<_>>(), [16]);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     pub(in crate::index) fn project(files: &[(&str, &str)]) -> (std::path::PathBuf, ProjectIndex) {

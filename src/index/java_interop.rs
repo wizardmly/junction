@@ -109,7 +109,8 @@ impl<'a> Use<'a> {
 
     /// Whether the file imports `class.name`, or all of `class`.
     fn imports(&self, class: &str, name: &str) -> bool {
-        let header = crate::domain::imports::header(self.text);
+        let facts = super::file_facts::of(self.lang, self.text);
+        let header = facts.header();
         let last = |q: &str| q.rsplit('.').next() == Some(class);
         header.imports.iter().any(|(n, q)| *n == *name && q.rsplit_once('.').is_some_and(|(holder, _)| last(holder))) || header.wildcards.iter().any(|w| last(w))
     }
@@ -226,7 +227,7 @@ impl Seen {
 /// links to a declaration: `[Topic]`, `{@link Topic#name}`, `@see Topic`.
 pub fn is_prose(text: &str, lang: Lang, at: usize) -> bool {
     let line = text[..at].rfind('\n').map_or(0, |i| i + 1);
-    let Some(range) = super::nav::comments_and_strings(text, lang).into_iter().find(|r| r.start <= at && at < r.end) else { return false };
+    let Some(range) = super::file_facts::of(lang, text).prose().iter().find(|r| r.start <= at && at < r.end).cloned() else { return false };
     // The name of a `$name` template.
     if text[..at].ends_with('$') {
         return false;

@@ -687,8 +687,10 @@ impl ProjectIndex {
         if let Some(text) = self.edited.get(path).filter(|_| self.files.get(path).is_some_and(|e| e.mtime == 0)) {
             return Some(text.to_string());
         }
-        let full = if Self::is_external(path) { PathBuf::from(path) } else { self.root.join(path) };
-        std::fs::read_to_string(full).ok()
+        super::file_facts::read(path, || {
+            let full = if Self::is_external(path) { PathBuf::from(path) } else { self.root.join(path) };
+            std::fs::read_to_string(full).ok()
+        })
     }
 
     /// The hash of [`read_text`](Self::read_text)'s unsaved text, when the

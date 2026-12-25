@@ -15,7 +15,7 @@ use anyhow::Result;
 
 use crate::{ActiveTheme, DEFAULT_THEME_COLORS, ThemeMode, highlighter::languages};
 
-pub(super) const HIGHLIGHT_NAMES: [&str; 52] = [
+pub(super) const HIGHLIGHT_NAMES: [&str; 60] = [
     "argument",
     "attribute",
     "boolean",
@@ -32,7 +32,15 @@ pub(super) const HIGHLIGHT_NAMES: [&str; 52] = [
     "emphasis.strong",
     "enum",
     "function",
+    "function.composable",
+    "function.dsl1",
+    "function.dsl2",
+    "function.dsl3",
+    "function.dsl4",
+    "function.extension",
+    "function.member",
     "function.static",
+    "function.top",
     "hint",
     "keyword",
     "label",
@@ -126,7 +134,8 @@ impl LanguageConfig {
 #[derive(Debug, Default, Clone, PartialEq, Eq, Hash, JsonSchema, Serialize, Deserialize)]
 pub struct SyntaxColors {
     /// Junction: a named argument (`name =`), `label.name`, `type.parameter`,
-    /// `variable.mutable` and the parts of a doc comment are IntelliJ's.
+    /// `variable.mutable`, the kinds of `function` and the parts of a doc
+    /// comment are IntelliJ's.
     pub argument: Option<ThemeStyle>,
     pub attribute: Option<ThemeStyle>,
     pub boolean: Option<ThemeStyle>,
@@ -149,8 +158,24 @@ pub struct SyntaxColors {
     #[serde(rename = "enum")]
     pub enum_: Option<ThemeStyle>,
     pub function: Option<ThemeStyle>,
+    #[serde(rename = "function.composable")]
+    pub function_composable: Option<ThemeStyle>,
+    #[serde(rename = "function.dsl1")]
+    pub function_dsl1: Option<ThemeStyle>,
+    #[serde(rename = "function.dsl2")]
+    pub function_dsl2: Option<ThemeStyle>,
+    #[serde(rename = "function.dsl3")]
+    pub function_dsl3: Option<ThemeStyle>,
+    #[serde(rename = "function.dsl4")]
+    pub function_dsl4: Option<ThemeStyle>,
+    #[serde(rename = "function.extension")]
+    pub function_extension: Option<ThemeStyle>,
+    #[serde(rename = "function.member")]
+    pub function_member: Option<ThemeStyle>,
     #[serde(rename = "function.static")]
     pub function_static: Option<ThemeStyle>,
+    #[serde(rename = "function.top")]
+    pub function_top: Option<ThemeStyle>,
     pub hint: Option<ThemeStyle>,
     pub keyword: Option<ThemeStyle>,
     pub label: Option<ThemeStyle>,
@@ -309,7 +334,15 @@ impl SyntaxColors {
             "emphasis.strong" => self.emphasis_strong,
             "enum" => self.enum_,
             "function" => self.function,
+            "function.composable" => self.function_composable,
+            "function.dsl1" => self.function_dsl1,
+            "function.dsl2" => self.function_dsl2,
+            "function.dsl3" => self.function_dsl3,
+            "function.dsl4" => self.function_dsl4,
+            "function.extension" => self.function_extension,
+            "function.member" => self.function_member,
             "function.static" => self.function_static,
+            "function.top" => self.function_top,
             "hint" => self.hint,
             "keyword" => self.keyword,
             "label" => self.label,
