@@ -293,7 +293,7 @@ mod tests {
     fn index(files: &[(&str, &str)]) -> ProjectIndex {
         let mut index = ProjectIndex::default();
         for (path, text) in files {
-            index.insert_for_test(path, FileEntry { lang: Lang::Kotlin, mtime: 0, size: 0, symbols: symbols::extract(Lang::Kotlin, text), bridges: Vec::new() });
+            index.insert_for_test(path, FileEntry { lang: Lang::Kotlin, mtime: 0, size: 0, symbols: symbols::extract(Lang::Kotlin, text), bridges: Vec::new(), anonymous: Vec::new() });
         }
         index
     }
@@ -337,9 +337,9 @@ mod tests {
         assert!(object_types(&index, "Plain").is_empty());
         // From a library's class files; one that isn't there.
         let stub = "package ui;\npublic interface Shape {\n    public static final Shape.Companion Companion = null;\n    public static final class Companion implements Shape {}\n}\n";
-        index.insert_for_test("Shape.java", FileEntry { lang: Lang::Java, mtime: 0, size: 0, symbols: symbols::extract(Lang::Java, stub), bridges: Vec::new() });
+        index.insert_for_test("Shape.java", FileEntry { lang: Lang::Java, mtime: 0, size: 0, symbols: symbols::extract(Lang::Java, stub), bridges: Vec::new(), anonymous: Vec::new() });
         let ext = "fun Color.dark() {}\n";
-        index.insert_for_test("Color.kt", FileEntry { lang: Lang::Kotlin, mtime: 0, size: 0, symbols: symbols::extract(Lang::Kotlin, ext), bridges: Vec::new() });
+        index.insert_for_test("Color.kt", FileEntry { lang: Lang::Kotlin, mtime: 0, size: 0, symbols: symbols::extract(Lang::Kotlin, ext), bridges: Vec::new(), anonymous: Vec::new() });
         assert_eq!(object_types(&index, "Shape"), ["Shape.Companion", "Shape"]);
         assert_eq!(object_types(&index, "Color"), ["Color"]);
         assert!(object_types(&index, "Unknown").is_empty());

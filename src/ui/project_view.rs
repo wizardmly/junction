@@ -1513,6 +1513,13 @@ pub(crate) fn class_kind_of(kind: SymbolKind, detail: Option<&str>) -> ClassIcon
 
 /// A type's icon as the Project view draws it.
 pub fn type_icon(symbol: &Symbol, kotlin: bool) -> AsIcon {
+    if symbol.detail.as_deref() == Some(crate::index::anonymous::DETAIL) {
+        return match kotlin {
+            false => icons::CLASS_ANONYMOUS,
+            true if crate::index::anonymous::names_one(&symbol.name) => icons::OBJECT_KOTLIN,
+            true => icons::ENUM_KOTLIN,
+        };
+    }
     class_icon(class_kind(symbol), kotlin)
 }
 

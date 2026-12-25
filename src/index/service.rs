@@ -1256,9 +1256,9 @@ impl CodeIndex {
                 std::fs::read_to_string(root?.join(&decl_path)).ok()?
             };
             let decl_lang = Self::lang_of(&decl_path, &decl_text)?;
-            let symbols = super::symbols::extract(decl_lang, &decl_text);
-            let ours = symbols.iter().find(|s| s.line == line && s.name == word)?;
-            let marks = super::hierarchy::gutter_marks(&index, &decl_path, &decl_text, &symbols);
+            let declared = super::symbols::declared(decl_lang, &decl_text);
+            let ours = declared.symbols.iter().find(|s| s.line == line && s.name == word)?;
+            let marks = super::hierarchy::gutter_marks(&index, &decl_path, &decl_text, &declared);
             let kotlin = decl_path.ends_with(".kt");
             let Some(mut mark) = marks.into_iter().find(|m| m.line == line && m.name == word && m.kind.goes_down()) else {
                 return Some((String::new(), Vec::new()));
@@ -1363,8 +1363,7 @@ impl CodeIndex {
         let index = self.index.clone();
         cx.background_spawn(async move {
             let line = nav::position(&text, offset.min(text.len())).0;
-            let symbols = super::symbols::extract(lang, &text);
-            super::hierarchy::super_targets(&index.read().unwrap(), &path, &text, &symbols, line)
+            super::hierarchy::super_targets(&index.read().unwrap(), &path, &text, &super::symbols::declared(lang, &text), line)
         })
     }
 
@@ -1402,10 +1401,10 @@ impl CodeIndex {
         let Some(lang) = Self::lang_of(&path, &text) else { return Task::ready(Vec::new()) };
         let index = self.index.clone();
         cx.background_spawn(async move {
-            let symbols = super::symbols::extract(lang, &text);
-            let mut marks = super::hierarchy::gutter_marks(&index.read().unwrap(), &path, &text, &symbols);
+            let declared = super::symbols::declared(lang, &text);
+            let mut marks = super::hierarchy::gutter_marks(&index.read().unwrap(), &path, &text, &declared);
             for mark in &mut marks {
-                if symbols.iter().any(|s| s.line == mark.line && s.name == mark.name && s.kind.is_callable()) {
+                if declared.symbols.iter().any(|s| s.line == mark.line && s.name == mark.name && s.kind.is_callable()) {
                     mark.signature = super::hierarchy::signature(&text, mark.line, &mark.name);
                 }
             }

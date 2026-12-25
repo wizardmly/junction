@@ -239,9 +239,9 @@ fn bench_gutter() {
     for file in &files {
         let Ok(text) = std::fs::read_to_string(root.join(file)) else { continue };
         let Some(lang) = index::service::CodeIndex::lang_of(file, &text) else { continue };
-        let symbols = index::symbols::extract(lang, &text);
+        let declared = index::symbols::declared(lang, &text);
         let t = Instant::now();
-        let marks = index::hierarchy::gutter_marks(&idx, file, &text, &symbols);
+        let marks = index::hierarchy::gutter_marks(&idx, file, &text, &declared);
         let took = t.elapsed();
         total += took;
         if let Ok(dump) = std::env::var("JUNCTION_BENCH_GUTTER_DUMP") {

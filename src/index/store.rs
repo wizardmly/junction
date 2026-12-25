@@ -13,10 +13,11 @@ use serde::{Deserialize, Serialize};
 use super::bridge::{self, BridgeItem};
 use super::libraries::ExternalIndex;
 use super::lang::Lang;
-use super::symbols::{self, Symbol};
+use super::anonymous::{self, Anonymous};
+use super::symbols::{self, Declared, Symbol};
 
 /// Bumped whenever extraction or the cache format changes, so stale caches are rebuilt.
-const CACHE_VERSION: u32 = 19;
+const CACHE_VERSION: u32 = 20;
 /// Larger files are generated or vendored; skipping them keeps indexing fast.
 const MAX_FILE_SIZE: u64 = 2 * 1024 * 1024;
 
@@ -27,6 +28,8 @@ pub struct FileEntry {
     pub size: u64,
     pub symbols: Vec<Symbol>,
     pub bridges: Vec<BridgeItem>,
+    /// The classes without a name (none for a library's file).
+    pub anonymous: Vec<Anonymous>,
 }
 
 impl FileEntry {
@@ -34,6 +37,15 @@ impl FileEntry {
     /// declaration: a function's own, or a member of an object in one.
     pub fn is_local(&self, symbol: &Symbol) -> bool {
         self.symbols.iter().any(|o| o.line < symbol.line && symbol.end_line <= o.end_line)
+    }
+
+    /// The anonymous class `symbol`, one of this file's, is a member of.
+    pub fn anonymous_of(&self, symbol: &Symbol) -> Option<&Anonymous> {
+        if self.anonymous.is_empty() {
+            return None;
+        }
+        let at = self.symbols.iter().position(|s| (s.line, s.col) == (symbol.line, symbol.col) && s.name == symbol.name)?;
+        anonymous::holding(&self.anonymous, at)
     }
 
     /// [`holding_member`], in this file.
@@ -71,6 +83,10 @@ pub struct ProjectIndex {
     /// it, Rust trait methods), for the gutter's implementation markers.
     #[serde(skip)]
     subtypes: FastMap<String, Vec<(Arc<str>, u32)>>,
+    /// The anonymous classes naming each supertype, by position among
+    /// their file's.
+    #[serde(skip)]
+    anonymous: FastMap<String, Vec<(Arc<str>, u32)>>,
     /// Dependencies and SDKs ("External Libraries"), keyed by absolute path.
     #[serde(skip)]
     pub external: std::sync::Arc<ExternalIndex>,
@@ -338,10 +354,13 @@ pub fn index_path(path: &Path, mut lang: Lang, with_bridges: bool) -> Option<Fil
     if !with_bridges && matches!(lang, Lang::C | Lang::Cpp | Lang::ObjC) {
         text = std::borrow::Cow::Owned(super::libraries::blank_macros(&text));
     }
-    let symbols = symbols::extract(lang, &text);
+    let Declared { symbols, mut anonymous } = symbols::declared(lang, &text);
+    if !with_bridges {
+        anonymous = Vec::new();
+    }
     let rel = path.to_string_lossy();
     let bridges = if with_bridges { bridge::extract(lang, &rel, &text, &symbols) } else { Vec::new() };
-    Some(FileEntry { lang, mtime, size, symbols, bridges })
+    Some(FileEntry { lang, mtime, size, symbols, bridges, anonymous })
 }
 
 /// Which letters and digits (case-insensitive) a name contains, one bit
@@ -539,6 +558,11 @@ impl ProjectIndex {
                 push_posting(&mut self.subtypes, parent, Vec::new, |v| v.push((path.clone(), i as u32)));
             }
         }
+        for (i, a) in entry.anonymous.iter().enumerate() {
+            for parent in &a.class.supers {
+                push_posting(&mut self.anonymous, parent, Vec::new, |v| v.push((path.clone(), i as u32)));
+            }
+        }
         for (i, b) in entry.bridges.iter().enumerate() {
             push_posting(&mut self.keys, &b.key, Vec::new, |v| v.push((path.clone(), i as u32)));
         }
@@ -561,6 +585,14 @@ impl ProjectIndex {
                 }
             }
         }
+        for parent in entry.anonymous.iter().flat_map(|a| &a.class.supers) {
+            if let Some(list) = self.anonymous.get_mut(parent) {
+                list.retain(|(p, _)| &**p != path);
+                if list.is_empty() {
+                    self.anonymous.remove(parent);
+                }
+            }
+        }
         for b in &entry.bridges {
             if let Some(list) = self.keys.get_mut(&b.key) {
                 list.retain(|(p, _)| &**p != path);
@@ -578,12 +610,13 @@ impl ProjectIndex {
         self.names.clear();
         self.keys.clear();
         self.subtypes.clear();
+        self.anonymous.clear();
         // By path: what is found first is the same on every run.
         let mut files: Vec<(Arc<str>, &FileEntry)> = self.files.iter().map(|(path, entry)| (Arc::from(path.as_str()), entry)).collect();
         files.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, SHARDS);
         let per_thread = SHARDS.div_ceil(threads);
-        let (names, subtypes, keys) = (&mut self.names, &mut self.subtypes, &mut self.keys);
+        let (names, subtypes, anonymous, keys) = (&mut self.names, &mut self.subtypes, &mut self.anonymous, &mut self.keys);
         std::thread::scope(|scope| {
             for (chunk, shards) in names.shards.chunks_mut(per_thread).enumerate() {
                 let files = &files;
@@ -601,6 +634,11 @@ impl ProjectIndex {
                 for (i, s) in entry.symbols.iter().enumerate() {
                     for parent in &s.supers {
                         push_posting(subtypes, parent, Vec::new, |v| v.push((path.clone(), i as u32)));
+                    }
+                }
+                for (i, a) in entry.anonymous.iter().enumerate() {
+                    for parent in &a.class.supers {
+                        push_posting(anonymous, parent, Vec::new, |v| v.push((path.clone(), i as u32)));
                     }
                 }
                 for (i, b) in entry.bridges.iter().enumerate() {
@@ -636,6 +674,14 @@ impl ProjectIndex {
         project.chain(self.external.subtypes_of(parent))
     }
 
+    /// The project's anonymous classes that name `parent` as a supertype.
+    pub fn anonymous_subtypes_of<'a>(&'a self, parent: &str) -> impl Iterator<Item = (&'a str, &'a FileEntry, &'a Anonymous)> + 'a {
+        self.anonymous.get(parent).into_iter().flatten().filter_map(|(path, i)| {
+            let (path, entry) = self.files.get_key_value(&**path)?;
+            Some((path.as_str(), entry, entry.anonymous.get(*i as usize)?))
+        })
+    }
+
     /// Whether a file's entry already reflects this editor text.
     pub fn indexes_text(&self, rel: &str, text: &str) -> bool {
         self.files.get(rel).is_none_or(|entry| self.synced.get(rel) == Some(&(text_hash(text), entry.mtime)))
@@ -657,9 +703,9 @@ impl ProjectIndex {
             && std::fs::read(self.root.join(rel)).is_ok_and(|bytes| bytes == text.as_bytes());
         if !saved {
             let lang = entry.lang;
-            let symbols = symbols::extract(lang, text);
+            let Declared { symbols, anonymous } = symbols::declared(lang, text);
             let bridges = bridge::extract(lang, &self.root.join(rel).to_string_lossy(), text, &symbols);
-            let edited = FileEntry { lang, mtime: 0, size: text.len() as u64, symbols, bridges };
+            let edited = FileEntry { lang, mtime: 0, size: text.len() as u64, symbols, bridges, anonymous };
             if let Some(old) = self.files.remove(rel) {
                 self.unmap(rel, &old);
             }

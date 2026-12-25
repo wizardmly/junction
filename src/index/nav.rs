@@ -1905,6 +1905,8 @@ pub struct SameSymbol<'a> {
     owner: Option<String>,
     /// The declaring type's full container (`Outer.Repo`).
     container: Option<String>,
+    /// The class without a name declaring it: where, and what it extends.
+    nameless: Option<(u32, u32, Vec<String>)>,
     chains: std::collections::HashMap<String, Vec<String>>,
     packages: std::collections::HashMap<String, String>,
     /// Whether ours is a Kotlin constructor parameter (`class A(val x: Int)`),
@@ -1920,8 +1922,10 @@ fn owner_of(container: &Option<String>) -> Option<String> {
 impl<'a> SameSymbol<'a> {
     /// None when nothing named `word` is declared there.
     pub fn new(index: &'a ProjectIndex, declaration: &str, line: u32, word: &str) -> Option<Self> {
-        let ours = index.file(declaration)?.symbols.iter().find(|s| s.name == word && s.line == line)?;
-        Some(SameSymbol { index, declaration: declaration.to_owned(), line, word: word.to_owned(), is_type: ours.kind.is_type(), is_constructor: ours.kind == SymbolKind::Constructor, owner: owner_of(&ours.container), container: ours.container.clone(), chains: Default::default(), packages: Default::default(), constructor_parameter: None })
+        let entry = index.file(declaration)?;
+        let ours = entry.symbols.iter().find(|s| s.name == word && s.line == line)?;
+        let nameless = entry.anonymous_of(ours).map(|a| (a.class.line, a.class.col, a.class.supers.clone()));
+        Some(SameSymbol { nameless, index, declaration: declaration.to_owned(), line, word: word.to_owned(), is_type: ours.kind.is_type(), is_constructor: ours.kind == SymbolKind::Constructor, owner: owner_of(&ours.container), container: ours.container.clone(), chains: Default::default(), packages: Default::default(), constructor_parameter: None })
     }
 
     fn chain(&mut self, ty: &str) -> Vec<String> {
@@ -1952,9 +1956,19 @@ impl<'a> SameSymbol<'a> {
         path == declaration || self.package(path) == self.package(&declaration)
     }
 
-    /// A member of `container` in `path` stands for ours: the same type,
-    /// or one above or below it.
-    fn related(&mut self, path: &str, container: &Option<String>) -> bool {
+    /// The member at a place, of `container`, stands for ours: the same
+    /// type's, or one's above or below it.
+    fn related(&mut self, path: &str, (line, col): (u32, u32), container: &Option<String>) -> bool {
+        let index = self.index;
+        let theirs = index.file(path).filter(|e| !e.anonymous.is_empty()).and_then(|e| e.anonymous_of(e.symbols.iter().find(|s| (s.line, s.col) == (line, col) && s.name == self.word)?));
+        let above = |supers: &[String], class: Option<String>| class.is_some_and(|class| super::special::super_chain(index, supers).contains(&class));
+        match (theirs, &self.nameless) {
+            (None, None) => {}
+            (Some(a), None) => return above(&a.class.supers, self.owner.clone()),
+            (None, Some((_, _, supers))) => return above(supers, owner_of(container)),
+            // Nothing extends either.
+            (Some(a), Some((line, col, _))) => return path == self.declaration && (a.class.line, a.class.col) == (*line, *col),
+        }
         match (owner_of(container), self.owner.clone()) {
             (Some(a), Some(b)) if a == b => self.same_type(path, container),
             (Some(a), Some(b)) => self.chain(&a).contains(&b) || self.chain(&b).contains(&a),
@@ -1980,12 +1994,21 @@ impl<'a> SameSymbol<'a> {
         }
         let index = self.index;
         let mut out = Vec::new();
-        for (p, _, s) in index.symbols_named(&self.word) {
+        for (p, e, s) in index.symbols_named(&self.word) {
             let function = matches!(s.kind, SymbolKind::Function | SymbolKind::Method);
-            if !function || (p == self.declaration && s.line == self.line) || owner_of(&s.container) == self.owner || ProjectIndex::is_external(p) {
+            if !function || (p == self.declaration && s.line == self.line) || ProjectIndex::is_external(p) {
                 continue;
             }
-            if self.related(p, &s.container) {
+            // Overloads of the same class.
+            let same_class = match (e.anonymous_of(s), &self.nameless) {
+                (None, None) => owner_of(&s.container) == self.owner,
+                (Some(a), Some((line, col, _))) => p == self.declaration && (a.class.line, a.class.col) == (*line, *col),
+                _ => false,
+            };
+            if same_class {
+                continue;
+            }
+            if self.related(p, (s.line, s.col), &s.container) {
                 out.push((p.to_owned(), s.line, s.col));
             }
         }
@@ -2071,7 +2094,7 @@ impl<'a> SameSymbol<'a> {
         }
         // Another declaration of the name: an override, or another symbol.
         if let Some(s) = entry.symbols.iter().find(|s| s.name == self.word && s.line == line && s.col == col) {
-            let ours = self.constructor_of_ours(path, s.kind, &s.container) || !self.is_type && !s.kind.is_type() && self.related(path, &s.container);
+            let ours = self.constructor_of_ours(path, s.kind, &s.container) || !self.is_type && !s.kind.is_type() && self.related(path, (line, col), &s.container);
             return (!ours).then(|| self.describe(&s.container));
         }
         let targets = definitions(index, path, lang, text, offset);
@@ -2082,7 +2105,7 @@ impl<'a> SameSymbol<'a> {
             // Only a word, in a doc comment.
             return super::doc_references::is_at(lang, text, offset).then(|| "an unresolved name".into());
         }
-        let related = targets.iter().any(|t| self.related(&t.path, &t.container));
+        let related = targets.iter().any(|t| self.related(&t.path, (t.line, t.col), &t.container));
         // Constructors aren't inherited: another class's of the same name is another symbol.
         (self.is_type || self.is_constructor || !related).then(|| self.describe(&targets[0].container))
     }
@@ -2818,7 +2841,7 @@ pub(super) mod tests {
         let index = {
             let mut index = ProjectIndex::default();
             for (path, text) in [(path, "package com.google.samples.apps.nowinandroid.ui\nclass NiaAppState {\n  class Inner\n}\n"), ("core/ui/src/main/kotlin/com/google/samples/apps/nowinandroid/core/ui/NiaAppState.kt", "class NiaAppState\n")] {
-                let entry = super::super::store::FileEntry { lang: Lang::Kotlin, mtime: 0, size: 0, symbols: super::super::symbols::extract(Lang::Kotlin, text), bridges: Vec::new() };
+                let entry = super::super::store::FileEntry { lang: Lang::Kotlin, mtime: 0, size: 0, symbols: super::super::symbols::extract(Lang::Kotlin, text), bridges: Vec::new(), anonymous: Vec::new() };
                 index.insert_for_test(path, entry);
             }
             index

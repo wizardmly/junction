@@ -153,7 +153,7 @@ mod tests {
     fn index_of(files: &[(&str, &str)]) -> ProjectIndex {
         let mut index = ProjectIndex::default();
         for (path, text) in files {
-            let entry = FileEntry { lang: Lang::Kotlin, mtime: 0, size: 0, symbols: symbols::extract(Lang::Kotlin, text), bridges: Vec::new() };
+            let entry = FileEntry { lang: Lang::Kotlin, mtime: 0, size: 0, symbols: symbols::extract(Lang::Kotlin, text), bridges: Vec::new(), anonymous: Vec::new() };
             index.insert_for_test(path, entry);
         }
         index

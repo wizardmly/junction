@@ -57,6 +57,7 @@ pub const CHEVRON_UP: AsIcon = AsIcon { light: &[("as/chevron-up.l0.svg", 0x8185
 pub const CLASS: AsIcon = AsIcon { light: &[("as/class.l0.svg", 0xe7effdff), ("as/class.l1.svg", 0x3574f0ff)], dark: &[("as/class.d0.svg", 0x25324dff), ("as/class.d1.svg", 0x548af7ff)] };
 pub const CLASS_ABSTRACT: AsIcon = AsIcon { light: &[("as/class-abstract.l0.svg", 0xe7effdff), ("as/class-abstract.l1.svg", 0x3574f0ff)], dark: &[("as/class-abstract.d0.svg", 0x25324dff), ("as/class-abstract.d1.svg", 0x548af7ff)] };
 pub const CLASS_ABSTRACT_KOTLIN: AsIcon = AsIcon { light: &[("as/class-abstract-kotlin.l0.svg", 0xfaf5ffff), ("as/class-abstract-kotlin.l1.svg", 0x834df0ff), ("as/class-abstract-kotlin.l2.svg", 0xedf3ffff), ("as/class-abstract-kotlin.l3.svg", 0x3574f0ff)], dark: &[("as/class-abstract-kotlin.d0.svg", 0x2f2936ff), ("as/class-abstract-kotlin.d1.svg", 0xa571e6ff), ("as/class-abstract-kotlin.d2.svg", 0x25324dff), ("as/class-abstract-kotlin.d3.svg", 0x548af7ff)] };
+pub const CLASS_ANONYMOUS: AsIcon = AsIcon { light: &[("as/class-anonymous.l0.svg", 0xe7effdff), ("as/class-anonymous.l1.svg", 0x3574f0ff)], dark: &[("as/class-anonymous.d0.svg", 0x25324dff), ("as/class-anonymous.d1.svg", 0x548af7ff)] };
 pub const CLASS_HIERARCHY: AsIcon = AsIcon { light: &[("as/class-hierarchy.l0.svg", 0xebecf0ff), ("as/class-hierarchy.l1.svg", 0x6c707eff)], dark: &[("as/class-hierarchy.d0.svg", 0x43454aff), ("as/class-hierarchy.d1.svg", 0xced0d6ff)] };
 pub const CLASS_KOTLIN: AsIcon = AsIcon { light: &[("as/class-kotlin.l0.svg", 0xfaf5ffff), ("as/class-kotlin.l1.svg", 0x834df0ff), ("as/class-kotlin.l2.svg", 0xedf3ffff), ("as/class-kotlin.l3.svg", 0x3574f0ff)], dark: &[("as/class-kotlin.d0.svg", 0x2f2936ff), ("as/class-kotlin.d1.svg", 0xa571e6ff), ("as/class-kotlin.d2.svg", 0x25324dff), ("as/class-kotlin.d3.svg", 0x548af7ff)] };
 pub const CLEAR: AsIcon = AsIcon { light: &[("as/clear.l0.svg", 0x6c707eff)], dark: &[("as/clear.d0.svg", 0xced0d6ff)] };
@@ -520,6 +521,10 @@ pub static FILES: &[(&str, &[u8])] = &[
     ("as/class-abstract-kotlin.d1.svg", include_bytes!("../../assets/as-icons/gen/class-abstract-kotlin.d1.svg")),
     ("as/class-abstract-kotlin.d2.svg", include_bytes!("../../assets/as-icons/gen/class-abstract-kotlin.d2.svg")),
     ("as/class-abstract-kotlin.d3.svg", include_bytes!("../../assets/as-icons/gen/class-abstract-kotlin.d3.svg")),
+    ("as/class-anonymous.l0.svg", include_bytes!("../../assets/as-icons/gen/class-anonymous.l0.svg")),
+    ("as/class-anonymous.l1.svg", include_bytes!("../../assets/as-icons/gen/class-anonymous.l1.svg")),
+    ("as/class-anonymous.d0.svg", include_bytes!("../../assets/as-icons/gen/class-anonymous.d0.svg")),
+    ("as/class-anonymous.d1.svg", include_bytes!("../../assets/as-icons/gen/class-anonymous.d1.svg")),
     ("as/class-hierarchy.l0.svg", include_bytes!("../../assets/as-icons/gen/class-hierarchy.l0.svg")),
     ("as/class-hierarchy.l1.svg", include_bytes!("../../assets/as-icons/gen/class-hierarchy.l1.svg")),
     ("as/class-hierarchy.d0.svg", include_bytes!("../../assets/as-icons/gen/class-hierarchy.d0.svg")),
