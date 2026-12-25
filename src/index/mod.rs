@@ -77,6 +77,7 @@ pub mod selection;
 pub mod generate;
 pub mod implicit_receivers;
 pub mod overloads;
+mod context_parameters;
 mod pattern_variables;
 pub mod parameter_types;
 pub mod nested_types;
