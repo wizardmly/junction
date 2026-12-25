@@ -2,6 +2,7 @@
 
 use super::expressions::{EXPRESSION_FIRST, EXPRESSION_FOLLOW};
 use super::declarations::{Annotations, DECLARATION_FIRST, MODIFIERS, TOP_LEVEL_FIRST};
+use super::colors::{MUTABLE, PROPERTY, TYPE_PARAMETER};
 use super::lexer::T;
 use super::{Edge, Parser, Set, set};
 
@@ -231,6 +232,7 @@ impl Parser<'_> {
         }
         self.mark();
         self.modifiers(set(&[T::Gt, T::Comma, T::Colon]));
+        self.style_name(TYPE_PARAMETER);
         self.expect_or(T::Ident, "Type parameter name expected", Set::NONE);
         if self.eat(T::Colon) {
             self.type_ref();
@@ -374,7 +376,14 @@ impl Parser<'_> {
         let mark = self.mark();
         self.modifiers(set(&[T::Comma, T::Colon, T::Eq, T::RPar]));
         if self.at(T::Var) || self.at(T::Val) {
+            let mutable = self.kind() == Some(T::Var);
             self.advance();
+            if self.at(T::Ident) && self.ahead(1) != Some(T::Lt) {
+                self.style(1, PROPERTY);
+                if mutable {
+                    self.style(1, MUTABLE);
+                }
+            }
         }
         if !self.value_parameter_rest(typed) && back {
             self.back_to(mark);

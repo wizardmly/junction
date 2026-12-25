@@ -1,5 +1,6 @@
 //! Files, classes, functions, properties, modifiers and annotations.
 
+use super::colors::{ANNOTATION, FUNCTION, MUTABLE, PROPERTY, STATIC, Style};
 use super::lexer::T;
 use super::types::{PARAMETER_NAME_RECOVERY, TYPE_PARAMETER_RECOVERY};
 use super::{CodeKind, Edge, Item, Parser, Set, What, set};
@@ -56,6 +57,7 @@ impl Annotations {
 pub struct Modifiers {
     enum_: bool,
     companion: bool,
+    annotation: bool,
 }
 
 /// Where a declaration is.
@@ -84,8 +86,8 @@ pub enum Name {
 /// How the names in a `(a, b)` that is taken apart are written.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Destructuring {
-    /// `a`.
-    Short,
+    /// `a`, after a `var` with `mutable`.
+    Short { mutable: bool },
     /// `val a`.
     Full,
     /// The same without `var`.
@@ -281,7 +283,10 @@ impl Parser<'_> {
 
     pub fn declaration(&mut self, modifiers: &Modifiers, object_name: Name, place: Place) -> Option<Declared> {
         match self.kind()? {
-            T::Class | T::Interface => self.class_or_object(false, Name::Required, true, modifiers.enum_, true),
+            kind @ (T::Class | T::Interface) => {
+                let color = (modifiers.annotation && kind == T::Class).then_some(ANNOTATION);
+                self.class_or_object(false, Name::Required, true, modifiers.enum_, true, color);
+            }
             T::Fun => {
                 self.function(false);
             }
@@ -290,9 +295,9 @@ impl Parser<'_> {
                 return matches!(self.ahead(1), Some(T::Val | T::Var)).then(|| self.property(place));
             }
             T::TypeAlias => self.type_alias(),
-            T::Object => self.class_or_object(true, object_name, true, false, true),
+            T::Object => self.class_or_object(true, object_name, true, false, true, None),
             T::Ident if modifiers.enum_ && place == Place::Member => {
-                self.class_or_object(false, Name::Required, true, true, false);
+                self.class_or_object(false, Name::Required, true, true, false, None);
             }
             _ => return None,
         }
@@ -356,6 +361,7 @@ impl Parser<'_> {
         if let Some(found) = found {
             found.enum_ |= self.kind() == Some(T::Enum);
             found.companion |= self.kind() == Some(T::Companion);
+            found.annotation |= self.kind() == Some(T::Annotation);
         }
         self.advance();
         self.done();
@@ -479,20 +485,24 @@ impl Parser<'_> {
     }
 
     fn annotation(&mut self, of: Annotations) -> bool {
-        let mark = self.mark();
-        if self.eat(T::At) && !self.annotation_target_if_any(of) {
+        let (mark, start) = (self.mark(), self.at);
+        let sign = self.eat(T::At);
+        if sign && !self.annotation_target_if_any(of) {
             self.back_to(mark);
             return false;
         }
         self.mark();
         self.user_type();
+        if sign {
+            self.style_from(start, ANNOTATION);
+        }
         self.done();
         self.type_arguments();
         if self.at(T::LPar)
             && !matches!(self.ahead(1), Some(T::Val | T::Var))
             && !(of.space_counts && self.raw(-1).is_some_and(T::is_blank))
         {
-            self.value_arguments();
+            self.value_arguments_of(true);
             // `@A () -> Unit`: they were the function type's.
             if of.in_type && (self.last() != Some(T::RPar) || self.at(T::Arrow)) {
                 self.done();
@@ -505,15 +515,19 @@ impl Parser<'_> {
 
     /// From `class`, `interface` or `object` on; without one after `enum`
     /// when `keyword` is false.
-    fn class_or_object(&mut self, object: bool, name: Name, optional_body: bool, enum_: bool, keyword: bool) {
+    fn class_or_object(
+        &mut self, object: bool, name: Name, optional_body: bool, enum_: bool, keyword: bool, color: Option<Style>,
+    ) {
         if !self.deeper() {
             return;
         }
-        self.class_or_object_deep(object, name, optional_body, enum_, keyword);
+        self.class_or_object_deep(object, name, optional_body, enum_, keyword, color);
         self.depth -= 1;
     }
 
-    fn class_or_object_deep(&mut self, object: bool, name: Name, optional_body: bool, enum_: bool, keyword: bool) {
+    fn class_or_object_deep(
+        &mut self, object: bool, name: Name, optional_body: bool, enum_: bool, keyword: bool, color: Option<Style>,
+    ) {
         if keyword {
             self.advance();
         } else {
@@ -521,6 +535,9 @@ impl Parser<'_> {
         }
         if name == Name::Required {
             let recovery = TOP_LEVEL_FIRST.or(set(&[T::Lt, T::LPar, T::Colon, T::LBrace]));
+            if let Some(color) = color {
+                self.style_name(color);
+            }
             self.expect_or(T::Ident, "Name expected", recovery);
         } else if self.at(T::Ident) {
             if name == Name::Prohibited {
@@ -570,7 +587,7 @@ impl Parser<'_> {
     }
 
     pub fn object(&mut self) {
-        self.class_or_object(true, Name::Prohibited, false, false, true);
+        self.class_or_object(true, Name::Prohibited, false, false, true, None);
     }
 
     fn enum_body(&mut self) {
@@ -596,6 +613,7 @@ impl Parser<'_> {
                 // There may be none before the `;`.
                 return self.eat(T::Semicolon);
             }
+            self.style(1, STATIC);
             self.advance();
             if self.at(T::LPar) {
                 self.mark();
@@ -627,9 +645,11 @@ impl Parser<'_> {
     }
 
     fn members(&mut self) {
+        let outside = std::mem::replace(&mut self.inside.class, true);
         while !self.eof() && !self.at(T::RBrace) {
             self.member();
         }
+        self.inside.class = outside;
     }
 
     fn member(&mut self) {
@@ -723,6 +743,7 @@ impl Parser<'_> {
 
     pub fn property(&mut self, place: Place) -> Declared {
         let short = self.at(T::Val) || self.at(T::Var);
+        let mutable = self.kind() == Some(T::Var);
         if short {
             self.advance();
         }
@@ -741,13 +762,23 @@ impl Parser<'_> {
             let mark = self.mark();
             let follow =
                 if short { PROPERTY_NAME_FOLLOW } else { PROPERTY_NAME_FOLLOW.minus(set(&[T::Val, T::Var])) };
-            let names = if short { Destructuring::Short } else { Destructuring::Full };
+            let names = if short { Destructuring::Short { mutable } } else { Destructuring::Full };
             self.destructuring(follow, PROPERTY_NAME_FOLLOW.or(PARAMETER_NAME_RECOVERY), names);
             self.wrong_if(
                 mark,
                 place == Place::Member,
                 "Destructuring declarations are only allowed for local variables/values",
             );
+        } else if self.at(T::Ident) {
+            if receiver || (place != Place::Local && !self.inside.class) {
+                self.style(1, STATIC);
+            } else if place != Place::Local {
+                self.style(1, PROPERTY);
+            }
+            if mutable {
+                self.style(1, MUTABLE);
+            }
+            self.advance();
         } else if !self.eat_or_backtick(T::Ident) {
             self.missing_or_wrong(
                 if receiver { "Expecting property name" } else { "Expecting property name or receiver type" },
@@ -829,7 +860,9 @@ impl Parser<'_> {
         }
         if kind != T::Field {
             self.contract();
+            let outside = std::mem::replace(&mut self.inside.accessor, true);
             self.function_body();
+            self.inside.accessor = outside;
         } else if self.eat(T::Eq) {
             self.expression();
             self.eat(T::Semicolon);
@@ -897,9 +930,12 @@ impl Parser<'_> {
             Destructuring::ValOnly => {
                 self.expect_or(T::Val, "Expecting val keyword", recovery);
             }
-            Destructuring::Short => {
+            Destructuring::Short { .. } => {
                 self.modifiers(set(&[T::Comma, T::RPar, T::RBracket, T::Colon, T::Eq]));
             }
+        }
+        if names == (Destructuring::Short { mutable: true }) {
+            self.style_name(MUTABLE);
         }
         self.expect_or(T::Ident, "Expecting a name", recovery);
         if self.eat(T::Colon) {
@@ -927,6 +963,9 @@ impl Parser<'_> {
         if self.at(T::Ident) && unnamed {
             self.join.pop();
             return false;
+        }
+        if !self.at_set(FUNCTION_NAME_FOLLOW) {
+            self.style_name(FUNCTION);
         }
         if !self.at_set(FUNCTION_NAME_FOLLOW) && !self.eat_or_backtick(T::Ident) {
             self.missing_or_wrong(

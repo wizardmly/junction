@@ -268,3 +268,98 @@ fn deep_or_endless_code_is_given_up() {
         }
     }
 }
+
+/// The parts of `text` with each style, but for keywords.
+fn colored<'a>(text: &'a str, script: bool) -> Vec<(&'static str, Vec<&'a str>)> {
+    let mut out: Vec<(&str, Vec<&str>)> = Vec::new();
+    for (part, style) in if script { script_colors(text) } else { file_colors(text) } {
+        match out.iter_mut().find(|(s, _)| *s == style) {
+            _ if style == "keyword" => {}
+            Some((_, parts)) => parts.push(&text[part]),
+            None => out.push((style, vec![&text[part]])),
+        }
+    }
+    out.sort();
+    out
+}
+
+fn keywords(text: &str) -> Vec<&str> {
+    file_colors(text).into_iter().filter(|(_, style)| *style == "keyword").map(|(part, _)| &text[part]).collect()
+}
+
+#[test]
+fn keywords_are_only_where_they_mean_something() {
+    let text = "package a.data\n\ninternal data class A(val data: Int, var open: Int) {\n    constructor() : this(1, 2)\n    \
+                val by by lazy { it as? B }\n    init { return get(data !in open, inner is C) }\n    val x get() = field\n}\n";
+    let expected = "package internal data class val var constructor this val by as? init return !in is val get";
+    assert_eq!(keywords(text).join(" "), expected);
+    // What isn't finished takes nothing from what follows.
+    let text = "class A {\n    fun f() {\n        val x = when (a) {\n            b ->\n    }\n\n    private suspend fun data() = 1\n}\n";
+    assert_eq!(keywords(text), ["class", "fun", "val", "when", "private", "suspend", "fun"]);
+}
+
+#[test]
+fn names_have_the_colors_of_what_they_declare() {
+    let text = "const val A = 1\nval String.b get() = 2\nannotation class C\nenum class D { E, F }\n\
+                class G<T>(val h: Int, var i: Int, j: Int) {\n    var k = 1\n    fun <R> l(m: T) {\n        var n = 1\n        \
+                val o = 2\n        val (p) = m\n        var (q) = m\n    }\n}\n";
+    let numbers = vec!["1", "2", "1", "1", "2"];
+    let expected = vec![
+        ("attribute", vec!["C"]),
+        ("constant", vec!["A", "b", "E", "F"]),
+        ("function", vec!["l"]),
+        ("number", numbers),
+        ("property", vec!["h", "i", "k"]),
+        ("type.parameter", vec!["T", "R"]),
+        ("variable.mutable", vec!["i", "k", "n", "q"]),
+    ];
+    assert_eq!(colored(text, false), expected);
+    assert_eq!(colored("val a = b\nif (a) { val c = a }", true), [("property", vec!["a"])]);
+}
+
+#[test]
+fn calls_arguments_labels_and_lambdas_are_colored() {
+    let text = "@file:A(b = 1)\n@C(d = 2) fun e() = f(g = h.i, *j) { k -> l@ while (k) { it; break@l } }.m { it }\n\
+                var n = 3\n    set(o) { field = o }\nval p = field\n";
+    let expected = vec![
+        ("argument", vec!["g ="]),
+        ("attribute", vec!["@file:A", "@C"]),
+        ("constant", vec!["n", "p"]),
+        ("emphasis.strong", vec!["{", "->", "}", "{", "it", "}", "field"]),
+        ("function", vec!["e"]),
+        ("function.call", vec!["f", "m"]),
+        ("label.name", vec!["l@", "@l"]),
+        ("number", vec!["1", "2", "3"]),
+        ("property.access", vec!["i"]),
+        ("variable.mutable", vec!["n"]),
+    ];
+    assert_eq!(colored(text, false), expected);
+}
+
+#[test]
+fn strings_and_comments_are_colored() {
+    let text = "/** A [b.C], [d][E].\n * @param f g\n * @see h.I\n */\nval j = \"k\\n$l ${m}\" + 'n' // o\n/* p */\n";
+    let expected = vec![
+        ("comment", vec!["// o", "/* p */"]),
+        ("comment.doc", vec!["/** A [b.C], [d][E].\n * @param f g\n * @see h.I\n */"]),
+        ("comment.doc.link", vec!["[b.C]", "[E]", "f", "h.I"]),
+        ("comment.doc.tag", vec!["@param", "@see"]),
+        ("constant", vec!["j"]),
+        ("string", vec!["\"", "k", " ", "\"", "'n'"]),
+        ("string.escape", vec!["\\n", "$", "${", "}"]),
+    ];
+    assert_eq!(colored(text, false), expected);
+}
+
+#[test]
+fn a_preview_without_a_name_is_a_script_when_only_that_fits() {
+    let script = "plugins {\n    id(\"a\")\n}\nval b = 1\n";
+    assert_eq!(colors(script), script_colors(script));
+    let file = "package a\n\nval b = 1\n}\nfoo(\n";
+    assert_eq!(colors(file), file_colors(file));
+}
+
+#[test]
+fn doc_links_are_checked() {
+    check(&[("/** [a.^] [b.c] [d][e] [f](g) */", &["Identifier expected"])]);
+}

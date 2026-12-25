@@ -15,11 +15,14 @@ use anyhow::Result;
 
 use crate::{ActiveTheme, DEFAULT_THEME_COLORS, ThemeMode, highlighter::languages};
 
-pub(super) const HIGHLIGHT_NAMES: [&str; 41] = [
+pub(super) const HIGHLIGHT_NAMES: [&str; 47] = [
+    "argument",
     "attribute",
     "boolean",
     "comment",
     "comment.doc",
+    "comment.doc.link",
+    "comment.doc.tag",
     "constant",
     "constructor",
     "embedded",
@@ -30,6 +33,7 @@ pub(super) const HIGHLIGHT_NAMES: [&str; 41] = [
     "hint",
     "keyword",
     "label",
+    "label.name",
     "link_text",
     "link_uri",
     "number",
@@ -54,7 +58,9 @@ pub(super) const HIGHLIGHT_NAMES: [&str; 41] = [
     "text.literal",
     "title",
     "type",
+    "type.parameter",
     "variable",
+    "variable.mutable",
     "variable.special",
     "variant",
 ];
@@ -114,10 +120,17 @@ impl LanguageConfig {
 /// https://docs.rs/tree-sitter-highlight/0.26.8/tree_sitter_highlight/
 #[derive(Debug, Default, Clone, PartialEq, Eq, Hash, JsonSchema, Serialize, Deserialize)]
 pub struct SyntaxColors {
+    /// Junction: a named argument (`name =`), `label.name`, `type.parameter`,
+    /// `variable.mutable` and the parts of a doc comment are IntelliJ's.
+    pub argument: Option<ThemeStyle>,
     pub attribute: Option<ThemeStyle>,
     pub boolean: Option<ThemeStyle>,
     pub comment: Option<ThemeStyle>,
     pub comment_doc: Option<ThemeStyle>,
+    #[serde(rename = "comment.doc.link")]
+    pub comment_doc_link: Option<ThemeStyle>,
+    #[serde(rename = "comment.doc.tag")]
+    pub comment_doc_tag: Option<ThemeStyle>,
     pub constant: Option<ThemeStyle>,
     pub constructor: Option<ThemeStyle>,
     pub embedded: Option<ThemeStyle>,
@@ -130,6 +143,8 @@ pub struct SyntaxColors {
     pub hint: Option<ThemeStyle>,
     pub keyword: Option<ThemeStyle>,
     pub label: Option<ThemeStyle>,
+    #[serde(rename = "label.name")]
+    pub label_name: Option<ThemeStyle>,
     #[serde(rename = "link_text")]
     pub link_text: Option<ThemeStyle>,
     #[serde(rename = "link_uri")]
@@ -168,7 +183,11 @@ pub struct SyntaxColors {
     pub title: Option<ThemeStyle>,
     #[serde(rename = "type")]
     pub type_: Option<ThemeStyle>,
+    #[serde(rename = "type.parameter")]
+    pub type_parameter: Option<ThemeStyle>,
     pub variable: Option<ThemeStyle>,
+    #[serde(rename = "variable.mutable")]
+    pub variable_mutable: Option<ThemeStyle>,
     #[serde(rename = "variable.special")]
     pub variable_special: Option<ThemeStyle>,
     pub variant: Option<ThemeStyle>,
@@ -227,6 +246,9 @@ pub struct ThemeStyle {
     color: Option<Hsla>,
     font_style: Option<FontStyle>,
     font_weight: Option<FontWeightContent>,
+    /// Junction: the color of a line under the text.
+    #[serde(default)]
+    underline: Option<Hsla>,
 }
 
 impl From<ThemeStyle> for HighlightStyle {
@@ -235,6 +257,11 @@ impl From<ThemeStyle> for HighlightStyle {
             color: style.color,
             font_weight: style.font_weight.map(Into::into),
             font_style: style.font_style.map(Into::into),
+            underline: style.underline.map(|color| gpui::UnderlineStyle {
+                color: Some(color),
+                thickness: gpui::px(1.),
+                wavy: false,
+            }),
             ..Default::default()
         }
     }
@@ -247,10 +274,13 @@ impl SyntaxColors {
         }
 
         let style = match name {
+            "argument" => self.argument,
             "attribute" => self.attribute,
             "boolean" => self.boolean,
             "comment" => self.comment,
             "comment.doc" => self.comment_doc,
+            "comment.doc.link" => self.comment_doc_link,
+            "comment.doc.tag" => self.comment_doc_tag,
             "constant" => self.constant,
             "constructor" => self.constructor,
             "embedded" => self.embedded,
@@ -261,6 +291,7 @@ impl SyntaxColors {
             "hint" => self.hint,
             "keyword" => self.keyword,
             "label" => self.label,
+            "label.name" => self.label_name,
             "link_text" => self.link_text,
             "link_uri" => self.link_uri,
             "number" => self.number,
@@ -285,7 +316,9 @@ impl SyntaxColors {
             "text.literal" => self.text_literal,
             "title" => self.title,
             "type" => self.type_,
+            "type.parameter" => self.type_parameter,
             "variable" => self.variable,
+            "variable.mutable" => self.variable_mutable,
             "variable.special" => self.variable_special,
             "variant" => self.variant,
             _ => None,
@@ -504,8 +537,16 @@ impl gpui_base::input::HighlightStyleResolver for HighlightTheme {
 pub type LanguageParserFactory =
     Arc<dyn Fn() -> Result<(tree_sitter::Parser, tree_sitter::Language)> + Send + Sync>;
 
+/// Junction: a language's own highlighting, in place of its grammar's query:
+/// the parts of a text and the names of their styles, by where they start,
+/// with one inside another after it.
+pub type TokenColors = fn(&str) -> Vec<(std::ops::Range<usize>, &'static str)>;
+
 /// Registry for code highlighter languages.
 pub struct LanguageRegistry {
+    /// Junction: by the exact name a highlighter is made for, so an alias
+    /// (`kts`) can have its own.
+    token_colors: Mutex<HashMap<SharedString, TokenColors>>,
     languages: Mutex<HashMap<SharedString, GrammarConfig>>,
     parser_factories: Mutex<HashMap<SharedString, LanguageParserFactory>>,
     /// Bumped by every registration; see [`Self::generation`].
@@ -516,6 +557,7 @@ impl LanguageRegistry {
     /// Returns the singleton instance of the `LanguageRegistry` with default languages and themes.
     pub fn singleton() -> &'static LazyLock<LanguageRegistry> {
         static INSTANCE: LazyLock<LanguageRegistry> = LazyLock::new(|| LanguageRegistry {
+            token_colors: Mutex::new(HashMap::new()),
             languages: Mutex::new(
                 languages::Language::all()
                     .map(|language| (language.name().into(), language.config()))
@@ -546,6 +588,17 @@ impl LanguageRegistry {
             .unwrap()
             .insert(lang.to_string().into(), factory);
         self.generation.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Junction: highlights `lang` with `colors`; its grammar still answers
+    /// for folding and editing.
+    pub fn register_token_colors(&self, lang: &str, colors: TokenColors) {
+        self.token_colors.lock().unwrap().insert(lang.to_string().into(), colors);
+        self.generation.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn token_colors(&self, lang: &str) -> Option<TokenColors> {
+        self.token_colors.lock().unwrap().get(lang).copied()
     }
 
     /// A counter that changes whenever a language or parser factory is
@@ -635,6 +688,7 @@ mod tests {
     #[test]
     fn registrations_preserve_exact_names_before_alias_fallback() {
         let registry = super::LanguageRegistry {
+            token_colors: std::sync::Mutex::new(std::collections::HashMap::new()),
             languages: std::sync::Mutex::new(std::collections::HashMap::new()),
             parser_factories: std::sync::Mutex::new(std::collections::HashMap::new()),
             generation: std::sync::atomic::AtomicU64::new(0),
@@ -659,6 +713,7 @@ mod tests {
     #[test]
     fn custom_canonical_registration_does_not_enable_disabled_aliases() {
         let registry = super::LanguageRegistry {
+            token_colors: std::sync::Mutex::new(std::collections::HashMap::new()),
             languages: std::sync::Mutex::new(std::collections::HashMap::new()),
             parser_factories: std::sync::Mutex::new(std::collections::HashMap::new()),
             generation: std::sync::atomic::AtomicU64::new(0),

@@ -83,7 +83,7 @@ impl FileEditor {
         let numbers_right = state.gutter_extra_left().map(|x| x - input.left());
         let show_numbers = crate::settings::Settings::get(cx).diff.show_line_numbers;
         let style = state.editor_style();
-        let (background, foreground, muted) = (style.background, style.foreground, style.muted_foreground);
+        let (background, foreground, muted) = (style.background, cx.palette().editor_text, style.muted_foreground);
         // Opaque, so a line sliding out underneath doesn't show through.
         let hover = background.blend(cx.palette().hover);
         let theme = gpui_kit::component::ActiveTheme::theme(&**cx);

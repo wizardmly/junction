@@ -1,11 +1,12 @@
 #[cfg(test)]
 use crate::highlighter::HighlightTheme;
-use crate::highlighter::LanguageRegistry;
+use crate::highlighter::{LanguageRegistry, TokenColors};
 
 use anyhow::{Context, Result, anyhow};
 use gpui::{HighlightStyle, SharedString};
 use gpui_base::input::RopeExt as _;
 use ropey::{ChunkCursor, Rope};
+use std::cell::RefCell;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use std::{
@@ -60,7 +61,23 @@ pub struct SyntaxHighlighter {
     /// Parsed injection trees.
     /// These are built once in update() and queried multiple times in match_styles().
     injection_layers: Vec<InjectionLayer>,
+    /// Junction: the language's own highlighting, when it has any.
+    token_colors: Option<TokenColors>,
+    /// Junction: what it gave for the text it was last asked about.
+    colored: RefCell<Option<Colored>>,
 }
+
+/// Junction: the colored parts of a text, by where they start.
+struct Colored {
+    text: Rope,
+    parts: Vec<(Range<usize>, &'static str)>,
+    /// How far each part and those before it reach.
+    reach: Vec<usize>,
+}
+
+/// Junction: past this, the language's own highlighting would show in how
+/// typing feels; the grammar's query answers.
+const MAX_TOKEN_COLORS_BYTES: usize = 256 * 1024;
 
 /// A parsed injection layer.
 /// Stores the parsed tree and the ranges it covers.
@@ -385,7 +402,10 @@ impl SyntaxHighlighter {
     /// Create a new SyntaxHighlighter for the given language.
     pub fn new(lang: &str) -> Self {
         match Self::build_for_language(&lang) {
-            Ok(result) => result,
+            Ok(mut result) => {
+                result.token_colors = LanguageRegistry::singleton().token_colors(lang);
+                result
+            }
             Err(err) => {
                 tracing::warn!(
                     "SyntaxHighlighter init failed, fallback to use `text`, {}",
@@ -418,6 +438,8 @@ impl SyntaxHighlighter {
             tree_current: false,
             reparse_timed_out: false,
             injection_layers: Vec::new(),
+            token_colors: None,
+            colored: RefCell::new(None),
         }
     }
 
@@ -543,6 +565,8 @@ impl SyntaxHighlighter {
             tree_current: false,
             reparse_timed_out: false,
             injection_layers: Vec::new(),
+            token_colors: None,
+            colored: RefCell::new(None),
         })
     }
 
@@ -1111,8 +1135,39 @@ impl SyntaxHighlighter {
         self.injection_layers = Self::compute_injection_layers(data, tree, &self.text);
     }
 
+    /// Junction: the parts of `range` the language's own highlighting colors.
+    fn token_styles(&self, range: &Range<usize>) -> Option<Vec<HighlightItem>> {
+        let colors = self.token_colors.filter(|_| self.text.len() <= MAX_TOKEN_COLORS_BYTES)?;
+        let mut colored = self.colored.borrow_mut();
+        if !colored.as_ref().is_some_and(|colored| same_text(&colored.text, &self.text)) {
+            let parts = colors(&self.text.to_string());
+            let mut end = 0;
+            let reach = parts
+                .iter()
+                .map(|(part, _)| {
+                    end = part.end.max(end);
+                    end
+                })
+                .collect();
+            *colored = Some(Colored { text: self.text.clone(), parts, reach });
+        }
+        let Colored { parts, reach, .. } = colored.as_ref()?;
+        let first = reach.partition_point(|end| *end <= range.start);
+        Some(
+            parts[first..]
+                .iter()
+                .take_while(|(part, _)| part.start < range.end)
+                .filter(|(part, _)| part.end > range.start)
+                .map(|(part, name)| HighlightItem::new(part.clone(), SharedString::new_static(name)))
+                .collect(),
+        )
+    }
+
     /// Match the visible ranges of nodes in the Tree for highlighting.
     fn match_styles(&self, range: Range<usize>) -> Vec<HighlightItem> {
+        if let Some(styles) = self.token_styles(&range) {
+            return styles;
+        }
         let mut highlights = vec![];
         let mut injection_highlights = vec![];
         let Some(tree) = &self.tree else {

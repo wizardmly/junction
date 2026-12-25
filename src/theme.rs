@@ -24,6 +24,8 @@ pub struct Palette {
     pub toolbar: Hsla,
     pub border: Hsla,
     pub text: Hsla,
+    /// Code no style colors, in an editor (`TEXT` of the color scheme).
+    pub editor_text: Hsla,
     pub text_secondary: Hsla,
     pub text_disabled: Hsla,
     pub hover: Hsla,
@@ -76,6 +78,7 @@ impl Palette {
             toolbar: hex_alpha(0x2b2d30, 0.86),
             border: hex(0x1e1f22),
             text: hex(0xdfe1e5),
+            editor_text: hex(0xbcbec4),
             text_secondary: hex(0x868a91),
             text_disabled: hex(0x5a5d63),
             hover: hex_alpha(0xdfe1e5, 0.07),
@@ -129,6 +132,7 @@ impl Palette {
             toolbar: hex_alpha(0xf7f8fa, 0.86),
             border: hex(0xebecf0),
             text: hex(0x000000),
+            editor_text: hex(0x080808),
             text_secondary: hex(0x818594),
             text_disabled: hex(0xa8adbd),
             hover: hex_alpha(0x000000, 0.05),
@@ -290,7 +294,7 @@ pub(crate) fn editor_colors(dark: bool) -> gpui_kit::component::highlighter::Hig
     let style = |color: &str| serde_json::json!({ "color": color });
     let italic = |color: &str| serde_json::json!({ "color": color, "font_style": "italic" });
     let bold = |color: &str| serde_json::json!({ "color": color, "font_weight": 700 });
-    let json = serde_json::json!({
+    let mut json = serde_json::json!({
         "name": if dark { "Android Studio Dark" } else { "Android Studio Light" },
         "appearance": if dark { "dark" } else { "light" },
         "style": {
@@ -334,6 +338,30 @@ pub(crate) fn editor_colors(dark: bool) -> gpui_kit::component::highlighter::Hig
             },
         },
     });
+    // Kotlin's own (Default_Kotlin.xml and the "expUI" schemes).
+    let underline = |color: &str| serde_json::json!({ "underline": color });
+    let of_kotlin = if dark {
+        [
+            ("argument", style("#56c1d6")),
+            ("comment.doc.link", style("#abadb3")),
+            ("comment.doc.tag", italic("#67a37c")),
+            ("label.name", style("#32b8af")),
+            ("type.parameter", style("#16baac")),
+            ("variable.mutable", underline("#84868c")),
+        ]
+    } else {
+        [
+            ("argument", style("#4a86e8")),
+            ("comment.doc.link", italic("#3d3d3d")),
+            ("comment.doc.tag", underline("#999999")),
+            ("label.name", style("#4a86e8")),
+            ("type.parameter", style("#007e8a")),
+            ("variable.mutable", underline("#000000")),
+        ]
+    };
+    for (name, style) in of_kotlin {
+        json["style"]["syntax"][name] = style;
+    }
     serde_json::from_value(json).expect("editor colors")
 }
 
@@ -342,7 +370,9 @@ pub(crate) fn editor_colors(dark: bool) -> gpui_kit::component::highlighter::Hig
 fn editor_colors_parse() {
     for dark in [false, true] {
         let theme = editor_colors(dark);
-        assert!(theme.style.syntax.keyword.is_some());
+        let syntax = &theme.style.syntax;
+        assert!(syntax.keyword.is_some() && syntax.argument.is_some() && syntax.label_name.is_some());
+        assert!(syntax.style("variable.mutable").is_some_and(|s| s.underline.is_some() && s.color.is_none()));
         assert!(theme.style.editor_background.is_some());
     }
 }

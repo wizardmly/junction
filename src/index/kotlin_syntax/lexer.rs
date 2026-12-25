@@ -38,6 +38,10 @@ impl T {
         self as u8 >= T::File as u8
     }
 
+    pub fn is_hard(self) -> bool {
+        (T::Package as u8..T::LineEnd as u8).contains(&(self as u8))
+    }
+
     pub fn is_blank(self) -> bool {
         self as u8 <= T::Shebang as u8
     }

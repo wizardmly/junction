@@ -200,7 +200,7 @@ impl Render for RecentLocations {
                             .font_family(mono.clone())
                             .text_xs()
                             .child(div().flex_none().text_right().min_w(px(24.)).text_color(palette.text_secondary).child(numbers))
-                            .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().child(StyledText::new(SharedString::from(l.snippet.clone())).with_highlights(l.styles.clone()))),
+                            .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_color(palette.editor_text).child(StyledText::new(SharedString::from(l.snippet.clone())).with_highlights(l.styles.clone()))),
                     )
                     .on_click(cx.listener(move |this, e: &gpui_kit::ClickEvent, window, cx| {
                         this.selected = row;

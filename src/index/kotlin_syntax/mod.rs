@@ -1,14 +1,19 @@
 //! Kotlin's syntax errors, where and as IntelliJ shows them: its parser
 //! (`compiler/psi/parser` of JetBrains/kotlin, Apache 2.0) followed step by
-//! step, but for the tree it builds. See [`super::java_syntax`].
+//! step, but for the tree it builds. See [`super::java_syntax`]. And the
+//! colors its highlighter gives what it needn't resolve ([`colors`]).
 
+mod colors;
 mod declarations;
 mod expressions;
+mod kdoc;
 mod lexer;
 mod types;
 
 use std::ops::Range;
 
+use colors::Style;
+pub use colors::{colors, file_colors, script_colors};
 use lexer::{T, Token};
 
 /// An error over `range`, empty where something is missing.
@@ -21,19 +26,34 @@ pub struct SyntaxError {
 /// The errors in a Kotlin file, a `.kts` one with `script`, in order. None
 /// when they aren't known: for code nested too deep.
 pub fn syntax_errors(text: &str, script: bool) -> Option<Vec<SyntaxError>> {
+    parse(text, if script { CodeKind::Script } else { CodeKind::File }).errors
+}
+
+struct Parsed {
+    tokens: Vec<Token>,
+    /// The tokens' types, soft keywords among them.
+    kinds: Vec<T>,
+    /// Names and other tokens with a color of their own.
+    styled: Vec<(Range<usize>, Style)>,
+    errors: Option<Vec<SyntaxError>>,
+}
+
+fn parse(text: &str, kind: CodeKind) -> Parsed {
     let tokens = lexer::tokens(text);
     let mut kinds: Vec<T> = tokens.iter().map(|t| t.kind).collect();
-    let mut out = Vec::new();
+    let (mut out, mut styled) = (Vec::new(), Vec::new());
     let mut steps = 0;
-    let mut code = vec![Code { tokens: 0..tokens.len(), kind: if script { CodeKind::Script } else { CodeKind::File } }];
+    // A script's are of its class.
+    let inside = Inside { class: matches!(kind, CodeKind::Script), ..Inside::default() };
+    let mut code = vec![Code { tokens: 0..tokens.len(), kind, inside }];
     // The blocks of code and lambdas on their own: what's wrong in one stays
     // in it.
-    while let Some(Code { tokens: range, kind }) = code.pop() {
+    while let Some(Code { tokens: range, kind, inside }) = code.pop() {
         for at in range.clone() {
             kinds[at] = tokens[at].kind;
         }
         steps += range.len() / 8;
-        let mut parser = Parser::new(text, &tokens, &mut kinds, range, steps);
+        let mut parser = Parser::new(text, &tokens, &mut kinds, range, steps, inside);
         match kind {
             CodeKind::File => parser.file(),
             CodeKind::Script => parser.script(),
@@ -41,14 +61,24 @@ pub fn syntax_errors(text: &str, script: bool) -> Option<Vec<SyntaxError>> {
             CodeKind::Lambda => parser.function_literal(false, false),
         }
         if parser.gave_up {
-            return None;
+            return Parsed { tokens, kinds, styled, errors: None };
         }
         parser.finish(&mut out, &mut code);
         steps = parser.steps;
+        styled.append(&mut parser.styled);
+    }
+    for doc in tokens.iter().filter(|t| t.kind == T::DocComment) {
+        for (link, _) in kdoc::parts(&text[doc.start..doc.end]).into_iter().filter(|(_, part)| *part == kdoc::Part::Link) {
+            let link = doc.start + link.start..doc.start + link.end;
+            if let Some((at, message)) = kdoc::link_error(&text[link.clone()]) {
+                let at = link.start + at;
+                out.push(SyntaxError { range: at..at, message });
+            }
+        }
     }
     out.sort_by_key(|e| (e.range.start, e.range.end));
     out.dedup();
-    Some(out)
+    Parsed { tokens, kinds, styled, errors: Some(out) }
 }
 
 /// Code nested deeper isn't looked at.
@@ -60,6 +90,18 @@ const TRIES: usize = 100;
 struct Code {
     tokens: Range<usize>,
     kind: CodeKind,
+    inside: Inside,
+}
+
+/// What names mean something of their own there.
+#[derive(Clone, Copy, Default)]
+struct Inside {
+    /// `field`.
+    accessor: bool,
+    /// `it`.
+    lambda: bool,
+    /// Declarations are a class's, not the file's.
+    class: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -126,7 +168,7 @@ enum What {
     /// What is from this item on doesn't belong there.
     Wrong(usize, &'static str),
     /// The end of code to parse on its own, from this item on.
-    Code(usize, CodeKind),
+    Code(usize, CodeKind, Inside),
 }
 
 /// Which of the white space and comments around it a node takes in.
@@ -154,6 +196,9 @@ struct Parser<'a> {
     /// Where what is being parsed ends for now, `range.end` at most.
     stop: usize,
     items: Vec<Item>,
+    /// By the tokens, but for a called name, which comes after its arguments.
+    styled: Vec<(Range<usize>, Style)>,
+    inside: Inside,
     /// Whether a new line counts, by what the code is in.
     newlines: Vec<bool>,
     /// Whether `?.`, `?:` and `!!` are one token each.
@@ -168,10 +213,11 @@ struct Parser<'a> {
 }
 
 impl<'a> Parser<'a> {
-    fn new(text: &'a str, tokens: &'a [Token], kinds: &'a mut [T], range: Range<usize>, steps: usize) -> Self {
+    fn new(text: &'a str, tokens: &'a [Token], kinds: &'a mut [T], range: Range<usize>, steps: usize, inside: Inside) -> Self {
         let (at, stop) = (range.start, range.end);
         let mut parser = Parser {
-            text, tokens, kinds, range, at, stop, items: Vec::new(), newlines: vec![true], join: vec![true], by: None,
+            text, tokens, kinds, range, at, stop, items: Vec::new(), styled: Vec::new(), inside,
+            newlines: vec![true], join: vec![true], by: None,
             depth: 0, steps, gave_up: false,
         };
         parser.skip_blank();
@@ -442,7 +488,39 @@ impl<'a> Parser<'a> {
         if !self.gave_up {
             self.at = self.items[mark].at;
         }
+        self.unstyle(self.items[mark].at);
         self.items.truncate(mark);
+    }
+
+    fn unstyle(&mut self, from: usize) {
+        while self.styled.last().is_some_and(|(tokens, _)| tokens.start >= from) {
+            self.styled.pop();
+        }
+    }
+
+    /// The next `n` tokens have this color.
+    fn style(&mut self, n: usize, style: Style) {
+        if !self.eof() {
+            self.styled.push((self.at..(self.at + n).min(self.range.end), style));
+        }
+    }
+
+    /// The name that comes next, if one does.
+    fn style_name(&mut self, style: Style) {
+        if self.at(T::Ident) {
+            self.style(1, style);
+        }
+    }
+
+    /// What was parsed since the token `from`.
+    fn style_from(&mut self, from: usize, style: Style) {
+        let mut end = self.at;
+        while end > from && self.kinds[end - 1].is_blank() {
+            end -= 1;
+        }
+        if end > from {
+            self.styled.push((from..end, style));
+        }
     }
 
     /// From `mark` to the `}` of the `{` at `open` is parsed on its own.
@@ -452,8 +530,9 @@ impl<'a> Parser<'a> {
             self.at = if after == 0 { self.range.end } else { after.min(self.range.end) };
             self.skip_blank();
         }
+        self.unstyle(self.items[mark].at);
         self.items.truncate(mark + 1);
-        self.push(What::Code(mark, kind));
+        self.push(What::Code(mark, kind, self.inside));
     }
 
     fn in_newlines<R>(&mut self, count: bool, parse: impl FnOnce(&mut Self) -> R) -> R {
@@ -508,11 +587,11 @@ impl<'a> Parser<'a> {
                     out.push(SyntaxError { range: place(at)..place(at), message });
                 }
                 What::Wrong(from, message) => out.push(SyntaxError { range: place(places[from])..place(at), message }),
-                What::Code(from, kind) => {
+                What::Code(from, kind, inside) => {
                     // The end of a string without a `"` isn't there without
                     // the new line after it.
                     let cut = at > 0 && self.tokens[at - 1].kind == T::Dangling;
-                    code.push(Code { tokens: places[from]..at - usize::from(cut), kind });
+                    code.push(Code { tokens: places[from]..at - usize::from(cut), kind, inside });
                 }
                 _ => {}
             }
