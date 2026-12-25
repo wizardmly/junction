@@ -296,6 +296,10 @@ impl DiffView {
         window.focus(&self.panes.focus, cx);
     }
 
+    pub fn is_focused(&self, window: &Window) -> bool {
+        self.panes.focus.is_focused(window)
+    }
+
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.flush_save();
         self.source = None;

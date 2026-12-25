@@ -3113,6 +3113,10 @@ impl FileEditor {
         window.focus(&handle, cx);
     }
 
+    pub fn is_focused(&self, window: &Window, cx: &gpui_kit::App) -> bool {
+        gpui_kit::Focusable::focus_handle(self.state.read(cx), cx).contains_focused(window, cx)
+    }
+
     pub fn is_dirty(&self, cx: &gpui_kit::App) -> bool {
         // Compared piece by piece: tabs ask on every frame, and copying a
         // long file out of the editor each time showed up while typing.

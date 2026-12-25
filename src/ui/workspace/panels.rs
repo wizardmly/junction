@@ -23,7 +23,7 @@ impl Workspace {
         if let Some(tool) = tool {
             self.tools.hide(tool);
             self.last_tool = None;
-            window.focus(&self.focus, cx);
+            self.focus_center(window, cx);
         }
         cx.notify();
     }
@@ -42,7 +42,7 @@ impl Workspace {
         if self.tools.is_open(tool) {
             self.focus_tool(tool, window, cx);
         } else {
-            window.focus(&self.focus, cx);
+            self.focus_center(window, cx);
         }
         cx.notify();
     }
@@ -400,7 +400,7 @@ impl Workspace {
         let focused = self.tool_focus.get(&ToolWindow::Git).is_some_and(|f| f.contains_focused(window, cx));
         if self.tools.is_open(ToolWindow::Git) && self.bottom_tab == BottomTab::LocalChanges && focused {
             self.tools.hide(ToolWindow::Git);
-            window.focus(&self.focus, cx);
+            self.focus_center(window, cx);
         } else {
             self.tools.open(ToolWindow::Git);
             self.bottom_tab = BottomTab::LocalChanges;
