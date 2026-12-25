@@ -5,7 +5,7 @@ features: "编辑器：语法；代码导航；补全"
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/java-grammar-gaps
-pr:
+pr: 766
 claimed: 2026-12-25
 files: src/index/symbols.rs、src/index/locals.rs、src/index/pattern_variables.rs（新）
 ---
