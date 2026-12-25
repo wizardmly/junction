@@ -82,7 +82,7 @@ pub fn inline_variable(lang: Lang, text: &str, offset: usize) -> Result<Edited, 
     if !matches!(lang, Lang::Kotlin | Lang::Java) {
         return Err(NOT_HERE.into());
     }
-    let local = locals::resolve(lang, text, offset).ok_or(NOT_HERE)?;
+    let local = locals::resolve(lang, text, offset).filter(|l| !l.type_parameter).ok_or(NOT_HERE)?;
     let tree = symbols::parse(lang, text).ok_or(NOT_HERE)?;
     let root = tree.root_node();
     let name_node = root.descendant_for_byte_range(local.decl, local.decl).ok_or(NOT_HERE)?;

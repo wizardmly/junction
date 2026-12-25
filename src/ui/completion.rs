@@ -12,7 +12,7 @@ use lsp_types::{
     InsertTextFormat, TextEdit,
 };
 
-use crate::domain::completion::CandidateKind;
+use crate::domain::completion::{CandidateKind, Scope};
 use crate::index::java_semicolon::{self, Semicolon};
 use crate::index::service::CodeIndex;
 use crate::infra::index_code_model::IndexCodeModel;
@@ -83,7 +83,8 @@ fn icon_data(flavor: Option<(crate::ui::project_view::ClassIcon, bool)>, candida
 
 /// The declaration of a type candidate, for its icon: (flavor, Kotlin).
 fn type_flavor(index: &crate::index::store::ProjectIndex, c: &crate::domain::completion::Candidate) -> Option<(crate::ui::project_view::ClassIcon, bool)> {
-    if !matches!(c.kind, CandidateKind::Class | CandidateKind::Interface | CandidateKind::Enum | CandidateKind::Constructor) {
+    // A type parameter isn't the class of its name.
+    if c.scope == Scope::Local || !matches!(c.kind, CandidateKind::Class | CandidateKind::Interface | CandidateKind::Enum | CandidateKind::Constructor) {
         return None;
     }
     let owned = |s: &crate::index::symbols::Symbol| match (&c.owner, s.container.as_deref()) {

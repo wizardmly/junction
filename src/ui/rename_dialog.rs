@@ -158,7 +158,7 @@ impl Render for RenameView {
                     .when_some(o.other.as_ref(), |el, other| el.child(div().flex_none().text_xs().text_color(palette.text_secondary).child(format!("(another symbol: {other})")))),
             );
         }
-        let local = self.target.kind == "variable";
+        let local = matches!(self.target.kind.as_str(), "variable" | "type parameter");
         v_flex()
             .gap_2()
             .child(div().text_sm().child(format!("Rename {} '{}' and its usages to:", self.target.kind, self.target.name)))

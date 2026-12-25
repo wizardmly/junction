@@ -22,6 +22,8 @@ pub struct Local {
     /// A class member (Kotlin `class A(val x: Int)`): used outside the
     /// class too, so Find Usages searches the project.
     pub member: bool,
+    /// Java's or Kotlin's `T` (see [`super::type_parameters`]).
+    pub type_parameter: bool,
 }
 
 /// Identifier node kinds that can name a local.
@@ -233,7 +235,11 @@ pub struct Visible {
 
 /// The locals visible at `offset`, nearest scope first. For completion.
 pub fn visible(lang: Lang, text: &str, offset: usize) -> Vec<Visible> {
-    let Some(tree) = symbols::parse(lang, text) else { return Vec::new() };
+    symbols::parse(lang, text).map(|tree| visible_in(lang, &tree, text, offset)).unwrap_or_default()
+}
+
+/// [`visible`] in `text`, parsed as `tree`.
+pub fn visible_in(lang: Lang, tree: &tree_sitter::Tree, text: &str, offset: usize) -> Vec<Visible> {
     // Only locals whose scope holds `offset` count, so only the outermost
     // such scopes need walking, not the whole file.
     let mut scopes: Vec<Node> = Vec::new();
@@ -460,6 +466,9 @@ pub fn resolve(lang: Lang, text: &str, offset: usize) -> Option<Local> {
     let tree = symbols::parse(lang, text)?;
     let root = tree.root_node();
     let at = root.descendant_for_byte_range(range.start, range.end)?;
+    if let Some(parameter) = super::type_parameters::resolve(lang, text, at) {
+        return Some(parameter);
+    }
     if !is_ident(at.kind()) || is_argument_label(lang, at, text) {
         return None;
     }
@@ -503,7 +512,7 @@ pub fn resolve(lang: Lang, text: &str, offset: usize) -> Option<Local> {
         .map(|n| n.start_byte())
         .collect();
     let member = matches!(scope.kind(), "class_declaration" | "class_body");
-    Some(Local { decl: decl.start_byte(), on_decl: decl.id() == at.id(), uses, member })
+    Some(Local { decl: decl.start_byte(), on_decl: decl.id() == at.id(), uses, member, type_parameter: false })
 }
 
 #[cfg(test)]

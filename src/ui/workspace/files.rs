@@ -1651,8 +1651,8 @@ fn in_place_occurrences(target: &crate::index::service::RenameTarget, path: &str
         return None;
     }
     match target.kind.as_str() {
-        "variable" | "parameter" if target.occurrences.iter().all(|o| o.path == path && o.code && o.other.is_none()) => {}
-        "variable" | "parameter" => return None,
+        "variable" | "parameter" | "type parameter" if target.occurrences.iter().all(|o| o.path == path && o.code && o.other.is_none()) => {}
+        "variable" | "parameter" | "type parameter" => return None,
         // A class (`KotlinMemberInplaceRenameHandler` takes any named
         // declaration; Java's `MemberInplaceRenameHandler` any member).
         kind if is_class(kind) && (path.ends_with(".kt") || path.ends_with(".java")) => {}
