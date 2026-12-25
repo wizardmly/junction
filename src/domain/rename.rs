@@ -71,9 +71,28 @@ pub fn check_new_name(extension: &str, name: &str) -> Result<(), String> {
     if quotable { Ok(()) } else { check_name(extension, name) }
 }
 
+/// Where a 0-based line starts. Counting the line ends of a block at a time
+/// takes a tenth of finding one after another.
+fn line_start(text: &str, line: u32) -> Option<usize> {
+    const BLOCK: usize = 128;
+    let mut left = line as usize;
+    if left == 0 {
+        return Some(0);
+    }
+    for (i, block) in text.as_bytes().chunks(BLOCK).enumerate() {
+        let ends = block.iter().map(|b| u8::from(*b == b'\n')).sum::<u8>() as usize;
+        if ends >= left {
+            let at = block.iter().enumerate().filter(|(_, b)| **b == b'\n').nth(left - 1)?.0;
+            return Some(i * BLOCK + at + 1);
+        }
+        left -= ends;
+    }
+    None
+}
+
 /// The byte offset of a 0-based line and UTF-16 column.
 pub fn offset_of(text: &str, line: u32, col: u32) -> Option<usize> {
-    let start = if line == 0 { 0 } else { text.match_indices('\n').nth(line as usize - 1)?.0 + 1 };
+    let start = line_start(text, line)?;
     let rest = &text[start..];
     let mut units = 0u32;
     for (i, c) in rest.char_indices() {
@@ -173,6 +192,25 @@ mod tests {
         assert!(check_name("kt", "1abc").is_err());
         assert!(check_name("kt", "a-b").is_err());
         assert!(check_name("kt", "").is_err());
+    }
+
+    #[test]
+    fn finds_offsets_by_line_and_column() {
+        let text: String = (0..400).map(|i| format!("{}é𝄞x\n", "-".repeat(i % 7))).collect();
+        let mut start = 0;
+        for (line, row) in text.split('\n').enumerate() {
+            let line = line as u32;
+            assert_eq!(offset_of(&text, line, 0), Some(start), "{line}");
+            if !row.is_empty() {
+                // After the é, and the two units after that.
+                let dashes = line % 7;
+                assert_eq!(offset_of(&text, line, dashes + 1), Some(start + dashes as usize + 2));
+                assert_eq!(offset_of(&text, line, dashes + 3), Some(start + dashes as usize + 6));
+            }
+            start += row.len() + 1;
+        }
+        assert_eq!(offset_of(&text, 401, 0), None);
+        assert_eq!(offset_of("", 0, 0), Some(0));
     }
 
     #[test]

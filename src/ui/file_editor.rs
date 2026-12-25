@@ -30,6 +30,7 @@ pub(crate) mod overrides;
 mod problems;
 mod test_marks;
 mod caret_usages;
+mod reference_colors;
 mod usages_in_file;
 pub use usages_in_file::FindUsagesInFile;
 pub(crate) mod goto_error;
@@ -595,6 +596,7 @@ pub struct FileEditor {
     /// Find Usages in File's usages, for F3 / Shift+F3.
     usages_in_file: Option<usages_in_file::UsagesInFile>,
     braces: brace_match::BraceHighlight,
+    reference_colors: reference_colors::ReferenceColors,
     stripe_lens: stripe_lens::StripeLens,
     /// Where F2 left the caret with a problem's description showing.
     error_popup_at: Option<gpui_kit::component::input::Position>,
@@ -1093,6 +1095,7 @@ impl FileEditor {
                 this.hide_stripe_lens(cx);
                 this.update_markers(cx);
                 this.update_hierarchy(true, cx);
+                this.update_reference_colors(true, cx);
                 this.update_sticky_lines(true, cx);
                 this.update_problems(true, cx);
                 this.update_inspections(true, cx);
@@ -1206,6 +1209,7 @@ impl FileEditor {
             caret_usages: Default::default(),
             usages_in_file: None,
             braces: Default::default(),
+            reference_colors: Default::default(),
             stripe_lens: Default::default(),
             error_popup_at: None,
             import_hint_dismissed: Vec::new(),
@@ -1428,8 +1432,10 @@ impl FileEditor {
                 this.update_hierarchy(false, cx);
                 this.update_previews(false, cx);
             }
+            this.reference_colors_changed(event, cx);
         }));
         self.code_index = Some(index);
+        self.reference_colors_changed(&crate::index::service::IndexEvent::Changed, cx);
         self.update_hierarchy(false, cx);
         self.update_problems(false, cx);
         self.update_inspections(false, cx);
@@ -4037,6 +4043,7 @@ impl Render for FileEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.expire_context_info(cx);
         self.expire_type_info(cx);
+        self.follow_reference_colors(cx);
         self.completion_quiet.set(self.renaming());
         let java_file = self.path.ends_with(".java");
         let palette = cx.palette().clone();

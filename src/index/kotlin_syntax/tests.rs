@@ -310,7 +310,7 @@ fn names_have_the_colors_of_what_they_declare() {
         ("function", vec!["l"]),
         ("number", numbers),
         ("property", vec!["h", "i", "k"]),
-        ("type.parameter", vec!["T", "R"]),
+        ("type.parameter", vec!["T", "R", "T"]),
         ("variable.mutable", vec!["i", "k", "n", "q"]),
     ];
     assert_eq!(colored(text, false), expected);
@@ -327,11 +327,10 @@ fn calls_arguments_labels_and_lambdas_are_colored() {
         ("constant", vec!["n", "p"]),
         ("emphasis.strong", vec!["{", "->", "}", "{", "it", "}", "field"]),
         ("function", vec!["e"]),
-        ("function.call", vec!["f", "m"]),
         ("label.name", vec!["l@", "@l"]),
         ("number", vec!["1", "2", "3"]),
         ("property.access", vec!["i"]),
-        ("variable.mutable", vec!["n"]),
+        ("variable.mutable", vec!["n", "field"]),
     ];
     assert_eq!(colored(text, false), expected);
 }
@@ -362,4 +361,28 @@ fn a_preview_without_a_name_is_a_script_when_only_that_fits() {
 #[test]
 fn doc_links_are_checked() {
     check(&[("/** [a.^] [b.c] [d][e] [f](g) */", &["Identifier expected"])]);
+}
+
+#[test]
+fn names_that_take_the_project_to_tell() {
+    use super::{Reference, Used, references};
+    let told = |text: &str, script: bool| -> Vec<(String, Used, bool)> {
+        references(text, script).into_iter().map(|Reference { range, used, called }| (text[range].to_owned(), used, called)).collect()
+    };
+    let of = |names: &[(&str, Used, bool)]| names.iter().map(|(n, u, c)| ((*n).to_owned(), *u, *c)).collect::<Vec<_>>();
+    use Used::*;
+    // Parameters, variables and type parameters are known where they are
+    // declared and not outside of it.
+    let text = "fun <T> f(a: T, b: B) { val c = a; run { d -> c + d }; g(c, e) }\nval h = c\n";
+    let expected = [("B", Type, false), ("run", Name, true), ("g", Name, true), ("e", Name, false), ("c", Name, false)];
+    assert_eq!(told(text, false), of(&expected));
+    // A class's plain parameters aren't known in its functions.
+    let text = "class A(b: Int, val c: Int) { val d = b; fun e() = b + c }\n";
+    assert_eq!(told(text, false), of(&[("Int", Type, false), ("Int", Type, false), ("b", Name, false), ("c", Name, false)]));
+    let text = "import a.b\nval x = c.d(1 e 2, ::f, \"$g ${h}\") as I.J\n";
+    let expected = [
+        ("a", Import, false), ("b", Import, false), ("c", Name, false), ("d", Member, true), ("e", Infix, false), ("f", Reference, false), ("g", Name, false),
+        ("h", Name, false), ("I", Type, false), ("J", TypeMember, false),
+    ];
+    assert_eq!(told(text, false), of(&expected));
 }

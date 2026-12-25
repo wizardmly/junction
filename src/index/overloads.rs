@@ -124,10 +124,11 @@ pub fn choose(at: &Use, found: &[Found]) -> Option<Chosen> {
         }
         unknown = on_value && distances.is_empty();
         // A property is read, a function is called.
+        let is_type = |i: usize| symbols[i].is_some_and(|(s, _)| s.kind.is_type());
         let callable = |i: usize| symbols[i].is_none_or(|(s, _)| s.kind.is_callable() || s.kind.is_type() && s.kind != SymbolKind::Interface);
         let reference = at.text[..at.range.start].trim_end().ends_with("::");
         if !reference {
-            narrow(&mut keep, &|i| callable(i) == call.is_some());
+            narrow(&mut keep, &|i| callable(i) == call.is_some() || call.is_none() && is_type(i));
         }
     }
     let mut texts: HashMap<&str, Option<String>> = HashMap::new();
@@ -270,8 +271,18 @@ pub(super) fn infix(text: &str, name: &Range<usize>) -> Option<(usize, Range<usi
     }
     let word = left.rsplit(|c: char| !is_word_char(c)).next().unwrap_or_default();
     const KEYWORDS: &[&str] = &["fun", "val", "var", "return", "in", "is", "as", "else", "if", "when", "while", "for", "do", "throw", "class", "object", "interface", "by", "import", "package", "where", "typealias", "case", "new"];
-    if KEYWORDS.contains(&word) {
+    let labeled = left[..left.len() - word.len()].ends_with('@');
+    let next = after.split(|c: char| !is_word_char(c)).next().unwrap_or_default();
+    if KEYWORDS.contains(&word) || labeled || matches!(next, "else" | "is" | "as" | "in") {
         return None;
+    }
+    // `if (a) name -1`: the condition isn't an operand.
+    if left.ends_with(')') {
+        let open = super::nav::unmatched_before(left, left.len() - 1, '(', ')');
+        let head = open.map(|at| left[..at].trim_end()).unwrap_or_default();
+        if ["if", "while", "for", "when", "catch"].iter().any(|k| head.strip_suffix(k).is_some_and(|b| !b.ends_with(|c: char| is_word_char(c) || c == '.'))) {
+            return None;
+        }
     }
     let mut depth = 0;
     let mut quoted = false;
@@ -723,7 +734,7 @@ impl Scope {
     pub(super) const UNKNOWN: u8 = 4;
 
     pub(super) fn of(text: &str) -> Scope {
-        Scope { header: imports::header(text), implicit: imports::implicit_packages(imports::ImportStyle::Kotlin) }
+        Scope { header: super::file_facts::of(Lang::Kotlin, text).header().clone(), implicit: imports::implicit_packages(imports::ImportStyle::Kotlin) }
     }
 
     /// The order the compiler looks in: imported by name, of the file's

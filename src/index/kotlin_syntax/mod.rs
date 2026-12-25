@@ -8,13 +8,16 @@ mod declarations;
 mod expressions;
 mod kdoc;
 mod lexer;
+mod names;
 mod types;
 
 use std::ops::Range;
 
 use colors::Style;
-pub use colors::{colors, file_colors, script_colors};
+pub use colors::{COMPOSABLE, colors, file_colors, script_colors};
 use lexer::{T, Token};
+use names::Note;
+pub use names::{Reference, Used, is_composable_type, references};
 
 /// An error over `range`, empty where something is missing.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -35,13 +38,15 @@ struct Parsed {
     kinds: Vec<T>,
     /// Names and other tokens with a color of their own.
     styled: Vec<(Range<usize>, Style)>,
+    /// What there is to know about names, by the parsed pieces.
+    notes: Vec<Vec<(usize, Note)>>,
     errors: Option<Vec<SyntaxError>>,
 }
 
 fn parse(text: &str, kind: CodeKind) -> Parsed {
     let tokens = lexer::tokens(text);
     let mut kinds: Vec<T> = tokens.iter().map(|t| t.kind).collect();
-    let (mut out, mut styled) = (Vec::new(), Vec::new());
+    let (mut out, mut styled, mut notes) = (Vec::new(), Vec::new(), Vec::new());
     let mut steps = 0;
     // A script's are of its class.
     let inside = Inside { class: matches!(kind, CodeKind::Script), ..Inside::default() };
@@ -61,11 +66,12 @@ fn parse(text: &str, kind: CodeKind) -> Parsed {
             CodeKind::Lambda => parser.function_literal(false, false),
         }
         if parser.gave_up {
-            return Parsed { tokens, kinds, styled, errors: None };
+            return Parsed { tokens, kinds, styled, notes, errors: None };
         }
         parser.finish(&mut out, &mut code);
         steps = parser.steps;
         styled.append(&mut parser.styled);
+        notes.push(parser.notes());
     }
     for doc in tokens.iter().filter(|t| t.kind == T::DocComment) {
         for (link, _) in kdoc::parts(&text[doc.start..doc.end]).into_iter().filter(|(_, part)| *part == kdoc::Part::Link) {
@@ -78,7 +84,7 @@ fn parse(text: &str, kind: CodeKind) -> Parsed {
     }
     out.sort_by_key(|e| (e.range.start, e.range.end));
     out.dedup();
-    Parsed { tokens, kinds, styled, errors: Some(out) }
+    Parsed { tokens, kinds, styled, notes, errors: Some(out) }
 }
 
 /// Code nested deeper isn't looked at.
@@ -98,6 +104,8 @@ struct Code {
 struct Inside {
     /// `field`.
     accessor: bool,
+    /// It is a `var`'s.
+    mutable: bool,
     /// `it`.
     lambda: bool,
     /// Declarations are a class's, not the file's.
@@ -169,6 +177,8 @@ enum What {
     Wrong(usize, &'static str),
     /// The end of code to parse on its own, from this item on.
     Code(usize, CodeKind, Inside),
+    /// Something about the next token, a name; nothing to IntelliJ.
+    Note(Note),
 }
 
 /// Which of the white space and comments around it a node takes in.
@@ -424,7 +434,7 @@ impl<'a> Parser<'a> {
     }
 
     fn missing(&mut self, message: &'static str) {
-        let last = self.items.iter().rev().find(|item| !matches!(item.what, What::Dropped));
+        let last = self.items.iter().rev().find(|item| !matches!(item.what, What::Dropped | What::Note(_)));
         if last.is_some_and(|last| last.at == self.at && matches!(last.what, What::Missing(_))) {
             return;
         }
@@ -498,6 +508,22 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// What there is to know about the name that comes next, if one does.
+    fn note(&mut self, note: Note) {
+        if self.kind().is_some_and(|kind| kind == T::Ident || kind.is_soft()) {
+            self.push(What::Note(note));
+        }
+    }
+
+    /// What was declared since the token `start` is known up to here.
+    fn scope_ends(&mut self, start: usize) {
+        self.push(What::Note(Note::ScopeEnd(start)));
+    }
+
+    fn notes(&self) -> Vec<(usize, Note)> {
+        self.items.iter().filter_map(|item| if let What::Note(note) = item.what { Some((item.at, note)) } else { None }).collect()
+    }
+
     /// The next `n` tokens have this color.
     fn style(&mut self, n: usize, style: Style) {
         if !self.eof() {
@@ -566,7 +592,7 @@ impl<'a> Parser<'a> {
             None => self.tokens[self.range.clone()].last().map_or(0, |t| t.end),
         };
         for (i, item) in self.items.iter().enumerate() {
-            if matches!(item.what, What::Dropped) {
+            if matches!(item.what, What::Dropped | What::Note(_)) {
                 continue;
             }
             let end = item.at.max(previous);

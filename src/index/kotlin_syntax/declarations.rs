@@ -3,6 +3,7 @@
 use super::colors::{ANNOTATION, FUNCTION, MUTABLE, PROPERTY, STATIC, Style};
 use super::lexer::T;
 use super::types::{PARAMETER_NAME_RECOVERY, TYPE_PARAMETER_RECOVERY};
+use super::names::Note;
 use super::{CodeKind, Edge, Item, Parser, Set, What, set};
 
 pub const TOP_LEVEL_FIRST: Set =
@@ -207,12 +208,14 @@ impl Parser<'_> {
             self.eat(T::Semicolon);
             return;
         }
+        self.note(Note::Import);
         self.advance();
         while self.at(T::Dot) && self.ahead(1) != Some(T::Mul) {
             self.advance();
             if self.import_ends("Import must be placed on a single line") {
                 return;
             }
+            self.note(Note::Import);
             let name = self.mark();
             let recovery = set(&[T::As, T::Dot, T::LineEnd]);
             let found =
@@ -288,7 +291,11 @@ impl Parser<'_> {
                 self.class_or_object(false, Name::Required, true, modifiers.enum_, true, color);
             }
             T::Fun => {
+                let start = self.at;
                 self.function(false);
+                if place == Place::Local {
+                    self.push(What::Note(Note::LocalFunction(start)));
+                }
             }
             T::Val | T::Var => return Some(self.property(place)),
             T::LPar | T::LBracket => {
@@ -521,13 +528,16 @@ impl Parser<'_> {
         if !self.deeper() {
             return;
         }
+        let start = self.at;
         self.class_or_object_deep(object, name, optional_body, enum_, keyword, color);
+        self.push(What::Note(Note::Class(start)));
         self.depth -= 1;
     }
 
     fn class_or_object_deep(
         &mut self, object: bool, name: Name, optional_body: bool, enum_: bool, keyword: bool, color: Option<Style>,
     ) {
+        let start = self.at;
         if keyword {
             self.advance();
         } else {
@@ -574,6 +584,7 @@ impl Parser<'_> {
         if self.eat(T::Colon) {
             self.supertypes();
         }
+        self.push(What::Note(Note::ClassHeader(start)));
         let (mark, at) = (self.mark(), self.at);
         self.type_constraints_of(parameters);
         self.wrong_if(mark, object && self.at != at, "Where clause is not allowed for objects");
@@ -681,7 +692,9 @@ impl Parser<'_> {
                 self.wrong("Expecting '{' after 'init'", 0);
             }
         } else if self.at(T::Constructor) {
+            let start = self.at;
             self.secondary_constructor();
+            self.push(What::Note(Note::Function(start)));
         } else if self.at(T::LBrace) {
             self.missing("Expecting member declaration");
             self.block();
@@ -727,6 +740,7 @@ impl Parser<'_> {
     }
 
     fn type_alias(&mut self) {
+        let start = self.at;
         self.advance();
         let recovery = TOP_LEVEL_FIRST.or(set(&[T::Lt, T::Eq, T::Semicolon]));
         self.expect_or(T::Ident, "Type name expected", recovery);
@@ -738,12 +752,13 @@ impl Parser<'_> {
         }
         self.expect_or(T::Eq, "Expecting '='", TOP_LEVEL_FIRST.or(set(&[T::Semicolon])));
         self.type_ref();
+        self.scope_ends(start);
         self.eat(T::Semicolon);
     }
 
     pub fn property(&mut self, place: Place) -> Declared {
         let short = self.at(T::Val) || self.at(T::Var);
-        let mutable = self.kind() == Some(T::Var);
+        let (mutable, start) = (self.kind() == Some(T::Var), self.at);
         if short {
             self.advance();
         }
@@ -778,6 +793,9 @@ impl Parser<'_> {
             if mutable {
                 self.style(1, MUTABLE);
             }
+            if place == Place::Local {
+                self.note(Note::Local { mutable });
+            }
             self.advance();
         } else if !self.eat_or_backtick(T::Ident) {
             self.missing_or_wrong(
@@ -810,13 +828,22 @@ impl Parser<'_> {
             return Declared::Property;
         }
         self.drop(before_name);
-        if place != Place::Local {
-            self.accessors();
+        if place == Place::Local {
+            self.push(What::Note(Note::LocalsFrom(start)));
+        } else {
+            self.accessors(mutable);
+            self.scope_ends(start);
         }
         Declared::Property
     }
 
-    fn accessors(&mut self) {
+    fn accessors(&mut self, mutable: bool) {
+        let outside = std::mem::replace(&mut self.inside.mutable, mutable);
+        self.accessors_rest();
+        self.inside.mutable = outside;
+    }
+
+    fn accessors_rest(&mut self) {
         let ends = self.in_newlines(true, |p| p.eat(T::Semicolon) && p.newline());
         if ends {
             return;
@@ -837,7 +864,7 @@ impl Parser<'_> {
 
     /// `get`, `set` or `field`, unless there was one before.
     fn accessor(&mut self, before: Set) -> Option<T> {
-        let mark = self.mark();
+        let (mark, start) = (self.mark(), self.at);
         self.modifiers(Set::NONE);
         let kind = [T::Get, T::Set, T::Field].into_iter().find(|kind| self.at(*kind));
         let Some(kind) = kind.filter(|kind| !before.has(*kind)) else {
@@ -867,6 +894,7 @@ impl Parser<'_> {
             self.expression();
             self.eat(T::Semicolon);
         }
+        self.push(What::Note(Note::Function(start)));
         self.declared(mark, Edge::Comments);
         Some(kind)
     }
@@ -877,6 +905,7 @@ impl Parser<'_> {
         if setter {
             self.mark();
             self.modifiers(set(&[T::Comma, T::Colon, T::RPar]));
+            self.note(Note::Parameter);
             self.expect_or(T::Ident, "Expecting parameter name", set(&[T::RPar, T::Colon, T::LBrace, T::Eq]));
             if self.eat(T::Colon) {
                 self.type_ref();
@@ -937,6 +966,7 @@ impl Parser<'_> {
         if names == (Destructuring::Short { mutable: true }) {
             self.style_name(MUTABLE);
         }
+        self.note(Note::Local { mutable: names == (Destructuring::Short { mutable: true }) });
         self.expect_or(T::Ident, "Expecting a name", recovery);
         if self.eat(T::Colon) {
             self.type_ref_or(follow);
@@ -951,6 +981,13 @@ impl Parser<'_> {
     /// From `fun` on; false when it has a name and `unnamed` says that it
     /// can't.
     pub fn function(&mut self, unnamed: bool) -> bool {
+        let start = self.at;
+        let found = self.function_rest(unnamed);
+        self.push(What::Note(Note::Function(start)));
+        found
+    }
+
+    fn function_rest(&mut self, unnamed: bool) -> bool {
         self.advance();
         if self.at(T::RBrace) {
             self.missing("Function body expected");

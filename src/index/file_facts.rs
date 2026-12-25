@@ -1,0 +1,187 @@
+//! What is asked about a file's text for each of its names, kept while the
+//! questions are about the same text: coloring a file resolves thousands.
+
+use std::cell::{OnceCell, RefCell};
+use std::collections::{HashMap, HashSet};
+use std::ops::Range;
+use std::rc::Rc;
+
+use super::lang::Lang;
+use super::nav;
+use crate::domain::imports::Header;
+
+/// What is remembered while a [`Keeping`] is there.
+struct Kept {
+    /// The text's address and length.
+    text: (*const u8, usize),
+    files: HashMap<String, Option<String>>,
+    /// The bracket around the end of a line, by the line's end and the
+    /// bracket.
+    around: HashMap<(usize, char), Option<usize>>,
+    brackets: OnceCell<Rc<Brackets>>,
+}
+
+thread_local! {
+    static KEPT: RefCell<Option<Kept>> = const { RefCell::new(None) };
+}
+
+/// While it is there, the files read on this thread, and what is found out
+/// about types in the text, are remembered.
+pub(super) struct Keeping<'a>(#[allow(dead_code)] super::kotlin_types::Keeping<'a>);
+
+pub(super) fn keep(text: &str) -> Keeping<'_> {
+    KEPT.set(Some(Kept { text: (text.as_ptr(), text.len()), files: HashMap::new(), around: HashMap::new(), brackets: OnceCell::new() }));
+    Keeping(super::kotlin_types::keep(text))
+}
+
+impl Drop for Keeping<'_> {
+    fn drop(&mut self) {
+        KEPT.set(None);
+    }
+}
+
+/// The text of the file at `path`, which `read` reads.
+pub(super) fn read(path: &str, read: impl FnOnce() -> Option<String>) -> Option<String> {
+    if let Some(known) = KEPT.with_borrow(|kept| kept.as_ref()?.files.get(path).cloned()) {
+        return known;
+    }
+    let text = read();
+    KEPT.with_borrow_mut(|kept| {
+        if let Some(kept) = kept {
+            kept.files.insert(path.to_owned(), text.clone());
+        }
+    });
+    text
+}
+
+/// Whether `text` is the one kept, or how it starts.
+fn is_kept(kept: &Kept, text: &str) -> bool {
+    kept.text.0 == text.as_ptr() && text.len() <= kept.text.1
+}
+
+/// The `open` bracket around the line's end at `line_end` of `text`, if it
+/// was asked for before.
+pub(super) fn known_around(text: &str, line_end: usize, open: char) -> Option<Option<usize>> {
+    KEPT.with_borrow(|kept| kept.as_ref().filter(|kept| is_kept(kept, text))?.around.get(&(line_end, open)).copied())
+}
+
+/// It is `found` for each of these.
+pub(super) fn remember_around(text: &str, line_ends: &[usize], open: char, found: Option<usize>) {
+    KEPT.with_borrow_mut(|kept| {
+        if let Some(kept) = kept.as_mut().filter(|kept| is_kept(kept, text)) {
+            kept.around.extend(line_ends.iter().map(|end| ((*end, open), found)));
+        }
+    });
+}
+
+/// The kept text's brackets, when `text` is it.
+pub(super) fn brackets(text: &str) -> Option<Rc<Brackets>> {
+    KEPT.with_borrow(|kept| kept.as_ref().filter(|kept| kept.text == (text.as_ptr(), text.len())).map(|kept| kept.brackets.get_or_init(|| Rc::new(Brackets::of(text))).clone()))
+}
+
+/// Which brackets are open where in a text.
+pub(super) struct Brackets {
+    /// The code between strings and comments.
+    code: Vec<Range<usize>>,
+    /// Each bracket that was opened, and the one around it.
+    opened: Vec<(usize, Option<usize>)>,
+    /// The innermost of them after each bracket in the text.
+    after: Vec<(usize, Option<usize>)>,
+}
+
+impl Brackets {
+    fn of(text: &str) -> Self {
+        let mut found = Brackets { code: Vec::new(), opened: Vec::new(), after: Vec::new() };
+        let mut open: Option<usize> = None;
+        for (i, c, _) in super::kotlin_signature::code(text, 0..text.len()) {
+            match found.code.last_mut().filter(|range| range.end == i) {
+                Some(range) => range.end = i + c.len_utf8(),
+                None => found.code.push(i..i + c.len_utf8()),
+            }
+            let is_brace = |at: usize| text[at..].starts_with('{');
+            match c {
+                '(' | '[' | '{' => {
+                    found.opened.push((i, open));
+                    open = Some(found.opened.len() - 1);
+                }
+                ')' | ']' => {
+                    if let Some((_, around)) = open.map(|o| found.opened[o]).filter(|(at, _)| !is_brace(*at)) {
+                        open = around;
+                    }
+                }
+                // An unclosed parenthesis ends with the block it is in.
+                '}' => {
+                    if let Some(brace) = std::iter::successors(open, |o| found.opened[*o].1).find(|o| is_brace(found.opened[*o].0)) {
+                        open = found.opened[brace].1;
+                    }
+                }
+                _ => continue,
+            }
+            found.after.push((i, open));
+        }
+        found
+    }
+
+    /// The brackets open at `at`, outermost first; None in a string or a
+    /// comment.
+    pub fn open_at(&self, at: usize) -> Option<Vec<usize>> {
+        let code = self.code.partition_point(|range| range.end <= at);
+        self.code.get(code).filter(|range| range.start <= at)?;
+        let innermost = self.after[..self.after.partition_point(|(i, _)| *i < at)].last().and_then(|(_, open)| *open);
+        let mut open: Vec<usize> = std::iter::successors(innermost, |o| self.opened[*o].1).map(|o| self.opened[o].0).collect();
+        open.reverse();
+        Some(open)
+    }
+}
+
+pub(super) struct FileFacts {
+    lang: Lang,
+    text: String,
+    hints: OnceCell<Vec<String>>,
+    prose: OnceCell<Vec<Range<usize>>>,
+    words: OnceCell<HashSet<Box<str>>>,
+    header: OnceCell<Header>,
+    scopes: OnceCell<nav::ImportedPackages>,
+}
+
+/// Those of `text`, on this thread.
+pub(super) fn of(lang: Lang, text: &str) -> Rc<FileFacts> {
+    thread_local! {
+        static LAST: RefCell<Option<Rc<FileFacts>>> = const { RefCell::new(None) };
+    }
+    LAST.with(|last| {
+        let mut last = last.borrow_mut();
+        if let Some(facts) = last.as_ref().filter(|facts| facts.lang == lang && facts.text == text) {
+            return facts.clone();
+        }
+        let facts = Rc::new(FileFacts { lang, text: text.to_owned(), hints: OnceCell::new(), prose: OnceCell::new(), words: OnceCell::new(), header: OnceCell::new(), scopes: OnceCell::new() });
+        *last = Some(facts.clone());
+        facts
+    })
+}
+
+impl FileFacts {
+    /// [`nav::import_hints`].
+    pub fn hints(&self) -> &[String] {
+        self.hints.get_or_init(|| nav::import_hints(self.lang, &self.text))
+    }
+
+    /// The comments and strings around the code.
+    pub fn prose(&self) -> &[Range<usize>] {
+        self.prose.get_or_init(|| nav::comments_and_strings(&self.text, self.lang))
+    }
+
+    /// The package and the imports.
+    pub fn header(&self) -> &Header {
+        self.header.get_or_init(|| crate::domain::imports::header(&self.text))
+    }
+
+    pub fn scopes(&self) -> &nav::ImportedPackages {
+        self.scopes.get_or_init(|| nav::ImportedPackages::of(&self.text))
+    }
+
+    /// Whether `word` is somewhere in the text, as a whole word.
+    pub fn mentions(&self, word: &str) -> bool {
+        self.words.get_or_init(|| self.text.split(|c| !nav::is_word_char(c)).filter(|w| !w.is_empty()).map(Into::into).collect()).contains(word)
+    }
+}

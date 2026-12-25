@@ -4,6 +4,7 @@ use super::expressions::{EXPRESSION_FIRST, EXPRESSION_FOLLOW};
 use super::declarations::{Annotations, DECLARATION_FIRST, MODIFIERS, TOP_LEVEL_FIRST};
 use super::colors::{MUTABLE, PROPERTY, TYPE_PARAMETER};
 use super::lexer::T;
+use super::names::{Note, Used};
 use super::{Edge, Parser, Set, set};
 
 const TYPE_RECOVERY: Set = TOP_LEVEL_FIRST.or(set(&[
@@ -116,7 +117,9 @@ impl Parser<'_> {
     }
 
     fn function_type(&mut self) {
+        let start = self.at;
         self.value_parameters(true, true, Set::NONE);
+        self.scope_ends(start);
         self.expect_or(T::Arrow, "Expecting '->' to specify return type of a function type", TYPE_FIRST);
         self.type_ref();
         self.done();
@@ -128,9 +131,12 @@ impl Parser<'_> {
             self.wrong("Expecting an element", 1);
             self.expect_or(T::Dot, "Expecting '.'", set(&[T::Ident, T::LBrace, T::RBrace]));
         }
+        let mut first = true;
         loop {
             let name = self.mark();
             self.at_parenthesized(0, "Mutable", true);
+            self.note(Note::Use(if first { Used::Type } else { Used::TypeMember }));
+            first = false;
             if !self.expect_or(T::Ident, "Expecting type name", TYPE_NAME_RECOVERY) {
                 self.drop(name);
                 break;
@@ -233,6 +239,7 @@ impl Parser<'_> {
         self.mark();
         self.modifiers(set(&[T::Gt, T::Comma, T::Colon]));
         self.style_name(TYPE_PARAMETER);
+        self.note(Note::TypeParameter);
         self.expect_or(T::Ident, "Type parameter name expected", Set::NONE);
         if self.eat(T::Colon) {
             self.type_ref();
@@ -274,6 +281,7 @@ impl Parser<'_> {
         self.annotations(Annotations::DEFAULT);
         let name = self.mark();
         let recovery = TYPE_FIRST.or(set(&[T::LBrace, T::RBrace]));
+        self.note(Note::Use(Used::Type));
         let named =
             self.expect_or(T::Ident, "Expecting type parameter name", recovery.or(set(&[T::Colon, T::Comma])));
         self.done_if(name, named);
@@ -375,7 +383,8 @@ impl Parser<'_> {
     fn value_parameter_or_back(&mut self, back: bool, typed: bool) -> bool {
         let mark = self.mark();
         self.modifiers(set(&[T::Comma, T::Colon, T::Eq, T::RPar]));
-        if self.at(T::Var) || self.at(T::Val) {
+        let property = self.at(T::Var) || self.at(T::Val);
+        if property {
             let mutable = self.kind() == Some(T::Var);
             self.advance();
             if self.at(T::Ident) && self.ahead(1) != Some(T::Lt) {
@@ -384,6 +393,9 @@ impl Parser<'_> {
                     self.style(1, MUTABLE);
                 }
             }
+        }
+        if !back && self.ahead(1) != Some(T::Lt) {
+            self.note(if property { Note::Property } else { Note::Parameter });
         }
         if !self.value_parameter_rest(typed) && back {
             self.back_to(mark);

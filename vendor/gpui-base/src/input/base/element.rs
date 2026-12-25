@@ -2518,11 +2518,6 @@ impl<M: InputModeKind> TextElement<M> {
             state.editor_style.highlight_styles.as_ref(),
         );
 
-        // hover definition style
-        if let Some(hover_style) = M::hover_definition_style(self.state.read(cx), cx) {
-            styles.push(hover_style);
-        }
-
         // Compose tree-sitter, semantic, application, then diagnostic styles.
         styles = gpui::combine_highlights(custom_styles, styles).collect();
         if !state.masked {
@@ -2532,6 +2527,11 @@ impl<M: InputModeKind> TextElement<M> {
                 visible_byte_range.clone(),
             )
             .unwrap_or_default();
+        }
+        // Junction: the definition a click would go to is a link over any
+        // other color of its name.
+        if let Some(hover_style) = M::hover_definition_style(self.state.read(cx), cx) {
+            styles = gpui::combine_highlights(styles, [hover_style]).collect();
         }
         styles = gpui::combine_highlights(diagnostic_styles, styles).collect();
 

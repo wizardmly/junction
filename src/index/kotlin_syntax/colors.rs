@@ -6,6 +6,7 @@
 use std::ops::Range;
 
 use super::lexer::T;
+use super::names::{Declared, names};
 use super::{CodeKind, Parsed, SyntaxError, kdoc, parse};
 
 /// The theme's name of a color.
@@ -14,7 +15,10 @@ pub type Style = &'static str;
 pub const BOLD: Style = "emphasis.strong";
 pub const ANNOTATION: Style = "attribute";
 pub const ARGUMENT: Style = "argument";
+/// A called name. It has the text's color until what it refers to is known.
 pub const CALL: Style = "function.call";
+/// A call of a `@Composable` function.
+pub const COMPOSABLE: Style = "function.composable";
 pub const FUNCTION: Style = "function";
 pub const LABEL: Style = "label.name";
 pub const MUTABLE: Style = "variable.mutable";
@@ -53,6 +57,7 @@ pub fn colors(text: &str) -> Vec<(Range<usize>, Style)> {
 }
 
 fn colors_of(text: &str, parsed: Parsed) -> Vec<(Range<usize>, Style)> {
+    let known = names(text, &parsed).known;
     let Parsed { tokens, kinds, styled, .. } = parsed;
 
     let mut out = Vec::with_capacity(tokens.len() / 2);
@@ -68,7 +73,17 @@ fn colors_of(text: &str, parsed: Parsed) -> Vec<(Range<usize>, Style)> {
             }));
         }
     }
-    out.extend(styled.into_iter().map(|(part, style)| (tokens[part.start].start..tokens[part.end - 1].end, style)));
+    let styled = styled.into_iter().filter(|(_, style)| *style != CALL);
+    out.extend(styled.map(|(part, style)| (tokens[part.start].start..tokens[part.end - 1].end, style)));
+    out.extend(known.iter().filter_map(|(token, what)| {
+        let style = match what {
+            Declared::Local { mutable: true } => MUTABLE,
+            Declared::Composable => COMPOSABLE,
+            Declared::TypeParameter => TYPE_PARAMETER,
+            _ => return None,
+        };
+        Some((tokens[*token].start..tokens[*token].end, style))
+    }));
     out.sort_by_key(|(range, _)| (range.start, std::cmp::Reverse(range.end)));
     out
 }

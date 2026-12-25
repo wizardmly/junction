@@ -3,8 +3,9 @@
 use super::declarations::{
     Annotations, Declared, Destructuring, MODIFIERS, Modifiers, Name, Place,
 };
-use super::colors::{ACCESS, ARGUMENT, BOLD, CALL, LABEL};
+use super::colors::{ACCESS, ARGUMENT, BOLD, CALL, LABEL, MUTABLE};
 use super::lexer::{T, hard_keyword};
+use super::names::{Note, Used};
 use super::types::PARAMETER_NAME_RECOVERY;
 use super::{CodeKind, Edge, Parser, Set, set};
 
@@ -89,6 +90,7 @@ impl Parser<'_> {
         while !self.interrupted() {
             let Some(operator) = self.kind() else { break };
             let Some(next) = precedence(operator).filter(|next| (least..=most).contains(next)) else { break };
+            self.note(Note::Use(Used::Infix));
             self.one_token();
             match operator {
                 T::As | T::AsSafe => {
@@ -160,6 +162,7 @@ impl Parser<'_> {
             self.done();
             return true;
         }
+        self.note(Note::Use(Used::Reference));
         self.simple_name();
         if self.at(T::Lt) {
             let mark = self.mark();
@@ -194,6 +197,9 @@ impl Parser<'_> {
             let word = &self.text[self.tokens[name].start..self.tokens[name].end];
             if (self.inside.lambda && word == "it") || (self.inside.accessor && word == "field") {
                 self.styled.push((name..name + 1, BOLD));
+                if word == "field" && self.inside.mutable {
+                    self.styled.push((name..name + 1, MUTABLE));
+                }
             }
         }
         while !self.interrupted() {
@@ -246,6 +252,7 @@ impl Parser<'_> {
     fn selector(&mut self) {
         let mark = self.mark();
         let name = self.at(T::Ident).then_some(self.at);
+        self.note(Note::Use(Used::Member));
         self.atom();
         let call = !self.newline() && self.call_suffix();
         if let Some(name) = name {
@@ -387,6 +394,7 @@ impl Parser<'_> {
             Some(T::Ident) => {
                 let context = self.at(T::Context) && self.ahead(1) == Some(T::LPar);
                 if !context || !self.local_declaration(true, false) {
+                    self.note(Note::Use(Used::Name));
                     self.simple_name();
                 }
             }
@@ -438,6 +446,7 @@ impl Parser<'_> {
                 self.wrong("Keyword cannot be used as a reference", 1);
             } else {
                 self.mark();
+                self.note(Note::Use(Used::Name));
                 self.expect(T::Ident, "Expecting a name");
                 self.done();
             }
@@ -463,6 +472,7 @@ impl Parser<'_> {
     }
 
     fn when(&mut self) {
+        let start = self.at;
         self.mark();
         self.advance();
         self.in_newlines(false, |p| {
@@ -488,6 +498,7 @@ impl Parser<'_> {
                 p.expect(T::RBrace, "Expecting '}'");
             }
         });
+        self.scope_ends(start);
         self.done();
     }
 
@@ -723,6 +734,7 @@ impl Parser<'_> {
                 self.destructuring(FOLLOW, FOLLOW.or(PARAMETER_NAME_RECOVERY), self.short_or_val());
                 self.done();
             } else {
+                self.note(Note::Parameter);
                 self.expect_or(T::Ident, "Expecting parameter name", set(&[T::Arrow]));
             }
             if self.eat(T::Colon) {
@@ -797,6 +809,7 @@ impl Parser<'_> {
     }
 
     fn for_(&mut self) {
+        let start = self.at;
         self.mark();
         self.advance();
         if self.expect_or(T::LPar, "Expecting '(' to open a loop range", EXPRESSION_FIRST) {
@@ -815,6 +828,7 @@ impl Parser<'_> {
             });
         }
         self.loop_body();
+        self.scope_ends(start);
         self.done();
     }
 
@@ -832,6 +846,7 @@ impl Parser<'_> {
             self.destructuring(FOLLOW, FOLLOW.or(PARAMETER_NAME_RECOVERY), self.short_or_val());
             self.done();
         } else {
+            self.note(Note::Parameter);
             self.expect_or(T::Ident, "Expecting a variable name", set(&[T::Colon, T::In]));
             if self.eat(T::Colon) {
                 self.type_ref_or(set(&[T::In]));
@@ -861,6 +876,7 @@ impl Parser<'_> {
         let mut ends = false;
         while self.at(T::Catch) {
             ends = true;
+            let start = self.at;
             self.mark();
             self.advance();
             if self.at_set(TRY_CATCH_RECOVERY) {
@@ -882,6 +898,7 @@ impl Parser<'_> {
             } else {
                 self.missing("Expecting a block: { ... }");
             }
+            self.scope_ends(start);
             self.done();
         }
         if self.at(T::Finally) {

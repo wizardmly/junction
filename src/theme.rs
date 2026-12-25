@@ -347,7 +347,15 @@ pub(crate) fn editor_colors(dark: bool) -> gpui_kit::component::highlighter::Hig
             ("comment.doc.markup", italic("#68a67e")),
             ("comment.doc.reference", italic(text)),
             ("comment.doc.tag", italic("#67a37c")),
+            ("function.composable", style("#6bb38a")),
+            ("function.dsl1", style(keyword)),
+            ("function.dsl2", style("#c77dbb")),
+            ("function.dsl3", style("#0da19e")),
+            ("function.dsl4", style("#b3ae60")),
+            ("function.extension", italic("#57aaf7")),
+            ("function.member", style(text)),
             ("function.static", serde_json::json!({ "font_style": "italic" })),
+            ("function.top", italic(text)),
             ("label.name", style("#32b8af")),
             ("type.parameter", style("#16baac")),
             ("variable.captured", serde_json::json!({ "color": field, "underline": "#9e6294" })),
@@ -361,7 +369,15 @@ pub(crate) fn editor_colors(dark: bool) -> gpui_kit::component::highlighter::Hig
             ("comment.doc.markup", serde_json::json!({ "background": "#e2ffe2" })),
             ("comment.doc.reference", italic("#000000")),
             ("comment.doc.tag", underline("#999999")),
+            ("function.composable", style("#009900")),
+            ("function.dsl1", style(keyword)),
+            ("function.dsl2", style("#74118c")),
+            ("function.dsl3", style("#008080")),
+            ("function.dsl4", style("#800000")),
+            ("function.extension", italic("#00627a")),
+            ("function.member", style(text)),
             ("function.static", serde_json::json!({ "font_style": "italic" })),
+            ("function.top", italic("#00627a")),
             ("label.name", style("#4a86e8")),
             ("type.parameter", style("#007e8a")),
             ("variable.captured", style("#851691")),
@@ -382,6 +398,10 @@ fn editor_colors_parse() {
         let theme = editor_colors(dark);
         let syntax = &theme.style.syntax;
         assert!(syntax.keyword.is_some() && syntax.argument.is_some() && syntax.label_name.is_some());
+        for name in ["composable", "dsl1", "dsl2", "dsl3", "dsl4", "extension", "member", "top"] {
+            let style = syntax.style(&format!("function.{name}"));
+            assert!(style.is_some_and(|style| style != syntax.style("function").unwrap()), "{name}");
+        }
         assert!(syntax.style("variable.mutable").is_some_and(|s| s.underline.is_some() && s.color.is_none()));
         assert!(theme.style.editor_background.is_some());
     }

@@ -9,7 +9,7 @@ use super::nav::{code_before, is_word_char, unmatched_before};
 
 /// The code characters of `text` in `range`, with how deep in brackets
 /// each is: strings and comments are left out.
-fn code(text: &str, range: Range<usize>) -> Vec<(usize, char, i32)> {
+pub(super) fn code(text: &str, range: Range<usize>) -> Vec<(usize, char, i32)> {
     let mut out = Vec::new();
     let mut depth = 0;
     let mut chars = text[range.clone()].char_indices().peekable();
@@ -75,6 +75,9 @@ fn code(text: &str, range: Range<usize>) -> Vec<(usize, char, i32)> {
 /// None for a place in a string or a comment. An unclosed parenthesis
 /// ends with the block it is in.
 pub(super) fn open_brackets(text: &str, places: &[usize]) -> Vec<Option<Vec<usize>>> {
+    if let Some(brackets) = super::file_facts::brackets(text) {
+        return places.iter().map(|at| brackets.open_at(*at)).collect();
+    }
     let mut out = vec![None; places.len()];
     let mut open: Vec<usize> = Vec::new();
     let mut next = 0;
@@ -550,6 +553,11 @@ pub(super) fn tail(text: &str, end: usize) -> Option<(Tail, usize)> {
             let from = if text[..end].ends_with("\"\"\"") { text[..end - 3].rfind("\"\"\"") } else { opening_quote(&text[line..end]).map(|i| line + i) };
             return Some((Tail::Text, from?));
         }
+        if text[..end].ends_with('\'') {
+            let line = text[..end].rfind('\n').map_or(0, |i| i + 1);
+            static CHARACTER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"'(?:[^'\\]|\\u[0-9A-Fa-f]{4}|\\.)'$").unwrap());
+            return CHARACTER.find(&text[line..end]).map(|found| (Tail::Literal("Char"), line + found.start()));
+        }
     }
     let begin = text[..end].rfind(|c: char| !is_word_char(c)).map_or(0, |i| i + text[i..].chars().next().map_or(1, char::len_utf8));
     let word = &text[begin..end];
@@ -563,7 +571,7 @@ pub(super) fn tail(text: &str, end: usize) -> Option<(Tail, usize)> {
         let decimal = text[..begin].ends_with('.') && text[..begin - 1].ends_with(|c: char| c.is_ascii_digit());
         let start = if decimal { text[..begin - 1].rfind(|c: char| !is_word_char(c)).map_or(0, |i| i + 1) } else { begin };
         let ty = match word.chars().last() {
-            _ if word.starts_with("0x") => "Int",
+            _ if word.starts_with("0x") && !word.ends_with('L') => "Int",
             Some('f' | 'F') => "Float",
             Some('L') => "Long",
             _ if decimal => "Double",

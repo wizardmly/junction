@@ -10,6 +10,8 @@ pub mod symbols;
 pub mod bridge;
 mod broken_bodies;
 pub mod java_syntax;
+mod file_facts;
+pub mod kotlin_reference_colors;
 pub mod kotlin_syntax;
 pub mod store;
 pub mod libraries;
