@@ -70,13 +70,13 @@ impl Workspace {
             .collect();
         let workspace = cx.entity().downgrade();
         let find_title = title.split(" (").next().unwrap_or(title).trim_start_matches("Choose ").to_owned();
-        let on_find: std::rc::Rc<dyn Fn(&mut Window, &mut gpui_kit::App)> = std::rc::Rc::new(move |_, cx| {
+        let on_find: std::rc::Rc<dyn Fn(&mut Window, &mut gpui_kit::App)> = std::rc::Rc::new(move |window, cx| {
             let items = items.clone();
             let find_title = find_title.clone();
             workspace
                 .update(cx, |this, cx| {
                     this.find.update(cx, |view, cx| view.show_items(find_title, items, cx));
-                    this.show_find_window(cx);
+                    this.show_find_window(window, cx);
                     cx.notify();
                 })
                 .ok();
@@ -181,18 +181,18 @@ impl Workspace {
                 let (index, text, offset) = (self.code_index.clone(), text.clone(), *offset);
                 let _ = index;
                 self.find.update(cx, |view, cx| view.find_usages(path, text, offset, cx));
-                self.show_find_window(cx);
+                self.show_find_window(window, cx);
                 cx.notify();
             }
             FileEditorEvent::PreviewRefactoring { word, header, occurrences, run } => {
                 let (word, header, occurrences, run) = (word.clone(), header.clone(), occurrences.clone(), run.clone());
                 self.find.update(cx, |find, cx| find.show_refactoring(word, header, occurrences, run, cx));
-                self.show_find_window(cx);
+                self.show_find_window(window, cx);
             }
             FileEditorEvent::ShowItems { title, items } => {
                 let (title, items) = (title.clone(), items.clone());
                 self.find.update(cx, |view, cx| view.show_items(title, items, cx));
-                self.show_find_window(cx);
+                self.show_find_window(window, cx);
                 cx.notify();
             }
             FileEditorEvent::Rename { text, offset, dialog } => {
@@ -654,7 +654,7 @@ impl Workspace {
                                 changed.retain(|p| p != from);
                                 changed.push(from.clone());
                             }
-                            this.files_changed(changed, window, cx);
+                            this.files_rewritten(changed, false, window, cx);
                             window.push_notification(Notification::info("Rename undone").title("Rename"), cx);
                         }
                     })
@@ -712,7 +712,7 @@ impl Workspace {
                     });
                     let on_ok = apply.clone();
                     let preview_workspace = cx.entity().downgrade();
-                    let on_preview = move |request: crate::ui::rename_dialog::RenameRequest, _: &mut Window, cx: &mut App| {
+                    let on_preview = move |request: crate::ui::rename_dialog::RenameRequest, window: &mut Window, cx: &mut App| {
                         let header = format!("Rename {kind} '{}' to '{}' — {}", request.old, request.new, crate::domain::rename::summary(&request.occurrences.iter().collect::<Vec<_>>()));
                         let apply = apply.clone();
                         let crate::ui::rename_dialog::RenameRequest { old, new, declaration, occurrences, rename_file, rename_variables, rename_inheritors, rename_tests } = request;
@@ -727,7 +727,7 @@ impl Workspace {
                         preview_workspace
                             .update(cx, |this, cx| {
                                 this.find.update(cx, |find, cx| find.show_refactoring(word, header, occurrences, run, cx));
-                                this.show_find_window(cx);
+                                this.show_find_window(window, cx);
                             })
                             .ok();
                     };
@@ -1013,7 +1013,7 @@ impl Workspace {
         if !changed.contains(&here) {
             changed.push(here.clone());
         }
-        self.files_changed(changed, window, cx);
+        self.files_rewritten(changed, false, window, cx);
         // Redo (Ctrl+Shift+Z) in this file now redoes the whole rename.
         for editor in self.editors_of(&here, cx) {
             editor.update(cx, |e, cx| e.expect_redo_rename(cx));
@@ -1063,7 +1063,7 @@ impl Workspace {
         if !changed.contains(&redo.path) {
             changed.push(redo.path.clone());
         }
-        self.files_changed(changed, window, cx);
+        self.files_rewritten(changed, false, window, cx);
         // And Undo undoes it once more.
         for editor in self.editors_of(&redo.path, cx) {
             editor.update(cx, |e, cx| e.expect_undo_rename(cx));
@@ -1092,31 +1092,41 @@ impl Workspace {
     }
 
     pub(super) fn files_changed(&mut self, paths: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.files_rewritten(paths, true, window, cx);
+    }
+
+    /// Files were written on disk; without `undoable`, Undo in their open
+    /// editors no longer reaches the text from before.
+    fn files_rewritten(&mut self, paths: Vec<String>, undoable: bool, window: &mut Window, cx: &mut Context<Self>) {
         for path in &paths {
             self.recently_changed.touch(path);
             let path = path.clone();
             self.code_index.update(cx, |index, cx| index.refresh_file(&path, cx));
         }
         self.model.update(cx, |m, cx| m.reload(cx));
-        // Unmodified tabs of changed files reload from disk.
+        // Unmodified tabs of changed files take the new text; an image is
+        // read anew.
+        for editor in paths.iter().flat_map(|p| self.editors_of(p, cx)).collect::<Vec<_>>() {
+            let e = editor.read(cx);
+            if e.revision().is_none() && e.has_text() && !e.is_dirty(cx) {
+                editor.update(cx, |e, cx| e.reload_from_disk(undoable, window, cx));
+            }
+        }
         let stale: Vec<usize> = (0..self.editors.len())
             .filter(|&i| {
                 let e = self.editors[i].view.read(cx);
-                e.revision().is_none() && paths.iter().any(|p| p == e.path()) && !e.is_dirty(cx)
+                e.revision().is_none() && !e.has_text() && paths.iter().any(|p| p == e.path())
             })
             .collect();
         for ix in stale {
             let old = self.editors[ix].view.clone();
-            let (path, (line, col)) = (old.read(cx).path().to_owned(), old.read(cx).cursor(cx));
+            let path = old.read(cx).path().to_owned();
             let model = self.model.read(cx);
             let Some((repository, own)) = model.route(&path).or_else(|| model.project_repository().cloned().map(|r| (r, path.clone()))) else { break };
             let view = cx.new(|cx| FileEditor::new(repository, own, path, None, window, cx));
             let subscription = cx.subscribe_in(&view, window, Self::on_file_editor_event);
             let index = self.code_index.clone();
-            view.update(cx, |editor, cx| {
-                editor.attach_index(index, cx);
-                editor.go_to(line, col, window, cx);
-            });
+            view.update(cx, |editor, cx| editor.attach_index(index, cx));
             let tab = &mut self.editors[ix];
             tab.view = view;
             tab._subscription = subscription;
@@ -1147,6 +1157,7 @@ impl Workspace {
         for (g, ix, path) in retargeted {
             let old = if g == 0 { self.editors[ix].view.clone() } else { self.split.as_ref().map(|s| s.editors[ix].view.clone()).expect("split") };
             let (line, col) = old.read(cx).cursor(cx);
+            let focused = old.read(cx).is_focused(window, cx);
             let unsaved = old.read(cx).is_dirty(cx).then(|| old.read(cx).text(cx));
             let model = self.model.read(cx);
             let Some((repository, own)) = model.route(&path).or_else(|| model.project_repository().cloned().map(|r| (r, path.clone()))) else { continue };
@@ -1158,7 +1169,10 @@ impl Workspace {
                 if let Some(text) = unsaved {
                     editor.set_text(text, window, cx);
                 }
-                editor.go_to(line, col, window, cx);
+                editor.put_caret(line, col, cx);
+                if focused {
+                    editor.focus(window, cx);
+                }
             });
             let tab = if g == 0 { &mut self.editors[ix] } else { &mut self.split.as_mut().expect("split").editors[ix] };
             tab.view = view;
@@ -1210,8 +1224,13 @@ impl Workspace {
     }
 
     /// Shows search results: the Find tool window opens on its side.
-    pub(super) fn show_find_window(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn show_find_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.tools.open(ToolWindow::Find);
+        self.focus_tool(ToolWindow::Find, window, cx);
+        // From a popup, which gives the focus back when it closes.
+        if self.popup_opener.is_some() {
+            self.popup_opener = window.focused(cx);
+        }
         cx.notify();
     }
 
@@ -1235,7 +1254,7 @@ impl Workspace {
                 match crate::domain::project_files::class_declaration(&text, &stem) {
                     Some(offset) => {
                         self.find.update(cx, |view, cx| view.find_usages(path, text, offset, cx));
-                        self.show_find_window(cx);
+                        self.show_find_window(window, cx);
                         cx.notify();
                     }
                     None => window.push_notification(Notification::info(format!("No class {stem} declared in the file")).title("Find Usages"), cx),

@@ -525,8 +525,7 @@ impl FileEditor {
         self.focus(window, cx);
         match choice {
             Choice::Fix(fix) => self.state.update(cx, |state, cx| {
-                state.set_selected_range(range, cx);
-                state.replace(&fix.replacement, window, cx);
+                state.edit_range(range, &fix.replacement, window, cx);
             }),
             Choice::Surround(surrounder, _, expression) => self.surround(surrounder, range, expression, window, cx),
             Choice::LiveTemplate(template, _) => self.surround_with_template(template, range, window, cx),
@@ -571,8 +570,7 @@ impl FileEditor {
                     return;
                 }
                 self.state.update(cx, |state, cx| {
-                    state.set_selected_range(fix.range.clone(), cx);
-                    state.replace(&fix.replacement, window, cx);
+                    state.edit_range(fix.range.clone(), &fix.replacement, window, cx);
                 });
             }
             Choice::InPlace(plan, all) => self.introduce_in_place(plan, all, window, cx),
@@ -580,8 +578,7 @@ impl FileEditor {
                 let text = self.text(cx);
                 let (replaced, replacement, shift) = super::with_imports(crate::domain::imports::ImportStyle::Kotlin, &text, intention.range.clone(), &intention.replacement, &imports);
                 self.state.update(cx, |state, cx| {
-                    state.set_selected_range(replaced, cx);
-                    state.replace(&replacement, window, cx);
+                    state.edit_range(replaced, &replacement, window, cx);
                     state.set_selected_range(intention.caret + shift..intention.caret + shift, cx);
                 });
             }
@@ -605,8 +602,7 @@ impl FileEditor {
                                 let start = literal.range.start + shift;
                                 let selection = select.map_or(start + with.len()..start + with.len(), |r| start + r.start..start + r.end);
                                 this.state.update(cx, |state, cx| {
-                                    state.set_selected_range(replaced, cx);
-                                    state.replace(&replacement, window, cx);
+                                    state.edit_range(replaced, &replacement, window, cx);
                                     state.set_selected_range(selection, cx);
                                 });
                                 this.focus(window, cx);
@@ -631,8 +627,7 @@ impl FileEditor {
                         editor
                             .update(cx, |this, cx| {
                                 this.state.update(cx, |state, cx| {
-                                    state.set_selected_range(range.clone(), cx);
-                                    state.replace(&format!("@string/{name}"), window, cx);
+                                    state.edit_range(range.clone(), &format!("@string/{name}"), window, cx);
                                 });
                                 this.focus(window, cx);
                             })
@@ -643,8 +638,7 @@ impl FileEditor {
                 );
             }
             Choice::LayoutFix(fix) => self.state.update(cx, |state, cx| {
-                state.set_selected_range(fix.edit.range.clone(), cx);
-                state.replace(&fix.edit.replacement, window, cx);
+                state.edit_range(fix.edit.range.clone(), &fix.edit.replacement, window, cx);
                 state.set_selected_range(fix.edit.caret..fix.edit.caret, cx);
                 // Insert required attribute's template: the value's choices.
                 if fix.then == crate::domain::layout_inspections::Then::Complete {
@@ -652,8 +646,7 @@ impl FileEditor {
                 }
             }),
             Choice::Intention(intention) | Choice::Unwrap(intention) => self.state.update(cx, |state, cx| {
-                state.set_selected_range(intention.range.clone(), cx);
-                state.replace(&intention.replacement, window, cx);
+                state.edit_range(intention.range.clone(), &intention.replacement, window, cx);
                 state.set_selected_range(intention.caret..intention.caret, cx);
             }),
         }
@@ -912,8 +905,7 @@ impl FileEditor {
             caret -= 1;
         }
         self.state.update(cx, |state, cx| {
-            state.set_selected_range(start..old_end, cx);
-            state.replace(replacement, window, cx);
+            state.edit_range(start..old_end, replacement, window, cx);
             state.set_selected_range(caret..caret, cx);
         });
     }
@@ -940,8 +932,7 @@ impl FileEditor {
         let cursor = self.state.read(cx).cursor();
         let cursor = if cursor >= at { cursor + insert.len() } else { cursor };
         self.state.update(cx, |state, cx| {
-            state.set_selected_range(at..at, cx);
-            state.replace(&insert, window, cx);
+            state.edit_range(at..at, &insert, window, cx);
             state.set_selected_range(cursor..cursor, cx);
         });
     }

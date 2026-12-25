@@ -364,8 +364,7 @@ impl FileEditor {
         let replacement = text[start..new_end].to_owned();
         let members_at = members_at + text[members_at..].len() - text[members_at..].trim_start().len();
         self.state.update(cx, |state, cx| {
-            state.set_selected_range(start..old_end, cx);
-            state.replace(replacement, window, cx);
+            state.edit_range(start..old_end, replacement, window, cx);
             state.set_selected_range(members_at..members_at, cx);
         });
         cx.notify();

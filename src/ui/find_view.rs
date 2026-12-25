@@ -14,14 +14,16 @@ use gpui_kit::component::{
     Disableable as _, Icon, Selectable as _, Sizable as _, WindowExt as _, h_flex,
     button::{Button, ButtonVariants as _},
     input::{Editor, EditorState},
+    menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem},
     v_flex,
 };
 use gpui_kit::{
-    AppContext as _, Context, Entity, EventEmitter, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    StatefulInteractiveElement as _, Styled as _, Task, Window, div, prelude::FluentBuilder as _, px, relative, uniform_list,
+    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    StatefulInteractiveElement as _, Styled as _, Task, UniformListScrollHandle, Window, div, prelude::FluentBuilder as _, px, relative, uniform_list,
 };
 
 use crate::domain::rename::Occurrence;
+use crate::domain::tree_keys::{TreeMove, TreeRow, tree_move};
 use crate::index::nav::{Target, Usage};
 use crate::index::service::CodeIndex;
 use crate::index::text_search::{SearchResult, TextMatch};
@@ -63,7 +65,10 @@ struct FindTab {
     marks: Rc<Vec<Option<Range<usize>>>>,
     searching: bool,
     collapsed: HashSet<String>,
-    excluded: HashSet<(String, u32)>,
+    /// Results left out of a replacement or refactoring, shown struck
+    /// through (Exclude), and taken off the list (Remove).
+    excluded: HashSet<usize>,
+    removed: HashSet<usize>,
     selected: Option<usize>,
     _task: Option<Task<()>>,
 }
@@ -87,24 +92,33 @@ pub struct FindView {
     /// The previewed file, and the result it shows.
     preview: Option<(String, Entity<EditorState>)>,
     previewed: Option<Target>,
+    focus: FocusHandle,
+    scroll: UniformListScrollHandle,
+}
+
+impl Focusable for FindView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
 }
 
 const WINDOW_LIMIT: usize = 20_000;
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 enum Row {
     Root(String),
     Group(String, usize),
     Dir(String, usize),
-    File { path: String, count: usize, indent: usize },
+    /// `key`: what it is folded by, as a file may be in several groups.
+    File { path: String, count: usize, indent: usize, key: String },
     Usage(usize, usize),
     Text(usize, usize),
     Item(usize),
 }
 
 impl FindView {
-    pub fn new(index: Entity<CodeIndex>) -> Self {
-        Self { index, tabs: Vec::new(), active: 0, group_by_directory: true, show_preview: true, preview: None, previewed: None }
+    pub fn new(index: Entity<CodeIndex>, cx: &mut Context<Self>) -> Self {
+        Self { index, tabs: Vec::new(), active: 0, group_by_directory: true, show_preview: true, preview: None, previewed: None, focus: cx.focus_handle(), scroll: UniformListScrollHandle::new() }
     }
 
     fn place(&mut self, tab: FindTab, new_tab: bool) -> usize {
@@ -128,7 +142,9 @@ impl FindView {
             searching: true,
             collapsed: HashSet::new(),
             excluded: HashSet::new(),
-            selected: None,
+            removed: HashSet::new(),
+            // As in IntelliJ (`TreeUtil.promiseSelectFirst`).
+            selected: Some(0),
             _task: None,
         }
     }
@@ -165,10 +181,12 @@ impl FindView {
         let title = format!("{} '{}'", if request.replacement.is_some() { "Replace" } else { "Find" }, request.query.text);
         let new_tab = request.new_tab;
         let ix = self.place(Self::empty_tab(title, Content::Text { request: request.clone(), result: Rc::default() }), new_tab);
-        self.run_text(ix, cx);
+        self.run_text(ix, Default::default(), cx);
     }
 
-    fn run_text(&mut self, ix: usize, cx: &mut Context<Self>) {
+    /// Searches (again). `left_out`: the (path, line's text) of results to
+    /// exclude and to remove once found.
+    fn run_text(&mut self, ix: usize, left_out: (HashSet<(String, String)>, HashSet<(String, String)>), cx: &mut Context<Self>) {
         let Some(tab) = self.tabs.get_mut(ix) else { return };
         let Content::Text { request, .. } = &tab.content else { return };
         let request = request.clone();
@@ -188,6 +206,13 @@ impl FindView {
                             Some(r) => format!("Occurrences of '{}' to be replaced with '{}' in {} — {}{plus} {}", request.query.text, r, request.scope_label, found.matches.len(), if found.matches.len() == 1 { "result" } else { "results" }),
                             None => format!("Occurrences of '{}' in {} — {}{plus} {}", request.query.text, request.scope_label, found.matches.len(), if found.matches.len() == 1 { "result" } else { "results" }),
                         };
+                        let find = |of: &HashSet<(String, String)>| -> HashSet<usize> {
+                            if of.is_empty() {
+                                return HashSet::new();
+                            }
+                            (0..found.matches.len()).filter(|&i| of.contains(&(found.matches[i].path.clone(), found.matches[i].text.clone()))).collect()
+                        };
+                        (tab.excluded, tab.removed) = (find(&left_out.0), find(&left_out.1));
                         *result = Rc::new(found);
                     }
                     Err(error) => {
@@ -195,7 +220,6 @@ impl FindView {
                         *result = Rc::default();
                     }
                 }
-                tab.excluded.clear();
                 cx.notify();
             })
             .ok();
@@ -233,7 +257,7 @@ impl FindView {
     fn do_refactor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.tabs.get(self.active) else { return };
         let Some(refactoring) = tab.refactoring.clone() else { return };
-        let kept = refactoring.occurrences.into_iter().filter(|o| !tab.excluded.contains(&(o.path.clone(), o.line))).collect();
+        let kept = refactoring.occurrences.into_iter().enumerate().filter(|(i, _)| !tab.left_out(*i)).map(|(_, o)| o).collect();
         let ix = self.active;
         self.close_tab(ix, cx);
         (refactoring.run)(kept, window, cx);
@@ -253,14 +277,13 @@ impl FindView {
     fn rows(&self) -> Vec<Row> {
         let Some(tab) = self.tabs.get(self.active) else { return Vec::new() };
         let mut rows = Vec::new();
-        let excluded = excluded_lines(&tab.excluded);
         match &tab.content {
             Content::Usages(_, usages) => {
                 let mut last_group = None;
                 let mut last_file = None;
                 let mut last_line = None;
                 // Counted in one pass: this runs on every frame, over up to thousands of usages.
-                let kept: Vec<(usize, &Usage)> = usages.iter().enumerate().filter(|(_, u)| !excluded.contains(&(u.path.as_str(), u.line))).collect();
+                let kept: Vec<(usize, &Usage)> = usages.iter().enumerate().filter(|(i, _)| !tab.removed.contains(i)).collect();
                 let mut per_group: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
                 let mut per_file: std::collections::HashMap<(&str, &str), usize> = std::collections::HashMap::new();
                 for (_, u) in &kept {
@@ -273,27 +296,35 @@ impl FindView {
                         last_group = Some(u.group.as_str());
                         last_file = None;
                     }
+                    if tab.collapsed.contains(&format!("g:{}", u.group)) {
+                        continue;
+                    }
+                    let key = format!("{}:{}", u.group, u.path);
+                    let open = !tab.collapsed.contains(&key);
                     if last_file != Some(u.path.as_str()) {
                         let count = per_file[&(u.group.as_str(), u.path.as_str())];
-                        rows.push(Row::File { path: u.path.clone(), count, indent: 1 });
+                        rows.push(Row::File { path: u.path.clone(), count, indent: 1, key });
                         last_file = Some(u.path.as_str());
                         last_line = None;
                     }
                     // Usages on one line share its row (IntelliJ's merged duplicate lines).
-                    if !tab.collapsed.contains(&u.path) && last_line.replace(u.line) != Some(u.line) {
+                    if open && last_line.replace(u.line) != Some(u.line) {
                         rows.push(Row::Usage(i, 2));
                     }
                 }
             }
             Content::Text { request, result } => {
-                let visible: Vec<(usize, &TextMatch)> = result.matches.iter().enumerate().filter(|(_, m)| !excluded.contains(&(m.path.as_str(), m.line))).collect();
+                let visible: Vec<(usize, &TextMatch)> = result.matches.iter().enumerate().filter(|(i, _)| !tab.removed.contains(i)).collect();
                 if result.matches.is_empty() {
                     return rows;
                 }
                 rows.push(Row::Root(format!("Found Occurrences in {}", request.scope_label)));
+                if tab.collapsed.contains("root") {
+                    return rows;
+                }
                 let mut by_dir: BTreeMap<&str, Vec<(usize, &TextMatch)>> = BTreeMap::new();
                 for (i, m) in &visible {
-                    let dir = if self.group_by_directory { m.path.rsplit_once(['/', '\\']).map_or("", |(d, _)| d) } else { "" };
+                    let dir = directory(&m.path, self.group_by_directory);
                     by_dir.entry(dir).or_default().push((*i, m));
                 }
                 for (dir, hits) in by_dir {
@@ -310,7 +341,7 @@ impl FindView {
                     while k < hits.len() {
                         let path = hits[k].1.path.clone();
                         let count = hits[k..].iter().take_while(|(_, m)| m.path == path).count();
-                        rows.push(Row::File { path: path.clone(), count, indent: file_indent });
+                        rows.push(Row::File { path: path.clone(), count, indent: file_indent, key: path.clone() });
                         if !tab.collapsed.contains(&path) {
                             for (i, _) in &hits[k..k + count] {
                                 rows.push(Row::Text(*i, file_indent + 1));
@@ -320,7 +351,7 @@ impl FindView {
                     }
                 }
             }
-            Content::Items(items) => rows.extend((0..items.len()).map(Row::Item)),
+            Content::Items(items) => rows.extend((0..items.len()).filter(|i| !tab.removed.contains(i)).map(Row::Item)),
         }
         rows
     }
@@ -341,50 +372,105 @@ impl FindView {
         let Some(row) = rows.get(ix).cloned() else { return };
         let Some(tab) = self.tabs.get_mut(self.active) else { return };
         tab.selected = Some(ix);
-        // As in IntelliJ, a click selects; a double click folds a folder
-        // (its arrow folds on one click) or opens a file.
-        if open && matches!(row, Row::Dir(..)) {
-            self.fold(ix, cx);
-            return;
-        }
-        if open || matches!(row, Row::Usage(..) | Row::Text(..) | Row::Item(_)) {
-            if let Some(target) = self.row_target(&row) {
-                cx.emit(OpenTarget(target));
+        // As in IntelliJ, a click selects, shown in the preview; a double
+        // click folds a folder (its arrow folds on one click) or opens.
+        if open {
+            match self.row_target(&row) {
+                Some(target) => cx.emit(OpenTarget(target)),
+                None => self.fold(ix, cx),
             }
         }
         cx.notify();
     }
 
-    /// Folds or unfolds a folder or file row (its arrow, or a double click on a folder).
+    /// The arrow keys, Enter and F4, as in IntelliJ's usage tree.
+    fn on_key(&mut self, event: &gpui_kit::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let k = &event.keystroke;
+        let replacing = matches!(self.tabs.get(self.active).map(|t| &t.content), Some(Content::Text { request, .. }) if request.replacement.is_some());
+        match (k.key.as_str(), k.modifiers.control && k.modifiers.alt) {
+            ("down", true) => self.step(1, cx),
+            ("up", true) => self.step(-1, cx),
+            // The preview has the focus.
+            _ if !self.focus.is_focused(window) => return,
+            ("x", _) if k.modifiers.secondary() && !k.modifiers.shift && !k.modifiers.alt => self.remove_selected(cx),
+            ("enter", _) if replacing && k.modifiers.alt && !k.modifiers.secondary() && !k.modifiers.shift => self.replace(true, window, cx),
+            ("enter", _) if replacing && k.modifiers.alt && !k.modifiers.secondary() => self.replace_all(window, cx),
+            _ if k.modifiers.modified() => return,
+            ("delete", _) => self.exclude_selected(true, cx),
+            ("insert", _) => self.exclude_selected(false, cx),
+            ("enter" | "f4", _) => {
+                if let Some(ix) = self.tabs.get(self.active).and_then(|t| t.selected) {
+                    self.click(ix, true, cx);
+                }
+            }
+            (key, _) => {
+                let rows = self.rows();
+                let Some(tab) = self.tabs.get_mut(self.active) else { return };
+                let shape: Vec<TreeRow> = rows.iter().map(|row| TreeRow { depth: row.depth(), open: row.key().map(|key| !tab.collapsed.contains(&key)) }).collect();
+                let page = (f32::from(self.scroll.0.borrow().base_handle.bounds().size.height) / row_height()) as usize;
+                match tree_move(&shape, tab.selected, key, page) {
+                    Some(TreeMove::Select(ix)) => {
+                        tab.selected = Some(ix);
+                        self.scroll.scroll_to_item(ix, gpui_kit::ScrollStrategy::Nearest);
+                        cx.notify();
+                    }
+                    Some(TreeMove::Toggle(ix)) => self.fold(ix, cx),
+                    None if matches!(key, "left" | "right") => {}
+                    None => return,
+                }
+            }
+        }
+        cx.stop_propagation();
+    }
+
+    /// The rows' menu (IntelliJ's `UsageView.Popup`).
+    fn menu(entity: &Entity<Self>, menu: PopupMenu) -> PopupMenu {
+        let item = |label: &'static str, run: fn(&mut Self, &mut Context<Self>)| {
+            let entity = entity.clone();
+            PopupMenuItem::new(label).on_click(move |_, _, cx| entity.update(cx, |this, cx| run(this, cx)))
+        };
+        menu.item(item("Jump to Source", |this, cx| {
+            if let Some(ix) = this.tabs.get(this.active).and_then(|t| t.selected) {
+                this.click(ix, true, cx);
+            }
+        }))
+        .item(item("Include", |this, cx| this.exclude_selected(false, cx)))
+        .item(item("Exclude", |this, cx| this.exclude_selected(true, cx)))
+        .item(item("Remove", |this, cx| this.remove_selected(cx)))
+    }
+
+    /// Folds or unfolds a row (its arrow, or a double click on a folder).
     fn fold(&mut self, ix: usize, cx: &mut Context<Self>) {
         let rows = self.rows();
         let Some(tab) = self.tabs.get_mut(self.active) else { return };
-        let key = match rows.get(ix) {
-            Some(Row::File { path, .. }) => path.clone(),
-            Some(Row::Dir(dir, _)) => format!("d:{dir}"),
-            _ => return,
-        };
+        let Some(key) = rows.get(ix).and_then(Row::key) else { return };
+        let selected = tab.selected.and_then(|s| rows.get(s)).cloned();
         if !tab.collapsed.remove(&key) {
             tab.collapsed.insert(key);
+        }
+        // The same row stays selected, else the one that hides it.
+        let selected = selected.map(|row| self.rows().iter().position(|r| *r == row).unwrap_or(ix));
+        if let Some(tab) = self.tabs.get_mut(self.active) {
+            tab.selected = selected;
         }
         cx.notify();
     }
 
-    /// Whether the active tab has results to step through.
     /// No search has run yet (or every tab is closed).
     pub fn is_empty(&self) -> bool {
         self.tabs.is_empty()
     }
 
+    /// Whether the active tab has results to step through.
     pub fn has_occurrences(&self) -> bool {
-        self.rows().iter().any(|r| matches!(r, Row::Usage(..) | Row::Text(..) | Row::Item(_)))
+        self.rows().iter().any(Row::is_result)
     }
 
     /// Next / Previous Occurrence (Ctrl+Alt+Down / Up).
     pub fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
         let rows = self.rows();
         let Some(tab) = self.tabs.get(self.active) else { return };
-        let hits: Vec<usize> = rows.iter().enumerate().filter(|(_, r)| matches!(r, Row::Usage(..) | Row::Text(..) | Row::Item(_))).map(|(i, _)| i).collect();
+        let hits: Vec<usize> = rows.iter().enumerate().filter(|(_, r)| r.is_result()).map(|(i, _)| i).collect();
         if hits.is_empty() {
             return;
         }
@@ -395,6 +481,7 @@ impl FindView {
             (Some(p), true) => p,
             (Some(p), false) => p.saturating_sub(1),
         };
+        self.scroll.scroll_to_item(hits[next], gpui_kit::ScrollStrategy::Nearest);
         self.click(hits[next], true, cx);
     }
 
@@ -402,11 +489,8 @@ impl FindView {
         let keys: Vec<String> = self
             .rows()
             .into_iter()
-            .filter_map(|r| match r {
-                Row::File { path, .. } => Some(path),
-                Row::Dir(dir, _) => Some(format!("d:{dir}")),
-                _ => None,
-            })
+            .filter(|r| !matches!(r, Row::Root(_)))
+            .filter_map(|r| r.key())
             .collect();
         let Some(tab) = self.tabs.get_mut(self.active) else { return };
         if collapsed {
@@ -417,54 +501,93 @@ impl FindView {
         cx.notify();
     }
 
-    /// Exclude (Delete): drops the selected line or file from the results.
-    fn exclude_selected(&mut self, cx: &mut Context<Self>) {
+    /// Exclude (Delete) and Include (Insert) of the selected row's results;
+    /// the next one is selected then, as in IntelliJ.
+    fn exclude_selected(&mut self, exclude: bool, cx: &mut Context<Self>) {
         let rows = self.rows();
+        let group_by_directory = self.group_by_directory;
         let Some(tab) = self.tabs.get_mut(self.active) else { return };
-        let Some(row) = tab.selected.and_then(|s| rows.get(s)) else { return };
-        if let Content::Usages(_, usages) = &tab.content {
-            let keys: Vec<(String, u32)> = match row {
-                Row::Usage(i, _) => usages.get(*i).map(|u| (u.path.clone(), u.line)).into_iter().collect(),
-                Row::File { path, .. } => usages.iter().filter(|u| &u.path == path).map(|u| (u.path.clone(), u.line)).collect(),
-                _ => return,
-            };
-            tab.excluded.extend(keys);
-            cx.notify();
-            return;
+        let Some(ix) = tab.selected.filter(|s| *s < rows.len()) else { return };
+        let under = tab.results_under(&rows[ix], group_by_directory);
+        if exclude {
+            tab.excluded.extend(under);
+        } else {
+            under.iter().for_each(|i| {
+                tab.excluded.remove(i);
+            });
         }
-        let Content::Text { result, .. } = &tab.content else { return };
-        match row {
-            Row::Text(i, _) => {
-                if let Some(m) = result.matches.get(*i) {
-                    tab.excluded.insert((m.path.clone(), m.line));
-                }
-            }
-            Row::File { path, .. } => {
-                for m in result.matches.iter().filter(|m| &m.path == path) {
-                    tab.excluded.insert((m.path.clone(), m.line));
-                }
-            }
-            _ => return,
+        if let Some(next) = (ix + 1..rows.len()).find(|&i| rows[i].is_result()) {
+            tab.selected = Some(next);
+            self.scroll.scroll_to_item(next, gpui_kit::ScrollStrategy::Nearest);
         }
         cx.notify();
     }
 
-    /// Replace All / Replace Selected in a Replace in Files tab.
-    fn replace(&mut self, selected_only: bool, window: &mut Window, cx: &mut Context<Self>) {
+    /// Remove (Ctrl+X): takes the selected row's results off the list.
+    fn remove_selected(&mut self, cx: &mut Context<Self>) {
         let rows = self.rows();
+        let group_by_directory = self.group_by_directory;
+        let Some(tab) = self.tabs.get_mut(self.active) else { return };
+        let Some(ix) = tab.selected.filter(|s| *s < rows.len()) else { return };
+        let under = tab.results_under(&rows[ix], group_by_directory);
+        tab.removed.extend(under);
+        // The result after the removed ones, else the last one.
+        let after = (ix + 1..rows.len()).find(|&i| rows[i].is_result() && !tab.results_under(&rows[i], group_by_directory).is_empty()).map(|i| rows[i].clone());
+        let left = self.rows();
+        let next = after.and_then(|row| left.iter().position(|r| *r == row)).or_else(|| left.iter().rposition(Row::is_result));
+        if let Some(tab) = self.tabs.get_mut(self.active) {
+            tab.selected = next.or((!left.is_empty()).then_some(0));
+        }
+        cx.notify();
+    }
+
+    /// The results Replace changes (the selected row's), or Replace All;
+    /// never the excluded ones.
+    fn picked(&self, selected_only: bool) -> Vec<usize> {
+        let Some(tab) = self.tabs.get(self.active) else { return Vec::new() };
+        let Content::Text { result, .. } = &tab.content else { return Vec::new() };
+        let under = match (selected_only, tab.selected.and_then(|s| self.rows().get(s).cloned())) {
+            (false, _) => (0..result.matches.len()).collect(),
+            (true, Some(row)) => tab.results_under(&row, self.group_by_directory),
+            (true, None) => Vec::new(),
+        };
+        under.into_iter().filter(|i| !tab.left_out(*i)).collect()
+    }
+
+    /// Replace All, asked first when it changes several files.
+    fn replace_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let picked = self.picked(false);
+        let Some(Content::Text { request, result }) = self.tabs.get(self.active).map(|tab| &tab.content) else { return };
+        let files = picked.iter().map(|i| &result.matches[*i].path).collect::<HashSet<_>>().len();
+        let Some(replacement) = request.replacement.clone().filter(|_| files > 0) else { return };
+        if files < 2 {
+            return self.replace(false, window, cx);
+        }
+        let occurrences: usize = picked.iter().map(|i| result.matches[*i].ranges.len()).sum();
+        let message = format!("Replace {occurrences} occurrences of '{}' across {files} files with '{replacement}'?", request.query.text);
+        let entity = cx.entity();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let entity = entity.clone();
+            dialog.title("Replace All").w(px(480.)).child(div().text_sm().child(message.clone())).footer(crate::ui::dialogs::footer("Replace")).on_ok(move |_, window, cx| {
+                entity.update(cx, |this, cx| this.replace(false, window, cx));
+                true
+            })
+        });
+    }
+
+    /// Replace All / Replace in a Replace in Files tab.
+    fn replace(&mut self, selected_only: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let picked = self.picked(selected_only);
         let Some(tab) = self.tabs.get(self.active) else { return };
         let Content::Text { request, result } = &tab.content else { return };
         let Some(replacement) = request.replacement.clone() else { return };
-        let picked: Vec<&TextMatch> = match (selected_only, tab.selected.and_then(|s| rows.get(s))) {
-            (false, _) => result.matches.iter().filter(|m| !tab.excluded.contains(&(m.path.clone(), m.line))).collect(),
-            (true, Some(Row::Text(i, _))) => result.matches.get(*i).into_iter().collect(),
-            (true, Some(Row::File { path, .. })) => result.matches.iter().filter(|m| &m.path == path && !tab.excluded.contains(&(m.path.clone(), m.line))).collect(),
-            _ => return,
-        };
+        if picked.is_empty() {
+            return;
+        }
         let Some(root) = self.index.read(cx).root().map(|r| r.to_path_buf()) else { return };
         let Ok(re) = crate::index::text_search::compile(&request.query) else { return };
         let mut by_file: BTreeMap<String, HashSet<u32>> = BTreeMap::new();
-        for m in picked {
+        for m in picked.iter().map(|i| &result.matches[*i]) {
             by_file.entry(m.path.clone()).or_default().insert(m.line);
         }
         let mut changed = Vec::new();
@@ -478,13 +601,17 @@ impl FindView {
                 changed.push(rel);
             }
         }
-        let files = changed.len();
         if !changed.is_empty() {
             cx.emit(FindViewEvent::FilesChanged(changed));
         }
-        window.push_notification(format!("{total} occurrences replaced in {files} files"), cx);
+        window.push_notification(format!("{} replaced", plural(total, "occurrence")), cx);
         let ix = self.active;
-        self.run_text(ix, cx);
+        // The preview shows the file as it was.
+        (self.preview, self.previewed) = (None, None);
+        // What was excluded or removed stays so.
+        let left_out = |of: &HashSet<usize>| of.iter().filter_map(|i| result.matches.get(*i)).map(|m| (m.path.clone(), m.text.clone())).collect::<HashSet<_>>();
+        let kept = (left_out(&tab.excluded), left_out(&tab.removed));
+        self.run_text(ix, kept, cx);
     }
 
     /// Points the preview at the selected result (after a render, since
@@ -592,7 +719,7 @@ impl FindView {
                     .disabled(!text)
                     .on_click(cx.listener(|this, _, _, cx| {
                         let ix = this.active;
-                        this.run_text(ix, cx)
+                        this.run_text(ix, Default::default(), cx)
                     })),
             )
             .child(div().w(px(1.)).h(px(16.)).mx_1().bg(palette.border))
@@ -617,11 +744,21 @@ impl FindView {
                         cx.notify();
                     })),
             )
-            .child(tool_button("find-exclude", icons::FILE_IGNORED, "Exclude (Delete)").disabled(!text && !usages).on_click(cx.listener(|this, _, _, cx| this.exclude_selected(cx))))
+            .child(tool_button("find-exclude", icons::FILE_IGNORED, "Exclude (Delete)").disabled(!text && !usages).on_click(cx.listener(|this, _, _, cx| this.exclude_selected(true, cx))))
             .child(div().flex_1())
             .when(replace, |el| {
-                el.child(Button::new("find-replace-selected").small().outline().label("Replace Selected").on_click(cx.listener(|this, _, window, cx| this.replace(true, window, cx))))
-                    .child(Button::new("find-replace-all").small().primary().label("Replace All").on_click(cx.listener(|this, _, window, cx| this.replace(false, window, cx))))
+                let picked = self.picked(true).len();
+                let label = if picked < 2 { "Replace".to_owned() } else { format!("Replace {picked} Occurrences") };
+                el.child(
+                    Button::new("find-replace-selected")
+                        .small()
+                        .outline()
+                        .label(label)
+                        .tooltip("Alt+Enter")
+                        .disabled(picked == 0)
+                        .on_click(cx.listener(|this, _, window, cx| this.replace(true, window, cx))),
+                )
+                .child(Button::new("find-replace-all").small().primary().label("Replace All").tooltip("Alt+Shift+Enter").on_click(cx.listener(|this, _, window, cx| this.replace_all(window, cx))))
             })
             .when(refactoring, |el| {
                 el.child(Button::new("find-refactor-cancel").small().outline().label("Cancel").on_click(cx.listener(|this, _, _, cx| {
@@ -658,6 +795,7 @@ impl Render for FindView {
             Content::Usages(w, u) => (w.clone(), u.clone()),
             _ => (String::new(), Rc::default()),
         };
+        let focused = self.focus.is_focused(window);
         // Same-named files show their folder.
         let mut names: std::collections::HashMap<&str, HashSet<&str>> = std::collections::HashMap::new();
         for row in rows.iter() {
@@ -676,10 +814,11 @@ impl Render for FindView {
         };
         let total = found.matches.len();
         let list_rows = rows.clone();
+        let entity = cx.entity();
         let list = uniform_list(
             "find-view",
             rows.len(),
-            cx.processor(move |_, range: Range<usize>, _, cx| {
+            cx.processor(move |this, range: Range<usize>, _, cx| {
                 let palette = cx.palette().clone();
                 let chevron = |open: bool| common::icon(if open { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT }).text_color(palette.text_secondary);
                 // A folder's or file's arrow folds it on one click.
@@ -701,19 +840,21 @@ impl Render for FindView {
                             .gap_1()
                             .text_sm()
                             .cursor_pointer()
-                            .when(selected == Some(ix), |el| el.bg(palette.selection))
+                            .when(selected == Some(ix), |el| el.bg(if focused { palette.selection } else { palette.selection_inactive }))
                             .when(selected != Some(ix), |el| el.hover(|el| el.bg(palette.hover)))
                             .on_click(cx.listener(move |this, event: &gpui_kit::ClickEvent, _, cx| this.click(ix, event.click_count() > 1, cx)));
                         let pad = |n: usize| px(8. + 16. * n as f32);
+                        let struck = this.tabs.get(this.active).is_some_and(|tab| tab.is_excluded(&list_rows[ix], this.group_by_directory));
+                        let base = base.when(struck, |el| el.line_through()).on_mouse_down(gpui_kit::MouseButton::Right, cx.listener(move |this, _, _, cx| this.click(ix, false, cx)));
                         match &list_rows[ix] {
                             Row::Root(label) => base
                                 .pl(pad(0))
-                                .child(chevron(true))
+                                .child(fold(ix, !collapsed.contains("root"), cx))
                                 .child(div().font_weight(FontWeight::SEMIBOLD).child(label.clone()))
                                 .child(div().text_color(palette.text_secondary).child(plural(total, "result"))),
                             Row::Group(name, count) => base
                                 .pl(pad(0))
-                                .child(chevron(true))
+                                .child(fold(ix, !collapsed.contains(&format!("g:{name}")), cx))
                                 .child(div().font_weight(FontWeight::SEMIBOLD).child(name.clone()))
                                 .child(div().text_color(palette.text_secondary).child(plural(*count, "usage"))),
                             Row::Dir(dir, count) => base
@@ -722,10 +863,10 @@ impl Render for FindView {
                                 .child(common::icon(icons::FOLDER).text_color(palette.text_secondary))
                                 .child(if dir.is_empty() { "<root>".to_owned() } else { dir.clone() })
                                 .child(div().text_color(palette.text_secondary).child(plural(*count, "result"))),
-                            Row::File { path, count, indent } => {
+                            Row::File { path, count, indent, key } => {
                                 let (dir, name) = path.rsplit_once(['/', '\\']).unwrap_or(("", path));
                                 base.pl(pad(*indent))
-                                    .child(fold(ix, !collapsed.contains(path), cx))
+                                    .child(fold(ix, !collapsed.contains(key), cx))
                                     .child(common::icon(common::file_icon(path)).text_color(palette.text_secondary))
                                     .child(name.to_owned())
                                     .when(ambiguous.contains(name) && !dir.is_empty(), |el| el.child(div().text_color(palette.text_secondary).child(dir.to_owned())))
@@ -754,25 +895,22 @@ impl Render for FindView {
                                     .child(div().flex_1().overflow_hidden().whitespace_nowrap().text_ellipsis().text_xs().text_color(palette.text_secondary).child(it.detail.clone()))
                             }
                         }
+                        .context_menu({
+                            let entity = entity.clone();
+                            move |menu, _, _| Self::menu(&entity, menu)
+                        })
                         .into_any_element()
                     })
                     .collect()
             }),
         )
+        .track_scroll(&self.scroll)
         .size_full();
         v_flex()
             .size_full()
             .key_context("FindView")
-            .on_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, _, cx| {
-                let k = &event.keystroke;
-                match (k.key.as_str(), k.modifiers.control && k.modifiers.alt) {
-                    ("delete", false) => this.exclude_selected(cx),
-                    ("down", true) => this.step(1, cx),
-                    ("up", true) => this.step(-1, cx),
-                    _ => return,
-                }
-                cx.stop_propagation();
-            }))
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::on_key))
             .child(self.render_tabs(cx))
             .child(self.render_toolbar(cx))
             .child(
@@ -797,9 +935,74 @@ impl Render for FindView {
     }
 }
 
-/// The excluded lines, looked up without building an owned key per result.
-fn excluded_lines(excluded: &HashSet<(String, u32)>) -> HashSet<(&str, u32)> {
-    excluded.iter().map(|(path, line)| (path.as_str(), *line)).collect()
+impl Row {
+    fn depth(&self) -> usize {
+        match self {
+            Row::Root(_) | Row::Group(..) | Row::Item(_) => 0,
+            Row::Dir(..) => 1,
+            Row::File { indent, .. } | Row::Usage(_, indent) | Row::Text(_, indent) => *indent,
+        }
+    }
+
+    fn is_result(&self) -> bool {
+        matches!(self, Row::Usage(..) | Row::Text(..) | Row::Item(_))
+    }
+
+    /// What it is folded by, if it has rows below it.
+    fn key(&self) -> Option<String> {
+        match self {
+            Row::Root(_) => Some("root".to_owned()),
+            Row::Group(name, _) => Some(format!("g:{name}")),
+            Row::Dir(dir, _) => Some(format!("d:{dir}")),
+            Row::File { key, .. } => Some(key.clone()),
+            Row::Usage(..) | Row::Text(..) | Row::Item(_) => None,
+        }
+    }
+}
+
+impl FindTab {
+    /// Excluded or removed: not replaced, not refactored.
+    fn left_out(&self, i: usize) -> bool {
+        self.excluded.contains(&i) || self.removed.contains(&i)
+    }
+
+    /// The results `row` stands for or has below it.
+    fn results_under(&self, row: &Row, group_by_directory: bool) -> Vec<usize> {
+        let all: Vec<usize> = match (&self.content, row) {
+            (_, Row::Item(i) | Row::Text(i, _)) => vec![*i],
+            // The usages of one line share a row.
+            (Content::Usages(_, usages), Row::Usage(at, _)) => {
+                let u = &usages[*at];
+                (*at..usages.len()).take_while(|&i| usages[i].line == u.line && usages[i].path == u.path && usages[i].group == u.group).collect()
+            }
+            (Content::Usages(_, usages), Row::Group(name, _)) => (0..usages.len()).filter(|&i| &usages[i].group == name).collect(),
+            (Content::Usages(_, usages), Row::File { path, key, .. }) => {
+                let group = key.strip_suffix(path.as_str()).and_then(|k| k.strip_suffix(':'));
+                (0..usages.len()).filter(|&i| &usages[i].path == path && group == Some(usages[i].group.as_str())).collect()
+            }
+            (Content::Text { result, .. }, Row::Root(_)) => (0..result.matches.len()).collect(),
+            (Content::Text { result, .. }, Row::File { path, .. }) => (0..result.matches.len()).filter(|&i| &result.matches[i].path == path).collect(),
+            (Content::Text { result, .. }, Row::Dir(dir, _)) => {
+                (0..result.matches.len()).filter(|&i| directory(&result.matches[i].path, group_by_directory) == dir).collect()
+            }
+            _ => Vec::new(),
+        };
+        all.into_iter().filter(|i| !self.removed.contains(i)).collect()
+    }
+
+    /// Struck through: everything it stands for is excluded.
+    fn is_excluded(&self, row: &Row, group_by_directory: bool) -> bool {
+        if self.excluded.is_empty() {
+            return false;
+        }
+        let under = self.results_under(row, group_by_directory);
+        !under.is_empty() && under.iter().all(|i| self.excluded.contains(i))
+    }
+}
+
+/// The folder a result is grouped under.
+fn directory(path: &str, group_by_directory: bool) -> &str {
+    if group_by_directory { path.rsplit_once(['/', '\\']).map_or("", |(dir, _)| dir) } else { "" }
 }
 
 /// "1 usage", "3 usages".
@@ -833,4 +1036,28 @@ fn word_ranges(text: &str, word: &str) -> Vec<Range<usize>> {
         .filter(|(i, _)| !text[..*i].chars().next_back().is_some_and(is_word) && !text[i + word.len()..].chars().next().is_some_and(is_word))
         .map(|(i, _)| i..i + word.len())
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_row_stands_for_the_results_of_its_own_group() {
+        let usage = |group: &str, path: &str, line| Usage { path: path.into(), line, col: 0, text: String::new(), group: group.into() };
+        let usages = vec![usage("Call", "a/A.kt", 1), usage("Call", "a/A.kt", 1), usage("Call", "a/A.kt", 2), usage("Import", "a/A.kt", 1), usage("Import", "a/B.kt", 5)];
+        let mut tab = FindView::empty_tab(String::new(), Content::Usages("x".into(), Rc::new(usages)));
+        let file = |group: &str| Row::File { path: "a/A.kt".into(), count: 0, indent: 1, key: format!("{group}:a/A.kt") };
+        assert_eq!(tab.results_under(&Row::Usage(0, 2), true), [0, 1], "one line's usages share a row");
+        assert_eq!(tab.results_under(&file("Call"), true), [0, 1, 2]);
+        assert_eq!(tab.results_under(&file("Import"), true), [3]);
+        assert_eq!(tab.results_under(&Row::Group("Import".into(), 2), true), [3, 4]);
+
+        tab.excluded.extend([0, 1]);
+        assert!(tab.is_excluded(&Row::Usage(0, 2), true) && !tab.is_excluded(&file("Call"), true) && !tab.is_excluded(&file("Import"), true));
+        // Once all of them are, so is what groups them; removed ones don't count.
+        tab.removed.insert(2);
+        assert!(tab.is_excluded(&file("Call"), true));
+        assert!((0..5).map(|i| tab.left_out(i)).eq([true, true, true, false, false]));
+    }
 }
