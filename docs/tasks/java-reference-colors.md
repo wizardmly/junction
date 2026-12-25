@@ -5,7 +5,7 @@ features: 编辑器
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/java-reference-colors
-pr:
+pr: 761
 claimed: 2026-12-25
 files: [src/index/java_syntax/, src/index/java_reference_colors.rs, src/index/kotlin_reference_colors.rs, src/ui/file_editor/reference_colors.rs]
 ---
