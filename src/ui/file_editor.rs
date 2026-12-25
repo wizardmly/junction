@@ -339,6 +339,7 @@ pub(crate) fn register_grammars() {
         registry.register(name, &LanguageConfig::new(name, language, injection_languages, &highlights, injections, ""));
     }
     use crate::index::kotlin_syntax::{colors, file_colors, script_colors};
+    registry.register_token_colors("java", crate::index::java_syntax::colors);
     registry.register_token_colors("kotlin", colors);
     registry.register_token_colors("kt", file_colors);
     registry.register_token_colors("kts", script_colors);
@@ -4759,7 +4760,7 @@ fn every_language_highlights() {
 /// text and after an edit.
 #[cfg(test)]
 #[test]
-fn kotlin_is_highlighted_by_its_parser() {
+fn kotlin_and_java_are_highlighted_by_their_parsers() {
     use gpui_kit::component::highlighter::SyntaxHighlighter;
     register_grammars();
     let theme = crate::theme::editor_colors(true);
@@ -4781,6 +4782,11 @@ fn kotlin_is_highlighted_by_its_parser() {
         assert_eq!(colors_in(&highlighter, 3..6, "/* a\nb */ val data = null\n"), [("a\nb".to_owned(), color("comment"))]);
     }
     assert_eq!(highlighted_as("java".to_owned(), "A.kt"), "java");
+    // Java's, too.
+    let text = "class A {\n    int a = b.c(\n";
+    let mut highlighter = SyntaxHighlighter::new("java");
+    highlighter.update(None, &gpui_kit::component::Rope::from_str(text), None);
+    assert_eq!(colors_in(&highlighter, 14..26, text), [("int".to_owned(), color("keyword")), ("a".to_owned(), color("property"))]);
 }
 
 /// The gutter's marks sorted by line with their slots, at most two a line:
