@@ -509,16 +509,18 @@ pub fn qualifiers(text: &str, line: u32, name: &str) -> Vec<String> {
     let mut out = Vec::new();
     let Some(start) = (if line == 0 { Some(0) } else { text.match_indices('\n').nth(line as usize - 1).map(|(i, _)| i + 1) }) else { return out };
     // The declaration's head: up to its body, over the lines that go on
-    // with it (at most a few).
+    // with it, a superclass's arguments too.
     let mut end = start;
-    for (i, raw) in text[start..].split_inclusive('\n').take(8).enumerate() {
+    let mut open = 0i32;
+    for (i, raw) in text[start..].split_inclusive('\n').take(80).enumerate() {
         let line = raw.trim();
-        let goes_on = |l: &str| l.starts_with([':', ',', '.', '<']) || l.starts_with("extends") || l.starts_with("implements") || l.starts_with("where");
-        if i > 0 && !(text[start..end].trim_end().ends_with([',', ':', '(', '<']) || goes_on(line)) {
+        let goes_on = |l: &str| l.starts_with([':', ',', '.', '<', ')']) || l.starts_with("extends") || l.starts_with("implements") || l.starts_with("where");
+        if i > 0 && open <= 0 && !(text[start..end].trim_end().ends_with([',', ':', '<']) || goes_on(line)) {
             break;
         }
         end += raw.len();
-        if line.contains('{') {
+        open += line.matches('(').count() as i32 - line.matches(')').count() as i32;
+        if open <= 0 && line.contains('{') {
             break;
         }
     }

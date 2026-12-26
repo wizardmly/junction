@@ -50,6 +50,14 @@ pub fn usage_type(lang: Lang, tree: &Tree, text: &str, at: usize, target: Target
     if node.kind().ends_with("comment") {
         return COMMENT;
     }
+    // `class A : I by b {`: the delegate is blanked in the tree, so that the
+    // grammar finds the class body (`symbols::delegations_before_bodies`).
+    if lang == Lang::Kotlin && matches!(node.kind(), "class_declaration" | "object_declaration" | "object_literal") {
+        let line = text[..at].rsplit('\n').next().unwrap_or_default();
+        if line.rsplit_once(" by ").is_some_and(|(_, after)| !after.contains('{')) {
+            return "Delegate";
+        }
+    }
     match lang {
         Lang::Kotlin => kotlin(node, text, target),
         Lang::Java => java(node, text, target, declarations),
