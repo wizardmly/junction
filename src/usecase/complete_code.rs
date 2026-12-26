@@ -126,12 +126,14 @@ fn listed(model: &dyn CodeModel, text: &str, offset: usize, explicit: bool, styl
             }
         }
         found
+    } else if ctx.declaration {
+        model.keywords(text, ctx.prefix.clone()).into_iter().map(|k| Candidate::new(k, completion::CandidateKind::Keyword, Scope::Keyword)).collect()
     } else {
         let mut all = model.locals(text, offset);
         all.extend(model.file_symbols(text, offset));
         let implicit = model.implicit_members(text, &ctx);
         all.extend(implicit.members.into_iter().map(|c| if c.receiver.is_some() { extension(c) } else { c }).filter(|c| !prefix.is_empty() || c.scope != Scope::UnimportedExtension));
-        all.extend(model.keywords().iter().map(|k| Candidate::new(*k, completion::CandidateKind::Keyword, Scope::Keyword)));
+        all.extend(model.keywords(text, ctx.prefix.clone()).into_iter().map(|k| Candidate::new(k, completion::CandidateKind::Keyword, Scope::Keyword)));
         if !prefix.is_empty() {
             // Members of other types need a receiver, and extensions of
             // them do; other top-level ones don't.
@@ -318,8 +320,8 @@ mod tests {
             view.import = Some("android.widget.TextView".to_owned());
             vec![view]
         }
-        fn keywords(&self) -> &'static [&'static str] {
-            &["true", "try", "typealias"]
+        fn keywords(&self, _: &str, _: Range<usize>) -> Vec<&'static str> {
+            vec!["true", "try", "typealias"]
         }
     }
 
