@@ -334,6 +334,8 @@ impl Workspace {
     pub(super) fn on_run_event(&mut self, event: &crate::ui::run_service::RunEvent, window: &mut Window, cx: &mut Context<Self>) {
         use crate::ui::run_service::RunEvent;
         match event {
+            // What it generated becomes navigable.
+            RunEvent::Built => self.code_index.update(cx, |index, cx| index.refresh(cx)),
             RunEvent::ShowBuild => self.tools.open(ToolWindow::Build),
             RunEvent::ShowRun => self.tools.open(ToolWindow::Run),
             RunEvent::Error { title, message } => window.push_notification(Notification::error(message.clone()).title(title.clone()), cx),

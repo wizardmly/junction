@@ -1675,7 +1675,7 @@ impl CodeIndex {
                 }
                 let mut out = format!("{} files, {} symbols indexed", index.files.len(), index.symbol_count());
                 if !index.external.is_empty() {
-                    out.push_str(&format!(" · {} libraries", index.external.libraries.len()));
+                    out.push_str(&format!(" · {} libraries", index.external.listed().count()));
                 }
                 out
             })
