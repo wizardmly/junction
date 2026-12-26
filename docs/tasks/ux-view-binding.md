@@ -2,9 +2,10 @@
 id: ux-view-binding
 title: view binding 的 Go to Declaration 和 Find Usages
 features: 第 11 节
-status: claimed
+status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-view-binding
+pr: 784
 claimed: 2026-12-26
 files: src/index/view_binding.rs, src/index/{nav,service,related}.rs
 ---
