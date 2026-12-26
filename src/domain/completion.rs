@@ -419,8 +419,8 @@ pub trait CodeModel {
     fn is_exception(&self, _name: &str) -> bool {
         false
     }
-    /// The members of its supertypes that the Kotlin class around `word`
-    /// can override there.
+    /// The members of its supertypes that the class around `word` can
+    /// override there, and in Java its fields' accessors.
     fn overridables(&self, _text: &str, _word: Range<usize>) -> Vec<Candidate> {
         Vec::new()
     }

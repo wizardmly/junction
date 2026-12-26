@@ -10,11 +10,13 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
 use std::path::Path;
 
-use super::generate::{ClassInfo, class_at};
+use super::generate::{ClassInfo, class_at, java_members};
 use super::lang::Lang;
 use super::store::ProjectIndex;
 use super::symbols::{self, SymbolKind};
 use crate::domain::completion::Overriding;
+use crate::domain::generate;
+use crate::domain::imports::ImportStyle;
 use crate::domain::imports;
 use crate::domain::overrides::{self as ov, Member, SuperType};
 
@@ -44,7 +46,9 @@ pub fn super_members(index: &ProjectIndex, root: &Path, lang: Lang, from: &str, 
         }
         let args: Vec<String> = sup.args.iter().map(|a| ov::substitute(a, &outer)).collect();
         let rank = |path: &str| if path == referrer { 0 } else if dir_of(path) == dir_of(&referrer) { 1 } else { 2 };
-        let Some((path, entry, symbol)) = index.symbols_named(&sup.name).filter(|(_, e, s)| s.kind.is_type() && family.contains(&e.lang)).min_by_key(|(p, _, _)| rank(p)) else { continue };
+        // `View.OnClickListener` is the one in `View`.
+        let elsewhere = |s: &symbols::Symbol| sup.outer.as_deref().is_some_and(|outer| s.container.as_deref().and_then(|c| c.rsplit(['.', ':']).next()) != Some(outer));
+        let Some((path, entry, symbol)) = index.symbols_named(&sup.name).filter(|(_, e, s)| s.kind.is_type() && family.contains(&e.lang)).min_by_key(|(p, _, s)| (elsewhere(s), rank(p))) else { continue };
         let source = sources.entry(path.to_owned()).or_insert_with(|| std::fs::read_to_string(root.join(path)).ok());
         let Some(source) = source.clone() else { continue };
         let file_header = imports::header(&source);
@@ -100,12 +104,146 @@ pub fn super_members(index: &ProjectIndex, root: &Path, lang: Lang, from: &str, 
 /// doesn't declare yet: a method by its signature, a property by its name.
 pub fn undeclared(index: &ProjectIndex, root: &Path, lang: Lang, from: &str, info: &ClassInfo, text: &str) -> Vec<(String, Member)> {
     let kotlin = lang == Lang::Kotlin;
-    let declared: Vec<(String, Vec<String>, bool)> = info.method_ranges.iter().filter_map(|(_, r)| ov::declared_signature(&text[r.clone()])).collect();
+    let declared = signatures(&info.method_ranges, text);
     let has = |m: &Member| match m.kind {
         ov::MemberKind::Fun => declared.iter().any(|d| ov::overrides(d, m, kotlin)),
         _ => info.methods.contains(&m.name) || info.fields.iter().any(|f| f.name == m.name),
     };
     super_members(index, root, lang, from, &info.header).into_iter().filter(|(_, m)| !has(m)).collect()
+}
+
+/// (name, parameter types, …) of each method written.
+fn signatures(method_ranges: &[(String, Range<usize>)], text: &str) -> Vec<(String, Vec<String>, bool)> {
+    method_ranges.iter().filter_map(|(_, r)| ov::declared_signature(&text[r.clone()])).collect()
+}
+
+/// A method a Java class body's completion writes: an override or an
+/// accessor, listed as IntelliJ does (`public void onCreate`).
+pub struct JavaMethod {
+    pub signature: String,
+    pub name: String,
+    /// The parameters and `{...}`.
+    pub tail: String,
+    /// The class it is from; none for an accessor.
+    pub owner: Option<String>,
+    /// What must be implemented first, then accessors, then overrides.
+    pub order: u8,
+    pub overriding: Overriding,
+}
+
+/// The methods a Java class can override, and its fields' accessors, where
+/// a member starts with `word` (`JavaGenerateMemberCompletionContributor`);
+/// a visibility or `@Override` typed before it is replaced with the method.
+pub fn java_methods(index: &ProjectIndex, path: &str, text: &str, word: Range<usize>) -> Vec<JavaMethod> {
+    let rest = text[word.end..].split('\n').next().unwrap_or_default().trim();
+    if !matches!(rest, "" | "}") {
+        return Vec::new();
+    }
+    let mut from = word.start;
+    let mut visibility = None;
+    loop {
+        let before = text[..from].trim_end();
+        let at = before.rfind(|c: char| c.is_whitespace() || matches!(c, '{' | '}' | ';')).map_or(0, |i| i + 1);
+        match &before[at..] {
+            v @ ("public" | "protected") if visibility.is_none() => visibility = Some(v.to_owned()),
+            "@Override" => {}
+            _ => break,
+        }
+        from = at;
+    }
+    let line = text[..from].rfind('\n').map_or(0, |i| i + 1);
+    let indent = &text[line..from];
+    if !indent.trim().is_empty() {
+        return Vec::new();
+    }
+    // Without what is typed of it, the class parses.
+    let typed: String = text[from..word.end].chars().map(|c| if c == '\n' { "\n".to_owned() } else { " ".repeat(c.len_utf8()) }).collect();
+    let blanked = format!("{}{typed}{}", &text[..from], &text[word.end..]);
+    let Some(tree) = symbols::parse(Lang::Java, &blanked) else { return Vec::new() };
+    // After a member or the body's `{`, directly in a class's body.
+    let mut last = None;
+    let mut at = from;
+    while let Some(end) = blanked[..at].trim_end().len().checked_sub(1) {
+        let Some(leaf) = tree.root_node().descendant_for_byte_range(end, end + 1) else { break };
+        if leaf.kind().ends_with("comment") {
+            at = leaf.start_byte();
+            continue;
+        }
+        last = Some(&blanked[end..end + 1]);
+        break;
+    }
+    if !matches!(last, Some("{" | "}" | ";")) {
+        return Vec::new();
+    }
+    let mut node = tree.root_node().descendant_for_byte_range(from, from);
+    let body = loop {
+        let Some(n) = node else { return Vec::new() };
+        match n.kind() {
+            "class_body" | "enum_body_declarations" => break n,
+            "ERROR" => node = n.parent(),
+            _ => return Vec::new(),
+        }
+    };
+    let slice = |n: tree_sitter::Node| blanked[n.byte_range()].to_owned();
+    let Some(owner) = body.parent() else { return Vec::new() };
+    let (name, header, is_enum) = match owner.kind() {
+        "class_declaration" | "record_declaration" => (owner.child_by_field_name("name").map(slice), blanked[owner.start_byte()..body.start_byte()].to_owned(), false),
+        "object_creation_expression" => (None, format!("class Anonymous extends {} ", owner.child_by_field_name("type").map(slice).unwrap_or_default()), false),
+        "enum_body" => {
+            let Some(declaration) = owner.parent() else { return Vec::new() };
+            (declaration.child_by_field_name("name").map(slice), blanked[declaration.start_byte()..owner.start_byte()].to_owned(), true)
+        }
+        _ => return Vec::new(),
+    };
+    let unit = crate::domain::surround::indent_unit(text);
+    let written = |code: String| code.replace('\n', &format!("\n{indent}")).replace(&format!("\n{indent}\n"), "\n\n");
+    let (fields, methods, ranges) = java_members(body, &blanked);
+    let declared = signatures(&ranges, &blanked);
+    let mut out: Vec<JavaMethod> = super_members(index, &index.root, Lang::Java, path, &header)
+        .into_iter()
+        // `Enum` has these final.
+        .filter(|(owner, m)| !(is_enum && owner == "Object" && m.name != "toString"))
+        .filter(|(_, m)| visibility.as_ref().is_none_or(|v| m.keep.contains(v)))
+        .filter(|(_, m)| !declared.iter().any(|d| ov::overrides(d, m, false)))
+        .map(|(owner, m)| {
+            // Without a generic method's own `<T>`, as IntelliJ's lookup.
+            let shown: Vec<&str> = m.keep.iter().map(String::as_str).filter(|k| !k.starts_with('<')).chain(m.ty.as_deref()).chain([m.name.as_str()]).collect();
+            JavaMethod {
+                signature: shown.join(" "),
+                name: m.name.clone(),
+                tail: format!("({}) {{...}}", m.params.join(", ")),
+                order: if m.is_abstract { 0 } else { 2 },
+                owner: Some(owner),
+                overriding: Overriding { from, code: written(ov::generate_with(&m, false, &unit, &ov::Options::default())), imports: m.imports.clone() },
+            }
+        })
+        .collect();
+    // Getters, and setters of what isn't final; none of a public constant.
+    if visibility.as_deref() != Some("protected") && !text[from..word.start].contains("@Override") {
+        let mut cursor = body.walk();
+        let constants: Vec<String> = body.named_children(&mut cursor).filter(|m| m.kind() == "field_declaration").filter(|m| {
+            let modifiers = m.named_child(0).filter(|c| c.kind() == "modifiers").map(slice).unwrap_or_default();
+            ["public", "static", "final"].iter().all(|w| modifiers.split_whitespace().any(|x| x == *w))
+        }).flat_map(|m| {
+            let mut c = m.walk();
+            m.named_children(&mut c).filter_map(|d| d.child_by_field_name("name").map(slice)).collect::<Vec<_>>()
+        }).collect();
+        let class = name.unwrap_or_default();
+        for field in fields.iter().filter(|f| !constants.contains(&f.name)) {
+            let accessors = [(Some(generate::Member::Getter), 0), ((!field.is_final).then_some(generate::Member::Setter), 1)];
+            for (member, arity) in accessors.into_iter().filter_map(|(m, arity)| Some((m?, arity))) {
+                let Some(code) = generate::generate(ImportStyle::Java, member, &class, 0, std::slice::from_ref(field), &unit).members.pop() else { continue };
+                let Some((signature, parameters)) = code.split_once('(') else { continue };
+                let name = signature.rsplit(' ').next().unwrap_or_default().to_owned();
+                if methods.iter().zip(&declared).any(|(_, d)| d.0 == name && d.1.len() == arity) {
+                    continue;
+                }
+                let tail = format!("({} {{...}}", parameters.split(" {").next().unwrap_or_default());
+                out.push(JavaMethod { signature: signature.to_owned(), name, tail, owner: None, order: 1, overriding: Overriding { from, code: written(code), imports: Vec::new() } });
+            }
+        }
+    }
+    out
 }
 
 /// What may stand between the start of a member and its name.

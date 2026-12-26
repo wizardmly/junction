@@ -178,12 +178,17 @@ fn listed(model: &dyn CodeModel, text: &str, offset: usize, explicit: bool, styl
         // Named, a function that takes a lambda is listed once.
         ranked.iter_mut().for_each(|c| c.trailing = None);
     }
-    let ranked = completion::overloads(ranked);
+    let mut ranked = completion::overloads(ranked);
+    // Java's generated methods go after everything else (IntelliJ's
+    // priority -1), whatever else starts with the typed word.
+    if style == Some(ImportStyle::Java) && !ctx.member_access && ctx.reference.is_none() {
+        ranked.extend(completion::rank(prefix, model.overridables(text, ctx.prefix.clone()), MEMBER_LIMIT));
+    }
     let others = ranked
         .into_iter()
         .map(|candidate| {
             if let Some(written) = &candidate.overriding {
-                let imports = missing_imports(text, &ctx, &written.imports);
+                let imports = missing_imports(text, &ctx, &written.imports, style.unwrap_or(ImportStyle::Kotlin));
                 return Completion { imports, ..Completion::plain(candidate) };
             }
             if let Some(style) = style.filter(|_| candidate.kind.is_type() && !ctx.member_access) {
@@ -203,13 +208,13 @@ fn listed(model: &dyn CodeModel, text: &str, offset: usize, explicit: bool, styl
 
 /// The imports of `names` the file doesn't see yet, as edits of its text:
 /// those at one place in one.
-fn missing_imports(text: &str, ctx: &CodeContext, names: &[String]) -> Vec<(usize, String)> {
+fn missing_imports(text: &str, ctx: &CodeContext, names: &[String], style: ImportStyle) -> Vec<(usize, String)> {
     let mut names: Vec<&String> = names.iter().filter(|n| !imports::is_visible(n, ctx.package.as_deref(), &ctx.imports, &ctx.implicit_packages)).collect();
     names.sort();
     names.dedup();
     let mut edits: std::collections::BTreeMap<usize, String> = Default::default();
     for name in names {
-        let (at, line) = imports::import_edit(ImportStyle::Kotlin, text, name);
+        let (at, line) = imports::import_edit(style, text, name);
         edits.entry(at).or_default().push_str(&line);
     }
     edits.into_iter().collect()
