@@ -115,3 +115,4 @@ pub mod jdk_feed;
 pub mod introduce_parameter;
 pub mod inline_function;
 pub mod version_catalog;
+pub mod xml_classes;

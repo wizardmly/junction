@@ -553,6 +553,11 @@ impl CodeIndex {
         if let Some(nav) = self.xml_attribute_nav(&path, &text, offset) {
             return Task::ready(nav);
         }
+        // A class named in a manifest, layout or navigation graph.
+        if crate::domain::xml_classes::at(&path, &text, offset).is_some() {
+            let index = self.index.clone();
+            return cx.background_spawn(async move { Nav::Targets(super::xml_refs::targets(&index.read().unwrap(), &path, &text, offset).unwrap_or_default()) });
+        }
         // A Groovy build script's `buildSrc` names (`Deps.coreKtx`).
         if super::groovy_scripts::is_groovy_script(&path) {
             let index = self.index.clone();
@@ -753,6 +758,10 @@ impl CodeIndex {
             let pattern = crate::domain::android_resources::framework_usage_pattern(&r);
             return cx.background_spawn(async move { resource_usages(&root, &r, declarations, pattern) });
         }
+        // A class's name in XML: the class's usages.
+        if let Some((path, text, offset)) = self.xml_class(&path, &text, offset) {
+            return self.usages(path, text, offset, cx);
+        }
         // `binding.titleText` is the view's id.
         let view = matches!(Self::lang_of(&path, &text), Some(super::lang::Lang::Java | super::lang::Lang::Kotlin))
             .then(|| self.index.read().ok().and_then(|i| super::view_binding::at(&i, &path, &text, offset, false).into_iter().find(|(id, _)| !id.is_empty())))
@@ -886,6 +895,12 @@ impl CodeIndex {
                         named.iter().any(|n| ours.iter().any(|o| (&o.path, o.line) == (&n.path, n.line)))
                     });
                 }
+                // Manifests, layouts and navigation graphs write a class's name.
+                if target == super::usage_types::Target::Class
+                    && let Some((p, l)) = &declaration
+                {
+                    found.extend(super::xml_refs::usages(&index, &root, p, *l, &word, &open));
+                }
                 if let Some((p, l)) = accessor.as_ref().or(declaration.as_ref()) {
                     // Kotlin reads or writes a property there.
                     let mut uses = super::java_properties::usages(&index, &root, p, *l, &word, &open);
@@ -943,12 +958,26 @@ impl CodeIndex {
         })
     }
 
+    /// The declaration of the class named at `offset` of an XML file, as
+    /// (path, text, offset), for what starts from the code.
+    fn xml_class(&self, path: &str, text: &str, offset: usize) -> Option<(String, String, usize)> {
+        let index = self.index.read().ok()?;
+        let target = super::xml_refs::targets(&index, path, text, offset)?.into_iter().find(|t| !ProjectIndex::is_external(&t.path))?;
+        let source = index.read_text(&target.path)?;
+        let at = crate::domain::rename::offset_of(&source, target.line, target.col)?;
+        Some((target.path, source, at))
+    }
+
     /// What Rename (Shift+F6) at `offset` renames: a parameter or local's
     /// uses in its scope, or the symbol's whole-word occurrences across the
     /// project, as Android Studio's Rename dialog lists them. Files are
     /// read from disk: save them first.
     pub fn rename_target(&self, path: String, text: String, offset: usize, cx: &App) -> Task<Result<RenameTarget, String>> {
         const NOT_A_NAME: &str = "Cannot perform refactoring.\nCaret should be positioned at the name of element to be refactored.";
+        // A class's name in XML renames the class.
+        if let Some((path, text, offset)) = self.xml_class(&path, &text, offset) {
+            return self.rename_target(path, text, offset, cx);
+        }
         if ProjectIndex::is_external(&path) {
             return Task::ready(Err("Cannot perform refactoring.\nThe file is read-only.".into()));
         }
@@ -1030,6 +1059,12 @@ impl CodeIndex {
                 occurrences.extend(hits);
             } else {
                 nav::mark_other_symbols(&index, &root, &declaration, line, &word, &mut occurrences);
+            }
+            // Manifests, layouts and navigation graphs naming the class.
+            let class = index.file(&declaration).and_then(|e| e.symbols.iter().find(|s| s.name == word && s.line == line));
+            if class.is_some_and(|s| super::usage_types::Target::of(s.kind) == super::usage_types::Target::Class) {
+                let written = super::xml_refs::usages(&index, &root, &declaration, line, &word, &Default::default());
+                occurrences.extend(written.into_iter().map(|u| crate::domain::rename::Occurrence { path: u.path, line: u.line, col: u.col, text: u.text, code: true, other: None }));
             }
             // A `buildSrc` name's uses in Groovy build scripts (not indexed).
             let groovy = super::groovy_scripts::usages(&index, &root, &word, &[(declaration.clone(), line)]);
