@@ -565,7 +565,123 @@ fn misreadings(text: &str, root: Node) -> Vec<(std::ops::Range<usize>, &'static 
     let mut edits = misread_declarations(text, root);
     edits.extend(glued_when_conditions(text, root).into_iter().map(|span| (span, ";")));
     edits.extend(detached_constructors(text, root).into_iter().map(|span| (span, "")));
+    edits.extend(delegations_before_bodies(text, root).into_iter().map(|span| (span, "")));
     edits
+}
+
+/// The `by delegate` of a class delegation that a class body follows:
+///
+/// ```kotlin
+/// class Listener : Item by adapter() {
+///     override fun onClick() {}
+/// ```
+///
+/// The grammar reads the body as the delegate's trailing lambda, losing the
+/// class's members and the declarations after it.
+fn delegations_before_bodies(text: &str, root: Node) -> Vec<std::ops::Range<usize>> {
+    let mut out = Vec::new();
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        let mut cursor = node.walk();
+        if node.kind() == "explicit_delegation" {
+            if let Some(by) = node.children(&mut cursor).find(|c| c.kind() == "by")
+                && let Some(body) = body_after_delegate(text.as_bytes(), by.end_byte())
+            {
+                out.push(by.start_byte()..text[..body].trim_end().len());
+            }
+            continue;
+        }
+        stack.extend(node.children(&mut cursor));
+    }
+    out
+}
+
+/// Where the class body starts after the delegate expression from `from`;
+/// none when the delegation ends without one.
+fn body_after_delegate(bytes: &[u8], from: usize) -> Option<usize> {
+    // Past a comment or string literal starting at `i`.
+    let skip = |i: usize| -> Option<usize> {
+        let rest = &bytes[i..];
+        if rest.starts_with(b"//") {
+            return Some(i + rest.iter().position(|&c| c == b'\n').unwrap_or(rest.len()));
+        }
+        if rest.starts_with(b"/*") {
+            return Some(i + rest.windows(2).position(|w| w == b"*/").map_or(rest.len(), |p| p + 2));
+        }
+        let quote = *rest.first()?;
+        if quote != b'"' && quote != b'\'' {
+            return None;
+        }
+        let mut j = i + 1;
+        while j < bytes.len() && bytes[j] != quote && bytes[j] != b'\n' {
+            j += if bytes[j] == b'\\' { 2 } else { 1 };
+        }
+        Some((j + 1).min(bytes.len()))
+    };
+    // The next character of code from `i`.
+    let next = |mut i: usize| -> Option<(usize, u8)> {
+        while i < bytes.len() {
+            if bytes[i].is_ascii_whitespace() {
+                i += 1;
+            } else if bytes[i..].starts_with(b"//") || bytes[i..].starts_with(b"/*") {
+                i = skip(i)?;
+            } else {
+                return Some((i, bytes[i]));
+            }
+        }
+        None
+    };
+    let (mut i, mut depth, mut empty) = (from, 0usize, true);
+    while i < bytes.len() {
+        if let Some(end) = skip(i) {
+            empty &= matches!(bytes[i], b'/');
+            i = end;
+            continue;
+        }
+        match bytes[i] {
+            b'(' | b'[' => depth += 1,
+            b')' | b']' | b'}' => depth = depth.checked_sub(1)?,
+            b'{' if depth > 0 => depth += 1,
+            b'{' => {
+                // A lambda of the delegate (`by lazy { … }`) has more after it.
+                let (mut j, mut open) = (i + 1, 1usize);
+                while j < bytes.len() && open > 0 {
+                    if let Some(end) = skip(j) {
+                        j = end;
+                        continue;
+                    }
+                    match bytes[j] {
+                        b'{' => open += 1,
+                        b'}' => open -= 1,
+                        _ => {}
+                    }
+                    j += 1;
+                }
+                match next(j) {
+                    Some((_, b'{' | b',' | b'.')) if !empty => {
+                        i = j;
+                        continue;
+                    }
+                    _ => return Some(i),
+                }
+            }
+            b',' if depth == 0 => return None,
+            b'\n' if depth == 0 && !empty => {
+                return match next(i)? {
+                    (at, b'{') => Some(at),
+                    (at, b'.' | b'?') => {
+                        i = at + 1;
+                        continue;
+                    }
+                    _ => None,
+                };
+            }
+            _ => {}
+        }
+        empty &= bytes[i].is_ascii_whitespace();
+        i += 1;
+    }
+    None
 }
 
 /// The modifiers of a primary constructor on a line of its own:
@@ -1679,6 +1795,18 @@ pub fn selector(node: Node, text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_delegating_class_keeps_its_body() {
+        for header in ["class L : B.Item by adapter() {", "class L : Item by impl, Other by Impl(\"{\") {", "class L(a: A) : Item by a.items\n    .first()\n{", "class L : Item by lazy({ Impl() }) {"] {
+            let text = format!("{header}\n    override fun onClick() {{\n        dismiss()\n    }}\n}}\nfun after() {{}}\n");
+            let declared = declared(Lang::Kotlin, &text);
+            let found: Vec<(&str, Option<&str>)> = declared.symbols.iter().map(|s| (s.name.as_str(), s.container.as_deref())).collect();
+            assert_eq!(found, [("L", None), ("onClick", Some("L")), ("after", None)], "{header}");
+            assert!(declared.symbols[0].supers.iter().any(|s| s == "Item"), "{header}");
+            assert!(!declared.symbols[0].supers.iter().any(|s| s == "dismiss"), "{header}");
+        }
+    }
 
     #[test]
     fn kotlin_declarations_misread_as_expressions_are_reread() {
