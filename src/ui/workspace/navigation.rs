@@ -82,13 +82,16 @@ impl Workspace {
                     (p, o) => p.or(o),
                 };
                 let symbol = index.file(&t.path).and_then(|e| e.symbols.iter().find(|s| s.kind.is_type() && s.name == name && (member || s.line == t.line)).cloned());
+                // A lambda implementing a functional interface.
+                let lambda = t.label.starts_with("lambda");
                 let icon: gpui_kit::component::Icon = match &symbol {
+                    None if lambda => crate::ui::as_icons::CLASS_ANONYMOUS.into(),
                     None if nameless(&name) && kotlin => crate::ui::as_icons::OBJECT_KOTLIN.into(),
                     None if nameless(&name) => crate::ui::as_icons::CLASS_ANONYMOUS.into(),
                     Some(s) => crate::ui::project_view::type_icon(s, kotlin).into(),
                     None => crate::ui::navigate::symbol_icon(crate::index::symbols::SymbolKind::Class),
                 };
-                let visibility = jvm.then(|| {
+                let visibility = (jvm && !lambda).then(|| {
                     let line = text.lines().nth(t.line as usize).unwrap_or("");
                     let words: Vec<&str> = line.split(|c: char| !c.is_alphanumeric()).collect();
                     let has = |w: &str| words.contains(&w);
