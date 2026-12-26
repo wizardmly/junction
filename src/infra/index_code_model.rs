@@ -1046,6 +1046,7 @@ impl CodeModel for IndexCodeModel<'_> {
         let wanted = |k: &str| typed.is_empty() || k.starts_with(typed.chars().next().unwrap_or_default()) && completion::match_score(typed, k).is_some();
         match self.lang {
             Lang::Kotlin => crate::index::kotlin_syntax::keywords(text, self.path.ends_with(".kts"), word.start, word.end, &wanted),
+            Lang::Java => crate::index::java_syntax::keywords(text, word.start, &wanted),
             lang => keywords(lang).iter().copied().filter(|k| wanted(k)).collect(),
         }
     }
@@ -1315,19 +1316,8 @@ fn short_location(path: &str) -> String {
 
 fn keywords(lang: Lang) -> &'static [&'static str] {
     match lang {
-        Lang::Kotlin => &[
-            "abstract", "annotation", "as", "break", "by", "catch", "class", "companion", "const", "constructor", "continue", "crossinline", "data",
-            "do", "else", "enum", "external", "false", "final", "finally", "for", "fun", "get", "if", "import", "in", "infix", "init", "inline",
-            "inner", "interface", "internal", "is", "lateinit", "noinline", "null", "object", "open", "operator", "out", "override", "package",
-            "private", "protected", "public", "reified", "return", "sealed", "set", "super", "suspend", "tailrec", "this", "throw", "true", "try",
-            "typealias", "val", "value", "var", "vararg", "when", "where", "while",
-        ],
-        Lang::Java => &[
-            "abstract", "assert", "boolean", "break", "byte", "case", "catch", "char", "class", "continue", "default", "do", "double", "else",
-            "enum", "extends", "false", "final", "finally", "float", "for", "if", "implements", "import", "instanceof", "int", "interface",
-            "long", "native", "new", "null", "package", "private", "protected", "public", "record", "return", "short", "static", "super",
-            "switch", "synchronized", "this", "throw", "throws", "transient", "true", "try", "var", "void", "volatile", "while", "yield",
-        ],
+        // Those of the JVM languages depend on the place.
+        Lang::Kotlin | Lang::Java => &[],
         Lang::Rust => &[
             "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum", "extern", "false", "fn", "for", "if", "impl",
             "in", "let", "loop", "match", "mod", "move", "mut", "pub", "ref", "return", "self", "Self", "static", "struct", "super", "trait",
