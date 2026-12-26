@@ -309,7 +309,7 @@ fn default_value(ty: &str) -> Option<&'static str> {
 /// `:` (with `vararg`), Java's without the name and `final`; package
 /// qualifiers and spaces dropped (`java.util.List<String>` is
 /// `List<String>`).
-fn parameter_type(p: &str, kotlin: bool) -> String {
+pub fn parameter_type(p: &str, kotlin: bool) -> String {
     let p = p.split(" = ").next().unwrap_or(p);
     let ty = if kotlin {
         let ty = p.split_once(':').map_or(p, |(_, t)| t).trim().to_owned();
@@ -355,6 +355,45 @@ pub fn declared_signature(source: &str) -> Option<(String, Vec<String>, bool)> {
 /// same name and parameter types.
 pub fn overrides(declared: &(String, Vec<String>, bool), m: &Member, kotlin: bool) -> bool {
     m.kind == MemberKind::Fun && declared.0 == m.name && declared.1 == m.params.iter().map(|p| parameter_type(p, kotlin)).collect::<Vec<_>>()
+}
+
+/// Whether a method with parameters `sub` can override one with `sup`
+/// (both as [`parameter_type`] writes them): as many, and no two types that
+/// are clearly different. A type naming one of `generics` (a type
+/// parameter or an alias) can be anything.
+pub fn may_override(sub: &[String], sup: &[String], generics: &[String]) -> bool {
+    sub.len() == sup.len() && sub.iter().zip(sup).all(|(a, b)| {
+        let open = |ty: &str| ty.contains("->") || ty.starts_with("Function") || ty.split(|c: char| !(c.is_alphanumeric() || c == '_')).any(|w| generics.iter().any(|g| g == w));
+        open(a) || open(b) || jvm_class(a) == jvm_class(b)
+    })
+}
+
+/// A parameter type as the JVM tells overloads apart, Java's and Kotlin's
+/// names of one class alike.
+fn jvm_class(ty: &str) -> String {
+    let ty = ty.trim_end_matches(['?', '!']);
+    if ty.starts_with("vararg") || ty.ends_with("...") || ty.ends_with("[]") || ty.starts_with("Array<") || ty.ends_with("Array") {
+        return "[]".to_owned();
+    }
+    match ty.split('<').next().unwrap_or(ty) {
+        "int" | "Integer" => "Int",
+        "char" | "Character" => "Char",
+        "boolean" => "Boolean",
+        "byte" => "Byte",
+        "short" => "Short",
+        "long" => "Long",
+        "float" => "Float",
+        "double" => "Double",
+        "Object" => "Any",
+        "MutableList" => "List",
+        "MutableSet" => "Set",
+        "MutableMap" => "Map",
+        "MutableCollection" => "Collection",
+        "MutableIterable" => "Iterable",
+        "MutableIterator" => "Iterator",
+        other => other,
+    }
+    .to_owned()
 }
 
 /// What the chooser sets for the members it writes: Java's Insert
