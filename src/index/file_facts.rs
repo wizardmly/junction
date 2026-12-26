@@ -54,6 +54,51 @@ pub(super) fn read(path: &str, read: impl FnOnce() -> Option<String>) -> Option<
     text
 }
 
+/// How many trees a [`KeepingTrees`] holds before starting over.
+const TREES: usize = 256;
+
+thread_local! {
+    static KEPT_TREES: RefCell<Option<HashMap<(Lang, usize, u64), tree_sitter::Tree>>> = const { RefCell::new(None) };
+}
+
+/// While it is there, the trees parsed on this thread are remembered: one
+/// Find Usages asks about the same declarations' files for every use.
+pub(super) struct KeepingTrees;
+
+pub(super) fn keep_trees() -> KeepingTrees {
+    KEPT_TREES.set(Some(HashMap::new()));
+    KeepingTrees
+}
+
+impl Drop for KeepingTrees {
+    fn drop(&mut self) {
+        KEPT_TREES.set(None);
+    }
+}
+
+/// The tree of `text`, which `parse` makes: once, while trees are kept.
+pub(super) fn tree(lang: Lang, text: &str, parse: impl FnOnce() -> Option<tree_sitter::Tree>) -> Option<tree_sitter::Tree> {
+    if KEPT_TREES.with_borrow(Option::is_none) {
+        return parse();
+    }
+    let mut hasher = std::hash::DefaultHasher::new();
+    std::hash::Hash::hash(text, &mut hasher);
+    let key = (lang, text.len(), std::hash::Hasher::finish(&hasher));
+    if let Some(tree) = KEPT_TREES.with_borrow(|trees| trees.as_ref()?.get(&key).cloned()) {
+        return Some(tree);
+    }
+    let tree = parse()?;
+    KEPT_TREES.with_borrow_mut(|trees| {
+        if let Some(trees) = trees {
+            if trees.len() >= TREES {
+                trees.clear();
+            }
+            trees.insert(key, tree.clone());
+        }
+    });
+    Some(tree)
+}
+
 /// Whether `text` is the one kept, or how it starts.
 fn is_kept(kept: &Kept, text: &str) -> bool {
     kept.text.0 == text.as_ptr() && text.len() <= kept.text.1

@@ -338,6 +338,10 @@ fn is_body(kind: &str) -> bool {
 /// it with a small edit, as while typing) reuses that tree: the same text
 /// gets it back, an edit is parsed incrementally from it.
 pub fn parse(lang: Lang, text: &str) -> Option<Tree> {
+    super::file_facts::tree(lang, text, || parse_anew(lang, text))
+}
+
+fn parse_anew(lang: Lang, text: &str) -> Option<Tree> {
     let blanked = readable(lang, text);
     let text = blanked.as_ref();
     let tree = parse_reusing(lang, text)?;

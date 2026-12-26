@@ -857,13 +857,9 @@ impl CodeIndex {
                     })
                     .unwrap_or(super::usage_types::Target::Unknown);
                 let mut texts: std::collections::HashMap<String, Option<String>> = std::collections::HashMap::new();
-                if let Some(mut same) = declaration.as_ref().and_then(|(p, l)| nav::SameSymbol::new(&index, p, *l, &word)) {
-                    found.retain(|u| {
-                        let file = texts.entry(u.path.clone()).or_insert_with(|| if u.path == path { Some(text.clone()) } else { Self::read_file(Some(&root), &documents, &u.path) });
-                        let at = file.as_deref().and_then(|t| crate::domain::rename::offset_of(t, u.line, u.col).map(|o| (t, o)));
-                        at.is_none_or(|(t, o)| same.other_at(&u.path, t, o).is_none())
-                    });
-                } else {
+                let read = |p: &str| if p == path { Some(text.clone()) } else { Self::read_file(Some(&root), &documents, p) };
+                let resolved = declaration.as_ref().is_some_and(|(p, l)| nav::retain_same(&index, p, *l, &word, &read, &mut found));
+                if !resolved {
                     // A library's symbol: a doc comment that names another isn't told by the word alone.
                     let ours = nav::definitions(&index, &path, lang, &text, offset);
                     found.retain(|u| {
@@ -2067,30 +2063,53 @@ mod tests {
 /// IntelliJ's usage types as their groups, reading each file once
 /// (`read`), and sorts them as the Find window groups them: declarations
 /// first, then the groups by name, as `UsageTypeGroup` compares.
-fn classify_usages(index: &ProjectIndex, found: &mut Vec<Usage>, target: super::usage_types::Target, mut read: impl FnMut(&str) -> Option<String>) {
+fn classify_usages(index: &ProjectIndex, found: &mut [Usage], target: super::usage_types::Target, read: impl Fn(&str) -> Option<String> + Sync) {
     use super::lang::Lang;
-    let mut by_file: std::collections::HashMap<String, Vec<usize>> = std::collections::HashMap::new();
+    let lang_of = |path: &str| index.file(path).map(|e| e.lang).or_else(|| Lang::from_path(path));
+    let mut by_file: std::collections::HashMap<&str, Vec<usize>> = std::collections::HashMap::new();
     for (i, u) in found.iter().enumerate() {
-        let lang = index.file(&u.path).map(|e| e.lang).or_else(|| Lang::from_path(&u.path));
-        if let Some(lang @ (Lang::Kotlin | Lang::Java)) = lang
+        if let Some(lang @ (Lang::Kotlin | Lang::Java)) = lang_of(&u.path)
             && u.group == lang.name()
         {
-            by_file.entry(u.path.clone()).or_default().push(i);
+            by_file.entry(u.path.as_str()).or_default().push(i);
         }
     }
     if by_file.is_empty() {
         return;
     }
-    for (path, uses) in by_file {
-        let lang = index.file(&path).map(|e| e.lang).or_else(|| Lang::from_path(&path)).unwrap_or(Lang::Kotlin);
-        let Some(text) = read(&path) else { continue };
-        let Some(tree) = super::symbols::parse(lang, &text) else { continue };
-        let declarations: Vec<usize> = found.iter().filter(|u| u.group == "Declarations" && u.path == path).filter_map(|u| crate::domain::rename::offset_of(&text, u.line, u.col)).collect();
-        for i in uses {
-            if let Some(at) = crate::domain::rename::offset_of(&text, found[i].line, found[i].col) {
-                found[i].group = super::usage_types::usage_type(lang, &tree, &text, at, target, &declarations).to_owned();
-            }
-        }
+    let mut declared: std::collections::HashMap<&str, Vec<(u32, u32)>> = std::collections::HashMap::new();
+    for u in found.iter().filter(|u| u.group == "Declarations") {
+        declared.entry(u.path.as_str()).or_default().push((u.line, u.col));
+    }
+    // Each file is parsed: on every core, for a symbol used all over.
+    let files: Vec<(&str, Vec<usize>)> = by_file.into_iter().collect();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 8).min(files.len());
+    let groups: Vec<(usize, &'static str)> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..threads)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut groups = Vec::new();
+                    while let Some((path, uses)) = files.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                        let lang = lang_of(path).unwrap_or(Lang::Kotlin);
+                        let Some(text) = read(path) else { continue };
+                        let Some(tree) = super::symbols::parse(lang, &text) else { continue };
+                        let offset = |line, col| crate::domain::rename::offset_of(&text, line, col);
+                        let declarations: Vec<usize> = declared.get(path).into_iter().flatten().filter_map(|&(line, col)| offset(line, col)).collect();
+                        for &i in uses {
+                            if let Some(at) = offset(found[i].line, found[i].col) {
+                                groups.push((i, super::usage_types::usage_type(lang, &tree, &text, at, target, &declarations)));
+                            }
+                        }
+                    }
+                    groups
+                })
+            })
+            .collect();
+        workers.into_iter().flat_map(|w| w.join().unwrap_or_default()).collect()
+    });
+    for (i, group) in groups {
+        found[i].group = group.to_owned();
     }
     found.sort_by(|a, b| (a.group != "Declarations", &a.group, &a.path, a.line, a.col).cmp(&(b.group != "Declarations", &b.group, &b.path, b.line, b.col)));
 }
