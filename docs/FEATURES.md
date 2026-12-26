@@ -314,6 +314,7 @@
 | 功能 | 阶段 | 状态 |
 |---|---|---|
 | Find in Files（Ctrl+Shift+F） | M8 | ✅（浮动弹窗：Cc / W / .* 开关（Alt+C / W / X）；File mask 带常用掩码下拉，支持 `!` 排除；过滤器：Anywhere / In Comments / In String Literals / Except …；In Project / Module（含构建文件的目录）/ Directory（可递归、浏览）/ Scope（Project Files、Production、Test、Open Files、Current File、Recently Viewed、Recently Changed、Local Changes）；结果行高亮命中、右侧文件名和行号，下方只读预览；Enter 打开，Pin 后不关闭；选中文字或光标处单词自动填入；“N matches in M files”。2026-12-07：弹窗立即出现，Module 标签的模块列表（要 git ls-files 和找嵌套仓库）改到后台列，大项目不再卡一下才弹出。2026-12-17：照 IntelliJ 的 FindPopupPanel（`ide.usages.page.size`，100）弹窗只列前 100 处，多了显示 “100+ matches in N+ files”，全部的用 Open in Find Window 看（以前列到 1000 行，显示 “1023+ matches”）；Replace All 的确认框先在后台数全再问，显示准确的 “Replace 1028 occurrences … in 121 files?”（以前是弹窗里截断的数加 +）。Linux Xvfb 实测（3000 个文件的仓库，和 grep 数的一致）） |
+| Find in Files 的搜索历史（2026-12-26） | M8 | ✅（Alt+↓ 或点搜索框左边的放大镜列出最近搜索过的字符串，替换框同样；和编辑器查找栏共用一份；↑↓ 选择、Enter 填入、Escape 只关列表。历史只在本次运行内保存。多行搜索未做。Linux Xvfb 实测） |
 | 全文搜索预览（2026-12-13） | M8 | ✅（Search Everywhere 和 Find in Files 按行数上限生成预览，保留完整的单文件命中计数。Windows GNU，10 万行、30 万处命中的模拟文件，取 7 行 36.3 → 11.5 ms，取 1000 行 36.9 → 13.3 ms，后端 9 次中位数） |
 | Replace in Files（Ctrl+Shift+R） | M8 | ✅（替换框；Replace 替换当前行，Replace All 确认后全部替换；正则 `$1` 分组；替换后重建索引、刷新 Commit 列表、重载未修改的编辑器） |
 | Replace in Files 的键盘和 Find 窗口里的替换（2026-12-25，照 `FindPopupPanel` / `ReplaceInProjectManager`） | M8 | ✅（查找框按 Tab 到替换框，Shift+Tab 回来；Find 窗口里 Replace（选中多处时写 “Replace N Occurrences”，Alt+Enter）和 Replace All（Alt+Shift+Enter，涉及两个以上文件先确认）；替换一次后，划掉的结果仍然划着，预览换成新内容；Linux 实测） |
