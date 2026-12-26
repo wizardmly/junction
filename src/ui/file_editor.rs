@@ -4159,6 +4159,20 @@ impl Render for FileEditor {
         v_flex()
             .size_full()
             .key_context(CONTEXT)
+            // A click that moves the caret is a navigation, as IntelliJ's:
+            // Back returns to where it was. (Ctrl / Alt clicks jump or add
+            // carets and are left to do their own.)
+            .capture_any_mouse_down(cx.listener(|this, e: &MouseDownEvent, window, cx| {
+                if e.button != MouseButton::Left || e.click_count != 1 || e.modifiers.secondary() || e.modifiers.alt || this.revision.is_some() {
+                    return;
+                }
+                let (line, col) = this.cursor(cx);
+                cx.defer_in(window, move |this, _, cx| {
+                    if this.cursor(cx) != (line, col) {
+                        cx.emit(FileEditorEvent::JumpedFrom { line, col });
+                    }
+                });
+            }))
             .on_modifiers_changed(cx.listener(|this, e: &gpui_kit::ModifiersChangedEvent, window, _| this.double_modifier_changed(e.modifiers, window)))
             .capture_action(cx.listener(|this, _: &gpui_kit::component::input::Undo, _, cx| {
                 if this.undo_rename(cx) {
