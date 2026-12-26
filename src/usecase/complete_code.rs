@@ -3,6 +3,7 @@
 //! declarations, library declarations and keywords; a picked class not yet
 //! visible to the file brings its import.
 
+use std::collections::HashSet;
 use std::ops::Range;
 
 use crate::domain::completion::{self, Candidate, CandidateKind, CodeContext, CodeModel, Reference, Scope};
@@ -28,8 +29,18 @@ pub struct Completion {
     pub candidate: Candidate,
     /// (byte offset, text) to insert for the candidate's import.
     pub import: Option<(usize, String)>,
+    /// What comes before its name in the text: `Map.` of `Map.Entry`, the
+    /// package where the file has another class of the name.
+    pub qualifier: String,
     /// Picking it puts braces around the string template it is typed in.
     pub braces: bool,
+}
+
+impl Completion {
+    /// One picked as it is.
+    fn plain(candidate: Candidate) -> Completion {
+        Completion { candidate, import: None, qualifier: String::new(), braces: false }
+    }
 }
 
 /// How many candidates the popup lists.
@@ -40,6 +51,9 @@ pub(super) const MEMBER_LIMIT: usize = 1000;
 
 /// Kotlin's that an expression, such as a template's, starts with.
 const EXPRESSION_KEYWORDS: &[&str] = &["false", "if", "null", "object", "return", "super", "this", "throw", "true", "try", "when"];
+
+/// Kotlin's that a type starts with.
+const TYPE_KEYWORDS: &[&str] = &["in", "out", "suspend"];
 
 /// `explicit`: Ctrl+Space, which lists candidates for an empty prefix too.
 pub fn complete(model: &dyn CodeModel, text: &str, offset: usize, explicit: bool, style: Option<ImportStyle>) -> Completions {
@@ -75,11 +89,11 @@ fn listed(model: &dyn CodeModel, text: &str, offset: usize, explicit: bool, styl
     let only = lambda.as_ref().is_some_and(|l| l.only);
     let mut names: Vec<Candidate> = lambda.map(|l| l.names).unwrap_or_default();
     names.retain(|c| std::iter::once(&c.name).chain(&c.aliases).any(|n| completion::match_score(prefix, n).is_some()));
-    let names = names.into_iter().map(|candidate| Completion { candidate, import: None, braces: false });
+    let names = names.into_iter().map(Completion::plain);
     if only {
         return Completions { replace: ctx.prefix.clone(), items: names.collect(), only, reference: ctx.reference.is_some(), template: None };
     }
-    let names = names.chain(literals(&ctx, prefix, kotlin).into_iter().map(|candidate| Completion { candidate, import: None, braces: false }));
+    let names = names.chain(literals(&ctx, prefix, kotlin).into_iter().map(Completion::plain));
     // An extension the file sees is picked as it is, others import.
     let extension = |mut c: Candidate| {
         let visible = |import: &String| imports::is_callable_visible(import, ctx.package.as_deref(), &ctx.imports, &ctx.implicit_packages);
@@ -121,10 +135,24 @@ fn listed(model: &dyn CodeModel, text: &str, offset: usize, explicit: bool, styl
         if !prefix.is_empty() {
             // Members of other types need a receiver, and extensions of
             // them do; other top-level ones don't.
-            all.extend(model.declarations(prefix, LIMIT * 4, &|c| (c.owner.is_none() || c.kind.is_type()) && !(kotlin && implicit.known && c.flavor.extension)));
+            let mut others = model.nested_types(text, offset);
+            others.extend(model.seen_declarations(prefix, &ctx));
+            others.extend(model.declarations(prefix, LIMIT * 4, &|c| (c.owner.is_none() || c.kind.is_type()) && !(kotlin && implicit.known && c.flavor.extension)));
+            // A class of the implied `this`, listed as one of its members.
+            let known: HashSet<_> = all.iter().filter(|c| c.kind.is_type()).filter_map(|c| c.source.clone()).collect();
+            others.retain(|c| !c.kind.is_type() || c.source.as_ref().is_none_or(|s| !known.contains(s)));
+            if style.is_some() {
+                others.iter_mut().for_each(|c| place(c, &ctx, kotlin));
+            }
+            all.extend(others);
         }
         all
     };
+    // The file's top-level types.
+    let own: HashSet<String> = candidates.iter().filter(|c| c.scope == Scope::File && c.kind.is_type() && c.owner.is_none()).map(|c| c.name.clone()).collect();
+    if ctx.in_type {
+        candidates.retain(|c| c.kind.is_type() || c.kind == CandidateKind::Keyword && TYPE_KEYWORDS.contains(&c.name.as_str()));
+    }
     if ctx.reference.is_some() {
         candidates.retain(|c| is_referable(c, &ctx, kotlin));
         if ctx.reference == Some(Reference::Array) {
@@ -136,7 +164,7 @@ fn listed(model: &dyn CodeModel, text: &str, offset: usize, explicit: bool, styl
         }
     }
     let limit = if ctx.member_access || prefix.is_empty() { MEMBER_LIMIT } else { LIMIT };
-    let mut ranked = described(model, prefix, candidates, limit);
+    let mut ranked = described(model, prefix, candidates, limit, style == Some(ImportStyle::Java));
     if ctx.reference.is_some() {
         // Named, a function that takes a lambda is listed once.
         ranked.iter_mut().for_each(|c| c.trailing = None);
@@ -145,6 +173,9 @@ fn listed(model: &dyn CodeModel, text: &str, offset: usize, explicit: bool, styl
     let others = ranked
         .into_iter()
         .map(|candidate| {
+            if let Some(style) = style.filter(|_| candidate.kind.is_type() && !ctx.member_access) {
+                return class(candidate, text, &ctx, &own, style);
+            }
             let import = match (style, &candidate.import) {
                 (Some(style), Some(qualified)) if candidate.scope == Scope::UnimportedExtension => Some(imports::import_edit(style, text, qualified)),
                 (Some(style), Some(qualified)) if !ctx.member_access && !imports::is_visible(qualified, ctx.package.as_deref(), &ctx.imports, &ctx.implicit_packages) => {
@@ -152,16 +183,82 @@ fn listed(model: &dyn CodeModel, text: &str, offset: usize, explicit: bool, styl
                 }
                 _ => None,
             };
-            Completion { candidate, import, braces: false }
+            Completion { import, ..Completion::plain(candidate) }
         });
     Completions { items: names.chain(others).collect(), replace: ctx.prefix.clone(), only, reference: ctx.reference.is_some(), template: None }
+}
+
+/// Tells how directly the file sees a declaration of another one, as
+/// `ImportableFqNameClassifier` and `ExplicitlyImportedWeigher` class it: in
+/// Kotlin by the scope it is found in, the nearest first.
+fn place(c: &mut Candidate, ctx: &CodeContext, kotlin: bool) {
+    let Some(whole) = whole_name(c) else { return };
+    let package = c.outer.as_ref().unwrap_or(&whole).rsplit_once('.').map_or("", |(package, _)| package);
+    let own = ctx.package.as_deref().unwrap_or_default() == package;
+    let sibling = |i: &String| if kotlin { i.rsplit_once('.').is_some_and(|(p, name)| p == package && name != "*") } else { i.strip_prefix(package).is_some_and(|rest| rest.starts_with('.')) };
+    c.distance = match () {
+        // One for a `this` that isn't known is a guess.
+        _ if c.flavor.extension => Candidate::SEEN + 3,
+        _ if sees(&whole, ctx) && !c.kind.is_type() => 0,
+        _ if sees(&whole, ctx) => match () {
+            _ if ctx.imports.contains(&whole) => if kotlin { 1 } else { 2 },
+            _ if own => if kotlin { 2 } else { 1 },
+            _ if package == "java.lang" => if kotlin { Candidate::SEEN } else { 3 },
+            _ if ctx.implicit_packages.iter().any(|p| p == package) => 4,
+            _ => if kotlin { 3 } else { 4 },
+        },
+        // In Kotlin, `Outer.Inner` of the package is in reach.
+        _ if c.outer.is_some() && own => Candidate::SEEN + 1,
+        _ if ctx.imports.iter().any(sibling) => Candidate::SEEN + 2,
+        _ => Candidate::SEEN + 3,
+    };
+    if c.kind.is_type() && (c.outer.is_none() || c.name == "Entry") && !(kotlin && c.distance <= Candidate::SEEN) {
+        c.popularity = completion::popularity(&whole, kotlin);
+    }
+}
+
+/// The qualified name of a declaration of another file.
+fn whole_name(c: &Candidate) -> Option<String> {
+    c.import.clone().or_else(|| Some(format!("{}.{}", c.outer.as_ref().and(c.location.as_ref())?, c.name)))
+}
+
+/// Whether a file sees `whole` by its last name.
+fn sees(whole: &str, ctx: &CodeContext) -> bool {
+    let name = whole.rsplit('.').next();
+    imports::is_callable_visible(whole, ctx.package.as_deref(), &ctx.imports, &ctx.implicit_packages) && !ctx.imports.iter().any(|i| i != whole && i.rsplit('.').next() == name)
+}
+
+/// The class with what makes its name mean it in the file: its import, for
+/// a nested one that of the class it is in (`InsertFqNameAndShorten`,
+/// `INSERT_INNER_CLASS_IMPORTS`), or its package where the file has another
+/// of the name, one of its `own` or an imported one.
+fn class(candidate: Candidate, text: &str, ctx: &CodeContext, own: &HashSet<String>, style: ImportStyle) -> Completion {
+    // Another class of the name that the file sees instead.
+    let taken = |whole: &str| {
+        let (package, name) = whole.rsplit_once('.').unwrap_or(("", whole));
+        own.contains(name) && ctx.package.as_deref().unwrap_or_default() != package || ctx.imports.iter().any(|i| i != whole && i.rsplit('.').next() == Some(name))
+    };
+    let Some(whole) = whole_name(&candidate).filter(|whole| !sees(whole, ctx) || taken(whole)) else { return Completion::plain(candidate) };
+    // `::Entry` can't be qualified so.
+    let top = candidate.outer.as_ref().filter(|_| ctx.reference.is_none()).unwrap_or(&whole);
+    let name = top.rsplit('.').next().unwrap_or(top);
+    let taken = taken(top);
+    let import = (!taken && !sees(top, ctx)).then(|| imports::import_edit(style, text, top));
+    let from = if taken { 0 } else { top.len() - name.len() };
+    let to = whole.len() - candidate.name.len();
+    let quoted = |part: &str| if style == ImportStyle::Kotlin { crate::domain::rename::quoted(part) } else { part.to_owned() };
+    let qualifier = whole.get(from..to).unwrap_or_default().split_terminator('.').map(|part| quoted(part) + ".").collect();
+    Completion { import, qualifier, ..Completion::plain(candidate) }
 }
 
 /// The best `limit` candidates, described. Describing leaves out what the
 /// file can't use (a library's private declarations): until there are
 /// enough others.
-pub(super) fn described(model: &dyn CodeModel, prefix: &str, candidates: Vec<Candidate>, limit: usize) -> Vec<Candidate> {
+pub(super) fn described(model: &dyn CodeModel, prefix: &str, candidates: Vec<Candidate>, limit: usize, java: bool) -> Vec<Candidate> {
     let mut rest = completion::rank(prefix, candidates, usize::MAX);
+    if java {
+        rest = completion::lift_shorter(rest);
+    }
     let mut ranked = Vec::new();
     while ranked.len() < limit && !rest.is_empty() {
         let after = rest.split_off(rest.len().min((limit - ranked.len()).max(32)));

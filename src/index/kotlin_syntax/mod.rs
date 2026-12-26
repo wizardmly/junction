@@ -17,7 +17,7 @@ use colors::Style;
 pub use colors::{COMPOSABLE, colors, file_colors, script_colors};
 use lexer::{T, Token};
 use names::Note;
-pub use names::{Reference, Used, is_composable_type, references};
+pub use names::{Reference, Used, in_type, is_composable_type, references};
 
 /// An error over `range`, empty where something is missing.
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -411,6 +411,32 @@ impl<'a> IndexCodeModel<'a> {
         text.hidden || text.private && path != self.path || text.internal && ProjectIndex::is_external(path) || text.package && path != self.path && self.package_of(path) != self.package_of(self.path)
     }
 
+    /// The declaration of another file, unless this one can't use it.
+    fn offered(&self, path: &str, entry: &FileEntry, s: &symbols::Symbol) -> Option<Candidate> {
+        // What the file's module and source set can't see isn't offered.
+        if path == self.path || !self.lang.family().contains(&entry.lang) || matches!(s.kind, SymbolKind::Variable | SymbolKind::Constructor | SymbolKind::Module) || !self.index.modules.visible(self.path, path) {
+            return None;
+        }
+        // Java has what Kotlin's files declare at their top level in
+        // their `TopicKt`, and no aliases.
+        if self.lang == Lang::Java && entry.lang == Lang::Kotlin && s.container.is_none() && (!s.kind.is_type() || s.kind == SymbolKind::TypeAlias) {
+            return None;
+        }
+        // Nor is what a function declares, or an object written in one.
+        if self.jvm() && (s.container.is_none() && entry.is_local(s) || java_interop::has_another(self.index, self.lang, path, s)) {
+            return None;
+        }
+        let scope = if ProjectIndex::is_external(path) { Scope::Library } else { Scope::Project };
+        let mut c = self.candidate(path, entry.lang, s, scope);
+        // `Map.Entry`, in `java.util.Map`.
+        if self.jvm() && s.kind.is_type() && matches!(entry.lang, Lang::Java | Lang::Kotlin) {
+            if let Some(container) = &s.container {
+                nest(&mut c, container, self.package_of(path).as_deref());
+            }
+        }
+        Some(c)
+    }
+
     fn candidate(&self, path: &str, lang: Lang, s: &symbols::Symbol, scope: Scope) -> Candidate {
         let mut c = Candidate::new(s.name.clone(), kind_of(s.kind), scope);
         c.flavor = flavor(s);
@@ -538,7 +564,8 @@ impl CodeModel for IndexCodeModel<'_> {
         };
         let inherited = (self.jvm() && receivers.is_some()).then(|| self.classes_around(text, start));
         let classes = self.jvm().then(|| self.class_paths_around(text, start));
-        CodeContext { prefix: start..offset, member_access: receivers.is_some(), receivers: receivers.unwrap_or_default(), value_types, type_access, reference, inherited, classes, as_declared: false, in_comment_or_string, package, imports, implicit_packages }
+        let in_type = self.lang == Lang::Kotlin && receivers.is_none() && reference.is_none() && !in_comment_or_string && crate::index::kotlin_syntax::in_type(text, self.path.ends_with(".kts"), start, offset);
+        CodeContext { in_type, prefix: start..offset, member_access: receivers.is_some(), receivers: receivers.unwrap_or_default(), value_types, type_access, reference, inherited, classes, as_declared: false, in_comment_or_string, package, imports, implicit_packages }
     }
 
     fn locals(&self, text: &str, offset: usize) -> Vec<Candidate> {
@@ -590,6 +617,24 @@ impl CodeModel for IndexCodeModel<'_> {
                 self.shown(c)
             })
             .collect()
+    }
+
+    fn nested_types(&self, text: &str, offset: usize) -> Vec<Candidate> {
+        if !self.jvm() {
+            return Vec::new();
+        }
+        let line = text[..offset].matches('\n').count() as u32;
+        let symbols = symbols::extract_shared(self.lang, text);
+        let (visible, package) = (visible_containers(&symbols, text, line), package_line(text));
+        let away = symbols.iter().filter(|s| s.kind.is_type() && s.line != line).filter_map(|s| Some((s, s.container.as_ref().filter(|c| !visible.contains(*c))?)));
+        away.map(|(s, container)| {
+            let mut c = Candidate::new(s.name.clone(), kind_of(s.kind), Scope::Project);
+            c.flavor = flavor(s);
+            c.owner = Some(container.rsplit('.').next().unwrap_or(container).to_owned());
+            nest(&mut c, container, package.as_deref());
+            c
+        })
+        .collect()
     }
 
     fn members(&self, ctx: &CodeContext) -> Vec<Candidate> {
@@ -725,8 +770,27 @@ impl CodeModel for IndexCodeModel<'_> {
         out
     }
 
+    fn seen_declarations(&self, prefix: &str, ctx: &CodeContext) -> Vec<Candidate> {
+        let mut out = Vec::new();
+        for import in &ctx.imports {
+            let name = import.rsplit('.').next().unwrap_or(import);
+            if completion::match_score(prefix, name).is_some() {
+                let meant = |c: &Candidate| c.import.as_ref() == Some(import) || c.location.as_ref().is_some_and(|l| c.outer.is_some() && import.strip_suffix(name).and_then(|i| i.strip_suffix('.')) == Some(l));
+                out.extend(self.index.symbols_named(name).filter_map(|(path, entry, s)| self.offered(path, entry, s)).filter(meant));
+            }
+        }
+        let folder = |path: &str| path.rfind('/').map_or(0, |i| i + 1);
+        let own = &self.path[..folder(self.path)];
+        let beside = self.index.files.iter().filter(|(path, _)| path.starts_with(own) && folder(path) == own.len());
+        for (path, entry) in beside {
+            let top_level = entry.symbols.iter().filter(|s| s.container.is_none() && completion::match_score(prefix, &s.name).is_some());
+            out.extend(top_level.filter_map(|s| self.offered(path, entry, s)).filter(|c| !c.flavor.extension));
+        }
+        out.sort_by(|a, b| a.source.cmp(&b.source));
+        out
+    }
+
     fn declarations(&self, prefix: &str, limit: usize, wanted: &dyn Fn(&Candidate) -> bool) -> Vec<Candidate> {
-        let family = self.lang.family();
         let first = prefix.chars().next();
         // Best-matching names first, then their declarations.
         let mut names: Vec<(i32, &String)> = self
@@ -756,26 +820,7 @@ impl CodeModel for IndexCodeModel<'_> {
         }
         for (_, name) in names {
             let from = out.len();
-            for (path, entry, s) in self.index.symbols_named(name) {
-                // What the file's module and source set can't see isn't offered.
-                if path == self.path || !family.contains(&entry.lang) || matches!(s.kind, SymbolKind::Variable | SymbolKind::Constructor | SymbolKind::Module) || !self.index.modules.visible(self.path, path) {
-                    continue;
-                }
-                // Java has what Kotlin's files declare at their top level in
-                // their `TopicKt`, and no aliases.
-                if self.lang == Lang::Java && entry.lang == Lang::Kotlin && s.container.is_none() && (!s.kind.is_type() || s.kind == SymbolKind::TypeAlias) {
-                    continue;
-                }
-                // Nor is what a function declares, or an object written in one.
-                if self.jvm() && s.container.is_none() && entry.is_local(s) {
-                    continue;
-                }
-                let scope = if ProjectIndex::is_external(path) { Scope::Library } else { Scope::Project };
-                let c = self.candidate(path, entry.lang, s, scope);
-                if wanted(&c) {
-                    out.push(c);
-                }
-            }
+            out.extend(self.index.symbols_named(name).filter_map(|(path, entry, s)| self.offered(path, entry, s)).filter(|c| wanted(c)));
             out[from..].sort_by(|a, b| a.source.cmp(&b.source));
             if out.len() >= limit {
                 break;
@@ -983,6 +1028,13 @@ impl CodeModel for IndexCodeModel<'_> {
             }
         });
     }
+}
+
+/// Places a type nested in `container`, of `package`.
+fn nest(c: &mut Candidate, container: &str, package: Option<&str>) {
+    let within = |name: &str| package.map_or_else(|| name.to_owned(), |package| format!("{package}.{name}"));
+    c.location = Some(within(container));
+    c.outer = Some(within(container.split('.').next().unwrap_or(container)));
 }
 
 fn scope_of(path: &str) -> Scope {
@@ -1644,6 +1696,63 @@ mod tests {
         let out = complete_code::complete(&model, &text.replacen('|', "", 1), at, true, Some(ImportStyle::Java));
         let shown = out.items.into_iter().map(|c| c.candidate).filter(|c| c.scope != Scope::Keyword);
         shown.map(|c| format!("{}{}: {}", c.name, c.tail.unwrap_or_default(), c.type_text.unwrap_or_default())).collect()
+    }
+
+    /// The types listed at `|` in the file at `path`, each with its package
+    /// or class, what is written before its name and the import it brings.
+    fn types(lang: Lang, path: &str, text: &str) -> Vec<String> {
+        let class = |package: &str, name: &str| format!("package {package};\n\npublic class {name} {{}}\n");
+        let kotlins = "package kotlin.collections\n\npublic interface List<out E>\npublic interface ListIterator<out T>\npublic interface Map<K, out V> {\n    public interface Entry<out K, out V>\n}\npublic typealias ArrayList<E> = java.util.ArrayList<E>\npublic fun <T> listOf(): List<T> = TODO()\npublic fun List(size: Int): List<Int> = TODO()\n";
+        let files = [
+            ("/l/java/util/List.java", &class("java.util", "List") as &str),
+            ("/l/java/util/ListIterator.java", &class("java.util", "ListIterator")),
+            ("/l/java/util/ListResourceBundle.java", &class("java.util", "ListResourceBundle")),
+            ("/l/java/util/ArrayList.java", &class("java.util", "ArrayList")),
+            ("/l/java/util/Map.java", "package java.util;\n\npublic interface Map<K, V> {\n    interface Entry<K, V> {}\n}\n"),
+            ("/l/java/util/Date.java", &class("java.util", "Date")),
+            ("/l/java/sql/Date.java", &class("java.sql", "Date")),
+            ("/l/java/awt/List.java", &class("java.awt", "List")),
+            ("/l/kotlin/collections/Collections.kt", kotlins),
+            ("app/Data.kt", "package app\n\nclass Data {\n    class Datum\n}\n"),
+            ("other/Date.kt", "package other\n\nclass Dates\nclass Outer {\n    class Listed\n}\n"),
+        ];
+        let (_dir, index) = project(&files);
+        let model = IndexCodeModel::new(&index, lang, path);
+        let at = text.find('|').unwrap();
+        let out = complete_code::complete(&model, &text.replacen('|', "", 1), at, false, IndexCodeModel::import_style(lang));
+        let shown = |c: complete_code::Completion| {
+            let import = c.import.map_or(String::new(), |(_, line)| format!(" +{}", line.trim()));
+            format!("{}{} ({}){import}", c.qualifier, c.candidate.name, c.candidate.location.unwrap_or_default())
+        };
+        out.items.into_iter().filter(|c| c.candidate.kind != CandidateKind::Keyword).map(shown).collect()
+    }
+
+    #[test]
+    fn the_class_a_name_means_goes_first() {
+        let kotlin = |imports: &str, code: &str| types(Lang::Kotlin, "app/A.kt", &format!("package app\n\n{imports}\n{code}\n"));
+        // Kotlin's own, not the JDK's; in a type no functions.
+        let lists = ["List (kotlin.collections)", "ListIterator (kotlin.collections)", "ListResourceBundle (java.util) +import java.util.ListResourceBundle", "List (java.awt) +import java.awt.List"];
+        assert_eq!(kotlin("", "val a: List|"), [lists[0], lists[3], lists[1], "Outer.Listed (other.Outer) +import other.Outer", lists[2]]);
+        assert_eq!(kotlin("", "val a = List|")[..2], ["List (kotlin.collections)", "List (kotlin.collections)"], "the function and the class");
+        assert_eq!(kotlin("", "val a: ArrayL|"), ["ArrayList (kotlin.collections)"]);
+        // The common one, then what is imported.
+        assert_eq!(kotlin("", "val a: Date|"), ["Date (java.util) +import java.util.Date", "Date (java.sql) +import java.sql.Date", "Dates (other) +import other.Dates"]);
+        assert_eq!(kotlin("import java.sql.Date\n", "val a: Dat|"), ["Date (java.sql)", "Data (app)", "Data.Datum (app.Data)", "Dates (other) +import other.Dates", "java.util.Date (java.util)"]);
+        // A nested one by the class it is in.
+        assert_eq!(kotlin("", "val a: Ent|"), ["Map.Entry (kotlin.collections.Map)"]);
+        assert_eq!(kotlin("import other.Outer.Listed\n", "val a: Liste|"), ["Listed (other.Outer)"]);
+        // One of the file itself, by the class it is in; what the file
+        // declares keeps its name to itself.
+        assert_eq!(kotlin("class Shape {\n    class Corner\n    val inside: Int = 1\n}\n", "val a: Corn|"), ["Shape.Corner (app.Shape)"]);
+        assert_eq!(kotlin("class Shape {\n    class Corner\n    val a: Corn|\n}\n", ""), ["Corner ()"]);
+        assert_eq!(kotlin("class Outer\nclass Dates\n", "val a: Dates|"), ["Dates ()", "other.Dates (other)"]);
+        assert_eq!(kotlin("class Outer\n", "val a: Listed|"), ["other.Outer.Listed (other.Outer)"]);
+
+        let java = |imports: &str, code: &str| types(Lang::Java, "app/A.java", &format!("package app;\n\n{imports}\nclass A {{\n    {code}\n}}\n"));
+        assert_eq!(java("", "List|"), ["List (java.util) +import java.util.List;", "List (java.awt) +import java.awt.List;", "Outer.Listed (other.Outer) +import other.Outer;", "ListIterator (java.util) +import java.util.ListIterator;", "ListResourceBundle (java.util) +import java.util.ListResourceBundle;"]);
+        assert_eq!(java("import java.awt.List;\n", "Lis|")[..2], ["List (java.awt)", "Outer.Listed (other.Outer) +import other.Outer;"]);
+        assert_eq!(java("import java.awt.List;\n", "Lis|")[2], "java.util.List (java.util)", "right after the longer name");
+        assert_eq!(java("", "Entr|"), ["Map.Entry (java.util.Map) +import java.util.Map;"]);
     }
 
     #[test]
