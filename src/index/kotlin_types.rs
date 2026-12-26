@@ -1586,8 +1586,8 @@ impl<'a> Infer<'a> {
 
     /// The type of `name` as the variable of a `for` around `at`.
     fn loop_variable(&self, text: &str, at: usize, name: &str, depth: usize) -> Option<Option<String>> {
-        let named = |(i, _): (usize, &str)| text[..i].trim_end().strip_suffix('(').is_some_and(|b| b.trim_end().ends_with("for"));
-        if !text[..at].match_indices(name).any(named) {
+        let named = |&i: &usize| text[..i].trim_end().strip_suffix('(').is_some_and(|b| b.trim_end().ends_with("for"));
+        if !nav::word_starts(text, name).iter().take_while(|&&i| i + name.len() <= at).any(named) {
             return None;
         }
         let re = cached_regex(&format!(r"\bfor\s*\(\s*{}\s*(?::\s*([\w.<>?, ]+?)\s*)?\bin\s+", regex::escape(name)))?;
@@ -1671,9 +1671,9 @@ enum Declared {
 /// function, a `val` or `var` in its block, with where its scope starts.
 fn declaration(text: &str, at: usize, name: &str) -> Option<(usize, Declared)> {
     let mut found: Vec<(usize, bool)> = Vec::new();
-    for (i, _) in text.match_indices(name) {
+    for &i in nav::word_starts(text, name).iter() {
         let end = i + name.len();
-        if text[..i].ends_with(is_word_char) || text[end..].starts_with(is_word_char) || i == at {
+        if i == at {
             continue;
         }
         let before = text[..i].trim_end();

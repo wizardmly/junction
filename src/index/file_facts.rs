@@ -19,6 +19,31 @@ struct Kept {
     /// bracket.
     around: HashMap<(usize, char), Option<usize>>,
     brackets: OnceCell<Rc<Brackets>>,
+    /// A copy of the text: its own declarations are read from other copies
+    /// of it.
+    copy: Box<str>,
+    words: OnceCell<Words>,
+}
+
+/// Where each word of a text starts.
+struct Words(HashMap<Box<str>, Rc<[usize]>>);
+
+impl Words {
+    fn of(text: &str) -> Words {
+        let mut found: HashMap<&str, Vec<usize>> = HashMap::new();
+        let mut start = None;
+        for (i, c) in text.char_indices().chain([(text.len(), ' ')]) {
+            match (nav::is_word_char(c), start) {
+                (true, None) => start = Some(i),
+                (false, Some(from)) => {
+                    found.entry(&text[from..i]).or_default().push(from);
+                    start = None;
+                }
+                _ => {}
+            }
+        }
+        Words(found.into_iter().map(|(word, starts)| (word.into(), starts.into())).collect())
+    }
 }
 
 thread_local! {
@@ -30,7 +55,7 @@ thread_local! {
 pub(super) struct Keeping<'a>(#[allow(dead_code)] super::kotlin_types::Keeping<'a>);
 
 pub(super) fn keep(text: &str) -> Keeping<'_> {
-    KEPT.set(Some(Kept { text: (text.as_ptr(), text.len()), files: HashMap::new(), around: HashMap::new(), brackets: OnceCell::new() }));
+    KEPT.set(Some(Kept { text: (text.as_ptr(), text.len()), files: HashMap::new(), around: HashMap::new(), brackets: OnceCell::new(), copy: text.into(), words: OnceCell::new() }));
     Keeping(super::kotlin_types::keep(text))
 }
 
@@ -117,6 +142,20 @@ pub(super) fn remember_around(text: &str, line_ends: &[usize], open: char, found
             kept.around.extend(line_ends.iter().map(|end| ((*end, open), found)));
         }
     });
+}
+
+/// Where `name` stands as a whole word in `text`, when it is one word and
+/// the text is the kept one or a copy of it: its words are found once for
+/// all the names. Other files are asked about too few to be worth it.
+pub(super) fn words(text: &str, name: &str) -> Option<Rc<[usize]>> {
+    if name.is_empty() || !name.chars().all(nav::is_word_char) {
+        return None;
+    }
+    KEPT.with_borrow(|kept| {
+        let kept = kept.as_ref().filter(|kept| *kept.copy == *text)?;
+        let words = kept.words.get_or_init(|| Words::of(text));
+        Some(words.0.get(name).cloned().unwrap_or_else(|| Rc::from([])))
+    })
 }
 
 /// The kept text's brackets, when `text` is it.
