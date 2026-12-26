@@ -2,11 +2,15 @@
 //! for `getText()`, `label.text = …` for `setText(…)`.
 
 use std::collections::HashMap;
+use std::ops::Range;
 use std::path::Path;
+
+use tree_sitter::Node;
 
 use super::lang::Lang;
 use super::nav::{self, Target, Usage, owned_by, with_supers};
 use super::store::ProjectIndex;
+use super::symbols;
 use crate::domain::java_in_kotlin;
 use crate::domain::rename::offset_of;
 
@@ -51,6 +55,122 @@ pub fn usages(index: &ProjectIndex, root: &Path, path: &str, line: u32, method: 
     out
 }
 
+/// The property uses a Rename of the accessor `method` rewrites: its own,
+/// and for a getter the writes its setter has, which name the property too.
+pub fn renamed_usages(index: &ProjectIndex, root: &Path, path: &str, line: u32, method: &str, open: &HashMap<String, String>) -> Vec<Usage> {
+    let mut out = usages(index, root, path, line, method, open);
+    if method.starts_with("set") {
+        return out;
+    }
+    let Some(entry) = index.file(path) else { return out };
+    let class = entry.symbols.iter().find(|s| s.line == line && s.name == method).and_then(|s| s.container.clone());
+    let setter = java_in_kotlin::setter(method);
+    for other in entry.symbols.iter().filter(|s| s.name == setter && s.kind.is_callable() && s.container == class) {
+        for usage in usages(index, root, path, other.line, &setter, open) {
+            if !out.iter().any(|u| (&u.path, u.line, u.col) == (&usage.path, usage.line, usage.col)) {
+                out.push(usage);
+            }
+        }
+    }
+    out
+}
+
+fn capitalized(name: &str) -> String {
+    let mut chars = name.chars();
+    chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default()
+}
+
+/// The first node from `node` up of one of the `kinds`, not past a statement.
+fn up<'a>(node: Node<'a>, kinds: &[&str]) -> Option<Node<'a>> {
+    std::iter::successors(Some(node), |n| n.parent()).take(4).find(|n| kinds.contains(&n.kind()))
+}
+
+/// Whether `value` needs parentheses after `op` (`-`, `+`, …) in a binary
+/// expression.
+fn parenthesized(value: Node, op: &str) -> bool {
+    match value.kind() {
+        "additive_expression" => op != "+",
+        "multiplicative_expression" => !matches!(op, "+" | "-"),
+        kind => matches!(kind, "comparison_expression" | "equality_expression" | "conjunction_expression" | "disjunction_expression" | "elvis_expression" | "infix_expression" | "range_expression" | "if_expression" | "when_expression"),
+    }
+}
+
+/// What a Kotlin file's uses at `at` of the property behind the accessor
+/// `old` become when it is renamed `new`, as IntelliJ's
+/// `renameJavaPropertyAccess`: the new property while the two accessors
+/// still make one; else a read is the property of the new getter or its
+/// call, and a write the setter's call.
+pub fn rewrites(text: &str, at: &[usize], old: &str, new: &str) -> Vec<(Range<usize>, String)> {
+    let Some(tree) = symbols::parse(Lang::Kotlin, text) else { return Vec::new() };
+    let mut out = Vec::new();
+    for &at in at {
+        let length = text[at..].find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(text.len() - at);
+        let property = &text[at..at + length];
+        let (getter, setter) = match old.strip_prefix("set") {
+            Some(_) => {
+                let is = property.strip_prefix("is").is_some_and(|rest| rest.starts_with(|c: char| c.is_uppercase()));
+                (if is { property.to_owned() } else { format!("get{}", capitalized(property)) }, new.to_owned())
+            }
+            None => (new.to_owned(), java_in_kotlin::setter(old)),
+        };
+        let renamed = java_in_kotlin::property(&getter);
+        let name = at..at + length;
+        if let Some(renamed) = renamed.as_ref().filter(|_| java_in_kotlin::setter(&getter) == setter) {
+            out.push((name, renamed.clone()));
+            continue;
+        }
+        let Some(node) = tree.root_node().descendant_for_byte_range(at, at + length) else { continue };
+        // The assignment or increment writing it, the property last in it.
+        let target = up(node, &["directly_assignable_expression"]).filter(|t| t.end_byte() == name.end);
+        let assignment = target.and_then(|t| t.parent()).filter(|p| p.kind() == "assignment");
+        let step = up(node, &["postfix_expression", "prefix_expression"]).filter(|e| {
+            let written = &text[e.byte_range()];
+            (written.ends_with("++") || written.ends_with("--")) && written[..written.len() - 2].ends_with(property) || (written.starts_with("++") || written.starts_with("--")) && written.ends_with(property)
+        });
+        // How the property is read, and what is written before it: `label.`.
+        let read = |receiver: &str| match &renamed {
+            Some(renamed) => format!("{receiver}{renamed}"),
+            None => format!("{receiver}{getter}()"),
+        };
+        if let Some(assignment) = assignment {
+            let mut cursor = assignment.walk();
+            let children: Vec<Node> = assignment.children(&mut cursor).filter(|c| !c.kind().ends_with("comment")).collect();
+            let [left, operator, value] = children[..] else { continue };
+            let operator = &text[operator.byte_range()];
+            let mut before = format!("{setter}(");
+            let mut after = ")".to_owned();
+            if let Some(op) = operator.strip_suffix('=').filter(|op| !op.is_empty()) {
+                before.push_str(&format!("{} {op} ", read(&text[left.start_byte()..at])));
+                if parenthesized(value, op) {
+                    before.push('(');
+                    after.push(')');
+                }
+            }
+            out.push((at..value.start_byte(), before));
+            out.push((value.end_byte()..value.end_byte(), after));
+        } else if let Some(step) = step {
+            // Its value used (`a[i++]`), there is no call to write it as.
+            if !step.parent().is_some_and(|p| matches!(p.kind(), "statements" | "control_structure_body" | "source_file")) {
+                continue;
+            }
+            let written = &text[step.byte_range()];
+            let by = if written.contains("++") { "inc" } else { "dec" };
+            let start = if written.starts_with("++") || written.starts_with("--") { step.start_byte() + 2 } else { step.start_byte() };
+            let receiver = &text[start..at];
+            out.push((step.byte_range(), format!("{receiver}{setter}({}.{by}())", read(receiver))));
+        } else if renamed.is_some() {
+            out.push((name, renamed.clone().unwrap_or_default()));
+        } else if text[..at].ends_with("::") {
+            out.push((name, getter.clone()));
+        } else if text[..at].ends_with('$') {
+            out.push((name, format!("{{{getter}()}}")));
+        } else {
+            out.push((name, format!("{getter}()")));
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -66,5 +186,43 @@ mod tests {
         assert_eq!(lines(3, "getText"), [(5, 14), (7, 6), (8, 14)]);
         assert_eq!(lines(4, "setText"), [(6, 6), (7, 6)]);
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn rewrites_kotlin_uses_of_a_renamed_accessor() {
+        let rewritten = |text: &str, old: &str, new: &str| {
+            // `^` before each use.
+            let mut at = Vec::new();
+            let mut plain = String::new();
+            for (i, part) in text.split('^').enumerate() {
+                if i > 0 {
+                    at.push(plain.len());
+                }
+                plain.push_str(part);
+            }
+            let mut edits = rewrites(&plain, &at, old, new);
+            edits.sort_by_key(|(r, _)| (r.start, r.end));
+            for (range, new) in edits.into_iter().rev() {
+                plain.replace_range(range, &new);
+            }
+            plain
+        };
+        // The property follows while the two still make one.
+        assert_eq!(rewritten("fun f() {\n    l.^text = l.^text\n}\n", "getText", "getText"), "fun f() {\n    l.text = l.text\n}\n");
+        assert_eq!(rewritten("fun f() {\n    println(l.^isDirty)\n}\n", "setDirty", "setDirty"), "fun f() {\n    println(l.isDirty)\n}\n");
+        // A getter renamed alone: the reads have the new property, the writes
+        // call the old setter.
+        let text = "fun f() {\n    l.^text = l.^text\n    l.^text += \"a\"\n    l?.^count -= a - b\n    l.^count++\n    ++^count\n    println(\"$^text\")\n    x(l::^text)\n}\n";
+        assert_eq!(
+            rewritten(text, "getText", "getTitle"),
+            "fun f() {\n    l.setText(l.title)\n    l.setText(l.title + \"a\")\n    l?.setText(l?.title - (a - b))\n    l.setText(l.title.inc())\n    setText(title.inc())\n    println(\"$title\")\n    x(l::title)\n}\n"
+        );
+        // To a name that is no getter's: calls.
+        assert_eq!(
+            rewritten("fun f() {\n    l.^text = \"a\"\n    println(l.^text + \"$^text\")\n    x(l::^text)\n}\n", "getText", "readText"),
+            "fun f() {\n    l.setText(\"a\")\n    println(l.readText() + \"${readText()}\")\n    x(l::readText)\n}\n"
+        );
+        // A setter renamed: only what writes.
+        assert_eq!(rewritten("fun f() {\n    l.^text = \"a\"\n    l.^text += \"b\"\n}\n", "setText", "assign"), "fun f() {\n    l.assign(\"a\")\n    l.assign(l.text + \"b\")\n}\n");
     }
 }
