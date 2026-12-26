@@ -61,6 +61,15 @@ impl FileEditor {
                     self.declare_var_in_place(window, cx);
                 }
             }
+            // Java's `try`: around the whole statement, given its `;`.
+            Action::Surround(surrounder @ crate::domain::surround::Surrounder::TryCatch) if java => {
+                let semicolon = text[cursor..].split('\n').next().unwrap_or("").trim().is_empty();
+                self.replace_postfix_key(range.end, if semicolon { ";" } else { "" }, window, cx);
+                let text = self.text(cx);
+                let start = text[..range.start].rfind('\n').map_or(0, |i| i + 1);
+                let end = text[range.end..].find('\n').map_or(text.len(), |i| range.end + i);
+                self.surround(surrounder, start..end, false, window, cx);
+            }
             Action::Surround(surrounder) => {
                 self.replace_postfix_key(range.end, "", window, cx);
                 self.surround(surrounder, range, true, window, cx);
