@@ -41,6 +41,21 @@ pub fn doc_names(text: &str) -> Vec<(Range<usize>, bool, bool)> {
     links.map(|(i, (link, _))| (link.clone(), is_param(i), true)).collect()
 }
 
+/// Whether the unfinished KDoc comment `text` ends in a tag's name
+/// (`Some(None)`) or a link: where that starts, and whether a `@param` is
+/// about it.
+pub fn doc_end(text: &str) -> Option<Option<(usize, bool)>> {
+    let last = |written: String| {
+        let (range, part) = kdoc::parts(&written).into_iter().find(|(range, _)| range.contains(&text.len()))?;
+        if part == kdoc::Part::Tag {
+            return Some(None);
+        }
+        let param = doc_names(&written).into_iter().find(|(link, _, _)| *link == range)?.1;
+        Some(Some((range.start, param)))
+    };
+    last(format!("{text}x */")).or_else(|| last(format!("{text}x] */")))
+}
+
 struct Parsed {
     tokens: Vec<Token>,
     /// The tokens' types, soft keywords among them.

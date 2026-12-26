@@ -53,6 +53,7 @@ pub mod inline_function;
 pub mod safe_delete;
 pub mod unwrap;
 pub mod doc_links;
+pub mod doc_completion;
 pub mod doc_references;
 pub mod type_parameters;
 pub mod usage_types;

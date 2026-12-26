@@ -16,7 +16,7 @@ use crate::domain::completion::{CandidateKind, Scope};
 use crate::index::java_semicolon::{self, Semicolon};
 use crate::index::service::CodeIndex;
 use crate::infra::index_code_model::IndexCodeModel;
-use crate::usecase::complete_code;
+use crate::usecase::{complete_code, complete_doc};
 
 /// Android Studio's kind icons left of each completion item.
 pub fn init(cx: &mut App) {
@@ -191,6 +191,18 @@ impl CompletionProvider for IndexCompletion {
         if !explicit && text[..offset].ends_with(':') && !text[..offset].ends_with("::") {
             return Task::ready(Ok(CompletionResponse::Array(Vec::new())));
         }
+        // In a KDoc or Javadoc comment: the names it has, from the index.
+        if crate::index::doc_completion::is_in(lang, &text, offset) {
+            let (index, path, rope) = (self.index.read(cx).index.clone(), self.path.clone(), rope.clone());
+            return cx.background_spawn(async move {
+                let Ok(index) = index.read() else { return Ok(CompletionResponse::Array(Vec::new())) };
+                Ok(CompletionResponse::Array(doc_items(&index, lang, &path, &text, offset, explicit, &rope)))
+            });
+        }
+        // Those only a comment pops up at.
+        if !explicit && text[..offset].ends_with(['@', '#']) {
+            return Task::ready(Ok(CompletionResponse::Array(Vec::new())));
+        }
         // A language server for the file answers first; without one, or
         // when it doesn't answer in time, the index does.
         let server = if self.index_only { Task::ready(None) } else { self.index.read(cx).server_completions(self.path.clone(), text.clone(), offset, cx) };
@@ -346,12 +358,13 @@ impl CompletionProvider for IndexCompletion {
         // IntelliJ pops up while an identifier is typed and after a dot; in
         // XML also on an attribute's value: after `=` (which adds the
         // quotes), a quote, `@`, `/`, `:`, `+` and a flag's `|`; in Kotlin
-        // after `::`.
+        // after `::`; in their doc comments at a tag, and at Java's `A#`.
+        let java = self.path.ends_with(".java");
         let xml = self.path.ends_with(".xml");
         let kotlin = self.path.ends_with(".kt") || self.path.ends_with(".kts");
         let mut chars = new_text.chars();
         match (chars.next(), chars.next()) {
-            (Some(c), None) => c.is_alphanumeric() || c == '_' || c == '.' || c == '$' || kotlin && c == ':' || xml && matches!(c, '<' | '?' | '=' | '"' | '\'' | '@' | '/' | ':' | '+' | '|'),
+            (Some(c), None) => c.is_alphanumeric() || c == '_' || c == '.' || c == '$' || kotlin && c == ':' || (kotlin || java) && c == '@' || java && c == '#' || xml && matches!(c, '<' | '?' | '=' | '"' | '\'' | '@' | '/' | ':' | '+' | '|'),
             _ => false,
         }
     }
@@ -570,6 +583,52 @@ fn template_items(lang: crate::index::lang::Lang, text: &str, start: usize, type
         .collect()
 }
 
+/// What a doc comment has at `offset` ([complete_doc]).
+fn doc_items(index: &crate::index::store::ProjectIndex, lang: crate::index::lang::Lang, path: &str, text: &str, offset: usize, explicit: bool, rope: &Rope) -> Vec<CompletionItem> {
+    use crate::index::doc_completion::{NAME, erased};
+    let Some(style) = IndexCodeModel::import_style(lang) else { return Vec::new() };
+    let model = IndexCodeModel::new(index, lang, path);
+    let Some(found) = complete_doc::complete(&model, text, offset, explicit, style, &erased, NAME) else { return Vec::new() };
+    let typed = &text[found.typed.clone()];
+    let position = |at: usize| rope.offset_to_position(at);
+    let item = |item: complete_doc::DocItem| {
+        let c = item.candidate;
+        let signature = (c.tail.is_some() || c.type_text.is_some()).then(|| CompletionItemLabelDetails { detail: c.tail.clone(), description: c.type_text.clone().filter(|t| !t.is_empty()) });
+        // The parameters' types go in selected.
+        let (mut new_text, rest) = match &item.parameters {
+            Some(parameters) => (item.text[..parameters.start].to_owned(), Some((item.text[parameters.start..].to_owned(), parameters.len()))),
+            None => (item.text, None),
+        };
+        if let Some(caret) = item.caret {
+            new_text.insert_str(caret, "$0");
+        }
+        CompletionItem {
+            label: c.name.clone(),
+            detail: c.location.clone().or(c.owner.clone()).filter(|_| signature.is_none()),
+            label_details: signature,
+            filter_text: Some(typed.to_owned()),
+            kind: Some(kind_of(c.kind)),
+            insert_text_format: item.caret.map(|_| InsertTextFormat::SNIPPET),
+            text_edit: Some(CompletionTextEdit::Edit(TextEdit { range: lsp_types::Range { start: position(item.range.start), end: position(item.range.end) }, new_text })),
+            command: rest.map(|(text, selected)| tail_command(DOC_TYPES_COMMAND, &text, &[[0, selected]])),
+            deprecated: c.deprecated.then_some(true),
+            data: icon_data(type_flavor(index, &c), &c),
+            ..Default::default()
+        }
+    };
+    found.items.into_iter().map(item).collect()
+}
+
+/// Puts a Java method's parameter types after its name in a comment, as a
+/// value to type over.
+pub const DOC_TYPES_COMMAND: &str = "junction.docParameterTypes";
+
+/// A command that puts `text` at the caret and goes through the `values`,
+/// where they are in it.
+fn tail_command(command: &str, text: &str, values: &[[usize; 2]]) -> lsp_types::Command {
+    lsp_types::Command { title: String::new(), command: command.to_owned(), arguments: Some(vec![serde_json::Value::String(serde_json::json!({ "text": text, "values": values }).to_string())]) }
+}
+
 /// Puts a lambda and its parameters' names after a picked call, the names
 /// to go through; its argument is the text and where they are in it.
 pub const LAMBDA_COMMAND: &str = "junction.trailingLambda";
@@ -585,7 +644,7 @@ fn lambda_tail(parameters: &[String]) -> lsp_types::Command {
         text.push_str(name);
     }
     text.push_str(" ->  }");
-    lsp_types::Command { title: String::new(), command: LAMBDA_COMMAND.to_owned(), arguments: Some(vec![serde_json::Value::String(serde_json::json!({ "text": text, "values": values }).to_string())]) }
+    tail_command(LAMBDA_COMMAND, &text, &values)
 }
 
 fn kind_of(kind: CandidateKind) -> CompletionItemKind {

@@ -33,10 +33,10 @@ pub struct Completion {
 }
 
 /// How many candidates the popup lists.
-const LIMIT: usize = 100;
+pub(super) const LIMIT: usize = 100;
 
 /// After `x.`: all of what the receiver has, a list's extensions included.
-const MEMBER_LIMIT: usize = 1000;
+pub(super) const MEMBER_LIMIT: usize = 1000;
 
 /// Kotlin's that an expression, such as a template's, starts with.
 const EXPRESSION_KEYWORDS: &[&str] = &["false", "if", "null", "object", "return", "super", "this", "throw", "true", "try", "when"];
@@ -136,16 +136,7 @@ fn listed(model: &dyn CodeModel, text: &str, offset: usize, explicit: bool, styl
         }
     }
     let limit = if ctx.member_access || prefix.is_empty() { MEMBER_LIMIT } else { LIMIT };
-    // Describing leaves out what the file can't use (a library's private
-    // declarations): until there are enough others.
-    let mut rest = completion::rank(prefix, candidates, usize::MAX);
-    let mut ranked = Vec::new();
-    while ranked.len() < limit && !rest.is_empty() {
-        let after = rest.split_off(rest.len().min((limit - ranked.len()).max(32)));
-        model.describe(&mut rest);
-        ranked.extend(std::mem::replace(&mut rest, after));
-    }
-    ranked.truncate(limit);
+    let mut ranked = described(model, prefix, candidates, limit);
     if ctx.reference.is_some() {
         // Named, a function that takes a lambda is listed once.
         ranked.iter_mut().for_each(|c| c.trailing = None);
@@ -164,6 +155,21 @@ fn listed(model: &dyn CodeModel, text: &str, offset: usize, explicit: bool, styl
             Completion { candidate, import, braces: false }
         });
     Completions { items: names.chain(others).collect(), replace: ctx.prefix.clone(), only, reference: ctx.reference.is_some(), template: None }
+}
+
+/// The best `limit` candidates, described. Describing leaves out what the
+/// file can't use (a library's private declarations): until there are
+/// enough others.
+pub(super) fn described(model: &dyn CodeModel, prefix: &str, candidates: Vec<Candidate>, limit: usize) -> Vec<Candidate> {
+    let mut rest = completion::rank(prefix, candidates, usize::MAX);
+    let mut ranked = Vec::new();
+    while ranked.len() < limit && !rest.is_empty() {
+        let after = rest.split_off(rest.len().min((limit - ranked.len()).max(32)));
+        model.describe(&mut rest);
+        ranked.extend(std::mem::replace(&mut rest, after));
+    }
+    ranked.truncate(limit);
+    ranked
 }
 
 /// What isn't a member after `Type::`: Kotlin's class literals, before all

@@ -113,6 +113,11 @@ impl EditorLanguage {
         self.name.clone()
     }
 
+    /// Junction: the language [`Self::name`] stands for, `kotlin` for `kts`.
+    pub(crate) fn canonical_name(&self) -> SharedString {
+        self.languages.0.borrow().provider.language_name(&self.name)
+    }
+
     pub(crate) fn set_name(&mut self, name: SharedString) {
         self.name = name;
         self.syntax = Rc::new(RefCell::new(None));

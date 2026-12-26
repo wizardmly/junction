@@ -25,7 +25,7 @@ pub struct DocName {
 }
 
 /// The names in the comment at `comment` of `text`, when it is a doc comment.
-fn names(lang: Lang, text: &str, comment: &Range<usize>) -> Vec<DocName> {
+pub(super) fn names(lang: Lang, text: &str, comment: &Range<usize>) -> Vec<DocName> {
     let source = &text[comment.clone()];
     if !source.starts_with("/**") || !source.contains(['@', '[']) {
         return Vec::new();
@@ -79,7 +79,7 @@ pub fn all(lang: Lang, text: &str, comments: &[Range<usize>]) -> Vec<DocName> {
 }
 
 /// What the comment is about: the declaration after it.
-fn documented<'t>(tree: &'t Tree, text: &str, comment: &Range<usize>) -> Option<Node<'t>> {
+pub(super) fn documented<'t>(tree: &'t Tree, text: &str, comment: &Range<usize>) -> Option<Node<'t>> {
     let mut start = comment.end;
     loop {
         start += text[start..].find(|c: char| !c.is_whitespace())?;
@@ -110,17 +110,22 @@ fn is_declaration(kind: &str) -> bool {
     kind.ends_with("_declaration") && kind != "variable_declaration" && kind != "import_declaration" || matches!(kind, "secondary_constructor" | "type_alias" | "companion_object" | "enum_entry" | "enum_constant")
 }
 
-/// Where the parameter `word` of the declaration is named.
-fn parameter(declaration: Node, word: &str, text: &str) -> Option<usize> {
+/// The parameters of the declaration, each with where it is named.
+pub(super) fn parameters<'t>(declaration: Node<'t>) -> Vec<(Node<'t>, Node<'t>)> {
     let lists = children(declaration).into_iter().filter(|c| matches!(c.kind(), "function_value_parameters" | "primary_constructor" | "formal_parameters"));
-    let named = |parameter: Node| {
+    let named = |parameter: Node<'t>| {
         let parts = children(parameter);
         // `int... all`: in a declarator.
         let name = parts.iter().rev().find(|c| matches!(c.kind(), "identifier" | "variable_declarator")).or_else(|| parts.iter().find(|c| c.kind() == "simple_identifier"))?;
         let name = children(*name).into_iter().next().unwrap_or(*name);
-        (&text[name.byte_range()] == word).then(|| name.start_byte())
+        Some((parameter, name))
     };
-    lists.flat_map(children).filter(|p| matches!(p.kind(), "parameter" | "class_parameter" | "formal_parameter" | "spread_parameter")).find_map(named)
+    lists.flat_map(children).filter(|p| matches!(p.kind(), "parameter" | "class_parameter" | "formal_parameter" | "spread_parameter")).filter_map(named).collect()
+}
+
+/// Where the parameter `word` of the declaration is named.
+fn parameter(declaration: Node, word: &str, text: &str) -> Option<usize> {
+    parameters(declaration).into_iter().find(|(_, name)| &text[name.byte_range()] == word).map(|(_, name)| name.start_byte())
 }
 
 /// Where the parameter or type parameter that the doc comment's `name`

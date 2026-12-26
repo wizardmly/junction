@@ -2116,7 +2116,7 @@ impl<M: InputModeKind> TextElement<M> {
         if state.display_map.folded_ranges().is_empty() || state.masked {
             return Vec::new();
         }
-        let kotlin = matches!(&state.mode, LayoutMode::CodeEditor { language, .. } if language.name() == "kotlin");
+        let kotlin = matches!(&state.mode, LayoutMode::CodeEditor { language, .. } if language.canonical_name() == "kotlin");
         let dark = state.editor_style.background.l < 0.5;
         let label_color: Hsla = if dark { gpui::rgb(0x868991) } else { gpui::rgb(0x414d41) }.into();
         let shape = |text: String, color: Hsla, window: &mut Window| {

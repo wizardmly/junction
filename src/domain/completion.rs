@@ -221,6 +221,9 @@ pub struct CodeContext {
     /// (`Outer.Inner`): whose `private` members a value has there. None when
     /// it has all of the file's.
     pub classes: Option<Vec<String>>,
+    /// For a doc comment: Java's members as they are declared, not as
+    /// Kotlin's properties.
+    pub as_declared: bool,
     /// In a comment or a string: no popup.
     pub in_comment_or_string: bool,
     /// The file's package (JVM) or module, for auto-import.
@@ -242,6 +245,49 @@ pub enum Reference {
     Array,
     /// `::|`
     Nothing,
+}
+
+/// What can be written at a place in a KDoc or Javadoc comment.
+#[derive(Clone, Debug)]
+pub enum DocPlace {
+    /// `@pa|`, `{@li|`.
+    Tags { replace: Range<usize>, tags: Vec<DocTag> },
+    /// `@param na|`: those not described yet.
+    Parameters { replace: Range<usize>, names: Vec<Candidate> },
+    /// `[A.b|]`, `{@link A#b|}`, `@see A|`.
+    Reference {
+        /// The last name.
+        replace: Range<usize>,
+        /// Where the whole of it starts.
+        start: usize,
+        /// Code that means the same, by class where the members of several
+        /// are seen.
+        codes: Vec<DocCode>,
+        /// `A` of `A#b`.
+        qualifier: Option<String>,
+        /// Only types can stand there.
+        types: bool,
+        /// Exceptions first: `@throws`.
+        exceptions: bool,
+        /// Those of what the comment is about, which a link sees.
+        parameters: Vec<Candidate>,
+        /// Plain text so far: picked, it goes in a `{@link}`.
+        link: bool,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocTag {
+    pub name: String,
+    /// What it is about follows.
+    pub space: bool,
+}
+
+/// A file with code in it, and the caret in that.
+#[derive(Clone, Debug)]
+pub struct DocCode {
+    pub text: String,
+    pub caret: usize,
 }
 
 /// See [CodeModel::implicit_members].
@@ -291,6 +337,23 @@ pub trait CodeModel {
     /// best first.
     fn lambda_names(&self, _text: &str, _ctx: &CodeContext) -> Option<LambdaNames> {
         None
+    }
+    /// What can be written at `offset`, if that is in a doc comment;
+    /// `explicit` when asked for.
+    fn doc_place(&self, _text: &str, _offset: usize, _explicit: bool) -> Option<DocPlace> {
+        None
+    }
+    /// The qualified name of the type `c`, if known.
+    fn qualified_type(&self, _c: &Candidate) -> Option<String> {
+        None
+    }
+    /// The only type called `name`, qualified, unless `ctx` sees one.
+    fn unseen_type(&self, _name: &str, _ctx: &CodeContext) -> Option<String> {
+        None
+    }
+    /// Whether the type can be thrown.
+    fn is_exception(&self, _name: &str) -> bool {
+        false
     }
     /// The language's keywords.
     fn keywords(&self) -> &'static [&'static str];
