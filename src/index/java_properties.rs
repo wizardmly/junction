@@ -12,7 +12,7 @@ use super::nav::{self, Target, Usage, owned_by, with_supers};
 use super::store::ProjectIndex;
 use super::symbols;
 use crate::domain::java_in_kotlin;
-use crate::domain::rename::offset_of;
+use crate::domain::rename::{Occurrence, offset_of, quoted};
 
 /// The properties the Java method `method` may be an accessor of in Kotlin.
 fn properties(method: &str) -> Vec<String> {
@@ -71,6 +71,63 @@ pub fn renamed_usages(index: &ProjectIndex, root: &Path, path: &str, line: u32, 
                 out.push(usage);
             }
         }
+    }
+    out
+}
+
+/// Whether the method `name` is a getter or setter of the property
+/// `property`.
+fn is_accessor(name: &str, property: &str) -> bool {
+    java_in_kotlin::getters(property).iter().any(|g| g == name || java_in_kotlin::setter(g) == name)
+}
+
+/// What a Rename of the property `word`, used in Kotlin text up to `end`,
+/// renames when a Java getter and setter make it (one of them declared at
+/// `line` of `declaration`): the methods, their uses and the property's, as
+/// IntelliJ's `RenameJavaSyntheticPropertyHandler`. None for any other name.
+pub fn property_occurrences(index: &ProjectIndex, root: &Path, declaration: &str, line: u32, word: &str, text: &str, end: usize) -> Option<Vec<Occurrence>> {
+    if text[end..].trim_start().starts_with('(') {
+        return None;
+    }
+    let entry = index.file(declaration).filter(|e| e.lang == Lang::Java)?;
+    let found = entry.symbols.iter().find(|s| s.line == line && s.kind.is_callable() && is_accessor(&s.name, word))?;
+    let accessors: Vec<_> = entry.symbols.iter().filter(|s| s.kind.is_callable() && s.container == found.container && is_accessor(&s.name, word)).collect();
+    let mut out: Vec<Occurrence> = Vec::new();
+    for accessor in &accessors {
+        let mut hits = nav::rename_hits(index, root, &accessor.name);
+        nav::mark_other_symbols(index, root, declaration, accessor.line, &accessor.name, &mut hits);
+        out.extend(hits.into_iter().filter(|o| o.code && o.other.is_none()));
+    }
+    // A getter's include what the setter's writes have.
+    let getter = accessors.iter().find(|s| !s.name.starts_with("set")).or(accessors.first())?;
+    let uses = renamed_usages(index, root, declaration, getter.line, &getter.name, &HashMap::new());
+    out.extend(uses.into_iter().map(|u| Occurrence { path: u.path, line: u.line, col: u.col, text: u.text, code: true, other: None }));
+    out.sort_by(|a, b| (&a.path, a.line, a.col).cmp(&(&b.path, b.line, b.col)));
+    out.dedup_by(|a, b| (&a.path, a.line, a.col) == (&b.path, b.line, b.col));
+    Some(out)
+}
+
+/// A property rename's edits at the occurrences `at` of one file: the
+/// property `old` becomes `new`, its getter and setter theirs.
+pub fn property_edits(text: &str, kotlin: bool, at: &[usize], old: &str, new: &str) -> Vec<(Range<usize>, String)> {
+    let is = new.strip_prefix("is").filter(|rest| rest.starts_with(|c: char| c.is_uppercase()));
+    let getter = is.map_or_else(|| format!("get{}", capitalized(new)), |_| new.to_owned());
+    let setter = format!("set{}", is.map_or_else(|| capitalized(new), str::to_owned));
+    let mut out = Vec::new();
+    for &at in at {
+        let length = text[at..].find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(text.len() - at);
+        let word = &text[at..at + length];
+        let called = !kotlin || text[at + length..].trim_start().starts_with('(');
+        let renamed = if kotlin && word == old && !called {
+            quoted(new)
+        } else if java_in_kotlin::getters(old).iter().any(|g| g == word) {
+            getter.clone()
+        } else if is_accessor(word, old) {
+            setter.clone()
+        } else {
+            continue;
+        };
+        out.push((at..at + length, renamed));
     }
     out
 }
@@ -185,6 +242,33 @@ mod tests {
         let lines = |line: u32, method: &str| usages(&index, &dir, "lib/Label.java", line, method, &HashMap::new()).into_iter().map(|u| (u.line, u.col)).collect::<Vec<_>>();
         assert_eq!(lines(3, "getText"), [(5, 14), (7, 6), (8, 14)]);
         assert_eq!(lines(4, "setText"), [(6, 6), (7, 6)]);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn a_property_rename_renames_getter_and_setter() {
+        let label = "package lib;\n\npublic class Label {\n    public String getText() { return null; }\n    public void setText(String text) {}\n    public boolean isDirty() { return false; }\n    public void setDirty(boolean dirty) {}\n    void f() { setText(getText()); }\n}\n";
+        let kotlin = "package a\n\nimport lib.Label\n\nfun f(l: Label) {\n    l.text = l.text + l.getText()\n    l.isDirty = !l.isDirty\n    val text = 1\n}\n";
+        let (dir, index) = nav::tests::project(&[("lib/Label.java", label), ("a/Use.kt", kotlin)]);
+        let renamed = |word: &str, line: u32, new: &str| {
+            let at = kotlin.find(&format!("l.{word}")).unwrap() + 2;
+            let found = property_occurrences(&index, &dir, "lib/Label.java", line, word, kotlin, at + word.len()).unwrap();
+            [("lib/Label.java", label), ("a/Use.kt", kotlin)].map(|(path, text)| {
+                let at: Vec<usize> = found.iter().filter(|o| o.path == path).filter_map(|o| offset_of(text, o.line, o.col)).collect();
+                let mut edits = property_edits(text, path.ends_with(".kt"), &at, word, new);
+                edits.sort_by_key(|(r, _)| r.start);
+                crate::domain::rename::spliced(text, &edits)
+            })
+        };
+        let [java, use_] = renamed("text", 3, "title");
+        assert_eq!(java, label.replace("Text(", "Title("));
+        assert_eq!(use_, kotlin.replace("l.text", "l.title").replace("getText", "getTitle"));
+        let [java, use_] = renamed("isDirty", 5, "isChanged");
+        assert_eq!(java, label.replace("isDirty()", "isChanged()").replace("setDirty(boolean", "setChanged(boolean"));
+        assert_eq!(use_, kotlin.replace("l.isDirty", "l.isChanged"));
+        // A call by the method's name is the method's own rename.
+        let at = kotlin.find("getText").unwrap();
+        assert!(property_occurrences(&index, &dir, "lib/Label.java", 3, "getText", kotlin, at + 7).is_none());
         std::fs::remove_dir_all(dir).ok();
     }
 
