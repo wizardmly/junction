@@ -243,6 +243,7 @@ pub(super) fn main_menu(
             .item(code("Type Declaration".into(), "file_editor::GotoTypeDeclaration", Box::new(crate::ui::file_editor::GotoTypeDeclaration), cx))
             .item(code(super_text, "file_editor::GotoSuperMethod", Box::new(crate::ui::file_editor::GotoSuperMethod), cx))
             .item(code("Test".into(), "file_editor::GotoTest", Box::new(crate::ui::file_editor::GotoTest), cx))
+            .item(code("Related Symbol…".into(), "file_editor::GotoRelated", Box::new(crate::ui::file_editor::GotoRelated), cx))
             .separator()
             .menu("File Structure", Box::new(FileStructure))
             .item(code("Type Hierarchy".into(), "file_editor::TypeHierarchy", Box::new(crate::ui::file_editor::TypeHierarchy), cx))

@@ -104,6 +104,7 @@ actions!(
         ShowUsages,
         GotoImplementation,
         GotoSuperMethod,
+        GotoRelated,
         GotoTypeDeclaration,
         GotoTest,
         QuickDefinition,
@@ -193,6 +194,7 @@ pub fn init(cx: &mut gpui_kit::App) {
         KeyBinding::new("secondary-u", GotoSuperMethod, Some(CONTEXT)),
         KeyBinding::new("secondary-shift-b", GotoTypeDeclaration, Some(CONTEXT)),
         KeyBinding::new("secondary-shift-t", GotoTest, Some(CONTEXT)),
+        KeyBinding::new(if cfg!(target_os = "macos") { "cmd-ctrl-up" } else { "ctrl-alt-home" }, GotoRelated, Some(CONTEXT)),
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-y" } else { "ctrl-shift-i" }, QuickDefinition, Some(CONTEXT)),
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-shift-f7" } else { "ctrl-shift-f7" }, HighlightUsagesInFile, Some(CONTEXT)),
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-f7" } else { "ctrl-f7" }, FindUsagesInFile, Some(CONTEXT)),
@@ -1513,7 +1515,8 @@ impl FileEditor {
     /// an edit (a moment later) or when the index changes.
     fn update_hierarchy(&mut self, debounce: bool, cx: &mut Context<Self>) {
         let Some(index) = self.code_index.clone() else { return };
-        if self.revision.is_some() || self.image.is_some() || crate::index::service::CodeIndex::lang_of(&self.path, "").is_none() {
+        let marked = crate::index::service::CodeIndex::lang_of(&self.path, "").is_some() || crate::index::related::resource_file(&self.path).is_some();
+        if self.revision.is_some() || self.image.is_some() || !marked {
             return;
         }
         let path = self.path.clone();
@@ -1552,6 +1555,7 @@ impl FileEditor {
         let dark = cx.palette().dark;
         let marks = self.hierarchy.clone();
         let kotlin = self.path.ends_with(".kt") || self.path.ends_with(".kts");
+        let layout = self.path.ends_with(".xml");
         canvas(
             |_, _, _| {},
             move |bounds, _, window, cx| {
@@ -1581,6 +1585,8 @@ impl FileEditor {
                         crate::index::hierarchy::MarkKind::Overridden => icons::GUTTER_OVERRIDEN_METHOD,
                         crate::index::hierarchy::MarkKind::Implementing => icons::GUTTER_IMPLEMENTING_METHOD,
                         crate::index::hierarchy::MarkKind::Overriding => icons::GUTTER_OVERRIDING_METHOD,
+                        crate::index::hierarchy::MarkKind::Related if layout => icons::CLASS,
+                        crate::index::hierarchy::MarkKind::Related => icons::FILE_XML,
                     };
                     for (path, rgba) in if dark { icon.dark } else { icon.light } {
                         let color: gpui_kit::Hsla = gpui_kit::rgba(*rgba).into();
@@ -4258,6 +4264,7 @@ impl Render for FileEditor {
             .on_action(cx.listener(|this, _: &GotoSuperMethod, window, cx| this.goto_super(window, cx)))
             .on_action(cx.listener(|this, _: &GotoTypeDeclaration, window, cx| this.goto_type_declaration(window, cx)))
             .on_action(cx.listener(|this, _: &GotoTest, window, cx| this.goto_test(window, cx)))
+            .on_action(cx.listener(|this, _: &GotoRelated, window, cx| this.goto_related(window, cx)))
             .on_action(cx.listener(|this, _: &QuickDefinition, window, cx| this.quick_definition(window, cx)))
             .on_action(cx.listener(|this, _: &HighlightUsagesInFile, window, cx| this.highlight_usages_in_file(window, cx)))
             .on_action(cx.listener(Self::find_usages_in_file))
@@ -4566,7 +4573,8 @@ impl Render for FileEditor {
                                         .menu("Implementation(s)", Box::new(GotoImplementation))
                                         .menu("Type Declaration", Box::new(GotoTypeDeclaration))
                                         .menu(super_text, Box::new(GotoSuperMethod))
-                                        .menu("Test", Box::new(GotoTest)),
+                                        .menu("Test", Box::new(GotoTest))
+                                        .menu("Related Symbol…", Box::new(GotoRelated)),
                                 )
                                 .separator()
                                 .submenu(

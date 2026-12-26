@@ -99,4 +99,26 @@ impl FileEditor {
         })
         .detach();
     }
+
+    /// Navigate > Related Symbol: the layouts, menus and manifest entry of
+    /// the class at the caret, or the classes showing this layout.
+    pub(crate) fn goto_related(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.code_index.clone() else { return };
+        let text = self.text(cx);
+        let offset = self.state.read(cx).cursor();
+        let line = text.get(..offset).map_or(0, |before| before.matches('\n').count()) as u32;
+        let task = index.read(cx).related(self.path.clone(), text, line, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let targets = task.await;
+            this.update_in(cx, |this, window, cx| {
+                if targets.is_empty() {
+                    return Self::hint("Related Symbol", "No related symbols", window, cx);
+                }
+                let at = this.state.read(cx).range_to_bounds(&(offset..offset)).map_or_else(|| window.mouse_position(), |b| b.bottom_left() + point(px(0.), px(4.)));
+                cx.emit(FileEditorEvent::ChooseTargets { title: "Go to Related Files".to_owned(), targets, at });
+            })
+            .ok();
+        })
+        .detach();
+    }
 }

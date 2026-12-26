@@ -279,6 +279,11 @@ impl Workspace {
                     editor.update(cx, |e, cx| e.goto_test(window, cx));
                 }
             })),
+            ("Related Symbol…", if cfg!(target_os = "macos") { "⌃⌘↑" } else { "Ctrl+Alt+Home" }, op(|this, window, cx| {
+                if let Some(editor) = this.editor().cloned() {
+                    editor.update(cx, |e, cx| e.goto_related(window, cx));
+                }
+            })),
             ("Next Method", if cfg!(target_os = "macos") { "⌃↓" } else { "Alt+Down" }, op(|this, window, cx| {
                 if let Some(editor) = this.editor().cloned() {
                     editor.update(cx, |e, cx| e.method_up_down(true, window, cx));
