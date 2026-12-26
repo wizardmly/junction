@@ -81,6 +81,7 @@ pub mod kotlin_selection;
 mod select_word;
 pub mod selection;
 pub mod generate;
+pub mod generated_sources;
 pub mod implicit_receivers;
 pub mod overloads;
 mod context_parameters;

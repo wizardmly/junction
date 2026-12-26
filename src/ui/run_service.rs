@@ -22,6 +22,8 @@ use crate::ui::test_service::TestService;
 use crate::usecase::run_app::{self, ConsoleLine, RunOutcome};
 
 pub enum RunEvent {
+    /// A build ended; it may have generated sources.
+    Built,
     /// A build started: the Build window shows.
     ShowBuild,
     /// A launch started: the Run window shows.
@@ -773,6 +775,7 @@ impl RunService {
         // The editors mark the build's errors, as after a compile on save.
         if !result.cancelled {
             crate::ui::compile_service::CompileService::global(cx).update(cx, |c, cx| c.set_build_problems(root, result.problems, cx));
+            cx.emit(RunEvent::Built);
         }
         cx.notify();
     }

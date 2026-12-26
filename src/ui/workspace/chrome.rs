@@ -628,7 +628,7 @@ impl Workspace {
             let library = crate::index::store::ProjectIndex::is_external(file)
                 .then(|| {
                     let index = self.code_index.read(cx).index.read().ok()?;
-                    let library = index.external.library_of(file)?;
+                    let library = index.external.library_of(file).filter(|l| l.group != crate::index::generated_sources::GROUP)?;
                     let rel = std::path::Path::new(file).strip_prefix(&library.root).ok()?.to_string_lossy().replace('\\', "/");
                     Some((library.root_label.clone(), library.name.clone(), rel))
                 })
@@ -643,7 +643,11 @@ impl Workspace {
                     crumbs = vec!["External Libraries".to_owned(), name];
                     crumbs.extend(rel.split('/').map(str::to_owned));
                 }
-                None => crumbs.extend(file.split(['/', '\\']).filter(|p| !p.is_empty()).map(str::to_owned)),
+                // (A generated source sits under the project by an absolute path.)
+                None => {
+                    let file = model.project_root().and_then(|root| std::path::Path::new(file).strip_prefix(root).ok()).and_then(|p| p.to_str()).unwrap_or(file);
+                    crumbs.extend(file.split(['/', '\\']).filter(|p| !p.is_empty()).map(str::to_owned));
+                }
             }
         }
         let crumb_count = crumbs.len();

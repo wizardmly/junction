@@ -639,7 +639,7 @@ impl ProjectView {
                 }
             }
             add(&self.android, 0, &self.expanded, &self.android_classes, &mut rows);
-            if !self.external.libraries.is_empty() {
+            if self.external.listed().next().is_some() {
                 self.library_rows(&mut rows);
             }
             self.rows = Rc::new(rows);
@@ -659,7 +659,7 @@ impl ProjectView {
         };
         let ctx = WalkCtx { expanded: &self.expanded, settings: &self.settings, root: root_dir.as_deref(), package_dots: false };
         walk(&self.tree, "", base, &ctx, &mut rows);
-        if self.mode == ProjectMode::Project && !self.external.libraries.is_empty() {
+        if self.mode == ProjectMode::Project && self.external.listed().next().is_some() {
             self.library_rows(&mut rows);
         }
         self.rows = Rc::new(rows);
@@ -674,7 +674,7 @@ impl ProjectView {
             return;
         }
         let ctx = WalkCtx { expanded: &self.expanded, settings: &self.settings, root: None, package_dots: true };
-        for (ix, library) in self.external.libraries.iter().enumerate() {
+        for (ix, library) in self.external.listed() {
             let key = library_key(ix);
             let open = self.expanded.contains(&key);
             rows.push(Row { note: library.location.clone(), group: library.group, ..Row::new(1, library.name.clone(), key.clone(), RowKind::Library, false) });
@@ -946,6 +946,9 @@ impl ProjectView {
 
     /// Select In › Project View, and the Select Opened File button.
     pub fn reveal(&mut self, path: &str, cx: &mut Context<Self>) {
+        // A generated source has an absolute path, but its place is in the tree.
+        let own = self.root_dir.as_deref().and_then(|root| Path::new(path).strip_prefix(root).ok()).map(|p| p.to_string_lossy().replace('\\', "/"));
+        let path = own.as_deref().unwrap_or(path);
         if crate::index::store::ProjectIndex::is_external(path) {
             self.reveal_library_file(path, cx);
             return;
@@ -978,6 +981,10 @@ impl ProjectView {
         for part in &parts[..parts.len().saturating_sub(1)] {
             prefix = if prefix.is_empty() { (*part).to_owned() } else { format!("{prefix}/{part}") };
             self.expanded.insert(prefix.clone());
+            // (A folder under an ignored one is read when it opens.)
+            if let Some(root) = self.root(cx) {
+                self.load_dir(&prefix, &root);
+            }
         }
         self.select_only(path.to_owned());
         self.flatten();
@@ -988,7 +995,7 @@ impl ProjectView {
     }
 
     fn reveal_library_file(&mut self, path: &str, cx: &mut Context<Self>) {
-        let Some(ix) = self.external.libraries.iter().position(|l| l.files.binary_search_by(|f| f.as_str().cmp(path)).is_ok()) else { return };
+        let Some((ix, _)) = self.external.listed().find(|(_, l)| l.files.binary_search_by(|f| f.as_str().cmp(path)).is_ok()) else { return };
         if self.mode != ProjectMode::Project {
             self.mode = ProjectMode::Project;
             self.rebuild_tree(cx);
