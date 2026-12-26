@@ -247,7 +247,8 @@ impl Workspace {
                 let Some(path) = self.editor().map(|e| e.read(cx).path().to_owned()) else { return };
                 match self.code_index.read(cx).type_at(&path, text, *offset) {
                     Some(name) => {
-                        self.hierarchy.update(cx, |view, cx| view.type_hierarchy(name, cx));
+                        let at = self.code_index.read(cx).declaration_at(&path, text, *offset, &name);
+                        self.hierarchy.update(cx, |view, cx| view.type_hierarchy(name, at, cx));
                         self.tools.open(ToolWindow::Hierarchy);
                     }
                     None => {
