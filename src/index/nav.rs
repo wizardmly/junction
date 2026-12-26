@@ -168,7 +168,12 @@ pub fn bridge_definitions(index: &ProjectIndex, path: &str, text: &str, offset: 
 
 /// Go to Declaration for the identifier at `offset` in `path`.
 pub fn definitions(index: &ProjectIndex, path: &str, lang: Lang, text: &str, offset: usize) -> Vec<Target> {
-    definitions_until(index, path, lang, text, offset, &mut |_| false)
+    let found = definitions_until(index, path, lang, text, offset, &mut |_| false);
+    // `with(binding) { titleText }`: a view's name, when nothing declares it.
+    if found.is_empty() && matches!(lang, Lang::Java | Lang::Kotlin) {
+        return super::view_binding::at(index, path, text, offset, true).into_iter().map(|(_, t)| t).collect();
+    }
+    found
 }
 
 /// [`definitions`], without choosing between overloads when what is left
@@ -192,6 +197,13 @@ pub(super) fn definitions_until(index: &ProjectIndex, path: &str, lang: Lang, te
     }
     if jvm && (super::java_interop::is_prose(text, lang, offset) || lang == Lang::Kotlin && super::java_interop::is_modifier(text, &range)) {
         return Vec::new();
+    }
+    // `binding.titleText`, `ActivityMainBinding`: generated from a layout.
+    if jvm {
+        let views = super::view_binding::at(index, path, text, range.start, false);
+        if !views.is_empty() {
+            return views.into_iter().map(|(_, t)| t).collect();
+        }
     }
     if lang == Lang::Kotlin {
         let aliased = aliased_import(index, text, &word, range.start);

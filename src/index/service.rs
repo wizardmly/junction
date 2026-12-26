@@ -753,11 +753,28 @@ impl CodeIndex {
             let pattern = crate::domain::android_resources::framework_usage_pattern(&r);
             return cx.background_spawn(async move { resource_usages(&root, &r, declarations, pattern) });
         }
-        if let Some((r, _)) = resource_at(&path, &text, offset) {
+        // `binding.titleText` is the view's id.
+        let view = matches!(Self::lang_of(&path, &text), Some(super::lang::Lang::Java | super::lang::Lang::Kotlin))
+            .then(|| self.index.read().ok().and_then(|i| super::view_binding::at(&i, &path, &text, offset, false).into_iter().find(|(id, _)| !id.is_empty())))
+            .flatten()
+            .map(|(id, _)| crate::domain::android_resources::ResourceRef::new("id", &id));
+        if let Some(r) = view.or_else(|| resource_at(&path, &text, offset).map(|(r, _)| r)) {
             let declarations = self.resources.read().unwrap().declarations(&r).to_vec();
             if !declarations.is_empty() {
                 let pattern = crate::domain::android_resources::usage_pattern(&r);
-                return cx.background_spawn(async move { resource_usages(&root, &r, declarations, pattern) });
+                let index = self.index.clone();
+                return cx.background_spawn(async move {
+                    let files: Vec<String> = declarations.iter().map(|d| d.path.to_string()).collect();
+                    let (word, mut found) = resource_usages(&root, &r, declarations, pattern);
+                    if &*r.kind == "id" {
+                        let index = index.read().unwrap();
+                        let files: Vec<&str> = files.iter().map(String::as_str).collect();
+                        for (path, line, col, text) in super::view_binding::usages(&index, &root, &r.name, &files) {
+                            found.push(Usage { path, line, col, text, group: "Resource references in code".into() });
+                        }
+                    }
+                    (word, found)
+                });
             }
         }
         let lang = Self::lang_of(&path, &text);
