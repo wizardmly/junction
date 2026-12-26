@@ -2286,10 +2286,14 @@ pub fn retain_same(index: &ProjectIndex, declaration: &str, line: u32, word: &st
                         progress.done.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         let Some(text) = read(path) else { continue };
                         let _facts = super::file_facts::keep(&text);
-                        others.extend(uses.iter().copied().filter(|&i| {
+                        let (other, ours): (Vec<usize>, Vec<usize>) = uses.iter().copied().partition(|&i| {
                             let usage = &found[i];
                             crate::domain::rename::offset_of(&text, usage.line, usage.col).is_some_and(|at| same.other_at(path, &text, at).is_some())
-                        }));
+                        });
+                        others.extend(other);
+                        if let Ok(mut so_far) = progress.found.lock() {
+                            so_far.extend(ours.into_iter().map(|i| found[i].clone()));
+                        }
                     }
                     others
                 })
@@ -2314,12 +2318,14 @@ fn is_named_argument(text: &str, offset: usize, len: usize) -> bool {
 }
 
 /// How far a Find Usages is in telling which of the word's uses are the
-/// symbol's, the slow part; `cancelled` stops it.
+/// symbol's, the slow part, and those it has told are; `cancelled` stops it.
 #[derive(Default)]
 pub struct SearchProgress {
     pub done: std::sync::atomic::AtomicUsize,
     pub total: std::sync::atomic::AtomicUsize,
     pub cancelled: std::sync::atomic::AtomicBool,
+    /// The uses of the files checked so far, in the order checked.
+    pub found: std::sync::Mutex<Vec<Usage>>,
 }
 
 /// Marks the code occurrences that name another symbol of the same name

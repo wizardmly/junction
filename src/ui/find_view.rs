@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use std::path::PathBuf;
 use crate::index::nav::SearchProgress;
 
 use gpui_kit::component::{
@@ -118,15 +119,21 @@ impl Focusable for FindView {
 
 const WINDOW_LIMIT: usize = 20_000;
 
+/// The tab searching with `progress`, if it still is.
+fn searching_tab<'a>(tabs: &'a mut [FindTab], progress: &Arc<SearchProgress>) -> Option<&'a mut FindTab> {
+    tabs.iter_mut().find(|t| t.searching && t.cancel.as_ref().is_some_and(|c| Arc::ptr_eq(&c.0, progress)))
+}
+
 /// Puts the files checked so far in the header of the tab searching with
-/// `progress`, until it is done or gone.
-fn show_progress(progress: Arc<SearchProgress>, cx: &mut Context<FindView>) {
+/// `progress`, and lists the uses they have, until it is done or gone.
+fn show_progress(progress: Arc<SearchProgress>, word_at: Option<String>, root: Option<PathBuf>, cx: &mut Context<FindView>) {
     cx.spawn(async move |this, cx| {
+        let (mut ticks, mut listed) = (0, 0);
         loop {
             cx.background_executor().timer(Duration::from_millis(250)).await;
+            ticks += 1;
             let searching = this.update(cx, |this, cx| {
-                let tab = this.tabs.iter_mut().find(|t| t.searching && t.cancel.as_ref().is_some_and(|c| Arc::ptr_eq(&c.0, &progress)));
-                let Some(tab) = tab else { return false };
+                let Some(tab) = searching_tab(&mut this.tabs, &progress) else { return false };
                 let (done, total) = (progress.done.load(Ordering::Relaxed), progress.total.load(Ordering::Relaxed));
                 if total > 0 {
                     tab.header = format!("Searching… {done} of {total} files checked");
@@ -137,6 +144,26 @@ fn show_progress(progress: Arc<SearchProgress>, cx: &mut Context<FindView>) {
             if !searching.unwrap_or(false) {
                 break;
             }
+            // Only for a search that takes a while: a quick one would flash
+            // its list, then regroup it by usage type.
+            if ticks < 3 {
+                continue;
+            }
+            let Some(mut usages) = progress.found.lock().ok().filter(|f| f.len() > listed).map(|f| f.clone()) else { continue };
+            listed = usages.len();
+            let (word, root) = (word_at.clone().unwrap_or_default(), root.clone());
+            let (usages, marks) = cx
+                .background_spawn(async move {
+                    usages.sort_by(|a, b| (a.group != "Declarations", &a.group, &a.path, a.line, a.col).cmp(&(b.group != "Declarations", &b.group, &b.path, b.line, b.col)));
+                    let marks = root.map(|root| crate::index::nav::usage_ranges(&root, &usages, &word)).unwrap_or_default();
+                    (usages, marks)
+                })
+                .await;
+            let word = word_at.clone().unwrap_or_default();
+            this.update(cx, |this, cx| {
+                this.list_usages(&progress, word, usages, marks, cx);
+            })
+            .ok();
         }
     })
     .detach();
@@ -188,7 +215,41 @@ impl FindView {
         }
     }
 
+    /// The uses found so far by the search of `progress`.
+    fn list_usages(&mut self, progress: &Arc<SearchProgress>, word: String, usages: Vec<Usage>, marks: Vec<Option<Range<usize>>>, cx: &mut Context<Self>) {
+        let Some(ix) = self.tabs.iter().position(|t| t.searching && t.cancel.as_ref().is_some_and(|c| Arc::ptr_eq(&c.0, progress))) else { return };
+        if !word.is_empty() {
+            self.tabs[ix].title = format!("Usages of {word}");
+        }
+        self.replace_usages(ix, word, usages, marks);
+        cx.notify();
+    }
+
+    /// Sets the usages of a tab, keeping what was selected and removed.
+    fn replace_usages(&mut self, ix: usize, word: String, usages: Vec<Usage>, marks: Vec<Option<Range<usize>>>) {
+        let selected = self.tabs[ix].selected.filter(|_| ix == self.active).and_then(|s| self.rows().get(s).cloned());
+        let tab = &mut self.tabs[ix];
+        let place = |u: &Usage| (u.path.clone(), u.line, u.col);
+        let (mut at, mut removed) = (None, HashSet::new());
+        if let Content::Usages(_, old) = &tab.content {
+            if let Some(Row::Usage(i, _)) = selected {
+                at = old.get(i).map(&place);
+            }
+            removed = tab.removed.iter().filter_map(|i| old.get(*i).map(&place)).collect();
+        }
+        tab.removed = (0..usages.len()).filter(|i| removed.contains(&place(&usages[*i]))).collect();
+        let found = at.and_then(|at| usages.iter().position(|u| place(u) == at));
+        tab.content = Content::Usages(word, Rc::new(usages));
+        tab.marks = Rc::new(marks);
+        if let Some(found) = found
+            && let Some(row) = self.rows().iter().position(|r| matches!(r, Row::Usage(i, _) if *i == found))
+        {
+            self.tabs[ix].selected = Some(row);
+        }
+    }
+
     pub fn find_usages(&mut self, path: String, text: String, offset: usize, cx: &mut Context<Self>) {
+        let word_at = crate::index::nav::name_at(crate::index::lang::Lang::from_path(&path), &text, offset).map(|(word, _)| word);
         let progress = Arc::new(SearchProgress::default());
         let task = self.index.read(cx).usages_reporting(path, text, offset, progress.clone(), cx);
         let root = self.index.read(cx).root().map(|root| root.to_path_buf());
@@ -207,15 +268,15 @@ impl FindView {
                 tab.searching = false;
                 tab.title = if word.is_empty() { "Usages".into() } else { format!("Usages of {word}") };
                 tab.header = if word.is_empty() { "Nothing to search for at the caret".into() } else { format!("Usages of {word} — {}", plural(usages.len(), "result")) };
-                tab.content = Content::Usages(word, Rc::new(usages));
-                tab.marks = Rc::new(marks);
+                this.replace_usages(ix, word, usages, marks);
                 cx.notify();
             })
             .ok();
         });
         self.tabs[ix]._task = Some(task);
         self.tabs[ix].cancel = Some(CancelOnDrop(progress.clone()));
-        show_progress(progress, cx);
+        let root = self.index.read(cx).root().map(|root| root.to_path_buf());
+        show_progress(progress, word_at, root, cx);
         cx.notify();
     }
 
