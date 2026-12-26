@@ -2,9 +2,10 @@
 id: ux-find-in-files-history
 title: Find in Files 的搜索历史，和编辑器查找栏共用
 features: 第 11 节
-status: claimed
+status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-find-in-files-history
+pr: 782
 claimed: 2026-12-26
 files: src/ui/find_popup.rs, src/ui/find_bar.rs
 ---
