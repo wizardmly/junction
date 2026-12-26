@@ -9,6 +9,7 @@ pub mod android_view;
 pub mod clipboard_history;
 pub mod find_word;
 pub mod word_expand;
+pub mod preserve_case;
 pub mod copy_reference;
 pub mod usages_in_file;
 pub mod android_resources;

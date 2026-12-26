@@ -3132,9 +3132,10 @@ impl FileEditor {
             return;
         }
         if self.find.read(cx).query_text(cx).is_empty() || !self.find.read(cx).open {
-            let word = if self.find.read(cx).query_text(cx).is_empty() { self.search_text(cx) } else { None };
-            self.find.update(cx, |f, cx| f.show(false, word, window, cx));
+            let word = self.search_text(cx);
+            self.find.update(cx, |f, cx| f.step_from_closed(forward, word, window, cx));
             self.focus(window, cx);
+            return;
         }
         self.find.update(cx, |f, cx| f.step(forward, cx));
     }
