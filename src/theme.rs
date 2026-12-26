@@ -361,6 +361,7 @@ pub(crate) fn editor_colors(dark: bool) -> gpui_kit::component::highlighter::Hig
             ("variable.captured", serde_json::json!({ "color": field, "underline": "#9e6294" })),
             ("variable.mutable", underline("#84868c")),
             ("variable.reassigned", underline("#84868c")),
+            ("variable.smartcast", serde_json::json!({ "background": "#1a3b2d" })),
         ]
     } else {
         [
@@ -383,6 +384,7 @@ pub(crate) fn editor_colors(dark: bool) -> gpui_kit::component::highlighter::Hig
             ("variable.captured", style("#851691")),
             ("variable.mutable", underline("#000000")),
             ("variable.reassigned", underline("#909090")),
+            ("variable.smartcast", serde_json::json!({ "background": "#dbffdb" })),
         ]
     };
     for (name, style) in of_languages {
@@ -403,6 +405,7 @@ fn editor_colors_parse() {
             assert!(style.is_some_and(|style| style != syntax.style("function").unwrap()), "{name}");
         }
         assert!(syntax.style("variable.mutable").is_some_and(|s| s.underline.is_some() && s.color.is_none()));
+        assert!(syntax.style("variable.smartcast").is_some_and(|s| s.background_color.is_some() && s.color.is_none()));
         assert!(theme.style.editor_background.is_some());
     }
 }

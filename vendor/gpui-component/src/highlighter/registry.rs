@@ -15,7 +15,7 @@ use anyhow::Result;
 
 use crate::{ActiveTheme, DEFAULT_THEME_COLORS, ThemeMode, highlighter::languages};
 
-pub(super) const HIGHLIGHT_NAMES: [&str; 60] = [
+pub(super) const HIGHLIGHT_NAMES: [&str; 61] = [
     "argument",
     "attribute",
     "boolean",
@@ -74,6 +74,7 @@ pub(super) const HIGHLIGHT_NAMES: [&str; 60] = [
     "variable.captured",
     "variable.mutable",
     "variable.reassigned",
+    "variable.smartcast",
     "variable.special",
     "variant",
 ];
@@ -228,6 +229,8 @@ pub struct SyntaxColors {
     pub variable_mutable: Option<ThemeStyle>,
     #[serde(rename = "variable.reassigned")]
     pub variable_reassigned: Option<ThemeStyle>,
+    #[serde(rename = "variable.smartcast")]
+    pub variable_smartcast: Option<ThemeStyle>,
     #[serde(rename = "variable.special")]
     pub variable_special: Option<ThemeStyle>,
     pub variant: Option<ThemeStyle>,
@@ -376,6 +379,7 @@ impl SyntaxColors {
             "variable.captured" => self.variable_captured,
             "variable.mutable" => self.variable_mutable,
             "variable.reassigned" => self.variable_reassigned,
+            "variable.smartcast" => self.variable_smartcast,
             "variable.special" => self.variable_special,
             "variant" => self.variant,
             _ => None,

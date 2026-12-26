@@ -12,7 +12,7 @@ use super::lang::Lang;
 use super::{locals, symbols};
 
 /// What an expression is known to be where it stands.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub(super) struct Cast {
     pub not_null: bool,
     /// The type it was checked for or cast to.
@@ -24,16 +24,8 @@ pub(super) struct Cast {
 /// same value.
 pub(super) fn at(tree: &Tree, text: &str, range: Range<usize>, member: &dyn Fn(usize) -> bool) -> Cast {
     let nothing = Cast::default();
-    let Some(node) = tree.root_node().named_descendant_for_byte_range(range.start, range.end).filter(|n| name_range(*n, text) == range) else { return nothing };
-    let Some(path) = path(node, text) else { return nothing };
-    let written = path.iter().map(|s| s.0.as_str()).collect::<Vec<_>>().join(".");
-    let flow = Flow { text, name: path.last().map(|s| s.0.clone()).unwrap_or_default() };
-    let mut facts = flow.before(node);
-    facts.retain(|f| f.path == written);
     // Most names were never checked.
-    if facts.is_empty() {
-        return nothing;
-    }
+    let Some((path, mut facts)) = checks(tree, text, range.clone()) else { return nothing };
     let root = &path[0];
     let local = if root.0 == "it" { None } else { locals::resolve(Lang::Kotlin, text, root.1) };
     let same = |f: &Fact| {
@@ -62,6 +54,28 @@ pub(super) fn at(tree: &Tree, text: &str, range: Range<usize>, member: &dyn Fn(u
     }
     facts.retain(same);
     Cast { not_null: facts.iter().any(|f| f.not_null), ty: facts.into_iter().find_map(|f| f.ty) }
+}
+
+/// The names of the `name` or `a.b` at `range` and what the checks before
+/// it tell of them, whether or not the value could change since; None when
+/// there is no such check.
+#[allow(clippy::type_complexity)]
+fn checks(tree: &Tree, text: &str, range: Range<usize>) -> Option<(Vec<(String, usize, usize)>, Vec<Fact>)> {
+    let node = tree.root_node().named_descendant_for_byte_range(range.start, range.end).filter(|n| name_range(*n, text) == range)?;
+    let path = path(node, text)?;
+    let written = path.iter().map(|s| s.0.as_str()).collect::<Vec<_>>().join(".");
+    let flow = Flow { text, name: path.last().map(|s| s.0.clone()).unwrap_or_default() };
+    let mut facts = flow.before(node);
+    facts.retain(|f| f.path == written);
+    (!facts.is_empty()).then_some((path, facts))
+}
+
+/// What the checks before the `name` or `a.b` at `range` say of it, for
+/// telling cheaply which values are worth a closer look; None when nothing
+/// checks it.
+pub(super) fn told(tree: &Tree, text: &str, range: Range<usize>) -> Option<Cast> {
+    let (_, facts) = checks(tree, text, range)?;
+    Some(Cast { not_null: facts.iter().any(|f| f.not_null), ty: facts.into_iter().find_map(|f| f.ty) })
 }
 
 /// Whether `text` checks anything for null, or for a type.
