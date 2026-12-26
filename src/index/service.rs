@@ -1414,17 +1414,46 @@ impl CodeIndex {
 
     /// The editor gutter's implementation markers for a file's current text.
     pub fn gutter_marks(&self, path: String, text: String, cx: &App) -> Task<Vec<super::hierarchy::GutterMark>> {
+        let (index, root) = (self.index.clone(), self.root.clone());
+        let related = |line, name, targets| super::hierarchy::GutterMark { line, kind: super::hierarchy::MarkKind::Related, name, signature: String::new(), targets };
+        // A layout or menu: its classes, on the root tag's line.
+        if super::related::resource_file(&path).is_some() {
+            return cx.background_spawn(async move {
+                let Some(root) = root else { return Vec::new() };
+                let targets = super::related::of_resource(&index.read().unwrap(), &root, &path, &text);
+                let line = text.lines().position(|l| l.trim_start().strip_prefix('<').is_some_and(|rest| !rest.starts_with(['?', '!'])));
+                line.filter(|_| !targets.is_empty()).map(|line| related(line as u32, String::new(), targets)).into_iter().collect()
+            });
+        }
         let Some(lang) = Self::lang_of(&path, &text) else { return Task::ready(Vec::new()) };
-        let index = self.index.clone();
         cx.background_spawn(async move {
             let declared = super::symbols::declared(lang, &text);
             let mut marks = super::hierarchy::gutter_marks(&index.read().unwrap(), &path, &text, &declared);
+            if let Some(root) = root.filter(|_| matches!(lang, super::lang::Lang::Kotlin | super::lang::Lang::Java)) {
+                let found = super::related::marks(&index.read().unwrap(), &root, &path, &text, &declared.symbols);
+                marks.extend(found.into_iter().map(|(line, name, targets)| related(line, name, targets)));
+            }
             for mark in &mut marks {
                 if declared.symbols.iter().any(|s| s.line == mark.line && s.name == mark.name && s.kind.is_callable()) {
                     mark.signature = super::hierarchy::signature(&text, mark.line, &mark.name);
                 }
             }
             marks
+        })
+    }
+
+    /// Related Symbol (Ctrl+Alt+Home) with the caret on `line`: an Android
+    /// class's layouts, menus and manifest entry, or a layout's classes.
+    pub fn related(&self, path: String, text: String, line: u32, cx: &App) -> Task<Vec<Target>> {
+        let (index, Some(root)) = (self.index.clone(), self.root.clone()) else { return Task::ready(Vec::new()) };
+        cx.background_spawn(async move {
+            sync_editor_text(&index, &path, &text);
+            let index = index.read().unwrap();
+            if super::related::resource_file(&path).is_some() {
+                return super::related::of_resource(&index, &root, &path, &text);
+            }
+            let Some(lang @ (super::lang::Lang::Kotlin | super::lang::Lang::Java)) = Self::lang_of(&path, &text) else { return Vec::new() };
+            super::related::of_source(&index, &root, &path, &text, &super::symbols::declared(lang, &text).symbols, line)
         })
     }
 

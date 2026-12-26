@@ -29,6 +29,8 @@ pub enum MarkKind {
     Implementing,
     /// Overrides a superclass member: blue O↑.
     Overriding,
+    /// Android's related files: a class's layouts, a layout's classes.
+    Related,
 }
 
 impl MarkKind {
@@ -65,6 +67,7 @@ impl GutterMark {
             MarkKind::Overridden if kotlin => "Choose Implementation of",
             MarkKind::Overridden => "Choose Overriding Method of",
             MarkKind::Implementing | MarkKind::Overriding => "Choose Super Method of",
+            MarkKind::Related => return "Go to Related Files".to_owned(),
         };
         format!("{what} {name} ({n} found)")
     }

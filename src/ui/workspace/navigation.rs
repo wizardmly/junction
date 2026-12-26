@@ -85,6 +85,8 @@ impl Workspace {
                 // A lambda implementing a functional interface.
                 let lambda = t.label.starts_with("lambda");
                 let icon: gpui_kit::component::Icon = match &symbol {
+                    // A layout, menu or manifest of Related Symbol.
+                    None if t.path.ends_with(".xml") => crate::ui::common::file_icon(&t.path),
                     None if lambda => crate::ui::as_icons::CLASS_ANONYMOUS.into(),
                     None if nameless(&name) && kotlin => crate::ui::as_icons::OBJECT_KOTLIN.into(),
                     None if nameless(&name) => crate::ui::as_icons::CLASS_ANONYMOUS.into(),
