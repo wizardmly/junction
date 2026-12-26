@@ -2,9 +2,10 @@
 id: ux-find-usages-speed
 title: Find Usages 在大工程上变快；import as 别名和没起名的 companion object
 features: 第 11 节
-status: claimed
+status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-find-usages-speed
+pr: 780
 claimed: 2026-12-26
 files: src/index/{nav,service,file_facts,symbols,anonymous,store}.rs, src/domain/modules.rs
 ---
