@@ -20,13 +20,65 @@ const MAPPED: &[(&str, &[&str])] = &[
     ("java/util", &["Iterator", "Collection", "Set", "List", "Map", "ListIterator"]),
 ];
 
-/// Whether the file at `path` is the JDK's class that Kotlin's type `class`
-/// stands for.
-pub fn is_mapped(path: &str) -> bool {
+/// Those Kotlin has a type alias for (`isJavaClassWithKotlinTypeAlias`), and
+/// the annotations it has its own of (`javaToKotlinNameMap`).
+const ALIASED: &[(&str, &[&str])] = &[
+    (
+        "java/lang",
+        &[
+            "Error", "Exception", "RuntimeException", "IllegalArgumentException", "IllegalStateException", "IndexOutOfBoundsException", "UnsupportedOperationException", "ArithmeticException", "NumberFormatException",
+            "NullPointerException", "ClassCastException", "AssertionError", "Appendable", "StringBuilder", "Deprecated",
+        ],
+    ),
+    ("java/lang/annotation", &["Annotation", "Target", "Retention", "Documented"]),
+    ("java/util", &["NoSuchElementException", "ConcurrentModificationException", "Comparator", "RandomAccess", "ArrayList", "LinkedHashMap", "HashMap", "LinkedHashSet", "HashSet"]),
+    ("java/nio/charset", &["CharacterCodingException"]),
+];
+
+/// Kotlin's types that no class file is for: Java has none of them.
+const BUILT_IN: &[&str] = &[
+    "Any", "Nothing", "Boolean", "Char", "Byte", "Short", "Int", "Long", "Float", "Double", "String", "CharSequence", "Number", "Comparable", "Enum", "Annotation", "Throwable", "Cloneable", "Array", "BooleanArray", "CharArray",
+    "ByteArray", "ShortArray", "IntArray", "LongArray", "FloatArray", "DoubleArray", "Iterable", "MutableIterable", "Collection", "MutableCollection", "List", "MutableList", "Set", "MutableSet", "Map", "MutableMap", "Iterator",
+    "MutableIterator", "ListIterator", "MutableListIterator",
+];
+
+/// Whether the file at `path` is one of those classes, listed by package.
+fn is_in(classes: &[(&str, &[&str])], path: &str) -> bool {
     let path = path.replace('\\', "/");
     let Some((folder, file)) = path.rsplit_once('/') else { return false };
     let Some(class) = file.strip_suffix(".java") else { return false };
-    MAPPED.iter().any(|(package, classes)| folder.ends_with(&format!("/{package}")) && classes.contains(&class))
+    classes.iter().any(|(package, classes)| folder.strip_suffix(package).is_some_and(|f| f.ends_with('/')) && classes.contains(&class))
+}
+
+/// Whether the file at `path` is the JDK's class that Kotlin's type `class`
+/// stands for.
+pub fn is_mapped(path: &str) -> bool {
+    is_in(MAPPED, path)
+}
+
+/// Whether a `lang` file isn't to use the library type `symbol` of the file
+/// at `path`, as it has another for it: Kotlin its own `List`
+/// (`isJavaClassNotToBeUsedInKotlin`), Java the JDK's.
+pub fn has_another(index: &ProjectIndex, lang: Lang, path: &str, symbol: &Symbol) -> bool {
+    if !symbol.kind.is_type() || !ProjectIndex::is_external(path) {
+        return false;
+    }
+    let top_level = symbol.container.is_none();
+    if lang == Lang::Java {
+        // `kotlin.collections.Map.Entry` goes with its `Map`.
+        let class = symbol.container.as_deref().map_or(symbol.name.as_str(), |c| c.split('.').next().unwrap_or(c));
+        return is_kotlin_own(path) && (BUILT_IN.contains(&class) || Seen::of(index, lang, path, class) == Seen::Nothing);
+    }
+    let kotlins = |name: &str| index.symbols_named(name).any(|(p, _, s)| s.kind.is_type() && s.container.is_none() && is_kotlin_own(p));
+    // What isn't meant to be called from code (`isExcludedFromAutoImport`).
+    if is_kotlin_own(path) {
+        let path = path.replace('\\', "/");
+        return ["/kotlin/jvm/internal/", "/kotlin/coroutines/intrinsics/", "/kotlin/coroutines/jvm/internal/", "/kotlin/reflect/jvm/internal/"].iter().any(|package| path.contains(package));
+    }
+    if is_mapped(path) {
+        return (top_level || symbol.name == "Entry") && kotlins("List");
+    }
+    top_level && is_in(ALIASED, path) && kotlins(&symbol.name)
 }
 
 /// Whether the file at `path` is of the Kotlin standard library.
