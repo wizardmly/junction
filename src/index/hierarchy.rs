@@ -262,6 +262,24 @@ impl<'a> Scopes<'a> {
         signature
     }
 
+    /// Whether a Java or Kotlin member takes part in overriding: not a
+    /// private one, a Java field or static, or a member of a companion
+    /// object that has no supertypes of its own (`TAG` is in every class).
+    fn overridable(&mut self, path: &str, member: &Symbol) -> bool {
+        if !is_jvm(path) {
+            return true;
+        }
+        let java = path.ends_with(".java");
+        if java && member.kind == SymbolKind::Field {
+            return false;
+        }
+        let Some(text) = (self.read)(path) else { return true };
+        if super::overloads::modified(&text, member, "private") {
+            return false;
+        }
+        if java { !super::overloads::modified(&text, member, "static") } else { !in_plain_companion(&text, member) }
+    }
+
     /// Whether `below`, named like `above`, can override it: not when their
     /// parameters tell them apart as overloads.
     fn overrides(&mut self, below: (&str, &Symbol), above: (&str, &Symbol)) -> bool {
@@ -342,6 +360,19 @@ impl<'a> Scopes<'a> {
     fn refers_to(&mut self, from: &str, by: u32, name: &str, path: &str, line: u32) -> bool {
         self.meant(from, Some(by), name).is_none_or(|decls| decls.iter().any(|(p, _, s)| *p == path && s.line == line))
     }
+}
+
+/// Whether the Kotlin member is right in a companion object without
+/// supertypes. Read off the braces: parsing each candidate's file is slow.
+fn in_plain_companion(text: &str, member: &Symbol) -> bool {
+    let Some(at) = crate::domain::rename::offset_of(text, member.line, member.col) else { return false };
+    let Some(from) = text[..at].rfind("companion object") else { return false };
+    let Some(open) = text[from..at].find('{').map(|i| from + i) else { return false };
+    let depth = text[open..at].bytes().try_fold(0i32, |depth, b| {
+        let depth = depth + (b == b'{') as i32 - (b == b'}') as i32;
+        (depth > 0).then_some(depth)
+    });
+    depth == Some(1) && !text[from..open].contains(':')
 }
 
 /// `method`'s parameter types from its file's text, with the type
@@ -533,8 +564,8 @@ fn marks_with(index: &ProjectIndex, path: &str, declared: &Declared, only: Optio
             }
             members
         }));
-        let mut targets: Vec<Target> = members.and_then(|members| members.get(s.name.as_str())).into_iter().flatten().filter(|(p, _, m)| scopes.overrides((p, m), (path, s))).map(|(p, e, m)| target(p, e, m)).collect();
-        if !targets.is_empty() {
+        let mut targets: Vec<Target> = members.and_then(|members| members.get(s.name.as_str())).into_iter().flatten().filter(|(p, _, m)| scopes.overrides((p, m), (path, s)) && scopes.overridable(p, m)).map(|(p, e, m)| target(p, e, m)).collect();
+        if !targets.is_empty() && scopes.overridable(path, s) {
             sort(&mut targets);
             let kind = if s.decl || abstract_owner { MarkKind::Implemented } else { MarkKind::Overridden };
             out.push(GutterMark { line: s.line, kind, name: s.name.clone(), signature: String::new(), targets });
@@ -588,7 +619,7 @@ fn marks_with(index: &ProjectIndex, path: &str, declared: &Declared, only: Optio
             });
             let inside = |p: &str, m: &Symbol| meant.as_ref().is_none_or(|decls| decls.iter().any(|(dp, _, d)| *dp == p && d.line <= m.line && m.line <= d.end_line));
             for (p, e, m) in namesakes.get(parent.as_str()).into_iter().flatten() {
-                if !(*p == path && m.line == s.line) && inside(p, m) && scopes.overrides((path, s), (p, m)) {
+                if !(*p == path && m.line == s.line) && inside(p, m) && scopes.overrides((path, s), (p, m)) && scopes.overridable(p, m) {
                     found.push((target(p, e, m), m.decl || info.is_abstract));
                 }
             }
@@ -597,7 +628,7 @@ fn marks_with(index: &ProjectIndex, path: &str, declared: &Declared, only: Optio
             }
             queue.extend(info.supers.iter().cloned());
         }
-        if !found.is_empty() {
+        if !found.is_empty() && scopes.overridable(path, s) {
             let kind = if found.iter().any(|(_, implements)| *implements) { MarkKind::Implementing } else { MarkKind::Overriding };
             out.push(GutterMark { line: s.line, kind, name: s.name.clone(), signature: String::new(), targets: found.into_iter().map(|(t, _)| t).collect() });
         }
@@ -960,6 +991,24 @@ mod tests {
             .flat_map(|m| m.targets.into_iter().map(|t| (t.path, t.line)))
             .collect();
         assert_eq!(up, [("app/Sheet.kt".to_owned(), 3)]);
+    }
+
+    #[test]
+    fn constants_and_private_members_override_nothing() {
+        let base = "package app;\npublic class Base {\n  protected static final String TAG = \"b\";\n  private final int size = 1;\n  public static Base create() { return null; }\n}\n";
+        let sub = "package app\nopen class Sub : Base() {\n  private val size = 2\n  companion object {\n    val TAG = \"s\"\n    fun create() = Sub()\n  }\n}\n";
+        let leaf = "package app\nclass Leaf : Sub() {\n  companion object {\n    val TAG = \"l\"\n  }\n}\n";
+        let index = index_of(&[("app/Base.java", Lang::Java, base), ("app/Sub.kt", Lang::Kotlin, sub), ("app/Leaf.kt", Lang::Kotlin, leaf)]);
+        let files = [("app/Base.java", base), ("app/Sub.kt", sub), ("app/Leaf.kt", leaf)];
+        let read = |p: &str| files.iter().find(|(path, _)| *path == p).map(|(_, t)| t.to_string());
+        for (path, _) in files {
+            let marked: Vec<String> = marks_with(&index, path, &declared(&index, path), None, &read)
+                .into_iter()
+                .filter(|m| !matches!(m.name.as_str(), "Base" | "Sub" | "Leaf"))
+                .map(|m| m.name)
+                .collect();
+            assert_eq!(marked, Vec::<String>::new(), "{path}");
+        }
     }
 
     #[test]
