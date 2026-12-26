@@ -2374,6 +2374,22 @@ mod tests {
         assert_eq!(java("Loaded"), ["load(String s)"], "overridden, with another parameter name");
     }
 
+    /// What Java's class behind a Kotlin name is above says with the same
+    /// type arguments, so it is one with the list's own.
+    #[test]
+    fn a_java_supertype_of_a_mapped_class_has_its_type_arguments() {
+        let sequenced = "package java.util;\n\npublic interface SequencedCollection<E> {\n    default void addFirst(E e) {}\n}\n";
+        let jdk = "package java.util;\n\npublic interface List<E> extends SequencedCollection<E> {\n    default void addFirst(E e) {}\n}\n";
+        let kotlin = "package kotlin.collections\n\npublic interface List<out E>\npublic interface MutableList<E> : List<E>\n";
+        let (_dir, index) = project(&[("/java/util/SequencedCollection.java", sequenced), ("/java/util/List.java", jdk), ("/kotlin/collections/Collections.kt", kotlin)]);
+        let model = IndexCodeModel::new(&index, Lang::Kotlin, "a/K.kt");
+        let text = "package a\n\nfun f(v: MutableList<String>) {\n    v.addF\n}\n";
+        let at = text.find("addF").unwrap() + 4;
+        let out = complete_code::complete(&model, text, at, false, IndexCodeModel::import_style(Lang::Kotlin));
+        let listed: Vec<String> = out.items.into_iter().map(|c| format!("{}{}", c.candidate.name, c.candidate.tail.unwrap_or_default())).collect();
+        assert_eq!(listed, ["addFirst(e: String!)"]);
+    }
+
     #[test]
     fn other_classes_members_need_qualifying() {
         let (_dir, index) = project(&[]);
