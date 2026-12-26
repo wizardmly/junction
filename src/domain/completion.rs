@@ -65,6 +65,17 @@ pub enum Scope {
     Keyword,
 }
 
+/// What picking an override writes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Overriding {
+    /// Where what it replaces starts: `override fun ` as far as typed.
+    pub from: usize,
+    /// The declaration, indented for where it goes.
+    pub code: String,
+    /// The classes its signature names, qualified.
+    pub imports: Vec<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Candidate {
     pub name: String,
@@ -112,6 +123,8 @@ pub struct Candidate {
     pub deprecated: bool,
     /// Other names it is found by: a property's getter and setter.
     pub aliases: Vec<String>,
+    /// A member of a supertype that picking it writes as an override.
+    pub overriding: Option<Box<Overriding>>,
 }
 
 /// What a Kotlin declaration's icon tells apart beyond its kind, as
@@ -130,7 +143,7 @@ impl Candidate {
     pub const SEEN: u8 = 5;
 
     pub fn new(name: impl Into<String>, kind: CandidateKind, scope: Scope) -> Self {
-        Self { name: name.into(), kind, scope, owner: None, location: None, import: None, outer: None, distance: 0, popularity: 0, flavor: Flavor::default(), tail: None, type_text: None, source: None, lambda: false, trailing: None, lambda_names: Vec::new(), receiver: None, deprecated: false, aliases: Vec::new() }
+        Self { name: name.into(), kind, scope, owner: None, location: None, import: None, outer: None, distance: 0, popularity: 0, flavor: Flavor::default(), tail: None, type_text: None, source: None, lambda: false, trailing: None, lambda_names: Vec::new(), receiver: None, deprecated: false, aliases: Vec::new(), overriding: None }
     }
 }
 
@@ -405,6 +418,11 @@ pub trait CodeModel {
     /// Whether the type can be thrown.
     fn is_exception(&self, _name: &str) -> bool {
         false
+    }
+    /// The members of its supertypes that the Kotlin class around `word`
+    /// can override there.
+    fn overridables(&self, _text: &str, _word: Range<usize>) -> Vec<Candidate> {
+        Vec::new()
     }
     /// The language's keywords that match the word typed at `word` and can
     /// be written there.
