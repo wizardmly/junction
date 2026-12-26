@@ -1222,9 +1222,16 @@ impl CodeIndex {
         super::call_hierarchy::type_at(lang, text, offset, |w| index.symbols_named(w).any(|(_, _, s)| s.kind.is_type()))
     }
 
-    pub fn type_hierarchy(&self, name: String, view: super::hierarchy::TypeView, cx: &App) -> Task<super::hierarchy::TypeNode> {
+    /// Which declaration of `name` a hierarchy at `offset` is for.
+    pub fn declaration_at(&self, path: &str, text: &str, offset: usize, name: &str) -> Option<super::hierarchy::At> {
+        let lang = Self::lang_of(path, text)?;
+        sync_editor_text(&self.index, path, text);
+        super::hierarchy::declaration_at(&*self.index.read().ok()?, path, lang, text, offset, name)
+    }
+
+    pub fn type_hierarchy(&self, name: String, at: Option<super::hierarchy::At>, view: super::hierarchy::TypeView, cx: &App) -> Task<super::hierarchy::TypeNode> {
         let index = self.index.clone();
-        cx.background_spawn(async move { super::hierarchy::type_hierarchy(&index.read().unwrap(), &name, view) })
+        cx.background_spawn(async move { super::hierarchy::type_hierarchy(&index.read().unwrap(), &name, at, view) })
     }
 
     /// Analyze Dependencies… of project files (project-relative).
@@ -1236,9 +1243,9 @@ impl CodeIndex {
         })
     }
 
-    pub fn method_hierarchy(&self, owner: String, method: String, cx: &App) -> Task<super::hierarchy::TypeNode> {
+    pub fn method_hierarchy(&self, owner: String, at: Option<super::hierarchy::At>, method: String, cx: &App) -> Task<super::hierarchy::TypeNode> {
         let index = self.index.clone();
-        cx.background_spawn(async move { super::hierarchy::method_hierarchy(&index.read().unwrap(), &owner, &method) })
+        cx.background_spawn(async move { super::hierarchy::method_hierarchy(&index.read().unwrap(), &owner, at, &method) })
     }
 
     /// Go to Implementation(s) (Ctrl+Alt+B) on the name at `offset`, a
