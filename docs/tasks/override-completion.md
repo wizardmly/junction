@@ -5,7 +5,7 @@ features: 代码补全
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/override-completion
-pr:
+pr: 781
 claimed: 2026-12-26
 files: src/usecase/complete_code.rs、src/infra/index_code_model.rs、src/index/overrides.rs、src/domain/completion.rs、src/domain/overrides.rs、src/ui/completion.rs、src/ui/file_editor/overrides.rs
 ---
