@@ -2260,7 +2260,7 @@ impl<'a> SameSymbol<'a> {
 /// one declared at `line` of `declaration`, as IntelliJ finds references; the
 /// files, read by `read`, are shared among the cores. False when nothing named
 /// `word` is declared there, `found` as it was.
-pub fn retain_same(index: &ProjectIndex, declaration: &str, line: u32, word: &str, read: &(dyn Fn(&str) -> Option<String> + Sync), found: &mut Vec<Usage>) -> bool {
+pub fn retain_same(index: &ProjectIndex, declaration: &str, line: u32, word: &str, read: &(dyn Fn(&str) -> Option<String> + Sync), progress: &SearchProgress, found: &mut Vec<Usage>) -> bool {
     if SameSymbol::new(index, declaration, line, word).is_none() {
         return false;
     }
@@ -2269,6 +2269,7 @@ pub fn retain_same(index: &ProjectIndex, declaration: &str, line: u32, word: &st
         by_file.entry(usage.path.as_str()).or_default().push(i);
     }
     let files: Vec<(&str, Vec<usize>)> = by_file.into_iter().collect();
+    progress.total.store(files.len(), std::sync::atomic::Ordering::Relaxed);
     let next = std::sync::atomic::AtomicUsize::new(0);
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 8).min(files.len().max(1));
     let others: HashSet<usize> = std::thread::scope(|scope| {
@@ -2279,6 +2280,10 @@ pub fn retain_same(index: &ProjectIndex, declaration: &str, line: u32, word: &st
                     let _trees = super::file_facts::keep_trees();
                     let Some(mut same) = SameSymbol::new(index, declaration, line, word) else { return others };
                     while let Some((path, uses)) = files.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                        if progress.cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+                            break;
+                        }
+                        progress.done.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         let Some(text) = read(path) else { continue };
                         let _facts = super::file_facts::keep(&text);
                         others.extend(uses.iter().copied().filter(|&i| {
@@ -2306,6 +2311,15 @@ fn is_named_argument(text: &str, offset: usize, len: usize) -> bool {
     let after = text.get(offset + len..).unwrap_or("").trim_start_matches([' ', '\t']);
     let before = text[..offset].trim_end();
     after.starts_with('=') && !after.starts_with("==") && (before.ends_with('(') || before.ends_with(','))
+}
+
+/// How far a Find Usages is in telling which of the word's uses are the
+/// symbol's, the slow part; `cancelled` stops it.
+#[derive(Default)]
+pub struct SearchProgress {
+    pub done: std::sync::atomic::AtomicUsize,
+    pub total: std::sync::atomic::AtomicUsize,
+    pub cancelled: std::sync::atomic::AtomicBool,
 }
 
 /// Marks the code occurrences that name another symbol of the same name
@@ -3336,7 +3350,7 @@ pub(super) mod tests {
         // Find Usages lists the alias's uses, and not the other class's.
         let mut found = usages(&index, &dir, "Repo", Some(Lang::Kotlin));
         let read = |p: &str| std::fs::read_to_string(dir.join(p)).ok();
-        assert!(retain_same(&index, "data/Repo.kt", 2, "Repo", &read, &mut found));
+        assert!(retain_same(&index, "data/Repo.kt", 2, "Repo", &read, &Default::default(), &mut found));
         let mut shown: Vec<(String, u32, u32)> = found.into_iter().map(|u| (u.path, u.line, u.col)).collect();
         shown.sort();
         assert_eq!(shown, [("app/Use.kt".to_owned(), 2, 12), ("app/Use.kt".to_owned(), 5, 24), ("app/Use.kt".to_owned(), 5, 35), ("data/Repo.kt".to_owned(), 2, 6)]);
@@ -3450,7 +3464,7 @@ pub(super) mod tests {
         // So Find Usages of it doesn't list the other class's uses.
         let mut found = usages(&index, &root, "TAG", Some(Lang::Kotlin));
         let read = |p: &str| std::fs::read_to_string(root.join(p)).ok();
-        assert!(retain_same(&index, &path, 2, "TAG", &read, &mut found));
+        assert!(retain_same(&index, &path, 2, "TAG", &read, &Default::default(), &mut found));
         assert_eq!(found.iter().map(|u| (u.path == path, u.line)).collect::<Vec<_>>(), [(true, 2), (true, 4)]);
         std::fs::remove_dir_all(root).ok();
     }

@@ -747,6 +747,11 @@ impl CodeIndex {
 
     /// Find Usages of the identifier at `offset`.
     pub fn usages(&self, path: String, text: String, offset: usize, cx: &App) -> Task<(String, Vec<Usage>)> {
+        self.usages_reporting(path, text, offset, Default::default(), cx)
+    }
+
+    /// [`usages`](Self::usages), telling `progress` how far it is.
+    pub fn usages_reporting(&self, path: String, text: String, offset: usize, progress: Arc<nav::SearchProgress>, cx: &App) -> Task<(String, Vec<Usage>)> {
         let Some(root) = self.root.clone() else { return Task::ready((String::new(), Vec::new())) };
         if let Some((catalog, entry, _)) = catalog_entry_at(&self.catalogs.read().unwrap(), &path, &text, offset) {
             let catalogs = self.catalogs.read().unwrap().clone();
@@ -760,7 +765,7 @@ impl CodeIndex {
         }
         // A class's name in XML: the class's usages.
         if let Some((path, text, offset)) = self.xml_class(&path, &text, offset) {
-            return self.usages(path, text, offset, cx);
+            return self.usages_reporting(path, text, offset, progress, cx);
         }
         // `binding.titleText` is the view's id.
         let view = matches!(Self::lang_of(&path, &text), Some(super::lang::Lang::Java | super::lang::Lang::Kotlin))
@@ -884,7 +889,7 @@ impl CodeIndex {
                     .unwrap_or(super::usage_types::Target::Unknown);
                 let mut texts: std::collections::HashMap<String, Option<String>> = std::collections::HashMap::new();
                 let read = |p: &str| if p == path { Some(text.clone()) } else { Self::read_file(Some(&root), &documents, p) };
-                let resolved = declaration.as_ref().is_some_and(|(p, l)| nav::retain_same(&index, p, *l, &word, &read, &mut found));
+                let resolved = declaration.as_ref().is_some_and(|(p, l)| nav::retain_same(&index, p, *l, &word, &read, &progress, &mut found));
                 if !resolved {
                     // A library's symbol: a doc comment that names another isn't told by the word alone.
                     let ours = nav::definitions(&index, &path, lang, &text, offset);

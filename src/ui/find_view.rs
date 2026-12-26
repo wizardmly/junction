@@ -8,7 +8,10 @@ use crate::ui::as_icons as icons;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use crate::index::nav::SearchProgress;
 
 use gpui_kit::component::{
     Disableable as _, Icon, Selectable as _, Sizable as _, WindowExt as _, h_flex,
@@ -71,6 +74,17 @@ struct FindTab {
     removed: HashSet<usize>,
     selected: Option<usize>,
     _task: Option<Task<()>>,
+    /// Stops a Find Usages when its tab is closed or replaced, and shows
+    /// how far it is.
+    cancel: Option<CancelOnDrop>,
+}
+
+struct CancelOnDrop(Arc<SearchProgress>);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.cancelled.store(true, Ordering::Relaxed);
+    }
 }
 
 pub enum FindViewEvent {
@@ -103,6 +117,30 @@ impl Focusable for FindView {
 }
 
 const WINDOW_LIMIT: usize = 20_000;
+
+/// Puts the files checked so far in the header of the tab searching with
+/// `progress`, until it is done or gone.
+fn show_progress(progress: Arc<SearchProgress>, cx: &mut Context<FindView>) {
+    cx.spawn(async move |this, cx| {
+        loop {
+            cx.background_executor().timer(Duration::from_millis(250)).await;
+            let searching = this.update(cx, |this, cx| {
+                let tab = this.tabs.iter_mut().find(|t| t.searching && t.cancel.as_ref().is_some_and(|c| Arc::ptr_eq(&c.0, &progress)));
+                let Some(tab) = tab else { return false };
+                let (done, total) = (progress.done.load(Ordering::Relaxed), progress.total.load(Ordering::Relaxed));
+                if total > 0 {
+                    tab.header = format!("Searching… {done} of {total} files checked");
+                    cx.notify();
+                }
+                true
+            });
+            if !searching.unwrap_or(false) {
+                break;
+            }
+        }
+    })
+    .detach();
+}
 
 #[derive(Clone, PartialEq)]
 enum Row {
@@ -146,11 +184,13 @@ impl FindView {
             // As in IntelliJ (`TreeUtil.promiseSelectFirst`).
             selected: Some(0),
             _task: None,
+            cancel: None,
         }
     }
 
     pub fn find_usages(&mut self, path: String, text: String, offset: usize, cx: &mut Context<Self>) {
-        let task = self.index.read(cx).usages(path, text, offset, cx);
+        let progress = Arc::new(SearchProgress::default());
+        let task = self.index.read(cx).usages_reporting(path, text, offset, progress.clone(), cx);
         let root = self.index.read(cx).root().map(|root| root.to_path_buf());
         let ix = self.place(Self::empty_tab("Usages".into(), Content::Usages(String::new(), Rc::default())), false);
         let task = cx.spawn(async move |this, cx| {
@@ -174,6 +214,8 @@ impl FindView {
             .ok();
         });
         self.tabs[ix]._task = Some(task);
+        self.tabs[ix].cancel = Some(CancelOnDrop(progress.clone()));
+        show_progress(progress, cx);
         cx.notify();
     }
 
