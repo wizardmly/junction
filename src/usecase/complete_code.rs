@@ -129,7 +129,7 @@ fn listed(model: &dyn CodeModel, text: &str, offset: usize, explicit: bool, styl
             }
         }
         found
-    } else if ctx.declaration {
+    } else if ctx.declaration && kotlin {
         let keywords = model.keywords(text, ctx.prefix.clone()).into_iter().map(|k| Candidate::new(k, completion::CandidateKind::Keyword, Scope::Keyword));
         keywords.chain(overridables).collect()
     } else if !overridables.is_empty() {
@@ -159,6 +159,10 @@ fn listed(model: &dyn CodeModel, text: &str, offset: usize, explicit: bool, styl
     };
     // The file's top-level types.
     let own: HashSet<String> = candidates.iter().filter(|c| c.scope == Scope::File && c.kind.is_type() && c.owner.is_none()).map(|c| c.name.clone()).collect();
+    // A Java member starts: its type or a modifier.
+    if ctx.declaration && !kotlin {
+        candidates.retain(|c| c.kind.is_type() || c.kind == CandidateKind::Keyword);
+    }
     if ctx.in_type {
         candidates.retain(|c| c.kind.is_type() || c.kind == CandidateKind::Keyword && TYPE_KEYWORDS.contains(&c.name.as_str()));
     }
