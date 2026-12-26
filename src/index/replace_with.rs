@@ -1,0 +1,745 @@
+//! Kotlin's `@Deprecated(…, ReplaceWith("…"))`: a use of what is deprecated
+//! rewritten as the annotation says (`DeprecatedSymbolUsageFix`). The
+//! arguments go where the pattern names the parameters and the receiver
+//! where it says `this`. Where the rewrite could run something twice, or
+//! not at all, none is offered.
+
+use std::ops::Range;
+
+use tree_sitter::Node;
+
+use super::deprecated_uses::{declaration, kotlin_target, string_value};
+use super::extract_method::children;
+use super::kotlin_signature::{arguments, closing, find_top, split};
+use super::lang::Lang;
+use super::nav::is_word_char;
+use super::store::{FileEntry, ProjectIndex};
+use super::symbols::{self, Symbol, SymbolKind};
+
+/// The edit that takes the deprecated use away.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Replace {
+    pub title: String,
+    pub range: Range<usize>,
+    pub text: String,
+    /// The annotation's `imports`.
+    pub imports: Vec<String>,
+    pub caret: usize,
+}
+
+/// A parameter of a declaration.
+struct Parameter {
+    name: String,
+    /// The type, as written.
+    ty: String,
+    default: Option<String>,
+    vararg: bool,
+}
+
+/// What a parameter stands for at the use.
+#[derive(Clone)]
+struct Value {
+    text: String,
+    /// The parameter's default: the use passes nothing.
+    defaulted: bool,
+    /// Passed after the parentheses.
+    trailing: bool,
+    /// Passed by name.
+    named: bool,
+    /// Nothing happens when it is evaluated, however often.
+    pure: bool,
+    /// It stays whole next to any operator.
+    atomic: bool,
+    /// The arguments a `vararg` takes, `*` before those spread.
+    items: Vec<String>,
+}
+
+/// How a name is used.
+struct Use<'t> {
+    /// What is replaced: the call, or the name with what it is on.
+    node: Node<'t>,
+    receiver: Option<Node<'t>>,
+    /// `?.` before the name.
+    safe: bool,
+    call: Option<Node<'t>>,
+    /// The name is written to.
+    written: bool,
+    /// A type's name in a type.
+    ty: bool,
+    /// The name of a `::name`.
+    reference: bool,
+}
+
+/// What to replace the deprecated name at `caret` of the Kotlin file at
+/// `path` with.
+pub fn replace_with(index: &ProjectIndex, path: &str, text: &str, caret: usize) -> Option<Replace> {
+    let start = text.get(..caret)?.char_indices().rev().take_while(|(_, c)| is_word_char(*c)).last().map_or(caret, |(i, _)| i);
+    let end = caret + text[caret..].find(|c| !is_word_char(c)).unwrap_or(text.len() - caret);
+    if start == end {
+        return None;
+    }
+    let tree = symbols::parse(Lang::Kotlin, text)?;
+    let name = tree.root_node().descendant_for_byte_range(start, end).filter(|n| n.byte_range() == (start..end))?;
+    let used = used(name, text)?;
+    let property = used.call.is_none() && !used.ty && !used.reference;
+    let (file, entry, symbol) = kotlin_target(index, path, text, &(start..end), property)?;
+    let source = index.read_text(&file)?;
+    let declared = symbols::parse(Lang::Kotlin, &source)?;
+    let (node, modifiers) = declaration(&declared, &source, symbol)?;
+    let (pattern, imports) = annotated(modifiers)?;
+    // Comments among the arguments would be lost.
+    let replaced = &text[used.node.byte_range()];
+    if replaced.contains("//") && !replaced.contains("://") || replaced.contains("/*") {
+        return None;
+    }
+    let parameters = if used.call.is_some() { parameters(node, &source)? } else { Vec::new() };
+    // What the pattern can't be given: the types the use chose.
+    let generics: Vec<&str> = children(node).into_iter().filter(|c| c.kind() == "type_parameters").flat_map(children).filter_map(|p| children(p).into_iter().find(|c| c.kind() == "type_identifier")).map(|n| &source[n.byte_range()]).collect();
+    if !used.ty && pattern.split(|c: char| !is_word_char(c)).any(|word| generics.contains(&word)) {
+        return None;
+    }
+    let rewritten = rewrite(index, &used, text, &parameters, &pattern, entry, symbol)?;
+    let range = used.node.byte_range();
+    let caret = range.start + rewritten.1;
+    Some(Replace { title: format!("Replace with '{pattern}'"), range, text: rewritten.0, imports, caret })
+}
+
+/// How `name` is used, in a way that can be rewritten.
+fn used<'t>(name: Node<'t>, text: &str) -> Option<Use<'t>> {
+    let parent = name.parent()?;
+    let mut used = Use { node: name, receiver: None, safe: false, call: None, written: false, ty: false, reference: false };
+    match (name.kind(), parent.kind()) {
+        ("type_identifier", _) => {
+            // `Old<T>`, not `a.Old`, whose qualifier would be left.
+            if parent.kind() != "user_type" || children(parent).iter().filter(|c| c.kind() == "type_identifier").count() != 1 {
+                return None;
+            }
+            used.ty = true;
+            used.node = parent;
+            return Some(used);
+        }
+        ("simple_identifier", "navigation_suffix") => {
+            let navigation = parent.parent()?;
+            used.node = navigation;
+            used.receiver = navigation.child(0);
+            used.safe = text[parent.byte_range()].starts_with("?.");
+            if text[parent.byte_range()].starts_with("::") {
+                used.node = name;
+                used.receiver = None;
+                used.reference = true;
+                return Some(used);
+            }
+            match navigation.kind() {
+                "navigation_expression" => {}
+                "directly_assignable_expression" => used.written = true,
+                _ => return None,
+            }
+        }
+        ("simple_identifier", "infix_expression") => {
+            // `a old b`.
+            if parent.named_child(1) == Some(name) {
+                return None;
+            }
+        }
+        ("simple_identifier", "directly_assignable_expression") => used.written = true,
+        ("simple_identifier", "callable_reference") => used.reference = true,
+        ("simple_identifier", _) => {}
+        _ => return None,
+    }
+    let outer = used.node;
+    if let Some(call) = outer.parent().filter(|p| p.kind() == "call_expression" && p.child(0) == Some(outer)) {
+        used.node = call;
+        used.call = Some(call);
+    }
+    Some(used)
+}
+
+/// The pattern and the imports of the `ReplaceWith` in a declaration's
+/// modifiers.
+fn annotated(modifiers: &str) -> Option<(String, Vec<String>)> {
+    let at = modifiers.find("@Deprecated")?;
+    let open = at + modifiers[at..].find('(')?;
+    let of_deprecated = arguments(modifiers, open + 1..closing(modifiers, open)?);
+    let (_, value) = of_deprecated.iter().find(|(name, _)| name.as_deref() == Some("replaceWith")).or_else(|| of_deprecated.get(1).filter(|(name, _)| name.is_none()))?;
+    let value = &modifiers[value.clone()];
+    let open = value.find('(').filter(|at| value[..*at].trim_end().ends_with("ReplaceWith"))?;
+    let of_replace = arguments(value, open + 1..closing(value, open)?);
+    let (_, expression) = of_replace.iter().find(|(name, _)| name.as_deref() == Some("expression")).or_else(|| of_replace.first().filter(|(name, _)| name.is_none()))?;
+    let expression = string_value(&value[expression.clone()])?;
+    let mut imports = Vec::new();
+    for (name, range) in &of_replace {
+        let written = &value[range.clone()];
+        match name.as_deref() {
+            Some("imports") => {
+                let list = written.trim_start_matches("arrayOf").trim_start_matches(['[', '(']).trim_end_matches([']', ')']);
+                imports.extend(split(list).into_iter().filter_map(string_value));
+            }
+            // `vararg val imports`.
+            None if written != &value[of_replace[0].1.clone()] => imports.extend(string_value(written)),
+            _ => {}
+        }
+    }
+    let expression = expression.trim().to_owned();
+    (!expression.is_empty()).then_some((expression, imports))
+}
+
+/// The parameters of a function, or of a class's primary constructor.
+fn parameters(node: Node, text: &str) -> Option<Vec<Parameter>> {
+    let list = match node.kind() {
+        "class_declaration" => match children(node).into_iter().find(|c| c.kind() == "primary_constructor") {
+            Some(constructor) => constructor,
+            None => return Some(Vec::new()),
+        },
+        "function_declaration" | "secondary_constructor" => children(node).into_iter().find(|c| c.kind() == "function_value_parameters")?,
+        _ => return None,
+    };
+    // The grammar leaves defaults outside the parameters: read the text.
+    let written = &text[list.byte_range()];
+    let open = written.find('(')?;
+    let close = written.rfind(')')?;
+    split(&written[open + 1..close]).into_iter().map(parameter).collect()
+}
+
+/// `@Ann vararg val name: Type = default`.
+fn parameter(written: &str) -> Option<Parameter> {
+    let colon = find_top(written, &(0..written.len()), ":")?;
+    let end = find_top(written, &(colon..written.len()), "=");
+    let mut words = written[..colon].split_whitespace().rev();
+    let name = words.next()?.trim_matches('`').to_owned();
+    let vararg = words.any(|w| w == "vararg");
+    let ty = written[colon + 1..end.unwrap_or(written.len())].trim().to_owned();
+    let default = end.map(|at| written[at + 1..].trim().to_owned());
+    Some(Parameter { name, ty, default, vararg })
+}
+
+/// The node's children, the punctuation too.
+fn all(node: Node) -> Vec<Node> {
+    let mut cursor = node.walk();
+    node.children(&mut cursor).collect()
+}
+
+/// Kinds of expression that nothing can take apart.
+fn atomic(node: Node) -> bool {
+    let kind = node.kind();
+    kind.ends_with("_literal") || matches!(kind, "simple_identifier" | "call_expression" | "navigation_expression" | "indexing_expression" | "parenthesized_expression" | "this_expression" | "callable_reference" | "null")
+}
+
+/// Whether evaluating `node` does nothing but give its value.
+fn pure(node: Node) -> bool {
+    match node.kind() {
+        "call_expression" | "indexing_expression" | "assignment" => false,
+        "postfix_expression" => false,
+        "lambda_literal" | "anonymous_function" => true,
+        _ => {
+            let mut cursor = node.walk();
+            let pure = node.children(&mut cursor).all(pure);
+            pure
+        }
+    }
+}
+
+/// The expression `text` is, when it parses as one.
+fn value_of(text: &str) -> Option<(bool, bool)> {
+    let source = format!("val x = {text}\n");
+    let tree = symbols::parse(Lang::Kotlin, &source)?;
+    if tree.root_node().has_error() {
+        return None;
+    }
+    let node = expression(tree.root_node())?;
+    Some((pure(node), atomic(node)))
+}
+
+/// The value of the `val x = …` that `root` holds.
+fn expression(root: Node) -> Option<Node> {
+    let property = root.child(0).filter(|n| n.kind() == "property_declaration")?;
+    let parts = all(property);
+    let equals = parts.iter().position(|c| c.kind() == "=")?;
+    parts.get(equals + 1).copied()
+}
+
+/// What each parameter stands for: the call's arguments, then defaults.
+fn values(call: Node, text: &str, parameters: &[Parameter]) -> Option<Vec<Value>> {
+    let suffix = children(call).into_iter().find(|c| c.kind() == "call_suffix")?;
+    let mut given: Vec<Option<Value>> = vec![None; parameters.len()];
+    let mut next = 0;
+    for part in children(suffix) {
+        match part.kind() {
+            "value_arguments" => {
+                for argument in children(part).into_iter().filter(|c| c.kind() == "value_argument") {
+                    let parts = all(argument);
+                    let named = parts.len() > 2 && parts[1].kind() == "=";
+                    let value = *parts.last()?;
+                    let ix = if named { parameters.iter().position(|p| p.name == text[parts[0].byte_range()].trim_matches('`'))? } else { next };
+                    let parameter = parameters.get(ix)?;
+                    let written = &text[value.byte_range()];
+                    let value = Value { text: written.to_owned(), defaulted: false, trailing: false, named, pure: pure(value), atomic: atomic(value), items: vec![written.to_owned()] };
+                    match &mut given[ix] {
+                        Some(before) if parameter.vararg => {
+                            before.text = format!("{}, {}", before.text, value.text);
+                            before.items.extend(value.items);
+                            before.pure &= value.pure;
+                        }
+                        Some(_) => return None,
+                        none => *none = Some(value),
+                    }
+                    next = if parameter.vararg && !named { ix } else { ix + 1 };
+                }
+            }
+            "annotated_lambda" => {
+                let slot = given.last_mut()?;
+                if slot.is_some() {
+                    return None;
+                }
+                let written = &text[part.byte_range()];
+                *slot = Some(Value { text: written.to_owned(), defaulted: false, trailing: true, named: false, pure: true, atomic: true, items: Vec::new() });
+            }
+            // Explicit type arguments would be lost.
+            "type_arguments" => return None,
+            _ => {}
+        }
+    }
+    let mut out: Vec<Value> = Vec::new();
+    for (parameter, given) in parameters.iter().zip(given) {
+        let value = match (given, &parameter.default) {
+            (Some(value), _) => value,
+            (None, Some(default)) => {
+                let texts: Vec<&str> = out.iter().map(|v| v.text.as_str()).collect();
+                let (text, named) = substitute_words(default, &parameters[..out.len()], &texts);
+                // An argument written twice would run twice.
+                if named.iter().any(|ix| !out[*ix].pure) {
+                    return None;
+                }
+                let (pure, atomic) = value_of(&text)?;
+                Value { text, defaulted: true, trailing: false, named: false, pure, atomic, items: Vec::new() }
+            }
+            (None, None) if parameter.vararg => Value { text: String::new(), defaulted: true, trailing: false, named: false, pure: true, atomic: true, items: Vec::new() },
+            _ => return None,
+        };
+        out.push(value);
+    }
+    // A `vararg` given as one array.
+    for (parameter, value) in parameters.iter().zip(&mut out) {
+        if parameter.vararg && !value.items.is_empty() {
+            value.text = match &value.items[..] {
+                [one] if one.starts_with('*') => one[1..].to_owned(),
+                items => format!("{}({})", array_of(&parameter.ty), items.join(", ")),
+            };
+            value.atomic = true;
+        }
+    }
+    Some(out)
+}
+
+/// The function that makes the array of a `vararg` of `ty`.
+fn array_of(ty: &str) -> &'static str {
+    match ty {
+        "Int" => "intArrayOf",
+        "Long" => "longArrayOf",
+        "Short" => "shortArrayOf",
+        "Byte" => "byteArrayOf",
+        "Char" => "charArrayOf",
+        "Float" => "floatArrayOf",
+        "Double" => "doubleArrayOf",
+        "Boolean" => "booleanArrayOf",
+        _ => "arrayOf",
+    }
+}
+
+/// `written` with the parameters it names filled in, and which those are.
+fn substitute_words(written: &str, parameters: &[Parameter], values: &[&str]) -> (String, Vec<usize>) {
+    let mut out = String::new();
+    let mut found = Vec::new();
+    let (mut quoted, mut word_from) = (false, None);
+    let mut push = |out: &mut String, from: usize, to: usize| {
+        let word = &written[from..to];
+        let member = written[..from].trim_end().ends_with('.');
+        match parameters.iter().position(|p| p.name == word).filter(|ix| !member && *ix < values.len()) {
+            Some(ix) => {
+                out.push_str(values[ix]);
+                found.push(ix);
+            }
+            None => out.push_str(word),
+        }
+    };
+    for (i, c) in written.char_indices() {
+        if !quoted && is_word_char(c) {
+            word_from.get_or_insert(i);
+            continue;
+        }
+        if let Some(from) = word_from.take() {
+            push(&mut out, from, i);
+        }
+        quoted ^= c == '"';
+        out.push(c);
+    }
+    if let Some(from) = word_from {
+        push(&mut out, from, written.len());
+    }
+    (out, found)
+}
+
+/// The pattern being filled in.
+struct Fill<'a> {
+    pattern: &'a str,
+    parameters: &'a [Parameter],
+    values: Vec<Value>,
+    /// The use's receiver, written before a `.`.
+    receiver: Option<&'a str>,
+    /// `.` or `?.`, and where the pattern's names that go on the receiver
+    /// start.
+    dot: &'static str,
+    on_receiver: Vec<usize>,
+    /// The pattern's outermost call, and the parameters of the function it
+    /// calls.
+    outer: Option<usize>,
+    called: Vec<Parameter>,
+}
+
+impl Fill<'_> {
+    /// The parameter the name at `node` is, not a member or a label.
+    fn parameter(&self, node: Node) -> Option<usize> {
+        if !matches!(node.kind(), "simple_identifier" | "interpolated_identifier") {
+            return None;
+        }
+        let parent = node.parent()?;
+        if parent.kind() == "navigation_suffix" || parent.kind() == "value_argument" && parent.child(0) == Some(node) && parent.child_count() > 2 {
+            return None;
+        }
+        let name = self.pattern[node.byte_range()].trim_matches('`');
+        self.parameters.iter().position(|p| p.name == name)
+    }
+
+    fn render(&self, node: Node) -> String {
+        if node.kind() == "simple_identifier" && self.on_receiver.contains(&node.start_byte()) {
+            let name = &self.pattern[node.byte_range()];
+            return format!("{}{}{name}", self.receiver.unwrap_or_default(), self.dot);
+        }
+        if let Some(ix) = self.parameter(node) {
+            let value = &self.values[ix];
+            let parent = node.parent().map(|p| p.kind());
+            return match parent {
+                // `"$x"` needs braces for more than a name.
+                _ if node.kind() == "interpolated_identifier" && !value.text.chars().all(is_word_char) => format!("{{{}}}", value.text),
+                Some("value_argument" | "property_declaration") => value.text.clone(),
+                _ if value.atomic => value.text.clone(),
+                _ => format!("({})", value.text),
+            };
+        }
+        match node.kind() {
+            "this_expression" => self.receiver.map_or_else(|| self.pattern[node.byte_range()].to_owned(), str::to_owned),
+            // `this.a` with nothing on the use: `a`.
+            "navigation_expression" if self.receiver.is_none() && node.child(0).is_some_and(|c| c.kind() == "this_expression" && &self.pattern[c.byte_range()] == "this") => {
+                node.child(1).map_or_else(String::new, |suffix| self.pattern[suffix.byte_range()].trim_start_matches(['?', '.']).to_owned())
+            }
+            "call_expression" => self.call(node),
+            // `*p` of a `vararg`: its arguments.
+            "spread_expression" => match node.named_child(0).and_then(|c| self.parameter(c)).filter(|ix| self.parameters[*ix].vararg) {
+                Some(ix) => self.values[ix].items.join(", "),
+                None => self.parts(node),
+            },
+            _ => self.parts(node),
+        }
+    }
+
+    /// The node's text, its children filled in.
+    fn parts(&self, node: Node) -> String {
+        let mut out = String::new();
+        let mut at = node.start_byte();
+        for child in children(node) {
+            out.push_str(&self.pattern[at..child.start_byte()]);
+            out.push_str(&self.render(child));
+            at = child.end_byte();
+        }
+        out.push_str(&self.pattern[at..node.end_byte()]);
+        out
+    }
+
+    /// A call of the pattern: an argument that was passed after the
+    /// parentheses stays there, and those that the use left to a default
+    /// the new function has too are left to it.
+    fn call(&self, node: Node) -> String {
+        let [callee, suffix] = children(node)[..] else { return self.parts(node) };
+        let parts = children(suffix);
+        let Some(list) = parts.iter().find(|p| p.kind() == "value_arguments") else { return self.parts(node) };
+        let written: Vec<Node> = children(*list).into_iter().filter(|c| c.kind() == "value_argument").collect();
+        let reference = |argument: &Node| {
+            let parts = all(*argument);
+            let value = *parts.last()?;
+            Some((self.parameter(value)?, parts.len() > 2))
+        };
+        let outer = self.outer == Some(node.id());
+        let trailing = written.last().and_then(|last| reference(last)).filter(|(ix, _)| {
+            // Where the new function takes it last.
+            self.values[*ix].trailing && !parts.iter().any(|p| p.kind() == "annotated_lambda") && (!outer || self.called.is_empty() || written.len() == self.called.len() || written.len() > self.called.len())
+        });
+        let mut arguments: Vec<String> = Vec::new();
+        let mut taken: Vec<String> = Vec::new();
+        // Arguments after one left out or named are passed by name.
+        let mut dropped = false;
+        let mut changed = trailing.is_some();
+        for (position, argument) in written.iter().enumerate() {
+            if trailing.is_some() && position + 1 == written.len() {
+                break;
+            }
+            let found = reference(argument);
+            let spread = all(*argument).last().filter(|v| v.kind() == "spread_expression").and_then(|v| v.named_child(0)).and_then(|v| self.parameter(v));
+            let new = self.called.get(position).filter(|_| outer);
+            if let Some(ix) = found.filter(|(_, named)| !named).map(|(ix, _)| ix).or(spread) {
+                let value = &self.values[ix];
+                let default = new.and_then(|p| p.default.as_deref()).map(|d| {
+                    let before: Vec<&str> = taken.iter().map(String::as_str).collect();
+                    substitute_words(d, &self.called[..before.len()], &before).0
+                });
+                if value.defaulted && (value.text.is_empty() || default.as_deref() == Some(value.text.as_str())) {
+                    taken.push(value.text.clone());
+                    dropped = true;
+                    changed = true;
+                    continue;
+                }
+            }
+            let rendered = self.render(*argument);
+            taken.push(rendered.clone());
+            let named = found.is_some_and(|(ix, already)| !already && self.values[ix].named);
+            let plain = children(*argument).len() == 1 && spread.is_none();
+            let by_name = arguments.iter().any(|a| a.contains(" = "));
+            arguments.push(match new.map(|p| p.name.as_str()) {
+                Some(name) if plain && (named || dropped || by_name) => {
+                    changed = true;
+                    format!("{name} = {rendered}")
+                }
+                _ => rendered,
+            });
+        }
+        // As the pattern has it, with its line breaks.
+        if !changed {
+            return self.parts(node);
+        }
+        let mut out = self.render(callee);
+        out.extend(parts.iter().filter(|p| p.kind() == "type_arguments").map(|p| &self.pattern[p.byte_range()]));
+        let lambdas: Vec<String> = parts.iter().filter(|p| p.kind() == "annotated_lambda").map(|p| self.render(*p)).chain(trailing.map(|(ix, _)| self.values[ix].text.clone())).collect();
+        if !arguments.is_empty() || lambdas.is_empty() {
+            out.push('(');
+            out.push_str(&arguments.join(", "));
+            out.push(')');
+        }
+        for lambda in lambdas {
+            out.push(' ');
+            out.push_str(&lambda);
+        }
+        out
+    }
+}
+
+/// The filled in pattern, and where its name is in it.
+fn rewrite(index: &ProjectIndex, used: &Use, text: &str, parameters: &[Parameter], pattern: &str, entry: &FileEntry, symbol: &Symbol) -> Option<(String, usize)> {
+    let source = format!("val x = {pattern}\n");
+    let tree = symbols::parse(Lang::Kotlin, &source)?;
+    if tree.root_node().has_error() {
+        return None;
+    }
+    let root = expression(tree.root_node())?;
+    let receiver = used.receiver.map(|r| &text[r.byte_range()]);
+    let dotted = |s: &str| s.split('.').all(|part| !part.is_empty() && part.chars().all(is_word_char));
+    // A class by another name, whether a type or a constructor call.
+    if used.ty || symbol.kind.is_type() && dotted(pattern) {
+        if !dotted(pattern) || used.receiver.is_some() {
+            return None;
+        }
+        let rest = match used.call {
+            Some(call) => &text[call.child(0).map_or(call.end_byte(), |c| c.end_byte())..call.end_byte()],
+            None => &text[used.node.child(0).map_or(used.node.end_byte(), |c| c.end_byte())..used.node.end_byte()],
+        };
+        // `Old<A, B>` to a class with another number of type parameters:
+        // they are left to be inferred, which only a call can.
+        let rest = match rest.strip_prefix('<').and_then(|_| closing_angle(rest)) {
+            Some(close) => {
+                let given = split(&rest[1..close]).len();
+                match type_parameters_of(index, pattern.rsplit('.').next().unwrap_or(pattern)) {
+                    Some(count) if count == given => rest.to_owned(),
+                    Some(count) if count == 0 || used.call.is_some() => rest[close + 1..].to_owned(),
+                    None => rest.to_owned(),
+                    _ => return None,
+                }
+            }
+            None => rest.to_owned(),
+        };
+        return Some((format!("{pattern}{rest}"), 0));
+    }
+    // `::old`: the new name, when the pattern only passes on to it.
+    if used.reference {
+        let name = match root.kind() {
+            "simple_identifier" => root,
+            "call_expression" if root.child(1).is_some_and(|c| &source[c.byte_range()] == "()") => root.child(0).filter(|c| c.kind() == "simple_identifier")?,
+            _ => return None,
+        };
+        return Some((source[name.byte_range()].to_owned(), 0));
+    }
+    if used.written && !matches!(root.kind(), "simple_identifier" | "navigation_expression") {
+        return None;
+    }
+    let values = match used.call {
+        Some(call) => values(call, text, parameters)?,
+        None => Vec::new(),
+    };
+    let dot = if used.safe { "?." } else { "." };
+    let mut fill = Fill { pattern: &source, parameters, values, receiver, dot, on_receiver: Vec::new(), outer: None, called: Vec::new() };
+    // The first name of the pattern.
+    let mut head = root;
+    while let Some(first) = head.child(0) {
+        head = first;
+    }
+    // How often the pattern names each parameter, and `this`.
+    let mut counts = vec![0usize; parameters.len()];
+    let (mut this, mut bare_this) = (0, false);
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        if let Some(ix) = fill.parameter(node) {
+            counts[ix] += 1;
+        } else if node.kind() == "simple_identifier" && receiver.is_some() {
+            let parent = node.parent()?;
+            let label = parent.kind() == "value_argument" && parent.child(0) == Some(node) && parent.child_count() > 2;
+            if !label && !matches!(parent.kind(), "navigation_suffix" | "variable_declaration") && on_receiver(index, &source[node.byte_range()], node == head, entry, symbol) {
+                fill.on_receiver.push(node.start_byte());
+            }
+        }
+        if node.kind() == "this_expression" {
+            this += 1;
+            bare_this |= node.parent().is_none_or(|p| p.kind() != "navigation_expression");
+        }
+        stack.extend(children(node));
+    }
+    if fill.values.iter().zip(&counts).any(|(value, count)| !value.pure && *count != 1) {
+        return None;
+    }
+    if let Some(receiver) = used.receiver {
+        let uses = this + fill.on_receiver.len();
+        // Run twice, or not at all; and `a?.old()` can only become `a?.new()`.
+        if uses != 1 && !pure(receiver) || used.safe && (this > 0 || fill.on_receiver != [head.start_byte()]) {
+            return None;
+        }
+    } else if bare_this {
+        // Which receiver is meant isn't told by `this`.
+        return None;
+    }
+    // The call whose arguments are the new function's.
+    let call = (root.kind() == "call_expression").then_some(root);
+    fill.outer = call.map(|c| c.id());
+    fill.called = call.and_then(|call| called(index, &source, call, entry, symbol)).unwrap_or_default();
+    let mut filled = fill.render(root);
+    // The pattern's own comment.
+    filled.push_str(source[root.end_byte()..].trim_end());
+    let at = receiver.filter(|_| fill.on_receiver.contains(&head.start_byte())).map_or(0, |r| r.len() + dot.len());
+    Some((filled, at))
+}
+
+/// Where the `>` of the `<` that `text` starts with is.
+fn closing_angle(text: &str) -> Option<usize> {
+    let (mut depth, mut before) = (0, ' ');
+    for (i, c) in text.char_indices() {
+        match c {
+            '<' => depth += 1,
+            '>' if before != '-' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+        before = c;
+    }
+    None
+}
+
+/// How many type parameters the project's class `name` has.
+fn type_parameters_of(index: &ProjectIndex, name: &str) -> Option<usize> {
+    index.symbols_named(name).filter(|(_, e, s)| e.lang == Lang::Kotlin && s.kind.is_type()).find_map(|(path, _, s)| {
+        let text = index.read_text(path)?;
+        let tree = symbols::parse(Lang::Kotlin, &text)?;
+        let (node, _) = declaration(&tree, &text, s)?;
+        let list = children(node).into_iter().find(|c| c.kind() == "type_parameters");
+        Some(list.map_or(0, |list| children(list).iter().filter(|c| c.kind() == "type_parameter").count()))
+    })
+}
+
+/// The parameters of the function that the pattern's call means.
+fn called(index: &ProjectIndex, source: &str, call: Node, entry: &FileEntry, symbol: &Symbol) -> Option<Vec<Parameter>> {
+    let callee = call.child(0)?;
+    let name = match callee.kind() {
+        "navigation_expression" => &source[callee.child(1)?.byte_range()].trim_start_matches(['?', '.']),
+        _ => &source[callee.byte_range()],
+    };
+    let passed = children(call.child(1)?).into_iter().filter(|c| c.kind() == "value_arguments").flat_map(|c| children(c)).filter(|c| c.kind() == "value_argument").count();
+    let mut found = index.symbols_named(name).filter(|(_, e, s)| e.lang == entry.lang && s.kind.is_callable() && s.container == symbol.container && !s.deprecated);
+    found.find_map(|(path, _, s)| {
+        let text = index.read_text(path)?;
+        let tree = symbols::parse(Lang::Kotlin, &text)?;
+        let (node, _) = declaration(&tree, &text, s)?;
+        parameters(node, &text).filter(|p| p.len() >= passed)
+    })
+}
+
+/// Whether `name`, unqualified in a pattern, means something of what the
+/// deprecated declaration is on; `first` is the pattern's first name, the
+/// only one taken for that when nothing is known of it.
+fn on_receiver(index: &ProjectIndex, name: &str, first: bool, entry: &FileEntry, symbol: &Symbol) -> bool {
+    let extended = |s: &Symbol| s.supers.iter().find_map(|x| x.strip_prefix(symbols::EXTENDS)).map(str::to_owned);
+    let class = extended(symbol).or_else(|| symbol.container.clone());
+    // A top-level function is on nothing.
+    let Some(class) = class else { return false };
+    let class = class.rsplit('.').next().unwrap_or_default();
+    let mut named = index.symbols_named(name).filter(|(_, e, _)| matches!(e.lang, Lang::Kotlin | Lang::Java) || e.lang == entry.lang).peekable();
+    if named.peek().is_none() {
+        // Unknown, as the standard library's can be: a member or extension
+        // unless it is a type or a package.
+        return first && name.starts_with(|c: char| c.is_lowercase()) && !matches!(name, "kotlin" | "java" | "javax" | "android" | "androidx" | "com" | "org");
+    }
+    named.any(|(_, _, s)| {
+        let member = s.container.as_deref().is_some_and(|c| c.rsplit('.').next() == Some(class)) && symbol.kind != SymbolKind::Constructor;
+        s.kind == SymbolKind::EnumMember && member || !s.kind.is_type() && (member || extended(s).is_some())
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::index::nav::tests::project;
+
+    const OLD: &str = "package a\n\nclass Box {\n    fun size(a: Int = 0, b: Int = 0) = 0\n    @Deprecated(\"\", ReplaceWith(\"size(b, a)\"))\n    fun measure(a: Int = 0, b: Int = 0) = 0\n\n    fun get(): Int = 0\n    @Deprecated(\"\", ReplaceWith(\"wrap(get())\"))\n    fun wrapped() = 0\n    fun wrap(x: Int) = x\n\n    @Deprecated(\"\", ReplaceWith(\"both(x, x)\"))\n    fun twice(x: Int) = 0\n    fun both(x: Int, y: Int) = 0\n}\n\n@Deprecated(\"\", ReplaceWith(\"sum(*values)\", \"a.math.sum\"))\nfun total(vararg values: Int) = 0\n\n@Deprecated(\"\", ReplaceWith(\"Box\"))\nclass Crate<T>\n";
+
+    /// The line `line` with the caret at `|`, after the fix.
+    fn fixed(line: &str) -> Option<String> {
+        let caret = line.find('|').unwrap();
+        let body = format!("package a\n\nfun use(box: Box, other: Box?, n: Int) {{\n    {}\n}}\n", line.replace('|', ""));
+        let at = body.find("    ").unwrap() + 4 + caret;
+        let (dir, index) = project(&[("repl/Old.kt", OLD), ("repl/Use.kt", &body)]);
+        let found = replace_with(&index, "repl/Use.kt", &body, at);
+        std::fs::remove_dir_all(&dir).ok();
+        let found = found?;
+        let mut out = body.clone();
+        out.replace_range(found.range, &found.text);
+        Some(out.lines().nth(3).unwrap().trim().to_owned())
+    }
+
+    #[test]
+    fn replaces_calls_as_the_annotation_says() {
+        let of = |line: &str| fixed(line).unwrap_or_default();
+        assert_eq!(of("box.meas|ure(1, 2)"), "box.size(2, 1)");
+        assert_eq!(of("other?.meas|ure(b = 2, a = 1)"), "other?.size(a = 2, b = 1)");
+        // What the call left to the defaults is left to the new ones.
+        assert_eq!(of("box.meas|ure()"), "box.size()");
+        // Each member of the pattern goes on the receiver.
+        assert_eq!(of("box.wrap|ped()"), "box.wrap(box.get())");
+        assert_eq!(of("box.twi|ce(n)"), "box.both(n, n)");
+        assert_eq!(of("tot|al(1, n)"), "sum(1, n)");
+        assert_eq!(of("val c = Cra|te<Int>()"), "val c = Box()");
+    }
+
+    #[test]
+    fn leaves_what_would_run_twice_or_is_not_deprecated() {
+        // The argument, or the receiver, would be evaluated twice.
+        assert_eq!(fixed("box.twi|ce(box.get())"), None);
+        assert_eq!(fixed("make().wrap|ped()"), None);
+        assert_eq!(fixed("box.si|ze()"), None);
+    }
+}
