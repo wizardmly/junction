@@ -2015,6 +2015,8 @@ pub struct SameSymbol<'a> {
     /// The class without a name declaring it: where, and what it extends.
     nameless: Option<(u32, u32, Vec<String>)>,
     chains: std::collections::HashMap<String, Vec<String>>,
+    /// Java / Kotlin: the declarations above a class, per (file, line).
+    above: std::collections::HashMap<(String, u32), std::collections::HashSet<(String, u32)>>,
     packages: std::collections::HashMap<String, String>,
     /// Whether ours is a Kotlin constructor parameter (`class A(val x: Int)`),
     /// which named arguments (`A(x = 1)`, `copy(x = 2)`) name; worked out
@@ -2032,7 +2034,7 @@ impl<'a> SameSymbol<'a> {
         let entry = index.file(declaration)?;
         let ours = entry.symbols.iter().find(|s| s.name == word && s.line == line)?;
         let nameless = entry.anonymous_of(ours).map(|a| (a.class.line, a.class.col, a.class.supers.clone()));
-        Some(SameSymbol { nameless, index, declaration: declaration.to_owned(), line, word: word.to_owned(), is_type: ours.kind.is_type(), is_constructor: ours.kind == SymbolKind::Constructor, owner: owner_of(&ours.container), container: ours.container.clone(), chains: Default::default(), packages: Default::default(), constructor_parameter: None })
+        Some(SameSymbol { nameless, index, declaration: declaration.to_owned(), line, word: word.to_owned(), is_type: ours.kind.is_type(), is_constructor: ours.kind == SymbolKind::Constructor, owner: owner_of(&ours.container), container: ours.container.clone(), chains: Default::default(), above: Default::default(), packages: Default::default(), constructor_parameter: None })
     }
 
     fn chain(&mut self, ty: &str) -> Vec<String> {
@@ -2044,6 +2046,14 @@ impl<'a> SameSymbol<'a> {
                 super::special::super_chain(index, &supers)
             })
             .clone()
+    }
+
+    /// Whether the class at `below` (file, line) has the one at `above`
+    /// among its supertypes.
+    fn below(&mut self, below: (&str, u32), above: (&str, u32)) -> bool {
+        let index = self.index;
+        let found = self.above.entry((below.0.to_owned(), below.1)).or_insert_with(|| super::hierarchy::declarations_above(index, below.0, below.1));
+        found.contains(&(above.0.to_owned(), above.1))
     }
 
     /// The package a project file declares.
@@ -2065,7 +2075,35 @@ impl<'a> SameSymbol<'a> {
 
     /// The member at a place, of `container`, stands for ours: the same
     /// type's, or one's above or below it.
-    fn related(&mut self, path: &str, (line, col): (u32, u32), container: &Option<String>) -> bool {
+    fn related(&mut self, path: &str, at: (u32, u32), container: &Option<String>) -> bool {
+        // Names first, as they are cheap; two classes can share one, so
+        // Java and Kotlin ones are then checked by their declarations.
+        self.related_by_name(path, at, container) && self.related_by_declaration(path, at, container) != Some(false)
+    }
+
+    /// None when the two classes can't be found.
+    fn related_by_declaration(&mut self, path: &str, (line, col): (u32, u32), container: &Option<String>) -> Option<bool> {
+        let jvm = |p: &str| p.ends_with(".java") || p.ends_with(".kt");
+        if !jvm(path) || !jvm(&self.declaration) {
+            return None;
+        }
+        let index = self.index;
+        let theirs = index.file(path).filter(|e| !e.anonymous.is_empty()).and_then(|e| e.anonymous_of(e.symbols.iter().find(|s| (s.line, s.col) == (line, col) && s.name == self.word)?));
+        let class = |path: &str, line: u32, owner: Option<String>| owner.and_then(|owner| super::hierarchy::class_around(index, path, line, &owner));
+        let their_line = theirs.map(|a| a.class.line).or_else(|| class(path, line, owner_of(container)))?;
+        let declaration = self.declaration.clone();
+        let our_line = self.nameless.as_ref().map(|n| n.0).or_else(|| class(&declaration, self.line, self.owner.clone()))?;
+        let (their_class, our_class) = ((path, their_line), (declaration.as_str(), our_line));
+        Some(match (theirs, &self.nameless) {
+            (Some(a), Some((_, col, _))) => their_class == our_class && a.class.col == *col,
+            // Nothing extends a class without a name.
+            (Some(_), None) => self.below(their_class, our_class),
+            (None, Some(_)) => self.below(our_class, their_class),
+            (None, None) => owner_of(container) == self.owner && self.same_type(path, container) || self.below(their_class, our_class) || self.below(our_class, their_class),
+        })
+    }
+
+    fn related_by_name(&mut self, path: &str, (line, col): (u32, u32), container: &Option<String>) -> bool {
         let index = self.index;
         let theirs = index.file(path).filter(|e| !e.anonymous.is_empty()).and_then(|e| e.anonymous_of(e.symbols.iter().find(|s| (s.line, s.col) == (line, col) && s.name == self.word)?));
         let above = |supers: &[String], class: Option<String>| class.is_some_and(|class| super::special::super_chain(index, supers).contains(&class));
@@ -3230,6 +3268,19 @@ pub(super) mod tests {
         let mut found = SameSymbol::new(&index, "ex/Square.kt", 3, "area").unwrap().overrides();
         found.sort();
         assert_eq!(found.iter().map(|(p, l, _)| (p.as_str(), *l)).collect::<Vec<_>>(), [("ex/Shape.kt", 3), ("ex/Tile.kt", 3)]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn overrides_of_a_namesake_are_not_ours() {
+        let job = "package ex;\npublic class Job {\n  public interface Factory {\n    void create();\n  }\n}\n";
+        let view = "package ex;\npublic class View {\n  public interface Factory {\n    void create();\n  }\n}\n";
+        let a = "package ex\n\nclass A : Job.Factory {\n    override fun create() {}\n}\n";
+        let b = "package ex\n\nclass B : View.Factory {\n    override fun create() {}\n}\n";
+        let (dir, index) = project(&[("ex/Job.java", job), ("ex/View.java", view), ("ex/A.kt", a), ("ex/B.kt", b)]);
+        let overrides = |path, line| SameSymbol::new(&index, path, line, "create").unwrap().overrides().into_iter().map(|(p, _, _)| p).collect::<Vec<_>>();
+        assert_eq!(overrides("ex/Job.java", 3), ["ex/A.kt"]);
+        assert_eq!(overrides("ex/B.kt", 3), ["ex/View.java"]);
         std::fs::remove_dir_all(&dir).ok();
     }
 
