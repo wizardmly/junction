@@ -232,6 +232,12 @@ impl FileEditor {
                 }
             }
             if kotlin {
+                // A deprecated name's `ReplaceWith`.
+                let replace = self.code_index.as_ref().and_then(|index| crate::index::replace_with::replace_with(&*index.read(cx).index.read().ok()?, &self.path, &text, cursor));
+                if let Some(r) = replace {
+                    let intention = crate::domain::intentions::Intention { title: r.title, range: r.range, replacement: r.text, caret: r.caret };
+                    items.push((intention.range.clone(), Choice::Typed(intention, r.imports)));
+                }
                 for intention in crate::index::intentions::intentions(&text, cursor).into_iter().filter(on) {
                     items.push((intention.range.clone(), Choice::Intention(intention)));
                 }
