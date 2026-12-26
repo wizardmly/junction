@@ -5,9 +5,9 @@
 //! IntelliJ's templates after the member at the caret, as one edit. A
 //! member counts as present when the class declares one with the same
 //! name and parameter types (an overload doesn't); Java's chooser has
-//! Copy JavaDoc and Insert @Override, and a Kotlin class with several
-//! direct supertypes calls an interface's member through
-//! `super<Interface>` (Java a default method through `Interface.super`).
+//! Copy JavaDoc and Insert @Override, and a Kotlin member that several
+//! direct supertypes have with a body is called through `super<X>` (Java
+//! a default method through `Interface.super`).
 //! The chooser groups the members by class; the
 //! classes the written signatures name are imported in the same edit.
 
@@ -47,16 +47,8 @@ impl FileEditor {
         let Some(index) = self.code_index.clone() else { return };
         let root = index.read(cx).root().map(|r| r.to_path_buf()).unwrap_or_default();
         let index = index.read(cx).index.clone();
-        let members: Vec<(String, Member)> = index.read().map(|index| crate::index::overrides::super_members(&index, &root, lang, &self.path, &info.header)).unwrap_or_default();
-        // The class's own methods by signature, its properties by name.
-        let declared: Vec<(String, Vec<String>, bool)> = info.method_ranges.iter().filter_map(|(_, r)| ov::declared_signature(&text[r.clone()])).collect();
-        let has = |m: &Member| match m.kind {
-            ov::MemberKind::Fun => declared.iter().any(|d| ov::overrides(d, m, kotlin)),
-            _ => info.methods.contains(&m.name) || info.fields.iter().any(|f| f.name == m.name),
-        };
-        // `super<X>` for a direct supertype's member when there are several.
-        let direct: Vec<String> = ov::supertypes(&info.header, kotlin).into_iter().map(|s| s.name).collect();
-        let mut candidates: Vec<(String, Member)> = members.into_iter().filter(|(_, m)| m.is_abstract == implement && !has(m)).collect();
+        let members: Vec<(String, Member)> = index.read().map(|index| crate::index::overrides::undeclared(&index, &root, lang, &self.path, &info, &text)).unwrap_or_default();
+        let mut candidates: Vec<(String, Member)> = members.into_iter().filter(|(_, m)| m.is_abstract == implement).collect();
         // Grouped by class, nearest first.
         let mut owners: Vec<String> = Vec::new();
         for (owner, _) in &candidates {
@@ -80,7 +72,7 @@ impl FileEditor {
                 .iter()
                 .filter_map(|f| candidates.iter().find(|(o, m)| *o == f.ty && ov::label(m, kotlin) == f.name))
                 .map(|(owner, m)| {
-                    let qualifier = (kotlin && direct.len() > 1 && direct.contains(owner)).then(|| owner.clone());
+                    let qualifier = m.ambiguous.then(|| owner.clone());
                     (m.clone(), ov::Options { insert_override, copy_doc, qualifier })
                 })
                 .collect();

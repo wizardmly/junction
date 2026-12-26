@@ -298,6 +298,7 @@ impl CompletionProvider for IndexCompletion {
                     if let Some((at, text)) = c.import {
                         insert(at, text);
                     }
+                    c.imports.into_iter().for_each(|(at, text)| insert(at, text));
                     let how = match c.candidate.tail.as_deref() {
                         _ if c.candidate.kind == CandidateKind::LambdaParameters => Inserted::Arrow,
                         _ if !callable || parameters.is_some() => Inserted::Name,
@@ -315,8 +316,18 @@ impl CompletionProvider for IndexCompletion {
                     if c.candidate.kind == CandidateKind::Keyword {
                         text.push_str(c.candidate.tail.as_deref().unwrap_or_default());
                     }
-                    let (mut new_text, snippet) = inserted(text, how, braces.is_some());
+                    let (mut new_text, mut snippet) = inserted(text, how, braces.is_some());
                     let mut range = range;
+                    // An override takes what of it is typed, the caret at
+                    // the end of its body's first line.
+                    if let Some(written) = &c.candidate.overriding {
+                        range.start = rope.offset_to_position(written.from);
+                        new_text = written.code.clone();
+                        snippet = !new_text.contains(['$', '\\']);
+                        if let Some(end) = new_text.match_indices('\n').nth(1).map(|(i, _)| i).filter(|_| snippet) {
+                            new_text.insert_str(end, "$0");
+                        }
+                    }
                     if callable && c.candidate.type_text.as_deref() == Some("void") {
                         match semicolon {
                             Some(Semicolon::Missing) => new_text.push(';'),
