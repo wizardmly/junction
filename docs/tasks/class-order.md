@@ -5,7 +5,7 @@ features: 代码补全
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/class-order
-pr:
+pr: 775
 claimed: 2026-12-26
 files: src/usecase/complete_code.rs、src/infra/index_code_model.rs、src/index/java_interop.rs、src/ui/completion.rs、src/domain/completion.rs、src/index/kotlin_syntax
 ---
