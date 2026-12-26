@@ -94,10 +94,25 @@ pub fn value_types_of(index: &ProjectIndex, ty: &str, receivers: &[String]) -> V
     // `this` in a class being written, whose supertypes the index has not.
     for class in receivers {
         if !out.iter().any(|t| simple(t) == simple(class)) {
-            out.extend(above(index, class));
+            // Java's class behind a Kotlin name says with what:
+            // `java.util.List<E>` is a `SequencedCollection<E>`.
+            match out.iter().find_map(|t| super_of(index, t, class)) {
+                Some(parent) => out.extend(above(index, &parent)),
+                None => out.extend(above(index, class)),
+            }
         }
     }
     out
+}
+
+/// `class` with its type arguments, when a declaration of the class of `ty`
+/// has it right above.
+fn super_of(index: &ProjectIndex, ty: &str, class: &str) -> Option<String> {
+    let name = ty.split(['<', '?']).next().unwrap_or(ty).trim();
+    nested_types::declared(index, nested_types::well_known(name))
+        .into_iter()
+        .flat_map(|(path, entry, s)| super_types::of(index, path, entry.lang, s, ty))
+        .find(|parent| parts(parent).0 == parts(class).0)
 }
 
 /// `Type.`: when that is a value too, an object or a class with a companion
