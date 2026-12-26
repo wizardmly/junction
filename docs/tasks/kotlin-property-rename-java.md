@@ -2,11 +2,11 @@
 id: kotlin-property-rename-java
 title: 在 Kotlin 的属性写法上改名时改 Java 的 getter 和 setter
 features: 重构 / Rename
-status: open
-owner:
-branch:
+status: claimed
+owner: "Claude（项目线程）/ 替 Megan 干活"
+branch: task/kotlin-property-rename-java
 pr:
-claimed:
+claimed: 2026-12-26
 files: src/index/service.rs
 ---
 
