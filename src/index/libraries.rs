@@ -83,6 +83,12 @@ impl ExternalIndex {
         self.libraries.is_empty()
     }
 
+    /// The libraries to list as such: generated sources are the project's
+    /// own, shown under their build folders.
+    pub fn listed(&self) -> impl Iterator<Item = (usize, &LibraryInfo)> {
+        self.libraries.iter().enumerate().filter(|(_, l)| l.group != super::generated_sources::GROUP)
+    }
+
     pub fn symbol_count(&self) -> usize {
         self.files.values().map(|f| f.symbols.len()).sum()
     }
@@ -449,6 +455,7 @@ pub fn inputs_stamp(root: &Path, files: &[String]) -> u64 {
     }
     add(&root.join("compile_commands.json"));
     add(&root.join("build/compile_commands.json"));
+    text.push_str(&super::generated_sources::stamp(root, files));
     stable_hash(&text) ^ files.len() as u64
 }
 
@@ -467,6 +474,7 @@ pub fn discover(root: &Path, files: &[String]) -> Vec<Library> {
     npm(&ctx, &mut out);
     python(&ctx, &mut out);
     vlang(&ctx, &mut out);
+    out.extend(super::generated_sources::discover(root, files));
     let mut seen = HashSet::new();
     out.retain(|l| seen.insert((l.root.clone(), l.only.is_some())));
     out
