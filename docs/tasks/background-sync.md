@@ -5,7 +5,7 @@ features: System Settings › Sync external changes；重构（原地改名）
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/background-sync
-pr:
+pr: 772
 claimed: 2026-12-26
 files: src/infra/disk_state.rs、src/ui/workspace/background_sync.rs、src/settings.rs、src/ui/settings_dialog.rs、src/ui/file_editor/rename_in_place.rs、src/domain/debugger.rs
 ---
