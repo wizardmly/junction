@@ -1,11 +1,12 @@
 //! The lambdas that implement a functional interface (a Kotlin `fun
 //! interface`, a Java interface with one abstract method), which Go to
 //! Implementation lists beside the classes, as IntelliJ does: `Name { … }`,
-//! a declaration typed with it, and a lambda passed to a function of the
-//! project that takes it. Read from the syntax tree; a callee whose name
-//! other declarations give a different type is left out.
+//! a declaration typed with it, a lambda passed to a function of the
+//! project that takes it, or assigned to a property typed with it; method
+//! references (`::handle`) too. Read from the syntax tree; a callee or
+//! property whose name other declarations give a different type is left out.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use tree_sitter::Node;
 
@@ -42,21 +43,28 @@ pub fn lambdas(index: &ProjectIndex, path: &str, name: &str, read: &dyn Fn(&str)
         .filter_map(|(p, e)| Some((p.as_str(), e.lang, read(p)?)))
         .collect();
     let taking = taking(index, name, &texts);
+    let holding = holding(index, name, &texts);
     let mut out = Vec::new();
     for (path, lang, text) in &texts {
-        if !mentions(text, name) && !taking.keys().any(|f| mentions(text, f)) {
+        if !mentions(text, name) && !taking.keys().chain(&holding).any(|f| mentions(text, f)) {
             continue;
         }
         let Some(tree) = symbols::parse(*lang, text) else { continue };
         let mut stack = vec![tree.root_node()];
         while let Some(node) = stack.pop() {
-            let matched = match node.kind() {
-                "lambda_literal" => kotlin_converts(node, text, name, &taking),
-                "lambda_expression" => java_converts(node, text, name, &taking),
+            // `this::handle` parses as a member of `this`.
+            let bound = node.kind() == "navigation_expression"
+                && named_children(node).last().is_some_and(|c| text_of(*c, text).starts_with("::") && text_of(*c, text) != "::class");
+            let kind = if bound { "callable_reference" } else { node.kind() };
+            let assigned = || node.parent().and_then(|p| assignee(p, node)).is_some_and(|to| holds(to, text, *lang, name, &holding));
+            let matched = match kind {
+                "lambda_literal" | "callable_reference" => kotlin_converts(node, text, name, &taking) || assigned(),
+                "lambda_expression" | "method_reference" => java_converts(node, text, name, &taking) || assigned(),
                 _ => false,
             };
             if matched {
-                out.push(target(index, path, *lang, text, node.start_byte()));
+                let written = if matches!(kind, "callable_reference" | "method_reference") { "Method reference" } else { "Lambda" };
+                out.push(target(index, path, *lang, text, node.start_byte(), written));
                 if out.len() >= LIMIT {
                     return out;
                 }
@@ -196,8 +204,63 @@ fn java_converts(lambda: Node, text: &str, name: &str, taking: &HashMap<String, 
     }
 }
 
-/// The lambda as a row of the chooser: "Lambda in onCreate()".
-fn target(index: &ProjectIndex, path: &str, lang: Lang, text: &str, at: usize) -> Target {
+/// The left side of the assignment `parent`, when `value` is its right.
+fn assignee<'t>(parent: Node<'t>, value: Node) -> Option<Node<'t>> {
+    let children = named_children(parent);
+    let right = matches!(parent.kind(), "assignment" | "assignment_expression") && children.last().is_some_and(|c| c.id() == value.id());
+    children.first().copied().filter(|_| right)
+}
+
+/// Whether what `to` assigns is typed `name`: a local declared so, or one
+/// of the properties and fields that are.
+fn holds(to: Node, text: &str, lang: Lang, name: &str, holding: &HashSet<String>) -> bool {
+    let written = text_of(to, text);
+    let last = written.rsplit('.').next().unwrap_or(written).trim();
+    let at = to.end_byte() - last.len();
+    if last.len() == written.len()
+        && let Some(local) = super::locals::resolve(lang, text, at).filter(|l| !l.member)
+    {
+        return declares(text, lang, local.decl, last, name);
+    }
+    holding.contains(last)
+}
+
+/// Whether the declaration of `variable` at `at` writes the type `name`.
+fn declares(text: &str, lang: Lang, at: usize, variable: &str, name: &str) -> bool {
+    let Some(after) = text.get(at + variable.len()..) else { return false };
+    let written = if lang == Lang::Kotlin {
+        let Some(ty) = after.trim_start().strip_prefix(':') else { return false };
+        ty.trim_start().split(['=', ',', ')', '{', '\n', '<']).next().unwrap_or("")
+    } else {
+        text[..at].trim_end().rsplit(char::is_whitespace).next().unwrap_or("")
+    };
+    last_name(written) == name
+}
+
+/// The project's properties and fields typed `name`. A name that others
+/// type differently can't be told apart, and is left out.
+fn holding(index: &ProjectIndex, name: &str, texts: &[(&str, Lang, String)]) -> HashSet<String> {
+    let by_path: HashMap<&str, (Lang, &str)> = texts.iter().map(|(p, l, t)| (*p, (*l, t.as_str()))).collect();
+    let typed = |path: &str, symbol: &Symbol| {
+        let &(lang, text) = by_path.get(path)?;
+        let at = crate::domain::rename::offset_of(text, symbol.line, symbol.col)?;
+        Some(declares(text, lang, at, &symbol.name, name))
+    };
+    let holds = |s: &Symbol| matches!(s.kind, SymbolKind::Property | SymbolKind::Field);
+    let mut out = HashSet::new();
+    for (path, _, _) in texts.iter().filter(|(_, _, t)| mentions(t, name)) {
+        let Some(entry) = index.file(path) else { continue };
+        for symbol in entry.symbols.iter().filter(|s| holds(s)) {
+            if typed(path, symbol) == Some(true) && index.project_symbols_named(&symbol.name).filter(|(_, _, s)| holds(s)).all(|(p, _, s)| typed(p, s) != Some(false)) {
+                out.insert(symbol.name.clone());
+            }
+        }
+    }
+    out
+}
+
+/// The lambda or reference as a row of the chooser: "Lambda in onCreate()".
+fn target(index: &ProjectIndex, path: &str, lang: Lang, text: &str, at: usize, written: &str) -> Target {
     let (line, col) = position(text, at);
     let around = index.file(path).and_then(|e| {
         e.symbols
@@ -206,11 +269,11 @@ fn target(index: &ProjectIndex, path: &str, lang: Lang, text: &str, at: usize) -
             .min_by_key(|s| s.end_line - s.line)
     });
     let shown = match around {
-        Some(s) if takes_arguments(s.kind) && s.kind != SymbolKind::Class => format!("Lambda in {}()", s.name),
-        Some(s) => format!("Lambda in {}", s.name),
-        None => format!("Lambda in {}", path.rsplit('/').next().unwrap_or(path)),
+        Some(s) if takes_arguments(s.kind) && s.kind != SymbolKind::Class => format!("{written} in {}()", s.name),
+        Some(s) => format!("{written} in {}", s.name),
+        None => format!("{written} in {}", path.rsplit('/').next().unwrap_or(path)),
     };
-    Target { path: path.to_owned(), line, col, name: shown, label: format!("lambda · {}", lang.name()), container: None }
+    Target { path: path.to_owned(), line, col, name: shown, label: format!("{} · {}", written.to_lowercase(), lang.name()), container: None }
 }
 
 #[cfg(test)]
@@ -250,6 +313,25 @@ mod tests {
                 "J.java:1 Lambda in J",
                 "J.java:3 Lambda in f()",
                 "J.java:6 Lambda in g()",
+            ]
+        );
+    }
+
+    #[test]
+    fn assigned_lambdas_and_method_references() {
+        let a = "fun interface Clicker { fun click(x: Int) }\nclass Button {\n    var onClick: Clicker? = null\n}\nfun register(c: Clicker) {}\n";
+        let b = "class Screen(val button: Button) {\n    fun handle(x: Int) {}\n    fun use() {\n        button.onClick = { it }\n        button.onClick = Clicker(::handle)\n        register(this::handle)\n        val c: Clicker = ::handle\n        var other = 0\n        other = 1\n    }\n}\n";
+        let j = "class J {\n    Clicker saved;\n    void f() {\n        saved = x -> {};\n        this.saved = this::g;\n        AKt.register(this::g);\n    }\n    void g(int x) {}\n}\n";
+        assert_eq!(
+            found(&[("A.kt", Lang::Kotlin, a), ("B.kt", Lang::Kotlin, b), ("J.java", Lang::Java, j)], "Clicker"),
+            [
+                "B.kt:3 Lambda in use()",
+                "B.kt:4 Method reference in use()",
+                "B.kt:5 Method reference in use()",
+                "B.kt:6 Method reference in use()",
+                "J.java:3 Lambda in f()",
+                "J.java:4 Method reference in f()",
+                "J.java:5 Method reference in f()",
             ]
         );
     }
