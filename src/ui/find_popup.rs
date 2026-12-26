@@ -14,7 +14,7 @@ use gpui_kit::component::{
     Disableable as _, Icon, Selectable as _, Sizable as _, WindowExt as _, h_flex,
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
-    input::{Editor, EditorState, Input, InputEvent, InputState},
+    input::{Editor, EditorState, Input, InputEvent, InputState, Textarea, TextareaState},
     menu::{DropdownMenu as _, PopupMenuItem},
     v_flex,
 };
@@ -117,8 +117,8 @@ const POPUP_LIMIT: usize = 100;
 pub struct FindPopup {
     index: Entity<CodeIndex>,
     replace_mode: bool,
-    query: Entity<InputState>,
-    replacement: Entity<InputState>,
+    query: Entity<TextareaState>,
+    replacement: Entity<TextareaState>,
     case_sensitive: bool,
     whole_words: bool,
     regex: bool,
@@ -156,8 +156,8 @@ impl EventEmitter<FindEvent> for FindPopup {}
 
 impl FindPopup {
     pub fn new(index: Entity<CodeIndex>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let query = cx.new(|cx| InputState::new(window, cx));
-        let replacement = cx.new(|cx| InputState::new(window, cx));
+        let query = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 5).submit_on_enter(true));
+        let replacement = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 5).submit_on_enter(true));
         let mask = cx.new(|cx| InputState::new(window, cx).default_value("*.java"));
         let directory = cx.new(|cx| InputState::new(window, cx));
         let mut subscriptions = vec![cx.subscribe_in(&query, window, |this, _, event: &InputEvent, window, cx| match event {
@@ -178,17 +178,19 @@ impl FindPopup {
                 }
             }));
         }
-        // Single-line inputs swallow Up/Down and Enter variants, so the
-        // popup's keys are taken before the inputs see them.
+        // The fields swallow Up/Down and Enter variants, so the popup's keys
+        // are taken before they see them.
         let weak = cx.entity().downgrade();
         subscriptions.push(cx.intercept_keystrokes(move |event, window, cx| {
             let Some(this) = weak.upgrade() else { return };
             // Only while typing in the popup's own fields: an open menu keeps its keys.
             let (fields, root, preview) = {
                 let p = this.read(cx);
-                ([p.query.clone(), p.replacement.clone(), p.mask.clone(), p.directory.clone()], p.focus.clone(), p.preview.as_ref().map(|(_, e)| e.clone()))
+                use gpui_kit::Focusable as _;
+                let fields = [p.query.read(cx).focus_handle(cx), p.replacement.read(cx).focus_handle(cx), p.mask.read(cx).focus_handle(cx), p.directory.read(cx).focus_handle(cx)];
+                (fields, p.focus.clone(), p.preview.as_ref().map(|(_, e)| e.clone()))
             };
-            if !fields.iter().any(|f| gpui_kit::Focusable::focus_handle(f.read(cx), cx).contains_focused(window, cx)) {
+            if !fields.iter().any(|f| f.contains_focused(window, cx)) {
                 // Esc closes the popup from its result list and preview too.
                 let in_preview = preview.is_some_and(|p| gpui_kit::Focusable::focus_handle(p.read(cx), cx).contains_focused(window, cx));
                 if crate::ui::common::is_plain_escape(&event.keystroke) && (root.is_focused(window) || in_preview) {
@@ -257,7 +259,7 @@ impl FindPopup {
             self.directory.update(cx, |s, cx| s.set_value(dir, window, cx));
         }
         self.data = data;
-        if let Some(text) = text.filter(|t| !t.is_empty() && !t.contains('\n')) {
+        if let Some(text) = text.filter(|t| !t.is_empty()) {
             self.query.update(cx, |s, cx| s.set_value(text, window, cx));
         }
         self.query.update(cx, |s, cx| {
@@ -417,20 +419,27 @@ impl FindPopup {
             });
             self.preview = Some((m.path.clone(), state));
         }
-        let typing = gpui_kit::Focusable::focus_handle(self.query.read(cx), cx).contains_focused(window, cx);
+        let typing = {
+            use gpui_kit::Focusable as _;
+            let fields = [self.query.read(cx).focus_handle(cx), self.replacement.read(cx).focus_handle(cx), self.mask.read(cx).focus_handle(cx), self.directory.read(cx).focus_handle(cx)];
+            fields.into_iter().find(|f| f.contains_focused(window, cx))
+        };
         if let Some((_, state)) = &self.preview {
             let range = m.offset.clone();
-            let found = m.ranges.first().and_then(|r| m.text.get(r.clone())).unwrap_or_default().to_owned();
+            let shown = m.ranges.first().and_then(|r| m.text.get(r.clone())).unwrap_or_default().to_owned();
             let insensitive = !self.case_sensitive;
             state.update(cx, |state, cx| {
+                // A match of several lines is highlighted whole, not only
+                // the part its result row shows.
+                let found = state.value().get(range.clone()).filter(|t| t.contains('\n')).map_or(shown, str::to_owned);
                 state.set_search_query(found, insensitive, cx);
                 state.set_cursor_position(lsp_types::Position::new(m.line, m.col), window, cx);
                 state.set_selected_range(range, cx);
             });
         }
-        // Moving the preview's caret focuses it; keep typing in the query.
-        if typing {
-            self.query.update(cx, |s, cx| s.focus(window, cx));
+        // Moving the preview's caret focuses it; keep typing in the field.
+        if let Some(field) = typing {
+            field.focus(window, cx);
         }
     }
 
@@ -670,21 +679,28 @@ impl Render for FindPopup {
                 })
             })
         };
-        let search_row = div().px_3().child(
+        // Grows with the lines typed, the buttons staying on the first.
+        let field = || h_flex().items_start().gap_1().px_1().py_0p5().border_1().border_color(palette.border).rounded(px(4.));
+        let search_row = div().px_3().flex_shrink_0().child(
             div()
                 .relative()
                 .child(
-                    Input::new(&self.query)
-                        .prefix(history_button("find-files-history", icons::SEARCH, "Search History  Alt+↓", false))
-                        .suffix(toggles),
+                    field()
+                        .child(history_button("find-files-history", icons::SEARCH, "Search History  Alt+↓", false))
+                        .child(div().flex_1().min_w_0().child(Textarea::new(&self.query).appearance(false).small()))
+                        .child(toggles),
                 )
                 .children(history_list(false)),
         );
         let replace_row = self.replace_mode.then(|| {
-            div().px_3().pt_1().child(
+            div().px_3().pt_1().flex_shrink_0().child(
                 div()
                     .relative()
-                    .child(Input::new(&self.replacement).prefix(history_button("find-files-replace-history", icons::REPLACE, "Replace History  Alt+↓", true)))
+                    .child(
+                        field()
+                            .child(history_button("find-files-replace-history", icons::REPLACE, "Replace History  Alt+↓", true))
+                            .child(div().flex_1().min_w_0().child(Textarea::new(&self.replacement).appearance(false).small())),
+                    )
                     .children(history_list(true)),
             )
         });
@@ -942,7 +958,7 @@ impl FindPopup {
             let preview = self.preview.as_ref().map(|(path, state)| {
                 v_flex()
                     .h(px(250.))
-                    .flex_shrink_0()
+                    .min_h_0()
                     .border_t_1()
                     .border_color(palette.border)
                     .child(
@@ -1046,13 +1062,38 @@ impl FindPopup {
                 let replace = gpui_kit::Focusable::focus_handle(self.replacement.read(cx), cx).is_focused(window);
                 self.show_history(replace, cx);
             }
-            ("down", false, false, false) => self.move_selection(1, window, cx),
-            ("up", false, false, false) => self.move_selection(-1, window, cx),
+            // In a field of several lines ↑ ↓ move the caret first, and the
+            // result selection from its first and last line.
+            ("down" | "up", false, false, false) => {
+                let down = k.key == "down";
+                let inside = [&self.query, &self.replacement].into_iter().any(|f| {
+                    let state = f.read(cx);
+                    if !gpui_kit::Focusable::focus_handle(state, cx).contains_focused(window, cx) {
+                        return false;
+                    }
+                    let value = state.value();
+                    let at = state.cursor().min(value.len());
+                    let side = if down { value.get(at..) } else { value.get(..at) };
+                    side.is_some_and(|s| s.contains('\n'))
+                });
+                if inside {
+                    return false;
+                }
+                self.move_selection(if down { 1 } else { -1 }, window, cx)
+            }
             ("pagedown", false, false, false) => self.move_selection(8, window, cx),
             ("pageup", false, false, false) => self.move_selection(-8, window, cx),
             ("enter", false, true, false) => self.open_in_find_window(cx),
+            ("enter", false, true, true) => {
+                let fields = [&self.query, &self.replacement];
+                let Some(field) = fields.into_iter().find(|f| gpui_kit::Focusable::focus_handle(f.read(cx), cx).contains_focused(window, cx)) else { return false };
+                field.update(cx, |s, cx| s.insert("\n", window, cx));
+            }
             // Between the two fields, before the buttons in them (IntelliJ's `focusOrder`).
-            ("tab", false, false, back) if self.replace_mode => {
+            ("tab", false, false, _) if !self.replace_mode => {
+                return gpui_kit::Focusable::focus_handle(self.query.read(cx), cx).contains_focused(window, cx);
+            }
+            ("tab", false, false, back) => {
                 let (from, to) = if back { (&self.replacement, &self.query) } else { (&self.query, &self.replacement) };
                 if !gpui_kit::Focusable::focus_handle(from.read(cx), cx).contains_focused(window, cx) {
                     return false;

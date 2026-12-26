@@ -178,7 +178,7 @@ impl FindView {
     }
 
     pub fn find_text(&mut self, request: FindRequest, cx: &mut Context<Self>) {
-        let title = format!("{} '{}'", if request.replacement.is_some() { "Replace" } else { "Find" }, request.query.text);
+        let title = format!("{} '{}'", if request.replacement.is_some() { "Replace" } else { "Find" }, request.query.text.replace('\n', "↵"));
         let new_tab = request.new_tab;
         let ix = self.place(Self::empty_tab(title, Content::Text { request: request.clone(), result: Rc::default() }), new_tab);
         self.run_text(ix, Default::default(), cx);
@@ -202,9 +202,11 @@ impl FindView {
                 match found {
                     Ok(found) => {
                         let plus = if found.truncated { "+" } else { "" };
+                        // The header is one line.
+                        let one_line = |s: &str| s.replace('\n', "↵");
                         tab.header = match &request.replacement {
-                            Some(r) => format!("Occurrences of '{}' to be replaced with '{}' in {} — {}{plus} {}", request.query.text, r, request.scope_label, found.matches.len(), if found.matches.len() == 1 { "result" } else { "results" }),
-                            None => format!("Occurrences of '{}' in {} — {}{plus} {}", request.query.text, request.scope_label, found.matches.len(), if found.matches.len() == 1 { "result" } else { "results" }),
+                            Some(r) => format!("Occurrences of '{}' to be replaced with '{}' in {} — {}{plus} {}", one_line(&request.query.text), one_line(r), request.scope_label, found.matches.len(), if found.matches.len() == 1 { "result" } else { "results" }),
+                            None => format!("Occurrences of '{}' in {} — {}{plus} {}", one_line(&request.query.text), request.scope_label, found.matches.len(), if found.matches.len() == 1 { "result" } else { "results" }),
                         };
                         let find = |of: &HashSet<(String, String)>| -> HashSet<usize> {
                             if of.is_empty() {
