@@ -4,27 +4,42 @@
 /// A place in a file: (path, line, column).
 pub type Position = (String, u32, u32);
 
-/// Navigate › Back / Forward, as IntelliJ keeps it.
+/// Navigate › Back / Forward, as IntelliJ's `WorkspaceDocumentHistory`
+/// keeps it.
 #[derive(Default)]
 pub struct NavHistory {
     back: Vec<Position>,
     forward: Vec<Position>,
 }
 
+/// `editor.navigation.history.stack.size`.
+const STACK_LIMIT: usize = 150;
+
+/// Places IntelliJ merges into one: the same file, fewer than 4 lines
+/// apart (`TextEditorState.canBeMergedWith`).
+fn same_place(a: &Position, b: &Position) -> bool {
+    a.0 == b.0 && a.1.abs_diff(b.1) < 4
+}
+
 impl NavHistory {
-    /// Remembers `here` for Back, unless it is already the last entry.
-    pub fn remember(&mut self, here: Position) {
-        if self.back.last() != Some(&here) {
-            self.back.push(here);
+    /// Remembers `here` for Back, in place of the last entry when it is
+    /// the same place.
+    fn remember(&mut self, here: Position) {
+        if self.back.last().is_some_and(|last| same_place(last, &here)) {
+            self.back.pop();
+        }
+        self.back.push(here);
+        if self.back.len() > STACK_LIMIT {
+            self.back.remove(0);
         }
     }
 
-    /// A jump to a new place: remembers where we were and forgets Forward.
+    /// A move to another place: remembers where we were and forgets Forward.
     pub fn jumped_from(&mut self, here: Option<Position>) {
         if let Some(here) = here {
             self.remember(here);
+            self.forward.clear();
         }
-        self.forward.clear();
     }
 
     /// The place to go Back to, if any; `here` becomes the next Forward.
@@ -34,10 +49,17 @@ impl NavHistory {
         Some(target)
     }
 
-    /// The place to go Forward to, if any; `here` goes back on the Back list.
+    /// The place to go Forward to, if any; `here` goes back on the Back
+    /// list. Entries where we already are get skipped.
     pub fn forward(&mut self, here: Option<Position>) -> Option<Position> {
-        let target = self.forward.pop()?;
-        self.back.extend(here);
+        let mut target = self.forward.pop()?;
+        while here.as_ref().is_some_and(|here| same_place(here, &target)) {
+            let Some(next) = self.forward.pop() else { break };
+            target = next;
+        }
+        if let Some(here) = here {
+            self.remember(here);
+        }
         Some(target)
     }
 }
@@ -203,6 +225,31 @@ mod tests {
         assert_eq!(nav.back(Some(at("c", 3))), Some(at("b", 2)));
         nav.jumped_from(Some(at("b", 2)));
         assert_eq!(nav.forward(Some(at("d", 4))), None);
+    }
+
+    #[test]
+    fn near_places_merge_and_the_stack_is_limited() {
+        let mut nav = NavHistory::default();
+        nav.jumped_from(Some(at("a", 1)));
+        nav.jumped_from(Some(at("a", 4)));
+        nav.jumped_from(Some(at("a", 8)));
+        assert_eq!(nav.back(None), Some(at("a", 8)));
+        assert_eq!(nav.back(None), Some(at("a", 4)));
+        assert_eq!(nav.back(None), None);
+        for line in 0..200 {
+            nav.jumped_from(Some(at("a", line * 10)));
+        }
+        assert_eq!(std::iter::from_fn(|| nav.back(None)).count(), 150);
+    }
+
+    #[test]
+    fn forward_skips_where_we_are() {
+        let mut nav = NavHistory::default();
+        nav.jumped_from(Some(at("a", 1)));
+        nav.jumped_from(Some(at("b", 1)));
+        nav.back(Some(at("c", 1)));
+        nav.back(Some(at("b", 1)));
+        assert_eq!(nav.forward(Some(at("b", 2))), Some(at("c", 1)));
     }
 
     #[test]

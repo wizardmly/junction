@@ -145,8 +145,7 @@ impl Workspace {
             FileEditorEvent::Navigate { targets, at } => self.navigate(targets.clone(), *at, window, cx),
             FileEditorEvent::JumpedFrom { line, col } => {
                 let here = Some((view.read(cx).path().to_owned(), *line, *col));
-                self.recent_places.extend_visit(here.clone());
-                self.nav.jumped_from(here);
+                self.remember_place(here);
             }
             FileEditorEvent::ChooseTargets { title, targets, at } => {
                 if let [target] = targets.as_slice() {

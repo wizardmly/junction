@@ -68,7 +68,10 @@ impl Workspace {
     /// the edit walk, the closed tabs), before another session or none.
     fn close_session(&mut self, cx: &mut Context<Self>) {
         let all: Vec<usize> = (0..self.editors.len()).collect();
+        self.nav_hold = true;
         self.close_tabs(all, cx);
+        self.nav_hold = false;
+        self.nav = history::NavHistory::default();
         self.closed_tabs.clear();
         self.edit_walk = None;
         self.session_save = None;
@@ -123,6 +126,8 @@ impl Workspace {
         let session = self.sessions.load(&root);
         self.session_root = Some(root.clone());
         let places = history::RecentPlaces::restore(session.places.clone());
+        // Reopening tabs isn't navigation.
+        self.nav_hold = true;
         if self.editors.is_empty() {
             let (tabs, active) = session.reopenable(|path| root.join(path).is_file());
             for tab in &tabs {
@@ -155,6 +160,7 @@ impl Workspace {
                 self.prs.update(cx, |prs, cx| prs.refresh(cx));
             }
         }
+        self.nav_hold = false;
         // Reopening isn't a visit: the places stay as they were.
         self.recent_places = places;
         cx.notify();
