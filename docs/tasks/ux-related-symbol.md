@@ -2,9 +2,10 @@
 id: ux-related-symbol
 title: Related Symbol：Activity / Fragment 和布局互跳
 features: 第 11 节
-status: claimed
+status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-related-symbol
+pr: 783
 claimed: 2026-12-26
 files: src/index/related.rs, src/index/{service,hierarchy}.rs, src/ui/file_editor{.rs,/implementations.rs}
 ---
