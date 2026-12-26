@@ -29,6 +29,7 @@ use crate::index::service::CodeIndex;
 use crate::index::text_search::{self, FileScope, SearchContext, SearchResult, TextMatch, TextQuery};
 use crate::theme::{ActivePalette as _, Palette};
 use crate::ui::common::{self, tool_button};
+use crate::ui::find_bar::History;
 
 /// What the workspace knows about files, for the Module and Scope tabs.
 #[derive(Clone, Default)]
@@ -143,6 +144,8 @@ pub struct FindPopup {
     /// Where its title bar dragged it (IntelliJ's popups move).
     drag: gpui_kit::component::dialog::DialogDrag,
     cancel: Arc<AtomicBool>,
+    /// The recent searches or replacements, while shown (Alt+↓).
+    history: Option<History>,
     scroll: gpui_kit::UniformListScrollHandle,
     focus: gpui_kit::FocusHandle,
     _search: Option<Task<()>>,
@@ -231,6 +234,7 @@ impl FindPopup {
             preview_stale: false,
             drag: Default::default(),
             cancel: Arc::new(AtomicBool::new(false)),
+            history: None,
             scroll: gpui_kit::UniformListScrollHandle::new(),
             focus: cx.focus_handle(),
             _search: None,
@@ -242,6 +246,7 @@ impl FindPopup {
     /// caret) replaces the query when given.
     pub fn show(&mut self, replace: bool, text: Option<String>, data: ScopeData, window: &mut Window, cx: &mut Context<Self>) {
         self.replace_mode = replace;
+        self.history = None;
         // The modules come later (`set_modules`); until then the last ones.
         let mut data = data;
         if data.modules.is_empty() {
@@ -447,9 +452,35 @@ impl FindPopup {
         self.select(ix, window, cx);
     }
 
+    /// Adds what is searched for, and replaced with, to the histories the
+    /// editors' find bars share.
+    fn remember(&self, cx: &mut Context<Self>) {
+        let query = self.query.read(cx).value().to_string();
+        let replacement = self.replace_mode.then(|| self.replacement.read(cx).value().to_string());
+        History::add(query, replacement, cx);
+    }
+
+    fn show_history(&mut self, replace: bool, cx: &mut Context<Self>) {
+        self.history = History::recent(replace, cx);
+        cx.notify();
+    }
+
+    fn pick_history(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(history) = self.history.take() else { return };
+        let Some(text) = history.item(ix) else { return };
+        let field = if history.replace { &self.replacement } else { &self.query };
+        field.update(cx, |s, cx| {
+            s.set_value(text, window, cx);
+            s.focus(window, cx);
+        });
+        self.schedule_search(cx);
+        cx.notify();
+    }
+
     fn open_selected(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         let Some(m) = self.result.matches.get(self.selected) else { return };
         let target = target_of(m);
+        self.remember(cx);
         cx.emit(FindEvent::Open(target));
         if !self.pinned {
             cx.emit(FindEvent::Close);
@@ -460,6 +491,7 @@ impl FindPopup {
         if self.query.read(cx).value().is_empty() {
             return;
         }
+        self.remember(cx);
         let request = self.request(cx);
         cx.emit(FindEvent::ShowInFindWindow(request));
         cx.emit(FindEvent::Close);
@@ -468,6 +500,7 @@ impl FindPopup {
     /// Replace: the selected line's occurrences, then the next line.
     fn replace_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(m) = self.result.matches.get(self.selected).cloned() else { return };
+        self.remember(cx);
         let query = self.text_query(cx);
         let replacement = self.replacement.read(cx).value().to_string();
         let Some(root) = self.index.read(cx).root().map(|r| r.to_path_buf()) else { return };
@@ -488,6 +521,7 @@ impl FindPopup {
         if request.replacement.is_none() || self.result.occurrences == 0 {
             return;
         }
+        self.remember(cx);
         if !self.result.truncated {
             let (occurrences, files) = (self.result.occurrences, self.result.files);
             self.confirm_replace_all(request, occurrences, files, window, cx);
@@ -621,13 +655,38 @@ impl Render for FindPopup {
             .child(toggle_button("find-case", "Cc", "Match Case (Alt+C)", self.case_sensitive).on_click(cx.listener(|this, _, _, cx| this.toggle(|t| t.case_sensitive = !t.case_sensitive, cx))))
             .child(toggle_button("find-words", "W", "Words (Alt+W)", self.whole_words).on_click(cx.listener(|this, _, _, cx| this.toggle(|t| t.whole_words = !t.whole_words, cx))))
             .child(toggle_button("find-regex", ".*", "Regex (Alt+X)", self.regex).on_click(cx.listener(|this, _, _, cx| this.toggle(|t| t.regex = !t.regex, cx))));
+        // The magnifier opens the history, as in the editor's bar.
+        let history_button = |id: &'static str, icon: icons::AsIcon, tip: &'static str, replace: bool| {
+            tool_button(id, icon, tip).on_click(cx.listener(move |this, _, _, cx| match this.history.take() {
+                Some(open) if open.replace == replace => cx.notify(),
+                _ => this.show_history(replace, cx),
+            }))
+        };
+        let history_list = |replace: bool| {
+            let this = cx.entity().downgrade();
+            self.history.as_ref().filter(|h| h.replace == replace).map(|history| {
+                history.list(&palette, move |ix, window, cx| {
+                    this.update(cx, |this, cx| this.pick_history(ix, window, cx)).ok();
+                })
+            })
+        };
         let search_row = div().px_3().child(
-            Input::new(&self.query)
-                .prefix(Icon::new(icons::SEARCH).small().text_color(palette.text_secondary))
-                .suffix(toggles),
+            div()
+                .relative()
+                .child(
+                    Input::new(&self.query)
+                        .prefix(history_button("find-files-history", icons::SEARCH, "Search History  Alt+↓", false))
+                        .suffix(toggles),
+                )
+                .children(history_list(false)),
         );
         let replace_row = self.replace_mode.then(|| {
-            div().px_3().pt_1().child(Input::new(&self.replacement).prefix(Icon::new(icons::REPLACE).small().text_color(palette.text_secondary)))
+            div().px_3().pt_1().child(
+                div()
+                    .relative()
+                    .child(Input::new(&self.replacement).prefix(history_button("find-files-replace-history", icons::REPLACE, "Replace History  Alt+↓", true)))
+                    .children(history_list(true)),
+            )
         });
         let error = self.error.clone().map(|e| div().px_3().pt_1().text_xs().text_color(palette.status_conflict).child(e));
 
@@ -958,8 +1017,35 @@ impl FindPopup {
     fn on_key(&mut self, k: &gpui_kit::Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let m = &k.modifiers;
         let ctrl = m.control || m.platform;
+        // The history list takes ↑ ↓ Enter and Escape while it is shown.
+        if let Some(history) = &mut self.history {
+            let plain = !m.alt && !ctrl && !m.shift;
+            match k.key.as_str() {
+                "up" if plain => history.step(-1),
+                "down" if plain => history.step(1),
+                "enter" if plain => {
+                    let ix = history.selected();
+                    self.pick_history(ix, window, cx);
+                }
+                "escape" if plain => self.history = None,
+                _ => {
+                    self.history = None;
+                    cx.notify();
+                    return self.on_key(k, window, cx);
+                }
+            }
+            cx.notify();
+            return true;
+        }
         match (k.key.as_str(), m.alt, ctrl, m.shift) {
-            ("escape", false, false, false) => cx.emit(FindEvent::Close),
+            ("escape", false, false, false) => {
+                self.remember(cx);
+                cx.emit(FindEvent::Close);
+            }
+            ("down", true, false, false) => {
+                let replace = gpui_kit::Focusable::focus_handle(self.replacement.read(cx), cx).is_focused(window);
+                self.show_history(replace, cx);
+            }
             ("down", false, false, false) => self.move_selection(1, window, cx),
             ("up", false, false, false) => self.move_selection(-1, window, cx),
             ("pagedown", false, false, false) => self.move_selection(8, window, cx),

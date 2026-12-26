@@ -77,11 +77,85 @@ fn add_recent(list: &mut Vec<String>, text: String) {
     }
 }
 
-/// The history list shown under a field.
-struct History {
-    replace: bool,
+/// The history list shown under a search or replace field, here and in
+/// Find in Files: they share the histories, as IntelliJ's
+/// `FindInProjectSettings`.
+pub(crate) struct History {
+    pub(crate) replace: bool,
     items: Vec<String>,
     selected: usize,
+}
+
+impl History {
+    /// The recent searches (or replacements), newest first; `None` when
+    /// there are none yet.
+    pub(crate) fn recent(replace: bool, cx: &mut gpui_kit::App) -> Option<Self> {
+        let state = cx.default_global::<FindState>();
+        let items = if replace { state.replaces.clone() } else { state.finds.clone() };
+        (!items.is_empty()).then_some(History { replace, items, selected: 0 })
+    }
+
+    /// Adds what was searched for, and replaced with.
+    pub(crate) fn add(query: String, replacement: Option<String>, cx: &mut gpui_kit::App) {
+        let state = cx.default_global::<FindState>();
+        add_recent(&mut state.finds, query);
+        if let Some(replacement) = replacement {
+            add_recent(&mut state.replaces, replacement);
+        }
+    }
+
+    /// ↑ / ↓ in the list, round the ends.
+    pub(crate) fn step(&mut self, delta: isize) {
+        self.selected = (self.selected as isize + delta).rem_euclid(self.items.len() as isize) as usize;
+    }
+
+    pub(crate) fn selected(&self) -> usize {
+        self.selected
+    }
+
+    pub(crate) fn item(&self, ix: usize) -> Option<String> {
+        self.items.get(ix).cloned()
+    }
+
+    /// The list, painted over what is below its field (a `relative` parent);
+    /// `pick` gets the clicked row.
+    pub(crate) fn list(&self, palette: &crate::theme::Palette, pick: impl Fn(usize, &mut Window, &mut gpui_kit::App) + 'static) -> gpui_kit::Deferred {
+        let pick = std::rc::Rc::new(pick);
+        let rows: Vec<_> = self
+            .items
+            .iter()
+            .enumerate()
+            .map(|(ix, item)| {
+                let pick = pick.clone();
+                div()
+                    .id(("find-history-row", ix))
+                    .px_2()
+                    .py_0p5()
+                    .text_sm()
+                    .when(ix == self.selected, |d| d.bg(palette.selection))
+                    .child(item.replace('\n', "↵ "))
+                    .on_click(move |_, window, cx| pick(ix, window, cx))
+            })
+            .collect();
+        deferred(
+            div().absolute().top_full().left_0().child(
+                v_flex()
+                    .id("find-history")
+                    .occlude()
+                    .w(px(340.))
+                    .max_h(px(220.))
+                    .overflow_y_scroll()
+                    .py_1()
+                    .bg(palette.toolbar)
+                    .border_1()
+                    .border_color(palette.border)
+                    .rounded_md()
+                    .shadow_lg()
+                    .children(rows),
+            ),
+        )
+        .with_priority(1)
+    }
 }
 
 pub enum FindBarEvent {
@@ -250,11 +324,7 @@ impl FindBar {
     fn remember(&self, cx: &mut Context<Self>) {
         let query = self.query.read(cx).value().to_string();
         let replacement = self.replace_mode.then(|| self.replacement.read(cx).value().to_string());
-        let state = cx.default_global::<FindState>();
-        add_recent(&mut state.finds, query);
-        if let Some(replacement) = replacement {
-            add_recent(&mut state.replaces, replacement);
-        }
+        History::add(query, replacement, cx);
     }
 
     /// An option was switched.
@@ -274,15 +344,13 @@ impl FindBar {
     }
 
     fn show_history(&mut self, replace: bool, cx: &mut Context<Self>) {
-        let state = cx.default_global::<FindState>();
-        let items = if replace { state.replaces.clone() } else { state.finds.clone() };
-        self.history = (!items.is_empty()).then_some(History { replace, items, selected: 0 });
+        self.history = History::recent(replace, cx);
         cx.notify();
     }
 
     fn pick_history(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(history) = self.history.take() else { return };
-        let Some(text) = history.items.get(ix).cloned() else { return };
+        let Some(text) = history.item(ix) else { return };
         let field = if history.replace { &self.replacement } else { &self.query };
         field.update(cx, |q, cx| {
             q.set_value(text, window, cx);
@@ -294,8 +362,7 @@ impl FindBar {
 
     fn move_history(&mut self, delta: isize, cx: &mut Context<Self>) -> bool {
         let Some(history) = &mut self.history else { return false };
-        let n = history.items.len() as isize;
-        history.selected = (history.selected as isize + delta).rem_euclid(n) as usize;
+        history.step(delta);
         cx.notify();
         true
     }
@@ -303,7 +370,7 @@ impl FindBar {
     /// Enter: the history's pick while it is open, else the next match.
     fn enter(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
         match &self.history {
-            Some(history) => self.pick_history(history.selected, window, cx),
+            Some(history) => self.pick_history(history.selected(), window, cx),
             None => {
                 self.remember(cx);
                 self.step(forward, cx);
@@ -548,41 +615,11 @@ impl Render for FindBar {
             }))
         };
         let history_list = |replace: bool| {
+            let this = cx.entity().downgrade();
             self.history.as_ref().filter(|h| h.replace == replace).map(|history| {
-                let rows: Vec<_> = history
-                    .items
-                    .iter()
-                    .enumerate()
-                    .map(|(ix, item)| {
-                        div()
-                            .id(("find-history-row", ix))
-                            .px_2()
-                            .py_0p5()
-                            .text_sm()
-                            .when(ix == history.selected, |d| d.bg(palette.selection))
-                            .child(item.replace('\n', "↵ "))
-                            .on_click(cx.listener(move |this, _, window, cx| this.pick_history(ix, window, cx)))
-                    })
-                    .collect();
-                // Painted over the editor below the bar.
-                deferred(
-                    div().absolute().top_full().left_0().child(
-                        v_flex()
-                            .id("find-history")
-                            .occlude()
-                            .w(px(340.))
-                            .max_h(px(220.))
-                            .overflow_y_scroll()
-                            .py_1()
-                            .bg(palette.toolbar)
-                            .border_1()
-                            .border_color(palette.border)
-                            .rounded_md()
-                            .shadow_lg()
-                            .children(rows),
-                    ),
-                )
-                .with_priority(1)
+                history.list(&palette, move |ix, window, cx| {
+                    this.update(cx, |this, cx| this.pick_history(ix, window, cx)).ok();
+                })
             })
         };
         let search_row = h_flex()
