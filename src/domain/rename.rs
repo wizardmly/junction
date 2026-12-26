@@ -114,7 +114,31 @@ fn is_word_char(c: char) -> bool {
 /// its old name, as a whole word, no longer is gets skipped. The new text,
 /// and how many it replaced. In Kotlin the new name is in backticks only
 /// when it needs them, whatever the old one was in.
+#[cfg(test)]
 pub fn apply_all(text: &str, kotlin: bool, renames: &[(u32, u32, &str, &str)]) -> (String, usize) {
+    let edits = renames_as_edits(text, kotlin, renames);
+    (spliced(text, &edits), edits.len())
+}
+
+/// `text` with the `edits`, sorted by where they start; one reaching into
+/// the one before it is left out.
+pub fn spliced(text: &str, edits: &[(std::ops::Range<usize>, String)]) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut last = 0;
+    for (range, new) in edits {
+        if range.start < last {
+            continue;
+        }
+        out.push_str(&text[last..range.start]);
+        out.push_str(new);
+        last = range.end;
+    }
+    out.push_str(&text[last..]);
+    out
+}
+
+/// [`apply_all`]'s replacements, in order.
+pub fn renames_as_edits(text: &str, kotlin: bool, renames: &[(u32, u32, &str, &str)]) -> Vec<(std::ops::Range<usize>, String)> {
     let mut starts: Vec<(usize, &str, &str)> = renames
         .iter()
         .filter_map(|&(line, col, old, new)| Some((offset_of(text, line, col)?, old, new)))
@@ -127,22 +151,16 @@ pub fn apply_all(text: &str, kotlin: bool, renames: &[(u32, u32, &str, &str)]) -
         .collect();
     starts.sort_by_key(|&(at, _, _)| at);
     starts.dedup_by_key(|&mut (at, _, _)| at);
-    let mut out = String::with_capacity(text.len());
-    let mut last = 0;
-    for &(at, old, new) in &starts {
-        if at < last {
-            continue;
-        }
-        let end = at + old.len();
-        let line = text[..at].rfind('\n').map_or(0, |i| i + 1);
-        let prose = text[line..at].contains("//") || text[line..at].trim_start().starts_with(['*', '/']);
-        let ticks = usize::from(kotlin && !prose && text[line..at].ends_with('`') && text[end..].starts_with('`'));
-        out.push_str(&text[last..at - ticks]);
-        if kotlin && !prose { out.push_str(&quoted(new)) } else { out.push_str(new) }
-        last = end + ticks;
-    }
-    out.push_str(&text[last..]);
-    (out, starts.len())
+    starts
+        .iter()
+        .map(|&(at, old, new)| {
+            let end = at + old.len();
+            let line = text[..at].rfind('\n').map_or(0, |i| i + 1);
+            let prose = text[line..at].contains("//") || text[line..at].trim_start().starts_with(['*', '/']);
+            let ticks = usize::from(kotlin && !prose && text[line..at].ends_with('`') && text[end..].starts_with('`'));
+            (at - ticks..end + ticks, if kotlin && !prose { quoted(new).to_string() } else { new.to_owned() })
+        })
+        .collect()
 }
 
 /// The file a class rename renames too: `Foo.kt` / `Foo.java` declaring

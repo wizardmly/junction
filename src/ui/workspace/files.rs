@@ -786,6 +786,12 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         use crate::ui::rename_variables_dialog::{INHERITORS, TESTS, VARIABLES};
+        // A Java accessor's uses as a Kotlin property are rewritten.
+        if automatic.kind == "method" && automatic.declaration.ends_with(".java") && old != new {
+            let also = property_rewrites(files, &occurrences, &old, &new);
+            run(self, also, window, cx);
+            return;
+        }
         if !is_class(&automatic.kind) || old == new {
             run(self, Vec::new(), window, cx);
             return;
@@ -898,7 +904,7 @@ impl Workspace {
                         if let Ok(target) = task.await
                             && target.name == old
                         {
-                            also.push(Also { old, new, occurrences: target.occurrences.into_iter().filter(|o| o.code && o.other.is_none()).collect(), file });
+                            also.push(Also { old, new, occurrences: target.occurrences.into_iter().filter(|o| o.code && o.other.is_none()).collect(), file, edits: Vec::new() });
                         }
                     }
                     cx.update(|window, cx| workspace.update(cx, |this, cx| then(this, also, window, cx))).ok();
@@ -1651,6 +1657,37 @@ fn word_positions(text: &str, word: &str) -> Vec<(u32, u32)> {
 }
 
 /// A class, interface, enum or object: renamed in place with its file.
+/// The Kotlin uses among `occurrences` that name the property behind the
+/// Java accessor `old` rather than `old` itself, rewritten for `new`.
+fn property_rewrites(files: &crate::infra::project_files::DiskFiles, occurrences: &[crate::domain::rename::Occurrence], old: &str, new: &str) -> Vec<crate::usecase::rename_symbol::Also> {
+    use crate::usecase::rename_symbol::{Also, ProjectFiles as _};
+    let mut paths: Vec<&str> = occurrences.iter().filter(|o| o.code && o.path.ends_with(".kt")).map(|o| o.path.as_str()).collect();
+    paths.sort_unstable();
+    paths.dedup();
+    let mut edits = Vec::new();
+    for path in paths {
+        let Ok(text) = files.read(path) else { continue };
+        let at: Vec<usize> = occurrences
+            .iter()
+            .filter(|o| o.code && o.path == path)
+            .filter_map(|o| crate::domain::rename::offset_of(&text, o.line, o.col))
+            .filter(|&at| {
+                let word: String = text[at..].chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+                // `isDirty` names its property too, when not called.
+                let property = word != old || !text[at + word.len()..].trim_start().starts_with('(');
+                property && crate::domain::java_in_kotlin::getters(&word).iter().any(|g| g == old || crate::domain::java_in_kotlin::setter(g) == old)
+            })
+            .collect();
+        if !at.is_empty() {
+            edits.extend(crate::index::java_properties::rewrites(&text, &at, old, new).into_iter().map(|(range, new)| (path.to_owned(), range, new)));
+        }
+    }
+    if edits.is_empty() {
+        return Vec::new();
+    }
+    vec![Also { old: String::new(), new: String::new(), occurrences: Vec::new(), file: None, edits }]
+}
+
 fn is_class(kind: &str) -> bool {
     matches!(kind, "class" | "interface" | "enum" | "struct" | "protocol" | "trait")
 }
@@ -1677,6 +1714,11 @@ fn in_place_occurrences(target: &crate::index::service::RenameTarget, path: &str
         // declaration; Java's `MemberInplaceRenameHandler` any member).
         kind if is_class(kind) && (path.ends_with(".kt") || path.ends_with(".java")) => {}
         "property" | "function" | "method" | "constant" | "enum member" | "field" => {
+            // A Java accessor used here as a Kotlin property: not the name
+            // to edit in place.
+            if target.kind == "method" && code.iter().any(|o| o.path == path && !o.text.split(|c: char| !(c.is_alphanumeric() || c == '_')).any(|w| w == target.name)) {
+                return None;
+            }
             if code.iter().any(|o| o.text.split_whitespace().any(|w| w == "override")) {
                 return None;
             }

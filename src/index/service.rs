@@ -1065,6 +1065,11 @@ impl CodeIndex {
             } else {
                 nav::mark_other_symbols(&index, &root, &declaration, line, &word, &mut occurrences);
             }
+            // Kotlin naming a Java accessor's property.
+            if declaration.ends_with(".java") && ["get", "set", "is"].iter().any(|p| word.starts_with(p)) {
+                let uses = super::java_properties::renamed_usages(&index, &root, &declaration, line, &word, &Default::default());
+                occurrences.extend(uses.into_iter().map(|u| crate::domain::rename::Occurrence { path: u.path, line: u.line, col: u.col, text: u.text, code: true, other: None }));
+            }
             // Manifests, layouts and navigation graphs naming the class.
             let class = index.file(&declaration).and_then(|e| e.symbols.iter().find(|s| s.name == word && s.line == line));
             if class.is_some_and(|s| super::usage_types::Target::of(s.kind) == super::usage_types::Target::Class) {

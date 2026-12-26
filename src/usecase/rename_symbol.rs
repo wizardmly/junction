@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::domain::rename::{apply_all, check_name, check_new_name, renamed_file, Occurrence};
+use crate::domain::rename::{check_name, check_new_name, renamed_file, renames_as_edits, spliced, Occurrence};
 use crate::domain::rename_variables::{declared_with, suggest_name, Variable};
 
 pub use crate::domain::project_files::ProjectFiles;
@@ -44,6 +44,9 @@ pub struct Also {
     pub occurrences: Vec<Occurrence>,
     /// A class's declaring file, renamed with it when named after it.
     pub file: Option<String>,
+    /// Code rewritten rather than renamed, at byte ranges of the files as
+    /// they are: a property write that becomes a setter's call.
+    pub edits: Vec<(String, std::ops::Range<usize>, String)>,
 }
 
 /// Renames `old` to `new` at the given occurrences, and `also` the other
@@ -53,7 +56,7 @@ pub struct Also {
 pub fn rename_with(files: &dyn ProjectFiles, occurrences: &[Occurrence], old: &str, new: &str, declaration: &str, rename_file: bool, also: &[Also]) -> Result<Renamed, String> {
     let extension = declaration.rsplit('.').next().unwrap_or_default();
     check_new_name(extension, new)?;
-    for other in also {
+    for other in also.iter().filter(|a| !a.occurrences.is_empty()) {
         check_name(extension, &other.new)?;
     }
     if old == new && also.is_empty() {
@@ -70,10 +73,21 @@ pub fn rename_with(files: &dyn ProjectFiles, occurrences: &[Occurrence], old: &s
             by_file.entry(o.path.as_str()).or_default().push((o.line, o.col, other.old.as_str(), other.new.as_str()));
         }
     }
+    let mut rewrites: BTreeMap<&str, Vec<(std::ops::Range<usize>, String)>> = BTreeMap::new();
+    for (path, range, new) in also.iter().flat_map(|a| &a.edits) {
+        rewrites.entry(path.as_str()).or_default().push((range.clone(), new.clone()));
+        by_file.entry(path.as_str()).or_default();
+    }
     let mut result = Renamed::default();
     for (path, renames) in by_file {
         let text = files.read(path)?;
-        let (new_text, count) = apply_all(&text, path.ends_with(".kt") || path.ends_with(".kts"), &renames);
+        let mut edits = renames_as_edits(&text, path.ends_with(".kt") || path.ends_with(".kts"), &renames);
+        // A rewrite goes before the plain rename of what it rewrites.
+        let written: Vec<_> = rewrites.remove(path).unwrap_or_default().into_iter().filter(|(r, _)| text.get(r.clone()).is_some()).collect();
+        edits.retain(|(r, _)| !written.iter().any(|(w, _)| r.start == w.start || r.start < w.end && w.start < r.end));
+        edits.extend(written);
+        edits.sort_by_key(|(r, _)| (r.start, r.end));
+        let (new_text, count) = (spliced(&text, &edits), edits.len());
         if count > 0 {
             files.write(path, &new_text)?;
             result.changed.push(path.to_owned());
@@ -330,7 +344,7 @@ mod tests {
         let related = related_variables(&files, &class, "Topic", "Subject");
         let names: Vec<_> = related.iter().map(|r| (r.variable.name.as_str(), r.new_name.as_str(), r.variable.col)).collect();
         assert_eq!(names, [("topic", "subject", 6), ("topics", "subjects", 20)]);
-        let also = [Also { old: "topic".into(), new: "subject".into(), occurrences: vec![at("a/Use.kt", 0, 6), at("a/Use.kt", 0, 53)], file: None }];
+        let also = [Also { old: "topic".into(), new: "subject".into(), occurrences: vec![at("a/Use.kt", 0, 6), at("a/Use.kt", 0, 53)], file: None, edits: Vec::new() }];
         let result = rename_with(&files, &class, "Topic", "Subject", "a/Topic.kt", true, &also).unwrap();
         assert_eq!(files.read("a/Use.kt").unwrap(), "fun f(subject: Subject, topics: List<Subject>, t: Subject) = subject\n");
         assert_eq!(result.file, Some(("a/Topic.kt".into(), "a/Subject.kt".into())));
@@ -348,7 +362,7 @@ mod tests {
         // and saved), its variable renamed along.
         let files = Files::default();
         files.write("Use.kt", "class Subject\nval topic: Subject = Subject()\n").unwrap();
-        let also = [Also { old: "topic".into(), new: "subject".into(), occurrences: vec![at("Use.kt", 1, 4)], file: None }];
+        let also = [Also { old: "topic".into(), new: "subject".into(), occurrences: vec![at("Use.kt", 1, 4)], file: None, edits: Vec::new() }];
         let result = rename_with(&files, &[], "Topic", "Subject", "Use.kt", false, &also).unwrap();
         let after = files.read("Use.kt").unwrap();
         assert_eq!(after, "class Subject\nval subject: Subject = Subject()\n");
@@ -366,7 +380,7 @@ mod tests {
         files.write("test/TopicTest.kt", "class TopicTest { val t = Topic() }\n").unwrap();
         files.write("test/Use.kt", "val x = TopicTest()\n").unwrap();
         let class = [at("main/Topic.kt", 0, 6), at("test/TopicTest.kt", 0, 26)];
-        let test = Also { old: "TopicTest".into(), new: "SubjectTest".into(), occurrences: vec![at("test/TopicTest.kt", 0, 6), at("test/Use.kt", 0, 8)], file: Some("test/TopicTest.kt".into()) };
+        let test = Also { old: "TopicTest".into(), new: "SubjectTest".into(), occurrences: vec![at("test/TopicTest.kt", 0, 6), at("test/Use.kt", 0, 8)], file: Some("test/TopicTest.kt".into()), edits: Vec::new() };
         let result = rename_with(&files, &class, "Topic", "Subject", "main/Topic.kt", true, &[test]).unwrap();
         assert_eq!(result.moved, [("test/TopicTest.kt".to_string(), "test/SubjectTest.kt".to_string())]);
         assert_eq!(files.read("test/SubjectTest.kt").unwrap(), "class SubjectTest { val t = Subject() }\n");
