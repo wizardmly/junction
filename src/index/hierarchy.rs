@@ -300,9 +300,52 @@ impl<'a> Scopes<'a> {
         if let Some(meant) = self.meant.get(&key) {
             return meant.clone();
         }
-        let meant = self.resolve(from, by, name);
+        let meant = self.through_alias(from, by, name).or_else(|| self.resolve(from, by, name));
         self.meant.insert(key, meant.clone());
         meant
+    }
+
+    /// The classes meant by an alias: `name` is a `typealias` of them, or
+    /// the type on line `by` wrote an alias (typed or imported) for `name`.
+    fn through_alias(&mut self, from: &str, by: Option<u32>, name: &str) -> Option<Vec<Decl<'a>>> {
+        let index = self.index;
+        if index.symbols_named(name).all(|(_, _, s)| !is_class_like(s.kind)) {
+            let (path, _, alias) = index.symbols_named(name).find(|(_, _, s)| s.kind == SymbolKind::TypeAlias && !s.supers.is_empty())?;
+            let target = alias.supers[0].clone();
+            // (Not through `typealias A = a.A`.)
+            if target == name {
+                return None;
+            }
+            let meant = self.meant(path, Some(alias.line), &target);
+            return meant.or_else(|| Some(index.symbols_named(&target).filter(|(_, _, s)| is_class_like(s.kind)).collect()));
+        }
+        // With namesakes only: the file says which one by the alias it wrote.
+        let line = by?;
+        if index.symbols_named(name).filter(|(_, _, s)| is_class_like(s.kind)).nth(1).is_none() {
+            return None;
+        }
+        self.header(from)?;
+        let (header, text) = self.headers.get(from)?.as_ref()?;
+        let head: String = text.lines().skip(line as usize).take(20).collect::<Vec<_>>().join("\n");
+        let head = head.split('{').next().unwrap_or("");
+        let words: Vec<String> = head.split(|c: char| !(c.is_alphanumeric() || c == '_')).filter(|w| !w.is_empty()).map(str::to_owned).collect();
+        if words.iter().any(|w| w == name) {
+            return None;
+        }
+        let imported = header.imports.iter().find(|(alias, qualified)| words.contains(alias) && qualified.rsplit('.').next() == Some(name)).map(|(_, qualified)| qualified.clone());
+        if let Some(qualified) = imported {
+            let found = index.symbols_named(name).filter(|(_, _, s)| is_class_like(s.kind));
+            return Some(found.filter(|(p, _, s)| self.qualified(p, s) == qualified).collect());
+        }
+        let typed = words.iter().find_map(|w| index.symbols_named(w).find(|(_, _, s)| s.kind == SymbolKind::TypeAlias && s.supers.first().is_some_and(|t| t == name)));
+        let (path, _, alias) = typed?;
+        self.meant(path, Some(alias.line), name)
+    }
+
+    /// A class's qualified name.
+    fn qualified(&mut self, path: &str, class: &Symbol) -> String {
+        let package = if is_jvm(path) { self.header(path).map(|h| h.package.clone()) } else { None };
+        [package.as_deref().unwrap_or(""), class.container.as_deref().unwrap_or(""), &class.name].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(".")
     }
 
     fn resolve(&mut self, from: &str, by: Option<u32>, name: &str) -> Option<Vec<Decl<'a>>> {
@@ -620,7 +663,8 @@ fn marks_with(index: &ProjectIndex, path: &str, declared: &Declared, only: Optio
                 info
             });
             let inside = |p: &str, m: &Symbol| meant.as_ref().is_none_or(|decls| decls.iter().any(|(dp, _, d)| *dp == p && d.line <= m.line && m.line <= d.end_line));
-            for (p, e, m) in namesakes.get(parent.as_str()).into_iter().flatten() {
+            let named = meant.as_ref().and_then(|decls| decls.first()).map_or(parent.as_str(), |d| d.2.name.as_str());
+            for (p, e, m) in namesakes.get(named).into_iter().flatten() {
                 if !(*p == path && m.line == s.line) && inside(p, m) && scopes.overrides((path, s), (p, m)) && scopes.overridable(p, m) {
                     found.push((target(p, e, m), m.decl || info.is_abstract));
                 }
@@ -869,7 +913,7 @@ fn supertype_tree<'a>(scopes: &mut Scopes<'a>, class: Decl<'a>, seen: &mut HashS
         }
         *budget -= 1;
         let decl = parent_declaration(scopes, class, parent);
-        let mut node = type_node(parent, decl);
+        let mut node = type_node(decl.map_or(parent.as_str(), |d| d.2.name.as_str()), decl);
         if let Some(d) = decl.filter(|d| seen.insert((d.0, d.2.line))) {
             node.children = supertype_tree(scopes, d, seen, budget);
         }
@@ -998,7 +1042,7 @@ pub fn method_hierarchy(index: &ProjectIndex, owner: &str, at: Option<At>, metho
                 continue;
             }
             if member_in(index, decl, method).is_some() {
-                name = parent;
+                name = decl.2.name.clone();
                 top = Some(decl);
                 continue 'up;
             }
@@ -1041,6 +1085,49 @@ mod tests {
             .into_iter()
             .map(|m| (m.line, m.kind, m.targets.iter().map(|t| format!("{}:{}", t.path, t.line)).collect()))
             .collect()
+    }
+
+    #[test]
+    fn follows_type_and_import_aliases() {
+        let files = [
+            ("base.kt", "package a\ninterface OnEvent {\n    fun fire()\n}\nopen class Base {\n    open fun go() {}\n}\ntypealias Listener = OnEvent\ntypealias Handler = (Int) -> Unit\n"),
+            ("t.kt", "package a\nclass T : Listener {\n    override fun fire() {}\n}\n"),
+            ("i.kt", "package b\nimport a.Base as Root\nclass I : Root() {\n    override fun go() {}\n}\n"),
+            // Namesakes of both, which neither means.
+            ("other.kt", "package c\nopen class Base {\n    open fun go() {}\n}\ninterface OnEvent {\n    fun fire()\n}\n"),
+            // An alias whose name is also a class's: what extends it isn't below OnEvent.
+            ("own.kt", "package d\ntypealias Sink = a.OnEvent\n"),
+            ("sink.kt", "package e\nopen class Sink\nclass S : Sink() {\n    fun fire() {}\n}\n"),
+        ];
+        let mut index = index_of(&files.map(|(path, text)| (path, Lang::Kotlin, text)));
+        // Namesakes are told apart by their files' packages and imports.
+        index.root = std::env::temp_dir().join(format!("junction-alias-supers-{}", std::process::id()));
+        std::fs::create_dir_all(&index.root).unwrap();
+        for (path, text) in files {
+            std::fs::write(index.root.join(path), text).unwrap();
+        }
+        let root = index.root.clone();
+        let read = move |path: &str| std::fs::read_to_string(root.join(path)).ok();
+        let marks = |index: &ProjectIndex, path: &str| -> Vec<(u32, Vec<String>)> {
+            marks_with(index, path, &declared(index, path), None, &read).into_iter().map(|m| (m.line, m.targets.iter().map(|t| format!("{}:{}", t.path, t.line)).collect())).collect()
+        };
+        let supers = |index: &ProjectIndex, path: &str, line: u32| {
+            let text = read(path).unwrap();
+            super_targets(index, path, &text, &declared(index, path), line).map(|(of, targets)| (of, targets.iter().map(|t| format!("{}:{}", t.path, t.line)).collect::<Vec<_>>()))
+        };
+        let at = |path: &str, line: u32| format!("{path}:{line}");
+        let down = marks(&index, "base.kt");
+        let below = |line: u32| down.iter().find(|m| m.0 == line).map(|m| m.1.clone()).unwrap_or_default();
+        assert_eq!(below(1), [at("t.kt", 1)]);
+        assert_eq!(below(2), [at("t.kt", 2)]);
+        assert_eq!(below(4), [at("i.kt", 2)]);
+        assert_eq!(below(5), [at("i.kt", 3)]);
+        assert_eq!(marks(&index, "other.kt"), []);
+        assert_eq!(supers(&index, "t.kt", 1), Some((SuperOf::Class, vec![at("base.kt", 1)])));
+        assert_eq!(supers(&index, "t.kt", 2), Some((SuperOf::Method, vec![at("base.kt", 2)])));
+        assert_eq!(supers(&index, "i.kt", 2), Some((SuperOf::Class, vec![at("base.kt", 4)])));
+        assert_eq!(supers(&index, "i.kt", 3), Some((SuperOf::Method, vec![at("base.kt", 5)])));
+        let _ = std::fs::remove_dir_all(&index.root);
     }
 
     fn supers(index: &ProjectIndex, path: &str, line: u32) -> Option<(SuperOf, Vec<String>)> {

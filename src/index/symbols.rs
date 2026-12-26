@@ -1136,7 +1136,52 @@ fn declared_in(lang: Lang, text: &str, tree: &Tree) -> Declared {
     let mut out = Declared::default();
     let mut walker = Walker { lang, text, kinds: kinds(lang, tree), containers: Vec::new(), within: None, out: &mut out.symbols, anonymous: &mut out.anonymous };
     walker.walk(&mut tree.walk(), false);
+    if lang == Lang::Kotlin {
+        name_imported_aliases(text, &mut out);
+    }
     out
+}
+
+/// `import a.Base as Root`: a class extending `Root` extends `Base`, which is
+/// what the index is searched by.
+fn name_imported_aliases(text: &str, declared: &mut Declared) {
+    if !text.contains(" as ") {
+        return;
+    }
+    let aliases: std::collections::HashMap<String, String> = crate::domain::imports::header(text)
+        .imports
+        .into_iter()
+        .filter_map(|(alias, qualified)| {
+            let name = qualified.rsplit('.').next()?;
+            (name != alias).then(|| (alias, name.to_owned()))
+        })
+        .collect();
+    if aliases.is_empty() {
+        return;
+    }
+    let classes = declared.anonymous.iter_mut().map(|a| &mut a.class.supers);
+    for supers in declared.symbols.iter_mut().map(|s| &mut s.supers).chain(classes) {
+        for name in supers {
+            let (prefix, written) = match name.strip_prefix(EXTENDS) {
+                Some(written) => (EXTENDS, written),
+                None => ("", name.as_str()),
+            };
+            if let Some(real) = aliases.get(written) {
+                *name = format!("{prefix}{real}");
+            }
+        }
+    }
+}
+
+/// The class a `typealias` names (`OnEvent` of `= a.OnEvent<String>?`); none
+/// for a function type.
+fn aliased_class(declaration: &str) -> Option<String> {
+    let (_, target) = declaration.split_once('=')?;
+    let target = target.split("//").next()?.trim();
+    let head = target.split(['<', '?', ' ', '\n']).next()?;
+    let name = head.rsplit('.').next()?;
+    let is_name = name.starts_with(char::is_uppercase) && name.chars().all(|c| c.is_alphanumeric() || c == '_');
+    (is_name && !target.contains("->")).then(|| name.to_owned())
 }
 
 /// What the walk does with a node, by its kind's id: a file has far more
@@ -1322,6 +1367,9 @@ impl Walker<'_> {
             vec![format!("{EXTENDS}{class}")]
         } else if rule.container && kind != K::Namespace && kind != K::Module {
             self.supertypes(node)
+        } else if self.lang == Lang::Kotlin && node.kind() == "type_alias" {
+            // So a class extending the alias is found below what it names.
+            aliased_class(self.text_of(node)).into_iter().collect()
         } else if kind.is_callable() {
             self.impl_trait(node).into_iter().collect()
         } else {

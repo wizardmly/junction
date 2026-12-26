@@ -14,10 +14,10 @@ use super::bridge::{self, BridgeItem};
 use super::libraries::ExternalIndex;
 use super::lang::Lang;
 use super::anonymous::{self, Anonymous};
-use super::symbols::{self, Declared, Symbol};
+use super::symbols::{self, Declared, Symbol, SymbolKind};
 
 /// Bumped whenever extraction or the cache format changes, so stale caches are rebuilt.
-const CACHE_VERSION: u32 = 22;
+const CACHE_VERSION: u32 = 23;
 /// Larger files are generated or vendored; skipping them keeps indexing fast.
 const MAX_FILE_SIZE: u64 = 2 * 1024 * 1024;
 
@@ -664,8 +664,31 @@ impl ProjectIndex {
         })
     }
 
-    /// The symbols that name `parent` as a supertype: the project's, then the libraries'.
+    /// The symbols that name `parent`, or a `typealias` of it, as a
+    /// supertype: the project's, then the libraries'.
     pub fn subtypes_of<'a>(&'a self, parent: &str) -> impl Iterator<Item = (&'a str, &'a FileEntry, &'a Symbol)> + 'a {
+        let mut names = vec![parent.to_owned()];
+        let mut next = 0;
+        while next < names.len() && names.len() < 8 {
+            for (_, _, s) in self.naming(&names[next]) {
+                if s.kind == SymbolKind::TypeAlias && !names.contains(&s.name) && self.only_means(&s.name, &names[next]) {
+                    names.push(s.name.clone());
+                }
+            }
+            next += 1;
+        }
+        names.into_iter().flat_map(move |name| self.naming(&name)).filter(|(_, _, s)| s.kind != SymbolKind::TypeAlias)
+    }
+
+    /// Whether every type called `alias` is a `typealias` of `target`: a
+    /// class or another alias of that name, and a supertype written so can't
+    /// be told apart.
+    fn only_means(&self, alias: &str, target: &str) -> bool {
+        self.symbols_named(alias).all(|(_, _, s)| !s.kind.is_type() || s.kind == SymbolKind::TypeAlias && s.supers.first().is_some_and(|t| t == target))
+    }
+
+    /// The symbols with `parent` among their [`Symbol::supers`].
+    fn naming<'a>(&'a self, parent: &str) -> impl Iterator<Item = (&'a str, &'a FileEntry, &'a Symbol)> + use<'a> {
         let project = self.subtypes.get(parent).into_iter().flatten().filter_map(|(path, i)| {
             let (path, entry) = self.files.get_key_value(&**path)?;
             Some((path.as_str(), entry, entry.symbols.get(*i as usize)?))
