@@ -565,7 +565,11 @@ impl CodeModel for IndexCodeModel<'_> {
         let inherited = (self.jvm() && receivers.is_some()).then(|| self.classes_around(text, start));
         let classes = self.jvm().then(|| self.class_paths_around(text, start));
         let in_type = self.lang == Lang::Kotlin && receivers.is_none() && reference.is_none() && !in_comment_or_string && crate::index::kotlin_syntax::in_type(text, self.path.ends_with(".kts"), start, offset);
-        let declaration = self.lang == Lang::Kotlin && !self.path.ends_with(".kts") && receivers.is_none() && reference.is_none() && !in_comment_or_string && crate::index::kotlin_syntax::declares(text, start);
+        let declaration = receivers.is_none() && reference.is_none() && !in_comment_or_string && match self.lang {
+            Lang::Kotlin => !self.path.ends_with(".kts") && crate::index::kotlin_syntax::declares(text, start),
+            Lang::Java => crate::index::java_syntax::member_start(text, start),
+            _ => false,
+        };
         CodeContext { declaration, in_type, prefix: start..offset, member_access: receivers.is_some(), receivers: receivers.unwrap_or_default(), value_types, type_access, reference, inherited, classes, as_declared: false, in_comment_or_string, package, imports, implicit_packages }
     }
 
@@ -2226,6 +2230,26 @@ mod tests {
         // An anonymous class's.
         let anonymous = names("    void f() {\n        Object o = new View.OnClickListener() {\n            onC|\n        };\n    }");
         assert_eq!(anonymous.first().map(String::as_str), Some("public void onClick"), "{anonymous:?}");
+    }
+
+    #[test]
+    fn a_java_member_starts_with_no_value() {
+        let screen = "package mem;\n\npublic class Screen {\n    public void cancel() {}\n    protected int count;\n}\n";
+        let (_dir, index) = project(&[("mem/Screen.java", screen)]);
+        let model = IndexCodeModel::new(&index, Lang::Java, "mem/Main.java");
+        let names = |body: &str| -> Vec<String> {
+            let text = format!("package mem;\n\nclass Main extends Screen {{\n    String caption;\n    void clear() {{}}\n{body}\n}}\n");
+            let at = text.find('|').unwrap();
+            let items = complete_code::complete(&model, &text.replacen('|', "", 1), at, false, Some(ImportStyle::Java)).items;
+            items.into_iter().filter(|c| c.candidate.overriding.is_none()).map(|c| c.candidate.name).collect()
+        };
+        for body in ["    c|", "    private c|", "    Object o = new Object() {\n        c|\n    };"] {
+            let found = names(body);
+            assert!(found.contains(&"class".to_owned()) && !found.iter().any(|n| ["clear", "caption", "cancel", "count"].contains(&n.as_str())), "{body}: {found:?}");
+        }
+        // A value's and a statement's places keep them.
+        assert!(names("    int x = c|").contains(&"count".to_owned()));
+        assert!(names("    void f() {\n        c|\n    }").contains(&"cancel".to_owned()));
     }
 
     #[test]

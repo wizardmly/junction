@@ -277,7 +277,8 @@ pub struct CodeContext {
     pub as_declared: bool,
     /// A type's name goes there, in Kotlin.
     pub in_type: bool,
-    /// A declaration starts there, where only keywords are listed.
+    /// A declaration starts there, where no value is used: in Kotlin only
+    /// keywords are listed, in Java types too.
     pub declaration: bool,
     /// In a comment or a string: no popup.
     pub in_comment_or_string: bool,

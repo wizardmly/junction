@@ -283,6 +283,21 @@ pub fn keywords(text: &str, at: usize, wanted: &dyn Fn(&str) -> bool) -> Vec<&'s
     found
 }
 
+/// Whether a member or a type starts at `at`: in a type's body or outside
+/// every type, past its annotations and modifiers. No value is written there.
+pub fn member_start(text: &str, at: usize) -> bool {
+    let before = &text[..at];
+    let source = Source { text: before, code: tokens(before).0 };
+    let frames = source.scopes();
+    let Some(frame) = frames.last() else { return false };
+    let names = frame.scope == Scope::Body(Type::Enum) && !frame.members;
+    frame.open.is_empty()
+        && matches!(frame.scope, Scope::Top | Scope::Body(_))
+        && !names
+        && source.code.last().is_none_or(|t| !matches!(t.kind, T::At | T::Import | T::Package | T::Dot))
+        && source.plain(frame.start, source.code.len()).iter().all(|&i| modifier(&source, i).is_some())
+}
+
 fn place(source: &Source) -> Vec<&'static str> {
     let code = &source.code;
     let n = code.len();
@@ -724,6 +739,20 @@ mod tests {
         assert_eq!(of("enum E {\n    A;\n    |", &["public", "int"]), ["public", "int"]);
         assert_eq!(at("class A {\n    int |"), Vec::<&str>::new());
         assert_eq!(at("class A {\n    String name|"), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn where_members_start() {
+        let starts = |text: &str| {
+            let caret = text.find('|').unwrap();
+            member_start(&text.replacen('|', "", 1), caret)
+        };
+        for text in ["class A {\n    |", "class A {\n    void f() {}\n    @Override\n    private |", "class A {\n    Object o = new Object() {\n        |"] {
+            assert!(starts(text), "{text}");
+        }
+        for text in ["class A {\n    int |", "class A {\n    int x = |", "class A {\n    void f() {\n        |", "class A {\n    void f(|", "class A {\n    static {\n        |", "enum E {\n    |", "class A {\n    @|", "import |"] {
+            assert!(!starts(text), "{text}");
+        }
     }
 
     #[test]

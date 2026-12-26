@@ -17,7 +17,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 pub use colors::colors;
-pub use keywords::keywords;
+pub use keywords::{keywords, member_start};
 pub use names::{Kind, Unsure};
 use lexer::{T, Token, Unclosed};
 use names::{Names, NamesMark};
