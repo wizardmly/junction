@@ -247,7 +247,8 @@ impl ModuleGraph {
         self.modules
             .iter()
             .enumerate()
-            .filter(|(_, m)| m.dir.is_empty() || path.starts_with(&format!("{}/", m.dir)))
+            // Asked for every candidate of every name: nothing is allocated.
+            .filter(|(_, m)| m.dir.is_empty() || path.strip_prefix(m.dir.as_str()).is_some_and(|rest| rest.starts_with('/')))
             .max_by_key(|(_, m)| m.dir.len())
             .map(|(i, _)| i)
     }
