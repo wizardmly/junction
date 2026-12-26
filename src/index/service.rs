@@ -1381,11 +1381,11 @@ impl CodeIndex {
 
     /// The project's classes inheriting from the class `name`, directly or
     /// not (`ClassInheritorsSearch`, deep): what Rename inheritors offers.
-    pub fn inheritors_of(&self, name: String, cx: &App) -> Task<Vec<Target>> {
+    pub fn inheritors_of(&self, name: String, path: String, cx: &App) -> Task<Vec<Target>> {
         let index = self.index.clone();
         cx.background_spawn(async move {
             let Ok(index) = index.read() else { return Vec::new() };
-            super::hierarchy::inheritors(&index, &name)
+            super::hierarchy::inheritors(&index, &name, &path)
         })
     }
 
