@@ -23,7 +23,7 @@ use gpui_kit::{
 };
 
 use crate::index::call_hierarchy::{CallNode, caller_at};
-use crate::index::hierarchy::{MethodMark, TypeNode, TypeView};
+use crate::index::hierarchy::{At, MethodMark, TypeNode, TypeView};
 use crate::index::lang::Lang;
 use crate::index::service::CodeIndex;
 use crate::theme::ActivePalette as _;
@@ -127,6 +127,8 @@ impl CallScope {
 /// nodes folded.
 struct Types {
     name: String,
+    /// Which declaration of that name.
+    at: Option<At>,
     view: TypeView,
     /// A Method Hierarchy's method; the views don't apply then.
     method: Option<String>,
@@ -171,10 +173,10 @@ impl HierarchyView {
     }
 
     /// Type Hierarchy of the type named `name`.
-    pub fn type_hierarchy(&mut self, name: String, cx: &mut Context<Self>) {
+    pub fn type_hierarchy(&mut self, name: String, at: Option<At>, cx: &mut Context<Self>) {
         self.root = None;
         self.types_scope();
-        self.types = Some(Types { name, view: TypeView::Type, method: None, tree: None, collapsed: HashSet::new() });
+        self.types = Some(Types { name, at, view: TypeView::Type, method: None, tree: None, collapsed: HashSet::new() });
         self.load_types(cx);
     }
 
@@ -186,7 +188,8 @@ impl HierarchyView {
         let (owner, method) = caller.name.rsplit_once('.').ok_or("No method of a class at the caret")?;
         self.root = None;
         self.types_scope();
-        self.types = Some(Types { name: owner.to_owned(), view: TypeView::Type, method: Some(method.to_owned()), tree: None, collapsed: HashSet::new() });
+        let at = self.index.read(cx).declaration_at(path, text, caller.offset, owner);
+        self.types = Some(Types { name: owner.to_owned(), at, view: TypeView::Type, method: Some(method.to_owned()), tree: None, collapsed: HashSet::new() });
         self.load_types(cx);
         Ok(())
     }
@@ -210,27 +213,28 @@ impl HierarchyView {
         let Some(types) = self.types.as_mut() else { return };
         types.tree = None;
         types.collapsed.clear();
-        let (name, view) = (types.name.clone(), types.view);
+        let (name, at, view) = (types.name.clone(), types.at.clone(), types.view);
         let task = match types.method.clone() {
-            Some(method) => self.index.read(cx).method_hierarchy(name.clone(), method, cx),
-            None => self.index.read(cx).type_hierarchy(name.clone(), view, cx),
+            Some(method) => self.index.read(cx).method_hierarchy(name.clone(), at.clone(), method, cx),
+            None => self.index.read(cx).type_hierarchy(name.clone(), at.clone(), view, cx),
         };
         self._tasks.push(cx.spawn(async move |this, cx| {
             let tree = task.await;
             this.update(cx, |this, cx| {
-                let Some(types) = this.types.as_mut().filter(|t| t.name == name && t.view == view) else { return };
+                let Some(types) = this.types.as_mut().filter(|t| t.name == name && t.at == at && t.view == view) else { return };
                 // The type itself selected, as IntelliJ opens it.
-                fn find(n: &TypeNode, name: &str, at: Vec<usize>) -> Option<Vec<usize>> {
-                    if n.name == name {
-                        return Some(at);
+                fn find(n: &TypeNode, name: &str, decl: Option<&At>, path: Vec<usize>) -> Option<Vec<usize>> {
+                    if n.name == name && decl.is_none_or(|(file, line)| n.target.as_ref().is_some_and(|t| t.path == *file && t.line == *line)) {
+                        return Some(path);
                     }
                     n.children.iter().enumerate().find_map(|(i, c)| {
-                        let mut at = at.clone();
-                        at.push(i);
-                        find(c, name, at)
+                        let mut path = path.clone();
+                        path.push(i);
+                        find(c, name, decl, path)
                     })
                 }
-                this.selected = find(&tree, &name, Vec::new()).unwrap_or_default();
+                // A method's hierarchy may start above the type: by name then.
+                this.selected = find(&tree, &name, at.as_ref(), Vec::new()).or_else(|| find(&tree, &name, None, Vec::new())).unwrap_or_default();
                 types.tree = Some(tree);
                 cx.notify();
             })

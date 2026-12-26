@@ -15,6 +15,7 @@ use crate::domain::overrides::{may_override, parameter_type};
 
 use super::anonymous::{self, Anonymous};
 use super::kotlin_signature::type_params;
+use super::lang::Lang;
 use super::nav::Target;
 use super::store::{FileEntry, ProjectIndex};
 use super::symbols::{Declared, Symbol, SymbolKind};
@@ -697,7 +698,7 @@ pub fn super_targets(index: &ProjectIndex, path: &str, text: &str, declared: &De
         for name in &s.supers {
             let decls: Vec<Decl> = match scopes.meant(path, Some(s.line), name) {
                 Some(decls) => decls,
-                None => declaration(index, name).into_iter().collect(),
+                None => declaration(index, name, None).into_iter().collect(),
             };
             for (p, e, t) in decls {
                 if !(p == path && t.line == s.line) && !targets.iter().any(|x| x.path == p && x.line == t.line) {
@@ -757,32 +758,65 @@ pub enum MethodMark {
     ShouldDefine,
 }
 
-/// A type's declaration: the project's first, then the libraries'.
-fn declaration<'a>(index: &'a ProjectIndex, name: &str) -> Option<(&'a str, &'a FileEntry, &'a Symbol)> {
-    index.symbols_named(name).find(|(_, _, s)| is_class_like(s.kind))
+/// A type's declaration as (file, line), to tell namesakes apart.
+pub type At = (String, u32);
+
+/// The declaration named `name` that a hierarchy at `offset` of this file
+/// is for: the one declared on that line, the one Go to Declaration finds,
+/// else the one around the caret. None when none of them says.
+pub fn declaration_at(index: &ProjectIndex, path: &str, lang: Lang, text: &str, offset: usize, name: &str) -> Option<At> {
+    let (line, _) = super::nav::position(text, offset);
+    let declared = super::symbols::declared(lang, text).symbols;
+    let named = || declared.iter().filter(|s| is_class_like(s.kind) && s.name == name);
+    if let Some(s) = named().find(|s| s.line == line) {
+        return Some((path.to_owned(), s.line));
+    }
+    let used = super::nav::definitions(index, path, lang, text, offset)
+        .into_iter()
+        .find(|t| index.symbols_named(name).any(|(p, _, s)| is_class_like(s.kind) && p == t.path && s.line == t.line));
+    used.map(|t| (t.path, t.line)).or_else(|| named().filter(|s| s.line <= line && line <= s.end_line).max_by_key(|s| s.line).map(|s| (path.to_owned(), s.line)))
 }
 
-fn type_node(index: &ProjectIndex, name: &str) -> TypeNode {
-    let decl = declaration(index, name);
+/// A type's declaration: the one at `at`, else the project's first, then
+/// the libraries'.
+fn declaration<'a>(index: &'a ProjectIndex, name: &str, at: Option<&At>) -> Option<Decl<'a>> {
+    let all = || index.symbols_named(name).filter(|(_, _, s)| is_class_like(s.kind));
+    at.and_then(|(path, line)| all().find(|(p, _, s)| p == path && s.line == *line)).or_else(|| all().next())
+}
+
+/// The declaration the supertype `parent` of `class` means; none for one
+/// that isn't indexed.
+fn parent_declaration<'a>(scopes: &mut Scopes<'a>, class: Decl<'a>, parent: &str) -> Option<Decl<'a>> {
+    match scopes.meant(class.0, Some(class.2.line), parent) {
+        Some(meant) => meant.first().copied(),
+        None => declaration(scopes.index, parent, None),
+    }
+}
+
+fn type_node(name: &str, decl: Option<Decl>) -> TypeNode {
     TypeNode {
         name: name.to_owned(),
         target: decl.map(|(p, e, s)| target(p, e, s)),
         symbol: decl.map(|(_, _, s)| s.clone()),
-        kotlin: decl.is_some_and(|(_, e, _)| e.lang == super::lang::Lang::Kotlin),
+        kotlin: decl.is_some_and(|(_, e, _)| e.lang == Lang::Kotlin),
         children: Vec::new(),
         method: None,
         package: None,
     }
 }
 
-fn subtype_tree(index: &ProjectIndex, name: &str, seen: &mut HashSet<String>, budget: &mut usize) -> Vec<TypeNode> {
-    let mut found: Vec<(&str, &FileEntry, &Symbol)> = Vec::new();
+fn subtype_tree<'a>(scopes: &mut Scopes<'a>, name: &str, decl: Option<Decl<'a>>, seen: &mut HashSet<(&'a str, u32)>, budget: &mut usize) -> Vec<TypeNode> {
+    let index = scopes.index;
+    let mut found: Vec<Decl> = Vec::new();
     for (p, e, s) in index.subtypes_of(name) {
         if is_class_like(s.kind) && !found.iter().any(|(fp, _, fs)| *fp == p && fs.line == s.line) {
             found.push((p, e, s));
         }
     }
     found.extend(index.anonymous_subtypes_of(name).map(|(p, e, a)| (p, e, &a.class)));
+    if let Some((path, _, class)) = decl {
+        found.retain(|(p, _, s)| scopes.refers_to(p, s.line, name, path, class.line));
+    }
     found.sort_by(|a, b| (ProjectIndex::is_external(a.0), &a.2.name).cmp(&(ProjectIndex::is_external(b.0), &b.2.name)));
     let mut out = Vec::new();
     for (p, e, s) in found {
@@ -790,26 +824,26 @@ fn subtype_tree(index: &ProjectIndex, name: &str, seen: &mut HashSet<String>, bu
             break;
         }
         *budget -= 1;
-        let mut node = TypeNode { name: s.name.clone(), target: Some(target(p, e, s)), symbol: Some(s.clone()), kotlin: e.lang == super::lang::Lang::Kotlin, children: Vec::new(), method: None, package: None };
-        if !is_anonymous(s) && seen.insert(s.name.clone()) {
-            node.children = subtype_tree(index, &s.name, seen, budget);
+        let mut node = type_node(&s.name, Some((p, e, s)));
+        if !is_anonymous(s) && seen.insert((p, s.line)) {
+            node.children = subtype_tree(scopes, &s.name, Some((p, e, s)), seen, budget);
         }
         out.push(node);
     }
     out
 }
 
-fn supertype_tree(index: &ProjectIndex, name: &str, seen: &mut HashSet<String>, budget: &mut usize) -> Vec<TypeNode> {
-    let supers = declaration(index, name).map(|(_, _, s)| s.supers.clone()).unwrap_or_default();
+fn supertype_tree<'a>(scopes: &mut Scopes<'a>, class: Decl<'a>, seen: &mut HashSet<(&'a str, u32)>, budget: &mut usize) -> Vec<TypeNode> {
     let mut out = Vec::new();
-    for parent in supers {
+    for parent in &class.2.supers {
         if *budget == 0 {
             break;
         }
         *budget -= 1;
-        let mut node = type_node(index, &parent);
-        if seen.insert(parent.clone()) {
-            node.children = supertype_tree(index, &parent, seen, budget);
+        let decl = parent_declaration(scopes, class, parent);
+        let mut node = type_node(parent, decl);
+        if let Some(d) = decl.filter(|d| seen.insert((d.0, d.2.line))) {
+            node.children = supertype_tree(scopes, d, seen, budget);
         }
         out.push(node);
     }
@@ -818,15 +852,13 @@ fn supertype_tree(index: &ProjectIndex, name: &str, seen: &mut HashSet<String>, 
 
 /// A type's superclass: the first supertype that isn't an interface (one
 /// not found counts, as Kotlin lists the class first).
-fn superclass(index: &ProjectIndex, name: &str) -> Option<String> {
-    let (_, _, s) = declaration(index, name)?;
-    if is_abstract(s.kind) {
+fn superclass<'a>(scopes: &mut Scopes<'a>, class: Decl<'a>) -> Option<(String, Option<Decl<'a>>)> {
+    if is_abstract(class.2.kind) {
         return None;
     }
-    s.supers.iter().find(|p| declaration(index, p).is_none_or(|(_, _, d)| !is_abstract(d.kind))).cloned()
+    class.2.supers.iter().map(|p| (p.clone(), parent_declaration(scopes, class, p))).find(|(_, d)| d.is_none_or(|(_, _, s)| !is_abstract(s.kind)))
 }
 
-/// The hierarchy of the type named `name`, in one of the three views.
 /// Reads each Kotlin / Java type's package from its file, once a file.
 fn fill_packages(index: &ProjectIndex, node: &mut TypeNode, read: &mut HashMap<String, Option<String>>) {
     if let Some(path) = node.target.as_ref().map(|t| t.path.clone()).filter(|p| is_jvm(p)) {
@@ -837,31 +869,37 @@ fn fill_packages(index: &ProjectIndex, node: &mut TypeNode, read: &mut HashMap<S
     }
 }
 
-pub fn type_hierarchy(index: &ProjectIndex, name: &str, view: TypeView) -> TypeNode {
-    let mut seen = HashSet::from([name.to_owned()]);
+/// The hierarchy of the type named `name`, declared at `at` when known, in
+/// one of the three views.
+pub fn type_hierarchy(index: &ProjectIndex, name: &str, at: Option<At>, view: TypeView) -> TypeNode {
+    let read = |p: &str| read_text(index, p);
+    let mut scopes = Scopes::new(index, &read);
+    let decl = declaration(index, name, at.as_ref());
+    let mut seen: HashSet<(&str, u32)> = decl.iter().map(|(p, _, s)| (*p, s.line)).collect();
     let mut budget = LIMIT;
-    let mut node = type_node(index, name);
+    let mut node = type_node(name, decl);
     match view {
-        TypeView::Supertypes => node.children = supertype_tree(index, name, &mut seen, &mut budget),
-        TypeView::Subtypes => node.children = subtype_tree(index, name, &mut seen, &mut budget),
+        TypeView::Supertypes => node.children = decl.map(|d| supertype_tree(&mut scopes, d, &mut seen, &mut budget)).unwrap_or_default(),
+        TypeView::Subtypes => node.children = subtype_tree(&mut scopes, name, decl, &mut seen, &mut budget),
         TypeView::Type => {
-            node.children = subtype_tree(index, name, &mut seen, &mut budget);
-            let mut at = name.to_owned();
-            while let Some(parent) = superclass(index, &at) {
-                if !seen.insert(parent.clone()) {
+            node.children = subtype_tree(&mut scopes, name, decl, &mut seen, &mut budget);
+            let mut at = decl;
+            let mut up_to: HashSet<(&str, u32)> = decl.iter().map(|(p, _, s)| (*p, s.line)).collect();
+            while let Some((parent, above)) = at.and_then(|d| superclass(&mut scopes, d)) {
+                if above.is_some_and(|d| !up_to.insert((d.0, d.2.line))) {
                     break;
                 }
-                let mut up = type_node(index, &parent);
+                let mut up = type_node(&parent, above);
                 up.children = vec![node];
                 node = up;
-                at = parent;
+                at = above;
             }
             // A class's chain starts at Any (Kotlin) / Object (Java), as
             // IntelliJ shows it; an interface's doesn't.
             let class = node.symbol.as_ref().is_some_and(|s| !is_abstract(s.kind) && s.kind != SymbolKind::Enum);
             let root = if node.kotlin { "Any" } else { "Object" };
-            if class && node.name != root && !seen.contains(root) {
-                let mut top = type_node(index, root);
+            if class && node.name != root {
+                let mut top = type_node(root, declaration(index, root, None));
                 top.children = vec![node];
                 node = top;
             }
@@ -876,10 +914,24 @@ fn member_of<'a>(index: &'a ProjectIndex, owner: &str, method: &str) -> Option<(
     index.symbols_named(method).find(|(_, e, m)| is_member(m.kind) && owner_of(m) == Some(owner) && e.anonymous_of(m).is_none())
 }
 
+/// The member `method` declared in this class itself.
+fn member_in<'a>(index: &'a ProjectIndex, (path, entry, class): Decl<'a>, method: &str) -> Option<Decl<'a>> {
+    // Elsewhere members can be outside the type's lines (`impl`, categories).
+    if !is_jvm(path) {
+        return member_of(index, &class.name, method);
+    }
+    let inside = |m: &&Symbol| m.name == method && is_member(m.kind) && owner_of(m) == Some(class.name.as_str()) && (class.line..=class.end_line).contains(&m.line) && entry.anonymous_of(m).is_none();
+    entry.symbols.iter().find(inside).map(|m| (path, entry, m))
+}
+
 /// The member `method` of a hierarchy's type.
 fn member_of_node<'a>(index: &'a ProjectIndex, node: &TypeNode, method: &str) -> Option<(&'a str, &'a FileEntry, &'a Symbol)> {
-    let (Some(class), Some(at)) = (node.symbol.as_ref().filter(|s| is_anonymous(s)), &node.target) else { return member_of(index, &node.name, method) };
+    let (Some(class), Some(at)) = (&node.symbol, &node.target) else { return member_of(index, &node.name, method) };
     let (path, entry) = index.files.get_key_value(&at.path)?;
+    if !is_anonymous(class) {
+        let class = entry.symbols.iter().find(|s| (s.line, s.col) == (class.line, class.col))?;
+        return member_in(index, (path.as_str(), entry, class), method);
+    }
     members_of(entry, class).into_iter().find(|m| m.name == method).map(|m| (path.as_str(), entry, m))
 }
 
@@ -901,29 +953,35 @@ fn mark_method(index: &ProjectIndex, node: &mut TypeNode, method: &str, must_def
     }
 }
 
-/// The Method Hierarchy of `method` in the type named `owner`: from the
-/// topmost supertype declaring it, every subtype, each marked.
-pub fn method_hierarchy(index: &ProjectIndex, owner: &str, method: &str) -> TypeNode {
-    let mut top = owner.to_owned();
-    let mut seen = HashSet::from([owner.to_owned()]);
-    'up: loop {
-        let mut queue: VecDeque<String> = declaration(index, &top).map(|(_, _, s)| s.supers.clone()).unwrap_or_default().into();
-        while let Some(parent) = queue.pop_front() {
-            if !seen.insert(parent.clone()) || seen.len() > 64 {
+/// The Method Hierarchy of `method` in the type named `owner`, declared at
+/// `at` when known: from the topmost supertype declaring it, every subtype,
+/// each marked.
+pub fn method_hierarchy(index: &ProjectIndex, owner: &str, at: Option<At>, method: &str) -> TypeNode {
+    let read = |p: &str| read_text(index, p);
+    let mut scopes = Scopes::new(index, &read);
+    let mut name = owner.to_owned();
+    let mut top = declaration(index, owner, at.as_ref());
+    let mut seen: HashSet<(String, Option<(&str, u32)>)> = HashSet::new();
+    'up: while let Some(from) = top {
+        let mut queue: VecDeque<(Decl, String)> = from.2.supers.iter().map(|p| (from, p.clone())).collect();
+        while let Some((class, parent)) = queue.pop_front() {
+            let Some(decl) = parent_declaration(&mut scopes, class, &parent) else { continue };
+            if seen.len() > 64 || !seen.insert((parent.clone(), Some((decl.0, decl.2.line)))) {
                 continue;
             }
-            if member_of(index, &parent, method).is_some() {
-                top = parent;
+            if member_in(index, decl, method).is_some() {
+                name = parent;
+                top = Some(decl);
                 continue 'up;
             }
-            queue.extend(declaration(index, &parent).map(|(_, _, s)| s.supers.clone()).unwrap_or_default());
+            queue.extend(decl.2.supers.iter().map(|p| (decl, p.clone())));
         }
         break;
     }
-    let mut node = type_node(index, &top);
-    let mut seen = HashSet::from([top.clone()]);
+    let mut node = type_node(&name, top);
+    let mut seen: HashSet<(&str, u32)> = top.iter().map(|(p, _, s)| (*p, s.line)).collect();
     let mut budget = LIMIT;
-    node.children = subtype_tree(index, &top, &mut seen, &mut budget);
+    node.children = subtype_tree(&mut scopes, &name, top, &mut seen, &mut budget);
     mark_method(index, &mut node, method, false);
     fill_packages(index, &mut node, &mut HashMap::new());
     node
@@ -991,6 +1049,38 @@ mod tests {
             .flat_map(|m| m.targets.into_iter().map(|t| (t.path, t.line)))
             .collect();
         assert_eq!(up, [("app/Sheet.kt".to_owned(), 3)]);
+    }
+
+    #[test]
+    fn hierarchies_tell_namesakes_apart() {
+        let job = "package app;\npublic class Job {\n  public interface Factory {\n    void create();\n  }\n}\n";
+        let view = "package app;\npublic class View {\n  public interface Factory {\n    void create();\n  }\n}\n";
+        let a = "package app\nclass A : Job.Factory {\n  override fun create() {}\n}\n";
+        let b = "package app\nclass B : View.Factory {\n  override fun create() {}\n}\n";
+        let mut index = index_of(&[("app/Job.java", Lang::Java, job), ("app/View.java", Lang::Java, view), ("app/A.kt", Lang::Kotlin, a), ("app/B.kt", Lang::Kotlin, b)]);
+        // The headers come from the files.
+        let root = std::env::temp_dir().join(format!("junction-hierarchy-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("app")).unwrap();
+        for (path, text) in [("app/Job.java", job), ("app/View.java", view), ("app/A.kt", a), ("app/B.kt", b)] {
+            std::fs::write(root.join(path), text).unwrap();
+        }
+        index.root = root.clone();
+
+        let below = |n: &TypeNode| n.children.iter().map(|c| c.name.clone()).collect::<Vec<_>>();
+        let factory = Some(("app/View.java".to_owned(), 2));
+        assert_eq!(below(&type_hierarchy(&index, "Factory", factory.clone(), TypeView::Subtypes)), ["B"]);
+        let up = type_hierarchy(&index, "B", None, TypeView::Supertypes);
+        assert_eq!(up.children[0].target.as_ref().unwrap().path, "app/View.java");
+        let methods = method_hierarchy(&index, "B", None, "create");
+        assert_eq!(methods.target.as_ref().unwrap().path, "app/View.java");
+        assert_eq!(below(&methods), ["B"]);
+        assert_eq!(below(&method_hierarchy(&index, "Factory", factory, "create")), ["B"]);
+        // What Ctrl+H means: a use, the declaration, or the class around.
+        let at = |path: &str, lang, text: &str, on: &str, name: &str| declaration_at(&index, path, lang, text, text.find(on).unwrap(), name);
+        assert_eq!(at("app/B.kt", Lang::Kotlin, b, "Factory {", "Factory"), Some(("app/View.java".to_owned(), 2)));
+        assert_eq!(at("app/View.java", Lang::Java, view, "Factory {", "Factory"), Some(("app/View.java".to_owned(), 2)));
+        assert_eq!(at("app/View.java", Lang::Java, view, "create", "Factory"), Some(("app/View.java".to_owned(), 2)));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1173,14 +1263,14 @@ mod tests {
         }
         let lines = |view| {
             let mut out = Vec::new();
-            show(&type_hierarchy(&index, "Square", view), 0, &mut out);
+            show(&type_hierarchy(&index, "Square", None, view), 0, &mut out);
             out
         };
         assert_eq!(lines(TypeView::Type), ["Any?", "  Base", "    Square", "      Tile"]);
         assert_eq!(lines(TypeView::Supertypes), ["Square", "  Base", "    Shape", "  Comparable?"]);
         assert_eq!(lines(TypeView::Subtypes), ["Square", "  Tile"]);
         let mut out = Vec::new();
-        show(&type_hierarchy(&index, "Shape", TypeView::Type), 0, &mut out);
+        show(&type_hierarchy(&index, "Shape", None, TypeView::Type), 0, &mut out);
         assert_eq!(out, ["Shape", "  Base", "    Disc", "    Square", "      Tile"]);
     }
 
@@ -1202,7 +1292,7 @@ mod tests {
             n.children.iter().for_each(|c| show(c, out));
         }
         let mut out = Vec::new();
-        show(&method_hierarchy(&index, "Square", "area"), &mut out);
+        show(&method_hierarchy(&index, "Square", None, "area"), &mut out);
         assert_eq!(out, ["+Shape", "-Base", "!Disc", "+Square", "-Tile"]);
     }
 }

@@ -1493,6 +1493,7 @@ Linux 实测（Xvfb，`ip` 工程）：光标在 `Cart.total` 上按 Ctrl+Alt+H�
 | Type Hierarchy：父类链（跳过接口）从上到下排到当前类型，下面是它的全部子类型；打开时选中当前类型 | ✅ |
 | Supertypes Hierarchy：当前类型继承 / 实现的全部类型，逐层向上；工程和库里找不到的类型灰色显示 | ✅ |
 | Subtypes Hierarchy：继承当前类型的全部类型，逐层向下（工程的在前，库的在后；2026-12-25 起包括匿名类） | ✅ |
+| 同名类型分开（2026-12-26）：三种视图按实际声明走父子类型（按 import、包、`Job.Factory` 这种带外层类名的写法认），嵌套的 `Factory`、`Callback` 不再混在一棵树里；光标在用处上时取 Go to Declaration 指向的那个。Linux 实测：`View.Factory` 上 Ctrl+H 只列 `ViewFactory` | ✅ |
 | 类 / 抽象类 / 接口 / 枚举 / object 图标（Kotlin 带角标），名称后显示所在文件；双击打开声明，箭头折叠 / 展开 | ✅ |
 | 类的父类链顶上是 `Any`（Kotlin）/ `Object`（Java），接口和枚举没有；库里索引到时可双击打开，否则灰色 | ✅ |
 | 按包显示位置、作用域过滤（2026-10-29）：Kotlin / Java 类型名后显示包名 `(com.example.store)`（默认包不显示，其他语言仍是文件名）；工具栏和 Call Hierarchy 同一个作用域下拉框（All / Project Production Files / Project Test Files），工程外的类型和通往当前类型的那条链总是显示。Linux 实测：`Store` 的 Type Hierarchy 下有 `DiskStore (com.example.store)` 和测试目录里的 `FakeStore (com.example)`，Production 下只剩 DiskStore，Test 下只剩 FakeStore | ✅ |
@@ -1509,7 +1510,7 @@ Linux 实测（Xvfb，`ip` 工程里的 Shapes.kt：`Shape` ← `Base` ← `Squa
 | 红色 − | 没有定义，从父类继承 |
 | 红色 ! | 没有定义但应该定义：上层是接口或抽象方法、到这里还没有实现、而这个类不是抽象的 |
 
-代码：`src/index/hierarchy.rs`（`method_hierarchy`）、`src/ui/hierarchy_view.rs`。Find Action 里也有 Method Hierarchy。
+代码：`src/index/hierarchy.rs`（`method_hierarchy`）、`src/ui/hierarchy_view.rs`。Find Action 里也有 Method Hierarchy。2026-12-26 起和 Type Hierarchy 一样按实际声明走父子类型，同名类型的方法不混进来（接口方法断点找实现也用它）。
 
 Linux 实测（Xvfb，Shapes.kt：`interface Shape { fun area() }`、`abstract class Base : Shape`、`Square : Base()` 实现 area、`Tile : Square()`、`Disc : Base()`）：光标在 `Square.area` 上按 Ctrl+Shift+H，显示 `+Shape › −Base › (!Disc, +Square › −Tile)`，选中 Square。
 

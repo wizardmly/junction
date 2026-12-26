@@ -413,13 +413,16 @@ impl DebugService {
         let owner = owner.rsplit('.').next().unwrap_or(owner).to_owned();
         let Some(root) = index.read(cx).root().map(Path::to_path_buf) else { return none() };
         let method_name = method.clone();
-        let tree = index.read(cx).method_hierarchy(owner.clone(), method, cx);
+        let relative = Path::new(&saved.file).strip_prefix(&root).map(|p| p.to_string_lossy().replace('\\', "/")).unwrap_or_else(|_| saved.file.clone());
+        let at = index.read(cx).declaration_at(&relative, &text, offset, &owner);
+        let tree = index.read(cx).method_hierarchy(owner.clone(), at.clone(), method, cx);
         cx.background_spawn(async move {
-            use crate::index::hierarchy::{MethodMark, TypeNode};
+            use crate::index::hierarchy::{At, MethodMark, TypeNode};
             // The subtree under the owner (the hierarchy starts at the
             // topmost type declaring the method).
-            fn find<'a>(n: &'a TypeNode, name: &str) -> Option<&'a TypeNode> {
-                if n.name == name { Some(n) } else { n.children.iter().find_map(|c| find(c, name)) }
+            fn find<'a>(n: &'a TypeNode, name: &str, at: Option<&At>) -> Option<&'a TypeNode> {
+                let meant = at.is_none_or(|(path, line)| n.target.as_ref().is_some_and(|t| t.path == *path && t.line == *line));
+                if n.name == name && meant { Some(n) } else { n.children.iter().find_map(|c| find(c, name, at)) }
             }
             fn collect(n: &TypeNode, root: &Path, out: &mut Vec<Implementation>) {
                 for c in &n.children {
@@ -438,7 +441,7 @@ impl DebugService {
             }
             let tree = tree.await;
             let mut out = Vec::new();
-            if let Some(owner) = find(&tree, &owner) {
+            if let Some(owner) = find(&tree, &owner, at.as_ref()) {
                 collect(owner, &root, &mut out);
             }
             // The lambdas implementing it, as IntelliJ's breakpoint on a
