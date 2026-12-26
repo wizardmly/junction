@@ -1,6 +1,9 @@
 //! IntelliJ's editor Find / Replace bar (Ctrl+F / Ctrl+R): Match Case,
 //! Words and Regex toggles, "3/12" results, ↑ ↓ (also Enter / Shift+Enter,
-//! F3 / Shift+F3), and in replace mode Replace, Replace All and Exclude.
+//! F3 / Shift+F3), and in replace mode Replace, Replace All, Exclude and
+//! Preserve Case. The query and its options are shared by all editors, with
+//! a history of what was searched for (Alt+↓); Ctrl+Shift+Enter starts
+//! another line; In Selection keeps the matches inside a selection.
 //! Matches are highlighted in the editor, the current one selected.
 
 use std::ops::Range;
@@ -9,19 +12,23 @@ use crate::ui::as_icons as icons;
 use gpui_kit::component::{
     Disableable as _, Icon, Selectable as _, Sizable as _, h_flex,
     button::{Button, ButtonVariants as _},
-    input::{EditorState, Input, InputEvent, InputState, RangeDecoration, RangeDecorationCollection, RangeDecorationStyle},
+    input::{
+        EditorState, IndentInline, InputEvent, MoveDown, MoveUp, OutdentInline, RangeDecoration, RangeDecorationCollection, RangeDecorationStyle, Textarea,
+        TextareaState,
+    },
     v_flex,
 };
 use gpui_kit::{
-    AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Render,
-    Styled as _, Subscription, Window, actions, div, prelude::FluentBuilder as _, px,
+    AppContext as _, Context, Entity, EventEmitter, Focusable as _, InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Render,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, actions, deferred, div, prelude::FluentBuilder as _, px,
 };
 
+use crate::domain::preserve_case::replace_with_case_respect;
 use crate::index::text_search::{SearchContext, TextQuery, compile};
 use crate::theme::ActivePalette as _;
 use crate::ui::common::tool_button;
 
-actions!(find_bar, [CloseFind, NextOccurrence, PreviousOccurrence, ReplaceOne, ToggleMatchCase, ToggleWords, ToggleRegex]);
+actions!(find_bar, [CloseFind, NextOccurrence, PreviousOccurrence, ReplaceOne, ToggleMatchCase, ToggleWords, ToggleRegex, NewLine, ShowSearchHistory, ToggleInSelection]);
 
 const CONTEXT: &str = "FindBar";
 
@@ -36,7 +43,45 @@ pub fn init(cx: &mut gpui_kit::App) {
         KeyBinding::new("alt-c", ToggleMatchCase, Some(CONTEXT)),
         KeyBinding::new("alt-w", ToggleWords, Some(CONTEXT)),
         KeyBinding::new("alt-x", ToggleRegex, Some(CONTEXT)),
+        KeyBinding::new("secondary-shift-enter", NewLine, Some("FindBar > Input")),
+        KeyBinding::new("alt-down", ShowSearchHistory, Some("FindBar > Input")),
+        KeyBinding::new(if cfg!(target_os = "macos") { "cmd-alt-e" } else { "ctrl-alt-e" }, ToggleInSelection, Some("FindBar > Input")),
     ]);
+}
+
+/// What every editor's bar shares, as IntelliJ's project-wide FindModel
+/// and recent strings.
+#[derive(Default)]
+struct FindState {
+    query: String,
+    replacement: String,
+    case_sensitive: bool,
+    whole_words: bool,
+    regex: bool,
+    preserve_case: bool,
+    finds: Vec<String>,
+    replaces: Vec<String>,
+}
+
+impl gpui_kit::Global for FindState {}
+
+/// `FindInProjectSettingsBase.MAX_RECENT_SIZE`.
+const HISTORY_LIMIT: usize = 300;
+
+/// Puts `text` in front of a history, once.
+fn add_recent(list: &mut Vec<String>, text: String) {
+    if !text.is_empty() {
+        list.retain(|t| *t != text);
+        list.insert(0, text);
+        list.truncate(HISTORY_LIMIT);
+    }
+}
+
+/// The history list shown under a field.
+struct History {
+    replace: bool,
+    items: Vec<String>,
+    selected: usize,
 }
 
 pub enum FindBarEvent {
@@ -47,14 +92,22 @@ impl EventEmitter<FindBarEvent> for FindBar {}
 
 pub struct FindBar {
     editor: Entity<EditorState>,
-    query: Entity<InputState>,
-    replacement: Entity<InputState>,
+    query: Entity<TextareaState>,
+    replacement: Entity<TextareaState>,
     pub open: bool,
     read_only: bool,
     replace_mode: bool,
     case_sensitive: bool,
     whole_words: bool,
     regex: bool,
+    preserve_case: bool,
+    /// In Selection: only matches inside this range count.
+    in_selection: Option<Range<usize>>,
+    /// The selection the bar was opened over, for turning In Selection on.
+    opened_over: Option<Range<usize>>,
+    /// The text's length at the last search, to move the range's end.
+    text_len: usize,
+    history: Option<History>,
     matches: Vec<Range<usize>>,
     current: Option<usize>,
     error: Option<String>,
@@ -64,12 +117,20 @@ pub struct FindBar {
 
 impl FindBar {
     pub fn new(editor: Entity<EditorState>, read_only: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
-        let replacement = cx.new(|cx| InputState::new(window, cx).placeholder("Replace"));
+        let query = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 5).submit_on_enter(true).placeholder("Search"));
+        let replacement = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 5).submit_on_enter(true).placeholder("Replace"));
         let subscriptions = vec![
             cx.subscribe(&query, |this, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
+                    this.history = None;
+                    this.store(cx);
                     this.search(true, cx);
+                }
+            }),
+            cx.subscribe(&replacement, |this, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.history = None;
+                    this.store(cx);
                 }
             }),
             // Typing in the editor moves the matches with it.
@@ -89,6 +150,11 @@ impl FindBar {
             case_sensitive: false,
             whole_words: false,
             regex: false,
+            preserve_case: false,
+            in_selection: None,
+            opened_over: None,
+            text_len: 0,
+            history: None,
             matches: Vec::new(),
             current: None,
             error: None,
@@ -97,13 +163,26 @@ impl FindBar {
         }
     }
 
-    /// Ctrl+F / Ctrl+R: opens with the selection (or keeps the last query)
-    /// and focuses the search field.
+    /// Ctrl+F / Ctrl+R: opens with the selection, else the last query of
+    /// any editor, and focuses the search field. Ctrl+R over a selection of
+    /// several lines replaces inside it instead.
     pub fn show(&mut self, replace: bool, initial: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let selected = self.editor.read(cx).selected_range();
+        // A selection that is the current match is the bar's own.
+        let own = self.open && self.current.and_then(|ix| self.matches.get(ix)).is_some_and(|m| *m == selected);
+        let selected = (!selected.is_empty() && !own).then_some(selected);
+        let initial = initial.filter(|t| !t.is_empty());
+        let lines = initial.as_ref().is_some_and(|t| t.contains('\n'));
         self.open = true;
         self.replace_mode = replace && !self.read_only;
-        if let Some(text) = initial.filter(|t| !t.is_empty() && !t.contains('\n')) {
+        self.history = None;
+        self.opened_over = selected.clone().or(self.opened_over.take().filter(|_| own));
+        self.in_selection = selected.filter(|_| lines && self.replace_mode);
+        self.text_len = self.editor.read(cx).value().len();
+        self.load(window, cx);
+        if let Some(text) = initial.filter(|_| self.in_selection.is_none()) {
             self.query.update(cx, |q, cx| q.set_value(text, window, cx));
+            self.store(cx);
         }
         self.query.update(cx, |q, cx| {
             q.focus(window, cx);
@@ -112,11 +191,149 @@ impl FindBar {
         self.search(true, cx);
     }
 
+    /// F3 / Shift+F3 with the bar closed: the next match of the last query,
+    /// else of `word` (the one at the caret).
+    pub fn step_from_closed(&mut self, forward: bool, word: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.open = true;
+        self.replace_mode = false;
+        self.history = None;
+        self.in_selection = None;
+        self.opened_over = None;
+        self.text_len = self.editor.read(cx).value().len();
+        self.load(window, cx);
+        let from_word = self.query.read(cx).value().is_empty();
+        if let Some(word) = word.filter(|_| from_word) {
+            self.query.update(cx, |q, cx| q.set_value(word, window, cx));
+            self.store(cx);
+        }
+        let selected = self.editor.read(cx).selected_range();
+        self.search(false, cx);
+        let n = self.matches.len();
+        self.current = (n > 0).then(|| {
+            if forward {
+                self.matches.iter().position(|m| m.start >= selected.end).unwrap_or(0)
+            } else {
+                // The word under the caret isn't the previous one.
+                self.matches.iter().rposition(|m| m.end <= selected.start).unwrap_or(n - 1)
+            }
+        });
+        self.remember(cx);
+        self.paint(cx);
+        self.select_current(cx);
+        cx.notify();
+    }
+
+    /// Takes the shared query and options.
+    fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let state = cx.default_global::<FindState>();
+        let (query, replacement) = (state.query.clone(), state.replacement.clone());
+        (self.case_sensitive, self.whole_words, self.regex, self.preserve_case) = (state.case_sensitive, state.whole_words, state.regex, state.preserve_case);
+        if self.query.read(cx).value() != query {
+            self.query.update(cx, |q, cx| q.set_value(query, window, cx));
+        }
+        if self.replacement.read(cx).value() != replacement {
+            self.replacement.update(cx, |q, cx| q.set_value(replacement, window, cx));
+        }
+    }
+
+    /// Shares the query and options.
+    fn store(&self, cx: &mut Context<Self>) {
+        let query = self.query.read(cx).value().to_string();
+        let replacement = self.replacement.read(cx).value().to_string();
+        let state = cx.default_global::<FindState>();
+        state.query = query;
+        state.replacement = replacement;
+        (state.case_sensitive, state.whole_words, state.regex, state.preserve_case) = (self.case_sensitive, self.whole_words, self.regex, self.preserve_case);
+    }
+
+    /// Adds what is searched for, and replaced with, to the histories.
+    fn remember(&self, cx: &mut Context<Self>) {
+        let query = self.query.read(cx).value().to_string();
+        let replacement = self.replace_mode.then(|| self.replacement.read(cx).value().to_string());
+        let state = cx.default_global::<FindState>();
+        add_recent(&mut state.finds, query);
+        if let Some(replacement) = replacement {
+            add_recent(&mut state.replaces, replacement);
+        }
+    }
+
+    /// An option was switched.
+    fn options_changed(&mut self, cx: &mut Context<Self>) {
+        self.store(cx);
+        self.search(false, cx);
+    }
+
+    fn toggle_in_selection(&mut self, cx: &mut Context<Self>) {
+        if self.in_selection.take().is_none() {
+            let selected = self.editor.read(cx).selected_range();
+            let own = self.current.and_then(|ix| self.matches.get(ix)).is_some_and(|m| *m == selected);
+            self.in_selection = Some(selected).filter(|r| !r.is_empty() && !own).or_else(|| self.opened_over.clone());
+            self.text_len = self.editor.read(cx).value().len();
+        }
+        self.search(false, cx);
+    }
+
+    fn show_history(&mut self, replace: bool, cx: &mut Context<Self>) {
+        let state = cx.default_global::<FindState>();
+        let items = if replace { state.replaces.clone() } else { state.finds.clone() };
+        self.history = (!items.is_empty()).then_some(History { replace, items, selected: 0 });
+        cx.notify();
+    }
+
+    fn pick_history(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(history) = self.history.take() else { return };
+        let Some(text) = history.items.get(ix).cloned() else { return };
+        let field = if history.replace { &self.replacement } else { &self.query };
+        field.update(cx, |q, cx| {
+            q.set_value(text, window, cx);
+            q.focus(window, cx);
+        });
+        self.store(cx);
+        self.search(true, cx);
+    }
+
+    fn move_history(&mut self, delta: isize, cx: &mut Context<Self>) -> bool {
+        let Some(history) = &mut self.history else { return false };
+        let n = history.items.len() as isize;
+        history.selected = (history.selected as isize + delta).rem_euclid(n) as usize;
+        cx.notify();
+        true
+    }
+
+    /// Enter: the history's pick while it is open, else the next match.
+    fn enter(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        match &self.history {
+            Some(history) => self.pick_history(history.selected, window, cx),
+            None => {
+                self.remember(cx);
+                self.step(forward, cx);
+            }
+        }
+    }
+
+    /// Tab and Shift+Tab move between the two fields.
+    fn switch_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.replace_mode {
+            return;
+        }
+        let in_query = self.query.read(cx).focus_handle(cx).is_focused(window);
+        let other = if in_query { &self.replacement } else { &self.query };
+        other.update(cx, |q, cx| {
+            q.focus(window, cx);
+            q.select_all(window, cx);
+        });
+    }
+
     pub fn query_text(&self, cx: &gpui_kit::App) -> String {
         self.query.read(cx).value().to_string()
     }
 
     pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Escape closes the history list first.
+        if self.history.take().is_some() {
+            return cx.notify();
+        }
+        self.remember(cx);
         self.open = false;
         if let Some(highlights) = &self.highlights {
             highlights.clear(cx);
@@ -145,12 +362,23 @@ impl FindBar {
         self.matches.clear();
         self.error = None;
         match compile(&query) {
-            Ok(re) => self.matches = re.find_iter(&text).filter(|m| !m.is_empty()).map(|m| m.range()).collect(),
+            Ok(re) => {
+                if let Some(range) = &mut self.in_selection {
+                    // Typing and replacing inside the range move its end.
+                    range.end = (range.end + text.len()).saturating_sub(self.text_len).clamp(range.start.min(text.len()), text.len());
+                }
+                let within = self.in_selection.clone().unwrap_or(0..text.len());
+                self.matches = re.find_iter(&text).filter(|m| !m.is_empty() && m.start() >= within.start && m.end() <= within.end).map(|m| m.range()).collect();
+            }
             Err(error) if !error.is_empty() => self.error = Some(error),
             Err(_) => {}
         }
+        self.text_len = text.len();
         if jump {
-            let caret = self.editor.read(cx).selected_range().start;
+            let caret = match &self.in_selection {
+                Some(range) => range.start,
+                None => self.editor.read(cx).selected_range().start,
+            };
             self.current = self.matches.iter().position(|m| m.start >= caret).or((!self.matches.is_empty()).then_some(0));
         } else {
             self.current = self.current.filter(|&ix| ix < self.matches.len()).or((!self.matches.is_empty()).then_some(0));
@@ -172,6 +400,13 @@ impl FindBar {
                 let style = if Some(ix) == self.current { RangeDecorationStyle::Frame } else { RangeDecorationStyle::Fill };
                 RangeDecoration::new(range.clone()).with_style(style).with_color(palette.search_match)
             })
+            .collect();
+        // The range In Selection searches stays visible under the matches.
+        let decorations: Vec<RangeDecoration> = self
+            .in_selection
+            .iter()
+            .map(|range| RangeDecoration::new(range.clone()).with_style(RangeDecorationStyle::Fill).with_color(palette.selection_inactive))
+            .chain(decorations)
             .collect();
         match &self.highlights {
             Some(highlights) => highlights.set(decorations, cx),
@@ -207,7 +442,10 @@ impl FindBar {
     fn replacement_for(&self, text: &str, range: &Range<usize>, cx: &gpui_kit::App) -> String {
         let replacement = self.replacement.read(cx).value().to_string();
         if !self.regex {
-            return replacement;
+            return match text.get(range.clone()) {
+                Some(found) if self.preserve_case && !self.case_sensitive => replace_with_case_respect(&replacement, found),
+                _ => replacement,
+            };
         }
         let query = TextQuery {
             text: self.query.read(cx).value().to_string(),
@@ -229,6 +467,7 @@ impl FindBar {
     }
 
     fn replace_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.remember(cx);
         let Some(range) = self.current.and_then(|ix| self.matches.get(ix).cloned()) else { return };
         let text = self.editor.read(cx).value().to_string();
         let with = self.replacement_for(&text, &range, cx);
@@ -248,6 +487,7 @@ impl FindBar {
         if self.matches.is_empty() {
             return;
         }
+        self.remember(cx);
         let text = self.editor.read(cx).value().to_string();
         let mut out = String::with_capacity(text.len());
         let mut last = 0;
@@ -290,31 +530,85 @@ impl Render for FindBar {
             (None, None) => "0 results".to_owned(),
         };
         let no_match = self.error.is_some() || (!self.query.read(cx).value().is_empty() && self.matches.is_empty());
+        let field = |state: &Entity<TextareaState>| {
+            h_flex()
+                .w(px(340.))
+                .items_start()
+                .gap_0p5()
+                .px_1()
+                .border_1()
+                .border_color(palette.border)
+                .rounded_sm()
+                .child(div().flex_1().min_w_0().child(Textarea::new(state).appearance(false).small()))
+        };
+        let history_button = |id: &'static str, tip: &'static str, replace: bool| {
+            tool_button(id, icons::SEARCH, tip).on_click(cx.listener(move |this, _, _, cx| match this.history.take() {
+                Some(open) if open.replace == replace => cx.notify(),
+                _ => this.show_history(replace, cx),
+            }))
+        };
+        let history_list = |replace: bool| {
+            self.history.as_ref().filter(|h| h.replace == replace).map(|history| {
+                let rows: Vec<_> = history
+                    .items
+                    .iter()
+                    .enumerate()
+                    .map(|(ix, item)| {
+                        div()
+                            .id(("find-history-row", ix))
+                            .px_2()
+                            .py_0p5()
+                            .text_sm()
+                            .when(ix == history.selected, |d| d.bg(palette.selection))
+                            .child(item.replace('\n', "↵ "))
+                            .on_click(cx.listener(move |this, _, window, cx| this.pick_history(ix, window, cx)))
+                    })
+                    .collect();
+                // Painted over the editor below the bar.
+                deferred(
+                    div().absolute().top_full().left_0().child(
+                        v_flex()
+                            .id("find-history")
+                            .occlude()
+                            .w(px(340.))
+                            .max_h(px(220.))
+                            .overflow_y_scroll()
+                            .py_1()
+                            .bg(palette.toolbar)
+                            .border_1()
+                            .border_color(palette.border)
+                            .rounded_md()
+                            .shadow_lg()
+                            .children(rows),
+                    ),
+                )
+                .with_priority(1)
+            })
+        };
         let search_row = h_flex()
+            .items_start()
             .gap_1()
             .child(
-                div().w(px(300.)).child(
-                    Input::new(&self.query)
-                        .small()
-                        .prefix(Icon::new(icons::SEARCH).xsmall().text_color(palette.text_secondary))
-                        .suffix(
-                            h_flex()
-                                .gap_0p5()
-                                .child(toggle("find-case", Icon::from(icons::MATCH_CASE), "Match Case  Alt+C", self.case_sensitive).on_click(cx.listener(|this, _, _, cx| {
-                                    this.case_sensitive = !this.case_sensitive;
-                                    this.search(false, cx);
-                                })))
-                                .child(toggle("find-words", Icon::from(icons::EXACT_WORDS), "Words  Alt+W", self.whole_words).on_click(cx.listener(|this, _, _, cx| {
-                                    this.whole_words = !this.whole_words;
-                                    this.search(false, cx);
-                                })))
-                                .child(toggle("find-regex", Icon::from(icons::REGEX), "Regex  Alt+X", self.regex).on_click(cx.listener(|this, _, _, cx| {
-                                    this.regex = !this.regex;
-                                    this.search(false, cx);
-                                }))),
-                        ),
-                ),
+                div()
+                    .relative()
+                    .child(
+                        field(&self.query)
+                            .child(toggle("find-case", Icon::from(icons::MATCH_CASE), "Match Case  Alt+C", self.case_sensitive).on_click(cx.listener(|this, _, _, cx| {
+                                this.case_sensitive = !this.case_sensitive;
+                                this.options_changed(cx);
+                            })))
+                            .child(toggle("find-words", Icon::from(icons::EXACT_WORDS), "Words  Alt+W", self.whole_words).on_click(cx.listener(|this, _, _, cx| {
+                                this.whole_words = !this.whole_words;
+                                this.options_changed(cx);
+                            })))
+                            .child(toggle("find-regex", Icon::from(icons::REGEX), "Regex  Alt+X", self.regex).on_click(cx.listener(|this, _, _, cx| {
+                                this.regex = !this.regex;
+                                this.options_changed(cx);
+                            }))),
+                    )
+                    .children(history_list(false)),
             )
+            .child(history_button("find-history-button", "Search History  Alt+↓", false))
             .child(
                 div()
                     .min_w(px(70.))
@@ -324,12 +618,24 @@ impl Render for FindBar {
             )
             .child(tool_button("find-prev", icons::UP, "Previous Occurrence  Shift+Enter").on_click(cx.listener(|this, _, _, cx| this.step(false, cx))))
             .child(tool_button("find-next", icons::DOWN, "Next Occurrence  Enter").on_click(cx.listener(|this, _, _, cx| this.step(true, cx))))
+            .when(self.in_selection.is_some() || self.opened_over.is_some(), |row| {
+                row.child(
+                    Button::new("find-in-selection")
+                        .xsmall()
+                        .ghost()
+                        .label("In Selection")
+                        .selected(self.in_selection.is_some())
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_in_selection(cx))),
+                )
+            })
             .child(div().flex_1())
             .child(tool_button("find-close", icons::CLOSE, "Close  Escape").on_click(cx.listener(|this, _, window, cx| this.close(window, cx))));
         let replace_row = self.replace_mode.then(|| {
             h_flex()
+                .items_start()
                 .gap_1()
-                .child(div().w(px(300.)).child(Input::new(&self.replacement).small()))
+                .child(div().relative().child(field(&self.replacement)).children(history_list(true)))
+                .child(history_button("replace-history-button", "Replace History  Alt+↓", true))
                 .child(Button::new("find-replace").xsmall().outline().label("Replace").disabled(self.current.is_none()).on_click(
                     cx.listener(|this, _, window, cx| this.replace_current(window, cx)),
                 ))
@@ -339,24 +645,65 @@ impl Render for FindBar {
                 .child(Button::new("find-exclude").xsmall().ghost().label("Exclude").disabled(self.current.is_none()).on_click(
                     cx.listener(|this, _, _, cx| this.exclude_current(cx)),
                 ))
+                .child(
+                    Button::new("find-preserve-case")
+                        .xsmall()
+                        .ghost()
+                        .label("Preserve Case")
+                        .selected(self.preserve_case)
+                        // As IntelliJ: not with Regex or Match Case.
+                        .disabled(self.regex || self.case_sensitive)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.preserve_case = !this.preserve_case;
+                            this.options_changed(cx);
+                        })),
+                )
         });
         v_flex()
             .key_context(CONTEXT)
             .on_action(cx.listener(|this, _: &CloseFind, window, cx| this.close(window, cx)))
-            .on_action(cx.listener(|this, _: &NextOccurrence, _, cx| this.step(true, cx)))
-            .on_action(cx.listener(|this, _: &PreviousOccurrence, _, cx| this.step(false, cx)))
+            .on_action(cx.listener(|this, _: &NextOccurrence, window, cx| this.enter(true, window, cx)))
+            .on_action(cx.listener(|this, _: &PreviousOccurrence, window, cx| this.enter(false, window, cx)))
             .on_action(cx.listener(|this, _: &ReplaceOne, window, cx| this.replace_current(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleMatchCase, _, cx| {
                 this.case_sensitive = !this.case_sensitive;
-                this.search(false, cx);
+                this.options_changed(cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleWords, _, cx| {
                 this.whole_words = !this.whole_words;
-                this.search(false, cx);
+                this.options_changed(cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleRegex, _, cx| {
                 this.regex = !this.regex;
-                this.search(false, cx);
+                this.options_changed(cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleInSelection, _, cx| this.toggle_in_selection(cx)))
+            .on_action(cx.listener(|this, _: &NewLine, window, cx| {
+                let field = if this.replacement.read(cx).focus_handle(cx).is_focused(window) { &this.replacement } else { &this.query };
+                field.update(cx, |q, cx| q.insert("\n", window, cx));
+            }))
+            .on_action(cx.listener(|this, _: &ShowSearchHistory, window, cx| {
+                let replace = this.replacement.read(cx).focus_handle(cx).is_focused(window);
+                this.show_history(replace, cx);
+            }))
+            // The history list takes ↑ ↓; Tab switches fields, not indents.
+            .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
+                if this.move_history(-1, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
+                if this.move_history(1, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
+                this.switch_field(window, cx);
+                cx.stop_propagation();
+            }))
+            .capture_action(cx.listener(|this, _: &OutdentInline, window, cx| {
+                this.switch_field(window, cx);
+                cx.stop_propagation();
             }))
             .px_2()
             .py_1()
