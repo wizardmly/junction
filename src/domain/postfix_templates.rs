@@ -64,6 +64,18 @@ pub enum Ty {
     Array,
     /// Java: a class name, or a call to one (`new`).
     Constructor,
+    /// Java: an array of references (`toList`).
+    ReferenceArray,
+    /// Java: a `java.util.Collection` (`toList`, `toSet`).
+    Collection,
+    /// Java: a `java.time.LocalDate` (`toSqlDate`).
+    LocalDate,
+    /// Java: a `java.util.Date` (`toLocalDate`).
+    UtilDate,
+    /// Java: what a `switch` takes: a reference or a small integer.
+    Switchable,
+    /// Java: an `AutoCloseable` (`twr`).
+    Closeable,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -138,12 +150,14 @@ pub const KOTLIN: &[Postfix] = &[
 ];
 
 /// IntelliJ's Java postfix templates (`JavaPostfixTemplateProvider`), in
-/// the popup's (alphabetical) order. Not here: `field`, `try`, `switch`,
-/// `iop` and the collection / date conversions.
+/// the popup's (alphabetical) order. Not here: `field` (there is no
+/// Introduce Field), `iop` (Java 25's `IO`), and `!`, `not` by another
+/// key.
 pub const JAVA: &[Postfix] = &[
     t("arg", "functionCall(expr)", "$CALL$($SELECTION$$END$)", false, Ty::Any),
     t("assert", "assert expr", "assert $SELECTION$;$END$", true, Ty::Boolean),
     s("cast", "((SomeType) expr)", Surrounder::Cast, false),
+    t("castvar", "T name = (T)expr", "$TYPE$ $NAME$ = ($TYPE$) $SELECTION$;$END$", true, Ty::Any),
     t("else", "if (!expr)", "if ($SELECTION$) {\n$END$\n}", true, Ty::Boolean),
     t("for", "for (T item : expr)", "for ($TYPE$ $NAME$ : $SELECTION$) {\n$END$\n}", true, Ty::Iterable),
     t("format", "String.format(expr)", "String.format($SELECTION$, $END$)", false, Ty::Str),
@@ -168,8 +182,17 @@ pub const JAVA: &[Postfix] = &[
     t("sout", "System.out.println(expr)", "System.out.println($SELECTION$);$END$", true, Ty::Any),
     t("soutv", "System.out.println(expr)", "System.out.println(\"$COPY$ = \" + $SELECTION$);$END$", true, Ty::Any),
     t("stream", "Arrays.stream(expr)", "Arrays.stream($SELECTION$)$END$", false, Ty::Array),
+    t("switch", "switch(expr)", "switch ($SELECTION$) {\n$END$\n}", true, Ty::Switchable),
     t("synchronized", "synchronized (expr)", "synchronized ($SELECTION$) {\n$END$\n}", true, Ty::NotPrimitive),
     t("throw", "throw expr", "throw $SELECTION$;$END$", true, Ty::Throwable),
+    t("toList", "Arrays.asList(exp)", "Arrays.asList($SELECTION$)$END$", false, Ty::ReferenceArray),
+    t("toList", "List.of(exp)", "List.of($SELECTION$)$END$", false, Ty::ReferenceArray),
+    t("toList", "new ArrayList<>(exp)", "new ArrayList<>($SELECTION$)$END$", false, Ty::Collection),
+    t("toLocalDate", "LocalDate.ofInstant(exp.toInstant(), zoneId)", "LocalDate.ofInstant($SELECTION$.toInstant(), $END$)", false, Ty::UtilDate),
+    t("toSet", "new HashSet<>(exp)", "new HashSet<>($SELECTION$)$END$", false, Ty::Collection),
+    t("toSqlDate", "java.sql.Date.valueOf(exp)", "java.sql.Date.valueOf($SELECTION$)$END$", false, Ty::LocalDate),
+    s("try", "try { exp } catch(Exception e)", Surrounder::TryCatch, true),
+    t("twr", "try(Type f = new Type())", "try ($TYPE$ $NAME$ = $SELECTION$) {\n$END$\n}", true, Ty::Closeable),
     Postfix { key: "var", example: "T name = expr", action: Action::Introduce(false), statement: false, ty: Ty::Any },
     t("while", "while (expr)", "while ($SELECTION$) {\n$END$\n}", true, Ty::Boolean),
 ];
@@ -182,6 +205,8 @@ pub struct Code<'a> {
     pub data_class: &'a dyn Fn(&str) -> Option<Vec<String>>,
     /// Whether values of a class of the project or a library are iterated.
     pub iterates: &'a dyn Fn(&str) -> Option<bool>,
+    /// Whether values of a Java class are `AutoCloseable`.
+    pub closes: &'a dyn Fn(&str) -> Option<bool>,
     /// The expressions that end where the one at a range does, itself
     /// first, then those around it (`b`, `a == b`); none when the code
     /// there can't be read.
@@ -422,7 +447,10 @@ pub fn at_java(text: &str, cursor: usize, matching: Match, code: &Code) -> Optio
     applied(&site, JAVA, site.expressions(text, start, code)?, |p, e| {
         let literal = || literal_type(e.text).filter(|_| e.innermost).map(str::to_owned);
         let known = e.ty.get_or_init(|| literal().or_else(|| (code.type_of)(e.operand.range.clone())));
-        java_fits(p.ty, e.text, known.as_deref())
+        match p.ty {
+            Ty::Closeable => known.as_deref().and_then(code.closes),
+            _ => java_fits(p.ty, e.text, known.as_deref()),
+        }
     })
 }
 
@@ -590,6 +618,11 @@ fn java_fits(ty: Ty, expr: &str, known: Option<&str>) -> Option<bool> {
         Ty::Str => Some(known.is_some_and(|t| simple(t) == "String")),
         Ty::Array => Some(known.is_some_and(|t| t.ends_with("[]"))),
         Ty::Constructor => Some(is_constructor(expr)),
+        Ty::ReferenceArray => Some(known.and_then(|t| t.strip_suffix("[]")).is_some_and(|element| !PRIMITIVES.contains(&element))),
+        Ty::Collection => Some(known.is_some_and(|t| !t.ends_with("[]") && is_iterable(t) && simple(t) != "Iterable")),
+        Ty::LocalDate => Some(known.is_some_and(|t| simple(t) == "LocalDate")),
+        Ty::UtilDate => Some(known.is_some_and(|t| simple(t) == "Date")),
+        Ty::Switchable => known.map(|t| !matches!(t, "long" | "float" | "double" | "boolean" | "void")),
         // Kotlin's.
         _ => Some(true),
     }
@@ -866,6 +899,17 @@ pub fn template_java(p: &Postfix, expr: &str, known: Option<&str>) -> Option<(Te
         }
         "reqnonnull" => imports.push("java.util.Objects".to_owned()),
         "stream" => imports.push("java.util.Arrays".to_owned()),
+        "toLocalDate" => imports.push("java.time.LocalDate".to_owned()),
+        "toSet" => imports.push("java.util.HashSet".to_owned()),
+        // Each `toList` by what it writes.
+        "toList" => imports.push(
+            match value.split(['.', '<']).next() {
+                Some("Arrays") => "java.util.Arrays",
+                Some("List") => "java.util.List",
+                _ => "java.util.ArrayList",
+            }
+            .to_owned(),
+        ),
         _ => {}
     }
     let var = |name: &'static str, default: String, stop: bool| Var { name: Cow::Borrowed(name), default: Cow::Owned(default), stop, copy_of: None, computed: None, skip: false };
@@ -874,6 +918,8 @@ pub fn template_java(p: &Postfix, expr: &str, known: Option<&str>) -> Option<(Te
         // `for`'s element type, `inst`'s class to name.
         if p.key == "for" || p.key == "iter" {
             vars.push(var("TYPE", element_type(known), false));
+        } else if p.key == "twr" {
+            vars.push(var("TYPE", known.map_or_else(String::new, |t| t.to_owned()), true));
         } else {
             vars.push(var("TYPE", String::new(), true));
         }
@@ -882,7 +928,10 @@ pub fn template_java(p: &Postfix, expr: &str, known: Option<&str>) -> Option<(Te
         vars.push(var("I", "i".to_owned(), true));
     }
     if value.contains("$NAME$") {
-        vars.push(var("NAME", item_name(expr), true));
+        // A resource is named after its class: `fileInputStream`.
+        let class = known.filter(|_| p.key == "twr").map(simple).filter(|c| !c.is_empty());
+        let name = class.map_or_else(|| item_name(expr), |c| c[..1].to_lowercase() + &c[1..]);
+        vars.push(var("NAME", name, true));
     }
     if value.contains("$CALL$") {
         vars.push(var("CALL", String::new(), true));
@@ -933,11 +982,11 @@ mod tests {
     fn kotlin(text: &str, matching: Match, ty: Option<&str>) -> Option<Found> {
         let data_class = |name: &str| (name == "Topic").then(|| vec!["id".to_owned(), "name".to_owned()]);
         let iterates = |t: &str| Some(["List", "Map", "Set", "String", "Array"].iter().any(|k| kotlin_simple(t).ends_with(k)));
-        at_kotlin(text, text.len(), matching, &Code { type_of: &|_| ty.map(str::to_owned), data_class: &data_class, iterates: &iterates, operands: &|_| Vec::new() })
+        at_kotlin(text, text.len(), matching, &Code { type_of: &|_| ty.map(str::to_owned), data_class: &data_class, iterates: &iterates, closes: &|_| None, operands: &|_| Vec::new() })
     }
 
     fn java_at(text: &str, matching: Match, type_of: &dyn Fn(Range<usize>) -> Option<String>) -> Option<Found> {
-        at_java(text, text.len(), matching, &Code { type_of, data_class: &|_| None, iterates: &|_| None, operands: &|_| Vec::new() })
+        at_java(text, text.len(), matching, &Code { type_of, data_class: &|_| None, iterates: &|_| None, closes: &|t| Some(t == "Reader"), operands: &|_| Vec::new() })
     }
 
     fn keys(found: Option<Found>) -> String {
@@ -1179,6 +1228,21 @@ mod tests {
         assert_eq!(listed("        count.f", Some("int")), "fori forr");
         assert_eq!(listed("        user.f", None), "");
         assert_eq!(listed("        String s = user.s", Some("User")), "");
+    }
+
+    #[test]
+    fn java_converts_and_closes() {
+        let listed = |ty: &str| keys(java_at("        x.t", Match::Prefix, &|_| Some(ty.to_owned())));
+        assert_eq!(listed("String[]"), "toList toList try");
+        assert_eq!(listed("int[]"), "try");
+        assert_eq!(listed("List<String>"), "toList toSet try");
+        assert_eq!(listed("Date"), "toLocalDate try");
+        assert_eq!(listed("LocalDate"), "toSqlDate try");
+        assert_eq!(listed("Reader"), "try twr");
+        assert_eq!(java("        open().twr", Some("Reader")).map(|(_, v)| v), Some("try ($TYPE$ $NAME$ = $SELECTION$) {\n$END$\n}".to_owned()));
+        assert_eq!(java("        kind.switch", Some("Kind")).map(|(k, _)| k), Some("switch"));
+        assert_eq!(java("        total.switch", Some("double")), None);
+        assert_eq!(java("        o.castvar", Some("Object")).map(|(k, _)| k), Some("castvar"));
     }
 
     #[test]

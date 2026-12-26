@@ -42,6 +42,7 @@ pub fn templates(index: &ProjectIndex, lang: Lang, text: &str, cursor: usize, ma
         type_of: &type_of,
         data_class: &|name| classes(name).iter().find_map(|t| types::data_class_components(t, name)),
         iterates: &|ty| kotlin_types::iterates(index, ty),
+        closes: &|ty| closes(index, ty),
         operands: &|range| tree().map(|t| operands(lang, t, &code, range)).unwrap_or_default(),
     };
     let mut found = if lang == Lang::Java { postfix::at_java(text, cursor, matching, &asked) } else { postfix::at_kotlin(text, cursor, matching, &asked) }?;
@@ -52,6 +53,19 @@ pub fn templates(index: &ProjectIndex, lang: Lang, text: &str, cursor: usize, ma
         }
     }
     Some(found)
+}
+
+/// Whether a Java value of `ty` can be a resource; None for a class the
+/// index hasn't.
+fn closes(index: &ProjectIndex, ty: &str) -> Option<bool> {
+    let base = ty.split('<').next().unwrap_or(ty).trim();
+    let class = base.rsplit('.').next().unwrap_or(base);
+    let named = |t: &String| matches!(kotlin_types::class_name(t).rsplit('.').next(), Some("AutoCloseable" | "Closeable"));
+    let supers = super::nav::with_supers(index, class.to_owned());
+    if supers.iter().any(named) {
+        return Some(true);
+    }
+    index.symbols_named(class).any(|(_, _, s)| s.kind.is_type()).then_some(false)
 }
 
 /// The node spanning exactly `range`.
