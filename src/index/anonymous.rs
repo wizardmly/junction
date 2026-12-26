@@ -1,5 +1,6 @@
 //! Classes without a name: Java's `new Listener() { … }` and an enum
-//! constant with a body, Kotlin's `object : Listener { … }`. They extend
+//! constant with a body, Kotlin's `object : Listener { … }` and a
+//! `companion object : Listener` left unnamed. They extend
 //! and implement types as named ones do, so the implementation markers,
 //! Go to Implementation, the hierarchies and Rename count them; nothing
 //! else can name them, so they aren't among a file's symbols.
@@ -15,6 +16,9 @@ use super::symbols::{Symbol, SymbolKind};
 
 /// [`Symbol::detail`] of an anonymous class.
 pub const DETAIL: &str = "anonymous";
+
+/// How an unnamed companion object is shown, before its class's name.
+const COMPANION: &str = "Companion in ";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Anonymous {
@@ -48,7 +52,7 @@ impl Anonymous {
 
 /// Whether a target's name or container is an anonymous class's.
 pub fn names_one(shown: &str) -> bool {
-    ["Anonymous in ", "Enum constant '", "object in "].iter().any(|start| shown.starts_with(start))
+    ["Anonymous in ", "Enum constant '", "object in ", COMPANION].iter().any(|start| shown.starts_with(start))
 }
 
 /// The anonymous class `symbols[at]` is a member of.
@@ -60,7 +64,7 @@ pub fn holding(anonymous: &[Anonymous], at: usize) -> Option<&Anonymous> {
 pub(super) fn may_be(lang: Lang, kind: &str) -> bool {
     match lang {
         Lang::Java => matches!(kind, "object_creation_expression" | "enum_constant"),
-        Lang::Kotlin => matches!(kind, "object_literal" | "enum_entry" | "call_expression"),
+        Lang::Kotlin => matches!(kind, "object_literal" | "enum_entry" | "call_expression" | "companion_object"),
         _ => false,
     }
 }
@@ -107,6 +111,17 @@ pub(super) fn found<'a>(node: Node<'a>, text: &str) -> Option<Found<'a>> {
             child(node, "class_body")?;
             let name = child(node, "simple_identifier")?;
             Some(Found { supers: None, at: name, name: text_of(name, text).trim_matches('`').to_owned(), bodies: 0 })
+        }
+        // Only one with supertypes: the others implement nothing. A named
+        // one is a symbol of its own.
+        "companion_object" if child(node, "type_identifier").is_none() => {
+            child(node, "delegation_specifier")?;
+            let at = child(node, "object")?;
+            let class = std::iter::successors(node.parent(), Node::parent).find_map(|n| match n.kind() {
+                "class_declaration" | "object_declaration" => child(n, "type_identifier"),
+                _ => None,
+            })?;
+            Some(Found { supers: Some(node), at, name: format!("{COMPANION}{}", text_of(class, text).trim_matches('`')), bodies: 0 })
         }
         "object_literal" if !called(node) => {
             // Without either it's a word the grammar took for one.
@@ -267,6 +282,15 @@ mod tests {
         let shown: Vec<(&str, String)> = declared.anonymous.iter().map(|a| (a.class.name.as_str(), a.class.supers.join(","))).collect();
         assert_eq!(shown, [("RED", "Color".to_owned()), ("object in top", "A,B".to_owned()), ("object in f(K<Int>)", String::new())]);
         assert_eq!(declared.anonymous[0].member_container(), "Color.RED");
+    }
+
+    #[test]
+    fn an_unnamed_companion_object_implements_its_supertypes() {
+        let serializer = "package a\n\ninterface Serializer<T> {\n    fun write(value: T): String\n}\n";
+        let tables = "package a\n\nclass State {\n    companion object : Serializer<State> {\n        override fun write(value: State) = \"\"\n    }\n}\nclass Other {\n    companion object {\n        fun write(value: Other) = \"\"\n    }\n}\nfun save() = State.write(State())\n";
+        let index = project("companion", &[("Serializer.kt", serializer), ("Tables.kt", tables)]);
+        assert_eq!(down(&index, "Serializer.kt", 2), ["Tables.kt:3:14 Companion in State "]);
+        assert_eq!(down(&index, "Serializer.kt", 3), ["Tables.kt:4:21 write Companion in State"]);
     }
 
     #[test]

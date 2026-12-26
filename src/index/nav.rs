@@ -193,6 +193,12 @@ pub(super) fn definitions_until(index: &ProjectIndex, path: &str, lang: Lang, te
     if jvm && (super::java_interop::is_prose(text, lang, offset) || lang == Lang::Kotlin && super::java_interop::is_modifier(text, &range)) {
         return Vec::new();
     }
+    if lang == Lang::Kotlin {
+        let aliased = aliased_import(index, text, &word, range.start);
+        if !aliased.is_empty() {
+            return aliased;
+        }
+    }
 
     // 2. Symbols with this name in the languages this one can see.
     let family = lang.family();
@@ -373,8 +379,10 @@ pub(super) fn definitions_until(index: &ProjectIndex, path: &str, lang: Lang, te
     // What the file's module and source set can't see (another module's
     // class of the same name, a test's helper) counts only when nothing
     // visible does.
-    if candidates.iter().any(|(_, t)| index.modules.visible(path, &t.path)) {
-        candidates.retain(|(_, t)| index.modules.visible(path, &t.path));
+    let visible: Vec<bool> = candidates.iter().map(|(_, t)| index.modules.visible(path, &t.path)).collect();
+    if visible.contains(&true) {
+        let mut visible = visible.into_iter();
+        candidates.retain(|_| visible.next().unwrap_or(true));
     }
     // `import a.b.Name`: the import names the package.
     if jvm {
@@ -1528,6 +1536,25 @@ pub(super) fn in_jvm_package(path: &str, package: &str) -> bool {
     ends(parent) || ends(&path[..path.len() - (file.len() - stem.len())])
 }
 
+/// What `word` at `start` stands for when it is the alias of an
+/// `import a.b.Name as word`: the `Name` of that package.
+fn aliased_import(index: &ProjectIndex, text: &str, word: &str, start: usize) -> Vec<Target> {
+    // Most files have no alias at all; `x.word` is a member's name.
+    if !text.contains(" as ") || text[..start].trim_end().ends_with('.') {
+        return Vec::new();
+    }
+    let facts = super::file_facts::of(Lang::Kotlin, text);
+    let Some((_, qualified)) = facts.header().imports.iter().find(|(name, qualified)| name == word && qualified.rsplit('.').next() != Some(word)) else { return Vec::new() };
+    let Some((package, name)) = qualified.rsplit_once('.') else { return Vec::new() };
+    let package = package.replace('.', "/");
+    index
+        .symbols_named(name)
+        // What a file can import: not a class's own members.
+        .filter(|(path, _, s)| (s.kind.is_type() || s.container.is_none()) && s.kind != SymbolKind::Constructor && in_jvm_package(path, &package))
+        .map(|(path, entry, s)| symbol_target(path, entry.lang, s))
+        .collect()
+}
+
 /// The package of a JVM `import a.b.Name` whose last segment is the word
 /// at `start`, as a path: "a/b".
 fn imported_package(text: &str, start: usize, word: &str) -> Option<String> {
@@ -1743,8 +1770,33 @@ pub fn usages_with(index: &ProjectIndex, root: &Path, word: &str, lang: Option<L
         workers.into_iter().flat_map(|w| w.join().unwrap_or_default()).collect()
     });
     per_file.sort_by_key(|(i, _)| *i);
+    // `import a.b.word as Other`: that file's uses of `Other` are `word`'s.
+    let aliased: Vec<Usage> = groups
+        .iter()
+        .filter(|(_, entry, _)| entry.lang == Lang::Kotlin)
+        .flat_map(|(path, entry, hits)| {
+            let aliases: Vec<&str> = hits.iter().filter_map(|(_, _, line)| alias_of(line, word)).collect();
+            if aliases.is_empty() {
+                return Vec::new();
+            }
+            let source = open.get(*path).cloned().unwrap_or_else(|| std::fs::read_to_string(root.join(path)).unwrap_or_default());
+            aliases
+                .into_iter()
+                .flat_map(|alias| {
+                    let hits: Vec<(u32, usize, String)> = source
+                        .lines()
+                        .enumerate()
+                        // The import itself is listed for `word`.
+                        .filter(|(_, line)| !line.trim_start().starts_with("import "))
+                        .flat_map(|(l, line)| word_columns(line, alias, 0).map(move |c| (l as u32, c, line.to_owned())))
+                        .collect();
+                    usages_in_file(&source, path, entry, &hits, alias)
+                })
+                .collect()
+        })
+        .collect();
     // A line a bridge listed already isn't listed again.
-    for usage in per_file.into_iter().flat_map(|(_, u)| u) {
+    for usage in per_file.into_iter().flat_map(|(_, u)| u).chain(aliased) {
         if !seen.contains(&(usage.path.clone(), usage.line)) {
             out.push(usage);
         }
@@ -1755,6 +1807,13 @@ pub fn usages_with(index: &ProjectIndex, root: &Path, word: &str, lang: Option<L
     };
     out.sort_by(|a, b| rank(a).cmp(&rank(b)).then(a.group.cmp(&b.group)).then(a.path.cmp(&b.path)).then(a.line.cmp(&b.line)).then(a.col.cmp(&b.col)));
     out
+}
+
+/// The alias `line` gives `word`: `Other` of `import a.b.word as Other`.
+fn alias_of<'a>(line: &'a str, word: &str) -> Option<&'a str> {
+    let (path, alias) = line.trim().strip_prefix("import ")?.split_once(" as ")?;
+    let alias = alias.split(|c: char| !is_word_char(c)).next()?;
+    (path.trim().trim_matches('`').rsplit('.').next() == Some(word) && !alias.is_empty() && alias != word).then_some(alias)
 }
 
 /// Whether `line` declares `word` with a `private` modifier before it
@@ -2109,6 +2168,50 @@ impl<'a> SameSymbol<'a> {
         // Constructors aren't inherited: another class's of the same name is another symbol.
         (self.is_type || self.is_constructor || !related).then(|| self.describe(&targets[0].container))
     }
+}
+
+/// Drops from `found` the uses of `word` that are another symbol's than the
+/// one declared at `line` of `declaration`, as IntelliJ finds references; the
+/// files, read by `read`, are shared among the cores. False when nothing named
+/// `word` is declared there, `found` as it was.
+pub fn retain_same(index: &ProjectIndex, declaration: &str, line: u32, word: &str, read: &(dyn Fn(&str) -> Option<String> + Sync), found: &mut Vec<Usage>) -> bool {
+    if SameSymbol::new(index, declaration, line, word).is_none() {
+        return false;
+    }
+    let mut by_file: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (i, usage) in found.iter().enumerate() {
+        by_file.entry(usage.path.as_str()).or_default().push(i);
+    }
+    let files: Vec<(&str, Vec<usize>)> = by_file.into_iter().collect();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 8).min(files.len().max(1));
+    let others: HashSet<usize> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..threads)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut others = Vec::new();
+                    let _trees = super::file_facts::keep_trees();
+                    let Some(mut same) = SameSymbol::new(index, declaration, line, word) else { return others };
+                    while let Some((path, uses)) = files.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                        let Some(text) = read(path) else { continue };
+                        let _facts = super::file_facts::keep(&text);
+                        others.extend(uses.iter().copied().filter(|&i| {
+                            let usage = &found[i];
+                            crate::domain::rename::offset_of(&text, usage.line, usage.col).is_some_and(|at| same.other_at(path, &text, at).is_some())
+                        }));
+                    }
+                    others
+                })
+            })
+            .collect();
+        workers.into_iter().flat_map(|w| w.join().unwrap_or_default()).collect()
+    });
+    let mut i = 0;
+    found.retain(|_| {
+        i += 1;
+        !others.contains(&(i - 1))
+    });
+    true
 }
 
 /// Whether the name at `offset` (`len` bytes) in Kotlin `text` is a named
@@ -3119,6 +3222,25 @@ pub(super) mod tests {
         let call = "package a;\n\nclass Use { Object box = new Box(); }\n";
         let targets = definitions(&index, "a/Use.java", Lang::Java, call, call.rfind("Box").unwrap());
         assert_eq!(targets.iter().map(|t| t.label.as_str()).collect::<Vec<_>>(), ["constructor · Java"]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn finds_the_uses_of_an_import_alias() {
+        let repo = "package data\n\nclass Repo\n";
+        let other = "package other\n\nclass Repo\n";
+        let uses = "package app\n\nimport data.Repo as DataRepo\nimport other.Repo as OtherRepo\n\nfun make(o: OtherRepo): DataRepo = DataRepo()\n";
+        let (dir, index) = project(&[("data/Repo.kt", repo), ("other/Repo.kt", other), ("app/Use.kt", uses)]);
+        // Go to Declaration from the alias.
+        let targets = definitions(&index, "app/Use.kt", Lang::Kotlin, uses, at(uses, "DataRepo()"));
+        assert_eq!(targets.iter().map(|t| t.path.as_str()).collect::<Vec<_>>(), ["data/Repo.kt"]);
+        // Find Usages lists the alias's uses, and not the other class's.
+        let mut found = usages(&index, &dir, "Repo", Some(Lang::Kotlin));
+        let read = |p: &str| std::fs::read_to_string(dir.join(p)).ok();
+        assert!(retain_same(&index, "data/Repo.kt", 2, "Repo", &read, &mut found));
+        let mut shown: Vec<(String, u32, u32)> = found.into_iter().map(|u| (u.path, u.line, u.col)).collect();
+        shown.sort();
+        assert_eq!(shown, [("app/Use.kt".to_owned(), 2, 12), ("app/Use.kt".to_owned(), 5, 24), ("app/Use.kt".to_owned(), 5, 35), ("data/Repo.kt".to_owned(), 2, 6)]);
         std::fs::remove_dir_all(&dir).ok();
     }
 
