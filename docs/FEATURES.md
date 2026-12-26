@@ -1362,6 +1362,7 @@ Linux 实测（Xvfb）：Kotlin 工程依赖 `com.google.code.gson:gson:2.11.0`�
 | 对话框：Name、Return type（Kotlin 留空即去掉返回类型）、参数表（Name / Type / 新增参数的 Default value (for calls)），+ − ↑ ↓ 按钮，Signature Preview，将更新的调用数；名字非法、参数重名、缺类型、新参数缺默认值时显示原因（错误行始终占位，对话框不跳动）；新增参数时焦点放到新行 | ✅ |
 | 声明：没改的参数保持原文（修饰符、默认值、注解都在），改了的按语言重写；参数原本每行一个时保持每行一个；返回类型增删改 | ✅ |
 | 调用：按新顺序排列实参，删掉的参数去掉，新参数填默认值；Kotlin 调用里原本用命名实参、或者顺序变了又有命名实参、或者省略了有默认值的参数时，后面的实参写成命名实参；函数改名时调用处一起改；其他 .kt / .java 文件里的调用直接写盘并刷新 | ✅ |
+| 文档注释一起改（2026-12-26，照 IntelliJ）：Kotlin 改参数名时 KDoc 的 `[name]`、`@param name` 一起改；Java 按新的参数列表重写 `@param`（改名保留说明、删掉的去掉、新增的补一行、说明对齐，`<T>` 等保留），返回类型改成 `void` 时删 `@return`、从 `void` 改过来时补一行；勾了 Delegate via overloading method 时旧注释留给旧签名，新声明带改过的一份 | ✅（Linux 实测；Windows 需真机验证） |
 | 只改这个函数的调用（2026-10-29）：同名同参数个数的调用按 Go to Declaration 的解析判断，解析到别的类的同名方法时不改（同 Rename 的语义匹配；父类 / 子类的同名方法算这个函数，解析不出的照旧算）；Inline Function、Introduce Parameter 同样。Linux 实测：`Cart.total` 和 `Till.total` 签名相同，对 `Cart.total` 改名 `sum`，对话框显示 “1 call will be updated”，`cart.total(10.0, 3)` 变成 `cart.sum(10.0, 3)`，`till.total(1.0, 2)` 不变 | ✅ |
 | Java 构造方法的调用（2026-10-29）：`new A(…)`、`new A<>(…)`、`new p.A(…)`，本类的 `this(…)` 和子类的 `super(…)`（Introduce Parameter 同样适用） | ✅ |
 | 同名类按包区分（2026-10-29，Go to Declaration、Rename、Find Usages 同样适用）：照编译器的顺序看 `p.A` 限定名、单类型 import、本文件的包、`import p.*`；Java 的 `new A(…)` 上 Ctrl+B 直接到构造方法 | ✅ |

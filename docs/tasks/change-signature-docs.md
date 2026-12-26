@@ -2,11 +2,11 @@
 id: change-signature-docs
 title: Change Signature 改参数时一起改文档注释
 features: FEATURES.md 第 48 节
-status: claimed
+status: done
 owner: "Claude（项目线程）/ 替 Megan 干活"
 branch: task/change-signature-docs
 claimed: 2026-12-26
-pr:
+pr: 804
 files: src/domain/change_signature.rs, src/index/change_signature.rs
 ---
 
@@ -19,3 +19,8 @@ Change Signature 改了参数名，KDoc 的 `[name]` / `@param name` 和 Javadoc
 （`CommonJavaRefactoringUtil.fixJavadocsForParams`）。
 
 ## 进度
+
+2026-12-26：`Signature::doc` 是声明前的 `/** … */`，`Param::docs` 是 Kotlin 文档注释里
+指向这个参数的名字（`doc_references::uses_of_local`）。`domain::change_signature::javadoc`
+照 `fixJavadocsForParams` 重写 `@param` / `@return`。闭合的 `*/` 不单独成行的注释保持
+原样。单元测试加窗口实测（Java 改名加交换顺序）。

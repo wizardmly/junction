@@ -6,7 +6,7 @@ use tree_sitter::Node;
 
 use super::extract_method::{children, descendants, inside, is_function, is_reference, java_decls, kotlin_decls};
 use super::lang::Lang;
-use super::symbols;
+use super::{doc_references, symbols};
 use crate::domain::change_signature::{Param, Signature};
 
 const NO_FUNCTION: &str = "Cannot perform refactoring.\nThe caret should be positioned at the name of the method to be refactored";
@@ -19,6 +19,14 @@ fn trimmed(text: &str, start: usize, end: usize) -> std::ops::Range<usize> {
     let s = &text[start..end];
     let lead = s.len() - s.trim_start().len();
     start + lead..start + s.trim_end().len()
+}
+
+/// The `/** … */` right before the declaration at `start`.
+fn doc_before(text: &str, start: usize) -> Option<std::ops::Range<usize>> {
+    let before = text[..start].trim_end();
+    let inside = before.strip_suffix("*/")?;
+    let open = inside.rfind("/*")?;
+    (inside[open..].starts_with("/**") && !inside[open + 2..].contains("*/")).then_some(open..before.len())
 }
 
 /// The function whose declaration or body holds `offset`.
@@ -155,7 +163,12 @@ pub fn signature_at(lang: Lang, text: &str, offset: usize) -> Result<Signature, 
                 if text[r.clone()].starts_with('$') { r.start + 1..r.end } else { r }
             })
             .collect();
-        params.push(Param { name: pname, ty, prefix, default, text: text[trimmed(text, start, end)].to_owned(), uses, property, name_range: name_node.byte_range() });
+        // Java's doc comment is written over as a whole instead.
+        let docs = match lang {
+            Lang::Kotlin => doc_references::uses_of_local(lang, text, &pname, name_node.start_byte()).into_iter().map(|at| at..at + pname.len()).collect(),
+            _ => Vec::new(),
+        };
+        params.push(Param { name: pname, ty, prefix, default, text: text[trimmed(text, start, end)].to_owned(), uses, docs, property, name_range: name_node.byte_range() });
     }
     // The return type.
     let (return_type, return_range) = match lang {
@@ -192,6 +205,7 @@ pub fn signature_at(lang: Lang, text: &str, offset: usize) -> Result<Signature, 
         throws,
         throws_range,
         decl_start: function.start_byte(),
+        doc: doc_before(text, function.start_byte()),
         body_start,
         visibility,
         visibility_range,
@@ -303,6 +317,62 @@ mod tests {
         // A secondary constructor.
         let second = signature_at(Lang::Kotlin, text, text.find("label: String").unwrap()).unwrap();
         assert_eq!((second.name.as_str(), second.params.len(), &text[second.name_range.clone()]), ("Cart", 1, "constructor"));
+    }
+
+    #[test]
+    fn doc_comments_follow_the_parameters() {
+        let changed = |lang: Lang, style, text: &str, f: &dyn Fn(&mut SignatureRequest)| {
+            let s = signature_at(lang, text, text.rfind("total(").unwrap() + 1).unwrap();
+            let mut request = SignatureRequest::of(&s);
+            f(&mut request);
+            apply(text, edits(style, text, &s, &[], &request).unwrap())
+        };
+        let added = |name: &str| NewParam { old: None, name: name.into(), ty: "int".into(), value: "0".into() };
+        let java = "class Cart {\n  /**\n   * The sum of {@code a}.\n   *\n   * @param price  what one costs,\n   *               in cents\n   * @param <T>    whose\n   * @param count  how many\n   * @return the sum\n   */\n  <T> int total(int price, int count) { return price * count; }\n}\n";
+        // Renamed: what is said of it stays, the others aligned with it.
+        let out = changed(Lang::Java, ImportStyle::Java, java, &|r| r.params[0].name = "unitPrice".into());
+        assert!(out.contains("   * @param <T>       whose\n   * @param unitPrice what one costs,\n   *                  in cents\n   * @param count     how many\n   * @return the sum\n   */"), "{out}");
+        // Reordered, one removed and one added, and nothing returned.
+        let out = changed(Lang::Java, ImportStyle::Java, java, &|r| {
+            r.params.remove(0);
+            r.params.insert(0, added("tax"));
+            r.return_type = "void".into();
+        });
+        assert!(out.contains("   *\n   * @param <T>   whose\n   * @param tax\n   * @param count how many\n   */\n"), "{out}");
+        // Something returned now; no `@param`s to change.
+        let java = "class Cart {\n  /**\n   * Adds.\n   */\n  void total(int price) {}\n}\n";
+        let out = changed(Lang::Java, ImportStyle::Java, java, &|r| {
+            r.return_type = "int".into();
+            r.params.push(added("tax"));
+        });
+        assert!(out.contains("   * Adds.\n   * @return\n   */\n  int total(int price, int tax)"), "{out}");
+        let kotlin = "class Cart {\n    /**\n     * [price] times [count].\n     * @param price one's\n     */\n    fun total(price: Int, count: Int) = price * count\n}\n";
+        let out = changed(Lang::Kotlin, ImportStyle::Kotlin, kotlin, &|r| r.params[0].name = "unit".into());
+        assert!(out.contains("     * [unit] times [count].\n     * @param unit one's\n     */\n    fun total(unit: Int, count: Int) = unit * count"), "{out}");
+    }
+
+    #[test]
+    fn a_delegate_keeps_the_old_doc_comment() {
+        for (lang, style, text, expected) in [
+            (
+                Lang::Kotlin,
+                ImportStyle::Kotlin,
+                "/** [a] */\nfun total(a: Int) = a\n",
+                "/** [a] */\nfun total(a: Int) = total(a)\n\n/** [b] */\nfun total(b: Int) = b\n",
+            ),
+            (
+                Lang::Java,
+                ImportStyle::Java,
+                "class C {\n    /**\n     * @param a one\n     */\n    void total(int a) {}\n}\n",
+                "class C {\n    /**\n     * @param a one\n     */\n    void total(int a) {\n        total(a);\n    }\n\n    /**\n     * @param b one\n     */\n    void total(int b) {}\n}\n",
+            ),
+        ] {
+            let s = signature_at(lang, text, text.rfind("total(").unwrap() + 1).unwrap();
+            let mut request = SignatureRequest::of(&s);
+            request.params[0].name = "b".into();
+            request.delegate = true;
+            assert_eq!(apply(text, edits(style, text, &s, &[], &request).unwrap()), expected);
+        }
     }
 
     #[test]
