@@ -887,10 +887,12 @@ pub fn recovered(lang: Lang, text: &str, tree: &Tree) -> Option<(String, Tree)> 
     // The unfinished statements in bodies first.
     let repaired = super::broken_bodies::blanked(lang, text, tree);
     let mut tree = match &repaired {
-        Some(repaired) => parse_fresh(lang, repaired)?,
+        Some(repaired) => parse_blanked(lang, text, tree, repaired)?,
         None => tree.clone(),
     };
     let mut blanked_any = repaired.is_some();
+    // What `tree` is a parse of.
+    let mut parsed = repaired.clone().unwrap_or_else(|| text.to_owned());
     let mut bytes = repaired.unwrap_or_else(|| text.to_owned()).into_bytes();
     for _ in 0..RECOVER_ROUNDS {
         let rows = error_rows(tree.root_node());
@@ -903,7 +905,9 @@ pub fn recovered(lang: Lang, text: &str, tree: &Tree) -> Option<(String, Tree)> 
         }
         blanked_any = true;
         let blanked = std::str::from_utf8(&bytes).ok()?;
-        tree = parse_fresh(lang, blanked)?;
+        tree = parse_blanked(lang, &parsed, &tree, blanked)?;
+        parsed.clear();
+        parsed.push_str(blanked);
         if !tree.root_node().has_error() {
             break;
         }
@@ -959,6 +963,43 @@ pub(super) fn blank_line(bytes: &mut [u8], row: usize) -> bool {
     let changed = line.iter().any(|b| *b != b' ');
     line.fill(b' ');
     changed
+}
+
+/// A parse of `new`, which is `old` (the text `tree` is of) with some of
+/// its bytes blanked. Java's is made from `tree`: a few milliseconds in a
+/// big file, where one from scratch takes twenty, on every key while a
+/// line is unfinished. Kotlin's tree may be of a text read again.
+fn parse_blanked(lang: Lang, old: &str, tree: &Tree, new: &str) -> Option<Tree> {
+    let (was, is) = (readable(lang, old), readable(lang, new));
+    if lang != Lang::Java || was.len() != is.len() {
+        return parse_fresh(lang, new);
+    }
+    let mut edited = tree.clone();
+    let mut at = 0;
+    for (row, (a, b)) in was.as_bytes().split(|b| *b == b'\n').zip(is.as_bytes().split(|b| *b == b'\n')).enumerate() {
+        if a.len() != b.len() {
+            return parse_fresh(lang, new);
+        }
+        if a != b {
+            let point = |column| tree_sitter::Point { row, column };
+            edited.edit(&tree_sitter::InputEdit { start_byte: at, old_end_byte: at + a.len(), new_end_byte: at + b.len(), start_position: point(0), old_end_position: point(a.len()), new_end_position: point(b.len()) });
+        }
+        at += a.len() + 1;
+    }
+    let mut parser = Parser::new();
+    parser.set_language(&lang.grammar()).ok()?;
+    let tree = parser.parse(is.as_ref(), Some(&edited))?;
+    // Where errors remain the two can recover differently.
+    if has_error_node(tree.root_node()) { parse_fresh(lang, new) } else { Some(tree) }
+}
+
+fn has_error_node(node: Node) -> bool {
+    if node.is_error() {
+        return true;
+    }
+    let mut cursor = node.walk();
+    let found = node.has_error() && node.children(&mut cursor).any(has_error_node);
+    found
 }
 
 /// A parse of `text` that neither uses nor fills the recent trees.
@@ -1967,6 +2008,21 @@ class C {
         let src = "val top = 1\nclass A(val id: Int, var name: String, plain: Int, private val dao: Dao, @Ann override var x: Int) {\n    var count = 0\n    private val items: List<Int> get() = emptyList()\n}\n";
         let got: Vec<String> = extract(Lang::Kotlin, src).into_iter().filter(|s| s.kind == SymbolKind::Property).map(|s| format!("{}:{}", s.name, s.detail.unwrap_or_default())).collect();
         assert_eq!(got, ["top:val", "id:val", "name:var", "dao:val", "x:var", "count:var", "items:val"]);
+    }
+
+    #[test]
+    fn a_blanked_java_text_parses_as_from_scratch() {
+        let text = "class A {\n  void f() {\n    foo(\"x\n  }\n  int b;\n  void g() {\n    a.b(\n  }\n}\n";
+        let tree = parse_fresh(Lang::Java, text).unwrap();
+        // One line blanked, with an error left, then both.
+        let one = text.replace("    foo(\"x", "          ");
+        let both = one.replace("    a.b(", "        ");
+        let first = parse_blanked(Lang::Java, text, &tree, &one).unwrap();
+        let second = parse_blanked(Lang::Java, &one, &first, &both).unwrap();
+        for (parsed, of) in [(&first, &one), (&second, &both)] {
+            assert_eq!(parsed.root_node().to_sexp(), parse_fresh(Lang::Java, of).unwrap().root_node().to_sexp());
+        }
+        assert!(!second.root_node().has_error());
     }
 
     #[test]
