@@ -786,9 +786,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         use crate::ui::rename_variables_dialog::{INHERITORS, TESTS, VARIABLES};
-        // A Java accessor's uses as a Kotlin property are rewritten.
-        if automatic.kind == "method" && automatic.declaration.ends_with(".java") && old != new {
-            let also = property_rewrites(files, &occurrences, &old, &new);
+        // A Java accessor's uses as a Kotlin property are rewritten; and a
+        // Kotlin property's rename is its Java getter's and setter's.
+        if matches!(automatic.kind.as_str(), "method" | "property") && automatic.declaration.ends_with(".java") && old != new {
+            let also = if automatic.kind == "method" { property_rewrites(files, &occurrences, &old, &new) } else { accessor_renames(files, &occurrences, &old, &new) };
             run(self, also, window, cx);
             return;
         }
@@ -1688,6 +1689,23 @@ fn property_rewrites(files: &crate::infra::project_files::DiskFiles, occurrences
     vec![Also { old: String::new(), new: String::new(), occurrences: Vec::new(), file: None, edits }]
 }
 
+/// The edits of a rename of the Kotlin property `old` that a Java getter and
+/// setter make, in every file of `occurrences`.
+fn accessor_renames(files: &crate::infra::project_files::DiskFiles, occurrences: &[crate::domain::rename::Occurrence], old: &str, new: &str) -> Vec<crate::usecase::rename_symbol::Also> {
+    use crate::usecase::rename_symbol::{Also, ProjectFiles as _};
+    let mut paths: Vec<&str> = occurrences.iter().filter(|o| o.code).map(|o| o.path.as_str()).collect();
+    paths.sort_unstable();
+    paths.dedup();
+    let mut edits = Vec::new();
+    for path in paths {
+        let Ok(text) = files.read(path) else { continue };
+        let at: Vec<usize> = occurrences.iter().filter(|o| o.code && o.path == path).filter_map(|o| crate::domain::rename::offset_of(&text, o.line, o.col)).collect();
+        let kotlin = path.ends_with(".kt") || path.ends_with(".kts");
+        edits.extend(crate::index::java_properties::property_edits(&text, kotlin, &at, old, new).into_iter().map(|(range, new)| (path.to_owned(), range, new)));
+    }
+    vec![Also { old: String::new(), new: String::new(), occurrences: Vec::new(), file: None, edits }]
+}
+
 fn is_class(kind: &str) -> bool {
     matches!(kind, "class" | "interface" | "enum" | "struct" | "protocol" | "trait")
 }
@@ -1713,6 +1731,9 @@ fn in_place_occurrences(target: &crate::index::service::RenameTarget, path: &str
         // A class (`KotlinMemberInplaceRenameHandler` takes any named
         // declaration; Java's `MemberInplaceRenameHandler` any member).
         kind if is_class(kind) && (path.ends_with(".kt") || path.ends_with(".java")) => {}
+        // A Java getter's and setter's: the dialog, as IntelliJ's
+        // `RenameJavaSyntheticPropertyHandler`.
+        "property" if target.declaration.ends_with(".java") => return None,
         "property" | "function" | "method" | "constant" | "enum member" | "field" => {
             // A Java accessor used here as a Kotlin property: not the name
             // to edit in place.

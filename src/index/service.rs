@@ -1042,6 +1042,11 @@ impl CodeIndex {
                 }
             };
             let index = index.read().unwrap();
+            // A Kotlin property a Java getter and setter make: both renamed.
+            let property = nav::name_at(lang, &text, offset).filter(|_| lang == Lang::Kotlin && declaration.ends_with(".java"));
+            if let Some(occurrences) = property.and_then(|(_, range)| super::java_properties::property_occurrences(&index, &root, &declaration, line, &word, &text, range.end)) {
+                return Ok(RenameTarget { name: word, kind: "property".into(), declaration, occurrences });
+            }
             let kind = index
                 .file(&declaration)
                 .and_then(|e| e.symbols.iter().find(|s| s.name == word && s.line == line))
