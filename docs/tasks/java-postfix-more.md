@@ -2,11 +2,11 @@
 id: java-postfix-more
 title: Java 后缀补全补齐 field / try / switch / iop / 转换模板
 features: [Live Templates]
-status: open
-owner:
-branch:
+status: claimed
+owner: "Claude（项目线程）/ 替 Megan 干活"
+branch: task/java-postfix-more
 pr:
-claimed:
+claimed: 2026-12-26
 files: [src/domain/postfix_templates.rs, src/ui/file_editor/postfix.rs]
 ---
 
