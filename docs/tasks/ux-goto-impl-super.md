@@ -5,7 +5,7 @@ features: 第 11 节
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-goto-impl-super
-pr:
+pr: 777
 claimed: 2026-12-26
 files: src/index/hierarchy.rs, src/domain/overrides.rs
 ---
