@@ -22,6 +22,8 @@ pub struct Param {
     pub text: String,
     /// Its uses in the body.
     pub uses: Vec<Range<usize>>,
+    /// Its names in Kotlin's doc comments, `[name]` and `@param name`.
+    pub docs: Vec<Range<usize>>,
     /// A Kotlin constructor's `val` / `var` parameter: also a property.
     pub property: bool,
     /// Its name in the declaration.
@@ -59,6 +61,8 @@ pub struct Signature {
     /// end of the parameter list, where one goes).
     pub throws: Vec<String>,
     pub throws_range: Range<usize>,
+    /// The doc comment of the function.
+    pub doc: Option<Range<usize>>,
 }
 
 /// The visibilities the dialog offers, IntelliJ's order; the first of
@@ -284,11 +288,14 @@ pub fn edits(style: ImportStyle, text: &str, signature: &Signature, calls: &[Cal
             ImportStyle::Kotlin => out.push((signature.return_range.clone(), format!(": {ty}"))),
         }
     }
-    // Renamed parameters' uses.
+    // Renamed parameters' uses, those of the doc comment aside.
+    let in_doc = |r: &Range<usize>| signature.doc.as_ref().is_some_and(|d| d.start <= r.start && r.end <= d.end);
+    let mut named: Vec<(Range<usize>, &str)> = Vec::new();
     for p in &request.params {
         let Some(old) = p.old.and_then(|i| signature.params.get(i)) else { continue };
         if old.name != p.name {
-            out.extend(old.uses.iter().map(|r| (r.clone(), p.name.clone())));
+            out.extend(old.uses.iter().chain(old.docs.iter().filter(|r| !in_doc(r))).map(|r| (r.clone(), p.name.clone())));
+            named.extend(old.docs.iter().filter(|r| in_doc(r)).map(|r| (r.clone(), p.name.as_str())));
         }
     }
     out.extend(calls.iter().flat_map(|c| call_edits(style, signature, request, c)));
@@ -303,11 +310,137 @@ pub fn edits(style: ImportStyle, text: &str, signature: &Signature, calls: &[Cal
             (false, false) => out.push((range, clause)),
         }
     }
+    // The doc comment as it is to be.
+    let doc = signature.doc.clone().map(|range| {
+        let new = match style {
+            ImportStyle::Java => javadoc(&text[range.clone()], signature, request),
+            ImportStyle::Kotlin => {
+                let mut new = text[range.clone()].to_owned();
+                named.sort_by_key(|(r, _)| std::cmp::Reverse(r.start));
+                for (r, name) in &named {
+                    new.replace_range(r.start - range.start..r.end - range.start, name);
+                }
+                new
+            }
+        };
+        (range, new)
+    });
     // Last: inserted where a new visibility may also go, it must come first.
-    if let Some(delegate) = delegate(style, text, signature, request) {
+    if let Some(mut delegate) = delegate(style, text, signature, request) {
+        // The old comment stays with the old signature, above the
+        // delegate; the new declaration gets its own.
+        if let Some((_, new)) = &doc {
+            let indent = &text[text[..signature.decl_start].rfind('\n').map_or(0, |i| i + 1)..signature.decl_start];
+            delegate = format!("{delegate}{new}\n{indent}");
+        }
         out.push((signature.decl_start..signature.decl_start, delegate));
+    } else if let Some((range, new)) = doc.filter(|(range, new)| text[range.clone()] != *new) {
+        out.push((range, new));
     }
     Ok(out)
+}
+
+/// One tag of a doc comment: its lines, and for a `@param` what it is about
+/// and says.
+struct Tag<'a> {
+    lines: Range<usize>,
+    name: &'a str,
+    says: Vec<&'a str>,
+}
+
+/// What a line of a doc comment says, without the indent and the `*`.
+fn said(line: &str) -> &str {
+    line.trim_start().trim_start_matches('*').trim()
+}
+
+/// Java's doc comment after the change, its tags as
+/// `CommonJavaRefactoringUtil.fixJavadocsForParams` puts them: the `@param`s
+/// in the new order, a renamed parameter keeping what is said of it, a
+/// removed one's gone, an added one's empty; `@return` gone with a return
+/// type of `void`, there with a new one.
+fn javadoc(doc: &str, signature: &Signature, request: &SignatureRequest) -> String {
+    let mut lines: Vec<String> = doc.split('\n').map(str::to_owned).collect();
+    let all: Vec<&str> = doc.split('\n').collect();
+    // With the closing `*/` not on its own line, it is left as written.
+    if lines.len() < 2 || all.last().is_none_or(|l| l.trim() != "*/") {
+        return doc.to_owned();
+    }
+    let body = 1..all.len() - 1;
+    let tags: Vec<Tag> = body
+        .clone()
+        .filter(|&i| said(all[i]).starts_with('@'))
+        .map(|i| {
+            let end = (i + 1..body.end).find(|&j| said(all[j]).is_empty() || said(all[j]).starts_with('@')).unwrap_or(body.end);
+            let rest = said(all[i]).split_once(char::is_whitespace).map_or("", |(_, rest)| rest.trim_start());
+            let (name, first) = rest.split_once(char::is_whitespace).map_or((rest, ""), |(name, says)| (name, says.trim()));
+            let says = std::iter::once(first).chain(all[i + 1..end].iter().map(|l| said(l))).filter(|l| !l.is_empty()).collect();
+            Tag { lines: i..end, name, says }
+        })
+        .collect();
+    let is = |tag: &Tag, kind: &str| said(all[tag.lines.start]).split_whitespace().next() == Some(kind);
+    let params: Vec<&Tag> = tags.iter().filter(|t| is(t, "@param")).collect();
+    let prefix = |tag: &Tag| all[tag.lines.start].split('@').next().unwrap_or(" * ").to_owned();
+    // What replaces which lines.
+    let mut changes: Vec<(Range<usize>, Vec<String>)> = Vec::new();
+
+    let old = &signature.params;
+    let moved = request.params.len() != old.len() || request.params.iter().enumerate().any(|(i, p)| p.old != Some(i) || p.name != old[i].name);
+    if moved && !params.is_empty() {
+        let mut used = vec![false; params.len()];
+        // Each new parameter's tag; a parameter without one gets one only
+        // when it is new, or changed where it is.
+        let mut each: Vec<Option<(&str, Vec<&str>)>> = Vec::new();
+        for (i, p) in request.params.iter().enumerate() {
+            let was = p.old.and_then(|o| old.get(o));
+            let tag = params.iter().position(|t| t.name == p.name).or_else(|| params.iter().position(|t| was.is_some_and(|w| w.name == t.name)));
+            let changed = was.is_none_or(|w| p.old == Some(i) && (w.name != p.name || w.ty != p.ty));
+            match tag {
+                Some(t) => {
+                    used[t] = true;
+                    each.push(Some((p.name.as_str(), params[t].says.clone())));
+                }
+                None if changed => each.push(Some((p.name.as_str(), Vec::new()))),
+                None => {}
+            }
+        }
+        // Those about something else (`<T>`) go first.
+        let others = params.iter().zip(&used).filter(|(t, used)| !**used && !old.iter().any(|p| p.name == t.name)).map(|(t, _)| Some((t.name, t.says.clone())));
+        let new: Vec<(&str, Vec<&str>)> = others.chain(each).flatten().collect();
+        // Descriptions aligned, as the formatter leaves them.
+        let width = new.iter().map(|(name, _)| name.chars().count()).max().unwrap_or(0);
+        let start = prefix(params[0]);
+        let mut written = Vec::new();
+        for (name, says) in &new {
+            match says.split_first() {
+                None => written.push(format!("{start}@param {name}")),
+                Some((first, more)) => {
+                    written.push(format!("{start}@param {name:width$} {first}"));
+                    written.extend(more.iter().map(|line| format!("{start}{:column$}{line}", "", column = "@param ".len() + width + 1)));
+                }
+            }
+        }
+        changes.push((params[0].lines.clone(), written));
+        changes.extend(params[1..].iter().map(|t| (t.lines.clone(), Vec::new())));
+    }
+
+    let ty = request.return_type.trim();
+    if !signature.constructor && ty != signature.return_type {
+        let returns = tags.iter().find(|t| is(t, "@return"));
+        match returns {
+            Some(tag) if ty == "void" => changes.push((tag.lines.clone(), Vec::new())),
+            None if signature.return_type == "void" => {
+                let start = tags.last().map(prefix).unwrap_or_else(|| all[all.len() - 1].replace("*/", "* "));
+                changes.push((body.end..body.end, vec![format!("{start}@return")]));
+            }
+            _ => {}
+        }
+    }
+    // From the end, so the lines before stay where they are.
+    changes.sort_by_key(|(range, _)| (range.start, range.end));
+    for (range, written) in changes.into_iter().rev() {
+        lines.splice(range, written);
+    }
+    lines.join("\n")
 }
 
 /// The old declaration calling the new one, and the line break and
@@ -375,7 +508,7 @@ mod tests {
 
     fn kotlin() -> (String, Signature) {
         let text = "fun total(price: Double, count: Int = 1): Double {\n    return price * count\n}\n".to_owned();
-        let p = |name: &str, ty: &str, default: Option<&str>, text: &str, uses: Vec<Range<usize>>| Param { name: name.into(), ty: ty.into(), prefix: String::new(), default: default.map(Into::into), text: text.into(), uses, property: false, name_range: 0..0 };
+        let p = |name: &str, ty: &str, default: Option<&str>, text: &str, uses: Vec<Range<usize>>| Param { name: name.into(), ty: ty.into(), prefix: String::new(), default: default.map(Into::into), text: text.into(), uses, docs: Vec::new(), property: false, name_range: 0..0 };
         let price = text.find("price *").unwrap();
         let count = text.find("count\n").unwrap();
         let open = text.find('(').unwrap();
