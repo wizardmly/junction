@@ -388,6 +388,14 @@ pub(super) fn definitions_until(index: &ProjectIndex, path: &str, lang: Lang, te
         let mut keep = kinds.iter().map(|k| k.1);
         candidates.retain(|_| keep.next().unwrap_or(true));
     }
+    // Java calls a method with parentheses: `this.name = name` is the field,
+    // not the builder's `name(…)`.
+    if lang == Lang::Java && !call && !before.ends_with("::") && !text[..range.start].rsplit('\n').next().unwrap_or_default().trim_start().starts_with("import ") {
+        let method = |t: &Target| index.file(&t.path).and_then(|e| e.symbols.iter().find(|s| s.line == t.line && s.col == t.col)).is_some_and(|s| s.kind == super::symbols::SymbolKind::Method);
+        if candidates.iter().any(|(_, t)| !method(t)) {
+            candidates.retain(|(_, t)| !method(t));
+        }
+    }
     // What the file's module and source set can't see (another module's
     // class of the same name, a test's helper) counts only when nothing
     // visible does.
@@ -492,9 +500,17 @@ pub(super) fn definitions_until(index: &ProjectIndex, path: &str, lang: Lang, te
     }
     if !candidates.is_empty() {
         candidates.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.path.cmp(&b.1.path)).then(a.1.line.cmp(&b.1.line)));
-        candidates.truncate(MAX_CHOICES);
-        // Same-file hits win outright: locals and members shadow the rest.
         let best = candidates[0].0;
+        // Same-file hits win outright: locals and members shadow the rest.
+        // Not told by the score, which a deep project path alone raises.
+        if implied && best < RECEIVER && candidates.iter().any(|(_, t)| t.path == path) {
+            candidates.retain(|(_, t)| t.path == path);
+        }
+        // Of several in this file, the one of the class around the use.
+        if implied && candidates.len() > 1 {
+            nearest_scope(index, path, text, line, &mut candidates);
+        }
+        candidates.truncate(MAX_CHOICES);
         let cut = if best >= 100 { 100 } else { i32::MIN };
         return dedup(candidates.into_iter().filter(|(s, _)| *s >= cut).map(|(_, t)| t).collect());
     }
@@ -523,6 +539,26 @@ pub(super) fn definitions_until(index: &ProjectIndex, path: &str, lang: Lang, te
         }
     }
     dedup(out)
+}
+
+/// Keeps the candidates declared in the innermost class that also holds the
+/// use on `line`: its own `TAG`, not a sibling's. A companion object's
+/// members are its class's. Candidates of other files stay as they are.
+fn nearest_scope(index: &ProjectIndex, path: &str, text: &str, line: u32, candidates: &mut Vec<(i32, Target)>) {
+    let Some(entry) = index.file(path) else { return };
+    let companion = |s: &super::symbols::Symbol| text.lines().nth(s.line as usize).is_some_and(|l| l.contains("companion object"));
+    let classes: Vec<&super::symbols::Symbol> = entry.symbols.iter().filter(|s| s.kind.is_type() && !companion(s)).collect();
+    // How deep the scope declaring a candidate is, 0 when the use is outside it.
+    let depth = |t: &Target| {
+        let holder = classes.iter().filter(|s| (s.line, s.col) != (t.line, t.col) && s.line <= t.line && t.line <= s.end_line).max_by_key(|s| s.line);
+        holder.filter(|s| s.line <= line && line <= s.end_line).map_or(0, |s| s.line + 1)
+    };
+    let depths: Vec<u32> = candidates.iter().map(|(_, t)| if t.path == path { depth(t) } else { 0 }).collect();
+    let nearest = depths.iter().copied().max().unwrap_or(0);
+    if nearest > 0 {
+        let mut depths = depths.into_iter();
+        candidates.retain(|(_, t)| depths.next() == Some(nearest) || t.path != path);
+    }
 }
 
 /// Rank of a project symbol over a library's.
@@ -3346,6 +3382,35 @@ pub(super) mod tests {
         let lines: Vec<(&str, u32)> = u.iter().map(|u| (u.path.as_str(), u.line)).collect();
         assert_eq!(lines, [("app/com/ex/Text.java", 5), ("app/com/ex/Main.kt", 4)]);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn own_constants_win_in_deep_folders() {
+        // Nine folders deep, as Android sources are: the shared path alone
+        // must not rank another file's `TAG` with this one's.
+        let dir = "app/src/main/java/org/example/shop/data/db";
+        let a = "class Orders {\n  companion object {\n    private val TAG = \"o\"\n  }\n  fun f() = log(TAG)\n  class Row {\n    companion object {\n      private val TAG = \"r\"\n    }\n    fun g() = log(TAG)\n  }\n}\n";
+        let b = "class Users {\n  companion object {\n    private val TAG = \"u\"\n  }\n  fun f() = log(TAG)\n}\n";
+        let (root, index) = project(&[(&format!("{dir}/Orders.kt"), a), (&format!("{dir}/Users.kt"), b)]);
+        let path = format!("{dir}/Orders.kt");
+        let lines = |offset: usize| definitions(&index, &path, Lang::Kotlin, a, offset).iter().map(|t| (t.path.ends_with("Orders.kt"), t.line)).collect::<Vec<_>>();
+        assert_eq!(lines(a.find("log(TAG)").unwrap() + 4), vec![(true, 2)]);
+        assert_eq!(lines(a.rfind("log(TAG)").unwrap() + 4), vec![(true, 7)]);
+        // So Find Usages of it doesn't list the other class's uses.
+        let mut found = usages(&index, &root, "TAG", Some(Lang::Kotlin));
+        let read = |p: &str| std::fs::read_to_string(root.join(p)).ok();
+        assert!(retain_same(&index, &path, 2, "TAG", &read, &mut found));
+        assert_eq!(found.iter().map(|u| (u.path == path, u.line)).collect::<Vec<_>>(), [(true, 2), (true, 4)]);
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn a_java_name_without_parentheses_is_no_method() {
+        let a = "class Query {\n  private boolean open;\n  Query open(boolean open) {\n    this.open = open;\n    return this;\n  }\n}\n";
+        let (root, index) = project(&[("Query.java", a)]);
+        let found = definitions(&index, "Query.java", Lang::Java, a, a.find("this.open").unwrap() + 5);
+        assert_eq!(found.iter().map(|t| t.line).collect::<Vec<_>>(), [1]);
+        std::fs::remove_dir_all(root).ok();
     }
 
     #[test]
