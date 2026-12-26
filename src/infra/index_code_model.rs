@@ -994,6 +994,23 @@ impl CodeModel for IndexCodeModel<'_> {
     }
 
     fn overridables(&self, text: &str, word: std::ops::Range<usize>) -> Vec<Candidate> {
+        if self.lang == Lang::Java {
+            return crate::index::overrides::java_methods(self.index, self.path, text, word)
+                .into_iter()
+                .map(|m| {
+                    let mut c = Candidate::new(m.signature, CandidateKind::Method, Scope::Member);
+                    c.distance = m.order;
+                    c.aliases = vec![m.name];
+                    if text[m.overriding.from..].starts_with("@Override") {
+                        c.aliases.push("Override".to_owned());
+                    }
+                    c.tail = Some(m.tail);
+                    c.type_text = m.owner;
+                    c.overriding = Some(Box::new(m.overriding));
+                    c
+                })
+                .collect();
+        }
         if self.lang != Lang::Kotlin {
             return Vec::new();
         }
@@ -2178,6 +2195,47 @@ mod tests {
         assert!(!names("    fun f() {\n        onCr|\n    }").iter().any(|n| n.starts_with("override")));
         assert!(!names("    override fun onClick(times: Int) = true\n    onCl|").iter().any(|n| n.starts_with("override")));
         assert!(!names("    val x = object : Screen() {\n    }\n    fun g() = onCr|").iter().any(|n| n.starts_with("override")));
+    }
+
+    #[test]
+    fn a_java_class_body_completes_methods() {
+        let lib = "package ovr;\n\npublic class Bundle {\n}\n";
+        let screen = "package ovr;\n\npublic class Screen {\n    protected void onCreate(Bundle saved) {}\n    public final void closed() {}\n    public <T extends Screen> T find(Class<T> type) { return null; }\n}\n";
+        let view = "package ovr;\n\npublic class View {\n    public interface OnClickListener {\n        void onClick(View v);\n    }\n}\n";
+        let dialog = "package ovr;\n\npublic class Dialog {\n    public interface OnClickListener {\n        void onClick(Dialog d, int which);\n    }\n}\n";
+        let (_dir, index) = project(&[("ovr/Bundle.java", lib), ("ovr/Screen.java", screen), ("ovr/Dialog.java", dialog), ("ovr/View.java", view)]);
+        let model = IndexCodeModel::new(&index, Lang::Java, "app/Main.java");
+        let complete = |body: &str| {
+            let text = format!("package app;\n\nimport ovr.Screen;\nimport ovr.View;\n\nclass Main extends Screen\n        implements View.OnClickListener {{\n    private String name;\n    private final boolean open = true;\n    public static final int MAX = 1;\n\n{body}\n}}\n");
+            let at = text.find('|').unwrap();
+            complete_code::complete(&model, &text.replacen('|', "", 1), at, false, Some(ImportStyle::Java)).items
+        };
+        let names = |body: &str| complete(body).into_iter().filter(|c| c.candidate.overriding.is_some()).map(|c| c.candidate.name).collect::<Vec<_>>();
+        let found = complete("    onCr|");
+        let create = found.iter().find(|c| c.candidate.name == "protected void onCreate").unwrap();
+        assert_eq!(create.candidate.overriding.as_ref().unwrap().code, "@Override\n    protected void onCreate(Bundle saved) {\n        super.onCreate(saved);\n    }");
+        assert_eq!(create.imports.iter().map(|(_, l)| l.trim()).collect::<Vec<_>>(), ["import ovr.Bundle;"]);
+        // The interface nested in `View`, not the dialog's.
+        let click = complete("    onCl|");
+        let click = click.iter().find(|c| c.candidate.name == "public void onClick").unwrap();
+        assert_eq!(click.candidate.tail.as_deref(), Some("(View v) {...}"));
+        // The annotation and the visibility typed are replaced.
+        let annotated = complete("    @Override\n    public onC|");
+        let annotated: Vec<_> = annotated.iter().filter(|c| c.candidate.overriding.is_some()).collect();
+        assert_eq!(annotated.iter().map(|c| c.candidate.name.as_str()).collect::<Vec<_>>(), ["public void onClick"]);
+        assert!(annotated[0].candidate.overriding.as_ref().unwrap().code.starts_with("@Override\n    public void onClick(View v) {"));
+        assert_eq!(names("    getN|"), ["public String getName"]);
+        assert_eq!(names("    isO|"), ["public boolean isOpen"]);
+        assert!(names("    set|").iter().eq(["public void setName"].iter()), "no setter of a final field, none of a constant");
+        assert!(names("    fin|").iter().any(|n| n == "public T find"));
+        // Not inside a method, after a type, or for what is declared.
+        assert!(names("    void f() {\n        onCr|\n    }").is_empty());
+        assert!(names("    int onCr|").is_empty());
+        assert!(names("    Object o = onCr|").is_empty());
+        assert!(names("    public void onClick(View v) {}\n    onCl|").is_empty());
+        // An anonymous class's.
+        let anonymous = names("    void f() {\n        Object o = new View.OnClickListener() {\n            onC|\n        };\n    }");
+        assert_eq!(anonymous.first().map(String::as_str), Some("public void onClick"), "{anonymous:?}");
     }
 
     #[test]

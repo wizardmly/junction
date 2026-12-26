@@ -173,29 +173,7 @@ pub fn class_at(lang: Lang, text: &str, offset: usize, unit: &str) -> Result<Cla
         }
         _ => {
             if let Some(body) = body {
-                let mut cursor = body.walk();
-                for m in body.named_children(&mut cursor) {
-                    match m.kind() {
-                        "field_declaration" => {
-                            let modifiers = child_of_kind(m, "modifiers").map_or("", |n| text_of(n, text));
-                            let words: Vec<&str> = modifiers.split_whitespace().collect();
-                            let ty = m.child_by_field_name("type").map(|t| text_of(t, text).to_owned()).unwrap_or_default();
-                            let mut c = m.walk();
-                            for d in m.named_children(&mut c).filter(|d| d.kind() == "variable_declarator") {
-                                if let Some(n) = d.child_by_field_name("name") {
-                                    fields.push(Field { name: text_of(n, text).to_owned(), ty: ty.clone(), is_static: words.contains(&"static"), is_final: words.contains(&"final") });
-                                }
-                            }
-                        }
-                        "method_declaration" => {
-                            if let Some(n) = m.child_by_field_name("name") {
-                                methods.push(text_of(n, text).to_owned());
-                                method_ranges.push((text_of(n, text).to_owned(), m.byte_range()));
-                            }
-                        }
-                        _ => {}
-                    }
-                }
+                (fields, methods, method_ranges) = java_members(body, text);
             }
         }
     }
@@ -235,6 +213,37 @@ pub fn class_at(lang: Lang, text: &str, offset: usize, unit: &str) -> Result<Cla
         None => (body.start_byte() + 1, false, None),
     };
     Ok(ClassInfo { header: header.to_owned(), name, type_params, is_object: symbols::is_kotlin_object(class, text), primary_constructor, uninitialized, fields, methods, method_ranges, insert_at, after_member, tight, body: true, indent, class_indent, empty_body })
+}
+
+/// A Java class body's fields, method names and methods.
+pub fn java_members(body: Node, text: &str) -> (Vec<Field>, Vec<String>, Vec<(String, Range<usize>)>) {
+    let mut fields = Vec::new();
+    let mut methods = Vec::new();
+    let mut method_ranges = Vec::new();
+    let mut cursor = body.walk();
+    for m in body.named_children(&mut cursor) {
+        match m.kind() {
+            "field_declaration" => {
+                let modifiers = child_of_kind(m, "modifiers").map_or("", |n| text_of(n, text));
+                let words: Vec<&str> = modifiers.split_whitespace().collect();
+                let ty = m.child_by_field_name("type").map(|t| text_of(t, text).to_owned()).unwrap_or_default();
+                let mut c = m.walk();
+                for d in m.named_children(&mut c).filter(|d| d.kind() == "variable_declarator") {
+                    if let Some(n) = d.child_by_field_name("name") {
+                        fields.push(Field { name: text_of(n, text).to_owned(), ty: ty.clone(), is_static: words.contains(&"static"), is_final: words.contains(&"final") });
+                    }
+                }
+            }
+            "method_declaration" => {
+                if let Some(n) = m.child_by_field_name("name") {
+                    methods.push(text_of(n, text).to_owned());
+                    method_ranges.push((text_of(n, text).to_owned(), m.byte_range()));
+                }
+            }
+            _ => {}
+        }
+    }
+    (fields, methods, method_ranges)
 }
 
 /// The text to insert for generated members at `info`'s place.

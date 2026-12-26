@@ -11,6 +11,8 @@
 pub struct SuperType {
     pub name: String,
     pub args: Vec<String>,
+    /// The type it is written as nested in: `View` for `View.OnClickListener`.
+    pub outer: Option<String>,
 }
 
 /// What a member header says.
@@ -79,8 +81,11 @@ fn super_type(text: &str) -> Option<SuperType> {
         Some(lt) => (&base[..lt], split_top(base[lt + 1..].trim_end().strip_suffix('>').unwrap_or(&base[lt + 1..]))),
         None => (base, Vec::new()),
     };
-    let name = name.trim().rsplit('.').next().unwrap_or("").trim();
-    (!name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '_')).then(|| SuperType { name: name.to_owned(), args })
+    let mut segments = name.trim().rsplit('.').map(str::trim);
+    let name = segments.next().unwrap_or("");
+    // A package's segment isn't a type.
+    let outer = segments.next().filter(|s| s.starts_with(char::is_uppercase)).map(str::to_owned);
+    (!name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '_')).then(|| SuperType { name: name.to_owned(), args, outer })
 }
 
 /// A class header's supertypes: Kotlin's after `:`, Java's `extends` and
@@ -106,6 +111,8 @@ pub fn supertypes(header: &str, kotlin: bool) -> Vec<SuperType> {
         let list = header[colon + 1..].split(" where ").next().unwrap_or("");
         split_top(list).iter().filter_map(|s| super_type(s)).collect()
     } else {
+        // `implements` may be on a line of its own.
+        let header = header.split_whitespace().collect::<Vec<_>>().join(" ");
         let mut out = Vec::new();
         for keyword in ["extends", "implements"] {
             if let Some(at) = header.find(&format!(" {keyword} ")) {
@@ -212,11 +219,13 @@ pub fn member(header: &str, kotlin: bool, in_interface: bool, has_body: bool) ->
     } else {
         let open = paren?;
         let close = crate::domain::intentions::matching(header, open)?;
-        let before: Vec<&str> = header[..open].split(' ').filter(|w| !w.is_empty() && !w.starts_with('@')).collect();
+        // A generic method's `<T extends …>`, written back with it.
+        let (generics, signature) = split_generics(&header[..open]);
+        let before: Vec<&str> = signature.split(' ').filter(|w| !w.is_empty() && !w.starts_with('@')).collect();
         let name = (*before.last()?).to_owned();
         // The return type: the word before the name, past modifiers.
         const MODIFIERS: &[&str] = &["public", "protected", "abstract", "default", "synchronized", "native", "strictfp"];
-        let ty: Vec<&str> = before[..before.len() - 1].iter().copied().filter(|w| !MODIFIERS.contains(w) && !w.starts_with('<')).collect();
+        let ty: Vec<&str> = before[..before.len() - 1].iter().copied().filter(|w| !MODIFIERS.contains(w)).collect();
         let ty = ty.join(" ");
         if ty.is_empty() {
             // A constructor.
@@ -227,9 +236,29 @@ pub fn member(header: &str, kotlin: bool, in_interface: bool, has_body: bool) ->
         let is_abstract = before.contains(&"abstract") || in_interface && !has_body && !before.contains(&"default");
         // An interface's members are public.
         let visibility = if in_interface || before.contains(&"public") { "public" } else if before.contains(&"protected") { "protected" } else { "" };
-        let keep = (!visibility.is_empty()).then(|| vec![visibility.to_owned()]).unwrap_or_default();
+        let mut keep: Vec<String> = (!visibility.is_empty()).then(|| visibility.to_owned()).into_iter().collect();
+        keep.extend(generics);
         Some(Member { name, params, ty: Some(ty), kind: MemberKind::Fun, keep, throws, is_abstract, doc: None, imports: Vec::new(), through: None, ambiguous: false })
     }
+}
+
+/// A Java method's text before its parameters, without its own type
+/// parameters, and those.
+fn split_generics(text: &str) -> (Option<String>, String) {
+    let Some(open) = text.match_indices('<').map(|(i, _)| i).find(|&i| i == 0 || text[..i].ends_with(' ')) else { return (None, text.to_owned()) };
+    let mut depth = 0;
+    for (i, c) in text[open..].char_indices() {
+        match c {
+            '<' => depth += 1,
+            '>' => depth -= 1,
+            _ => {}
+        }
+        if depth == 0 {
+            let end = open + i + 1;
+            return (Some(text[open..end].to_owned()), format!("{}{}", &text[..open], &text[end..]));
+        }
+    }
+    (None, text.to_owned())
 }
 
 /// Kotlin `Any`'s and Java `Object`'s overridable members.
@@ -550,6 +579,8 @@ mod tests {
         assert!(member("private open fun x()", true, false, true).is_none());
         let prop = member("val label: String", true, true, false).unwrap();
         assert_eq!((prop.kind, prop.ty.as_deref(), prop.is_abstract), (MemberKind::Val, Some("String"), true));
+        let generic = member("public <T extends Comparable<T>> T max(List<T> items)", false, false, true).unwrap();
+        assert_eq!((generic.ty.as_deref(), generic.keep.clone()), (Some("T"), vec!["public".to_owned(), "<T extends Comparable<T>>".to_owned()]));
         let java = member("public abstract int compute(int a, String b) throws IOException;", false, false, false).unwrap();
         assert_eq!((java.name.as_str(), java.ty.as_deref(), java.throws.as_deref(), java.is_abstract), ("compute", Some("int"), Some("IOException"), true));
         assert!(member("public static void util()", false, false, true).is_none());
