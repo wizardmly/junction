@@ -34,6 +34,8 @@ const PLAIN: Style = "function.member";
 const PROPERTY: Style = "property";
 /// Of an object, a file or an extension.
 const STATIC: Style = "constant";
+/// The background of a value used as what it was checked to be.
+const SMART_CAST: Style = "variable.smartcast";
 const TOP_LEVEL: Style = "function.top";
 
 /// How far above a type a DSL's mark is looked for; only right above a
@@ -86,7 +88,7 @@ enum Declared {
 
 /// The colored names of the Kotlin file at `path`, by where they start: for
 /// each range its styles, one over the other. Names whose declaration can't
-/// be told aren't in it. `index` gives the project's for one name at a time,
+/// be told aren't in it. Then the values that are smart cast. `index` gives the project's for one name at a time,
 /// None to give up.
 pub fn colors<'i, G: std::ops::Deref<Target = ProjectIndex>>(index: impl Fn() -> Option<G> + 'i, path: &str, text: &str, script: bool, looks: &mut Looks) -> Option<Vec<Colored>> {
     let _keeping = super::file_facts::keep(text);
@@ -100,6 +102,8 @@ pub fn colors<'i, G: std::ops::Deref<Target = ProjectIndex>>(index: impl Fn() ->
             }
         }
     }
+    let painted = super::kotlin_smart_casts::smart_casts(&index, text)?;
+    out.extend(painted.into_iter().map(|range| (range, SMART_CAST)));
     Some(out)
 }
 

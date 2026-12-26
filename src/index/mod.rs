@@ -18,6 +18,7 @@ pub mod java_syntax;
 mod file_facts;
 pub mod java_reference_colors;
 pub mod kotlin_reference_colors;
+mod kotlin_smart_casts;
 pub mod kotlin_syntax;
 pub mod store;
 pub mod libraries;
