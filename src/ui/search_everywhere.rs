@@ -155,7 +155,7 @@ fn package_in(text: &str) -> Option<String> {
     for line in text.lines() {
         let line = line.trim();
         if let Some(rest) = line.strip_prefix("package ") {
-            let name: String = rest.trim().trim_end_matches(';').chars().filter(|c| !c.is_whitespace() && *c != '`').collect();
+            let name: String = rest.split(';').next().unwrap_or(rest).chars().filter(|c| !c.is_whitespace() && *c != '`').collect();
             return (!name.is_empty()).then_some(name);
         }
         if line.starts_with("import ") {

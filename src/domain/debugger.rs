@@ -376,7 +376,7 @@ pub fn package_of(text: &str) -> String {
     for line in text.lines() {
         let line = line.trim();
         if let Some(rest) = line.strip_prefix("package ") {
-            return rest.trim_end_matches(';').trim().to_owned();
+            return rest.split(';').next().unwrap_or(rest).trim().to_owned();
         }
         // Code before any package line: the default package.
         let code = !(line.is_empty() || line.starts_with("//") || line.starts_with("/*") || line.starts_with('*') || line.starts_with('@'));
@@ -591,6 +591,13 @@ fn diffed_lines(old: &str, new: &str, lines: &[u32]) -> Vec<u32> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn package_line_with_code_after_it() {
+        assert_eq!(package_of("package demo; class Agent {}"), "demo");
+        assert_eq!(package_of("// c\npackage com.example ;\n"), "com.example");
+        assert_eq!(package_of("class A"), "");
+    }
+
     #[test]
     fn breakpoints_follow_edits() {
         let old = "a\nb\nc\nd\ne\n";

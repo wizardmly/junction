@@ -1160,7 +1160,7 @@ fn read_head(path: &std::path::Path) -> String {
 }
 
 fn package_line(text: &str) -> Option<String> {
-    text.lines().map(str::trim).find_map(|l| l.strip_prefix("package ")).map(|p| p.trim_end_matches(';').trim().trim_matches('`').to_owned()).filter(|p| !p.is_empty())
+    text.lines().map(str::trim).find_map(|l| l.strip_prefix("package ")).map(|p| p.split(';').next().unwrap_or(p).trim().trim_matches('`').to_owned()).filter(|p| !p.is_empty())
 }
 
 fn import_lines(text: &str) -> Vec<String> {

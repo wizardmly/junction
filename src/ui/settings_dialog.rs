@@ -168,7 +168,7 @@ impl Page {
     fn keywords(self) -> &'static [&'static str] {
         match self {
             Page::Appearance => &["Theme", "Dark", "Light", "Sync with OS", "UI Options", "Compact mode"],
-            Page::System => &["System", "Startup", "Reopen projects on startup", "Confirm before exiting", "Exit", "Sync external changes", "Synchronize", "Switching to the IDE window"],
+            Page::System => &["System", "Startup", "Reopen projects on startup", "Confirm before exiting", "Exit", "Sync external changes", "Synchronize", "Switching to the IDE window", "Periodically when the IDE is inactive"],
             Page::Keymap => &["Shortcut", "Keyboard"],
             Page::EditorGeneral => &["Soft Wraps", "Soft-wrap", "Highlight on Caret Movement", "Highlight usages of element at caret", "Sticky Lines", "Show sticky lines while scrolling", "Maximum number of lines:", "Languages:"],
             Page::EditorAppearance => &["Show line numbers", "Show whitespaces", "Show indent guides", "Diff", "Merge", "Code Assistance", "Show code lens on scrollbar hover"],
@@ -586,6 +586,7 @@ fn copy_options(from: &Settings, to: &mut Settings) {
     to.reopen_projects = from.reopen_projects;
     to.confirm_exit = from.confirm_exit;
     to.sync_on_activation = from.sync_on_activation;
+    to.sync_in_background = from.sync_in_background;
     to.staging_area = from.staging_area;
     to.update_method = from.update_method;
     to.update_shelve = from.update_shelve;
@@ -1626,13 +1627,16 @@ impl SettingsView {
             cx,
         )
         .into_any_element();
-        let sync_row = self.row("Sync external changes:", query, sync, cx).into_any_element();
+        let background =
+            self.check("settings-sync-in-background", "Periodically when the IDE is inactive (experimental)", d.sync_in_background, query, |s, v| s.sync_in_background = v, cx).into_any_element();
+        let label = "Sync external changes:";
+        let sync_group = v_flex().gap_2().child(self.found(label, query, cx).text_sm().child(label)).child(v_flex().pl_4().gap_2().child(sync).child(background)).into_any_element();
         v_flex()
             .gap_2()
             .child(self.check("settings-reopen-projects", "Reopen projects on startup", d.reopen_projects, query, |s, v| s.reopen_projects = v, cx))
             .child(self.note("Started without a folder, opens the last project and its editor tabs", cx))
             .child(self.check("settings-confirm-exit", "Confirm before exiting the IDE", d.confirm_exit, query, |s, v| s.confirm_exit = v, cx))
-            .child(sync_row)
+            .child(sync_group)
     }
 
     /// Editor › General: what IntelliJ's own page has of ours; the rest

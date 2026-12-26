@@ -143,6 +143,7 @@ actions!(
 
 mod tabs;
 use crate::domain::navigation_history as history;
+mod background_sync;
 mod chrome;
 mod empty_editor;
 mod events;
@@ -381,6 +382,7 @@ pub struct Workspace {
     search_everywhere: Option<(Entity<crate::ui::search_everywhere::SearchEverywhere>, Subscription)>,
     show_search_everywhere: bool,
     /// Recently opened files, newest first, for Recent Files and the Scope tab.
+    background_sync: background_sync::BackgroundSync,
     recent_files: history::RecentPaths,
     /// Files saved or replaced this session, newest first.
     recently_changed: history::RecentPaths,
@@ -973,6 +975,7 @@ impl Workspace {
             find_in: None,
             search_everywhere: None,
             show_search_everywhere: false,
+            background_sync: background_sync::BackgroundSync::start(window, cx),
             recent_files: history::RecentPaths::with_limit(50),
             recently_changed: history::RecentPaths::default(),
             recent_places: history::RecentPlaces::default(),

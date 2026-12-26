@@ -76,7 +76,7 @@ impl Workspace {
                 let text = std::fs::read_to_string(&file).unwrap_or_default();
                 let kotlin = t.path.ends_with(".kt") || t.path.ends_with(".kts");
                 let jvm = kotlin || t.path.ends_with(".java");
-                let package = text.lines().take(200).map(str::trim).find_map(|l| l.strip_prefix("package ")).map(|p| p.trim().trim_end_matches(';').trim().to_owned());
+                let package = text.lines().take(200).map(str::trim).find_map(|l| l.strip_prefix("package ")).map(|p| p.split(';').next().unwrap_or(p).trim().to_owned());
                 let package = match (package, outer) {
                     (Some(p), Some(o)) => Some(format!("{p}.{o}")),
                     (p, o) => p.or(o),

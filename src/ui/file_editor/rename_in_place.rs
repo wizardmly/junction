@@ -80,7 +80,7 @@ impl FileEditor {
             None => Vec::new(),
         };
         let undo_depth = self.state.read(cx).undo_depth();
-        self.state.update(cx, |state, cx| state.set_selected_range(first.clone(), cx));
+        self.state.update(cx, |state, cx| state.set_selected_range_with_caret(first.clone(), cursor.clamp(first.start, first.end), cx));
         self.start_template_with_lookup(Session { stops: vec![ranges], current: 0, end: first.end }, vec![names], cx);
         self.renaming = Some(RenameInPlace { original: text, name: name.to_owned(), others, undo_depth, caret: cursor });
         true
