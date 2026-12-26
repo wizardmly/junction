@@ -794,13 +794,14 @@ impl Workspace {
         let related = if automatic.variables { crate::usecase::rename_symbol::related_variables(files, &occurrences, &old, &new) } else { Vec::new() };
         let names = (old, new);
         let (tests_names, tests_files, tests_extension) = (names.clone(), files.clone(), extension.clone());
+        let declared = automatic.declaration.clone();
         let tests = move |this: &mut Self, also: Vec<crate::usecase::rename_symbol::Also>, window: &mut Window, cx: &mut Context<Self>| {
             let task = automatic.tests.then(|| this.code_index.read(cx).tests_named_after(automatic.declaration.clone(), tests_names.0.clone(), cx));
             this.classes_step(&TESTS, task, tests_names, tests_files, tests_extension, also, run, window, cx);
         };
         let (inheritors_names, inheritors_files, inheritors_extension) = (names.clone(), files.clone(), extension.clone());
         let inheritors = move |this: &mut Self, also: Vec<crate::usecase::rename_symbol::Also>, window: &mut Window, cx: &mut Context<Self>| {
-            let task = automatic.inheritors.then(|| this.code_index.read(cx).inheritors_of(inheritors_names.0.clone(), cx));
+            let task = automatic.inheritors.then(|| this.code_index.read(cx).inheritors_of(inheritors_names.0.clone(), declared, cx));
             this.classes_step(&INHERITORS, task, inheritors_names, inheritors_files, inheritors_extension, also, tests, window, cx);
         };
         self.choose_automatic(&VARIABLES, related, files.clone(), &extension, inheritors, window, cx);

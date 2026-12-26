@@ -475,12 +475,13 @@ struct Parent {
 
 /// The gutter markers of a file, from its current text and symbols.
 /// Every Kotlin and Java class of the project inheriting from the class
-/// `name`, directly or further down: what Rename inheritors offers
+/// `name` declared at `path`, directly or further down: what Rename inheritors offers
 /// (`ClassInheritorsSearch`, deep).
-pub fn inheritors(index: &ProjectIndex, name: &str) -> Vec<Target> {
+pub fn inheritors(index: &ProjectIndex, name: &str, path: &str) -> Vec<Target> {
     let read = |p: &str| read_text(index, p);
     let mut scopes = Scopes::new(index, &read);
-    subtypes(&mut scopes, name, None)
+    let line = index.file(path).and_then(|e| e.symbols.iter().find(|s| is_class_like(s.kind) && s.name == name)).map(|s| s.line);
+    subtypes(&mut scopes, name, line.map(|line| (path, line)))
         .into_iter()
         .filter(|(path, _, s)| !is_anonymous(s) && !ProjectIndex::is_external(path) && (path.ends_with(".kt") || path.ends_with(".java")))
         .map(|(path, entry, s)| target(path, entry, s))
@@ -1093,6 +1094,8 @@ mod tests {
         }
         index.root = root.clone();
 
+        let renamed: Vec<String> = inheritors(&index, "Factory", "app/View.java").into_iter().map(|t| t.name).collect();
+        assert_eq!(renamed, ["B"]);
         let below = |n: &TypeNode| n.children.iter().map(|c| c.name.clone()).collect::<Vec<_>>();
         let factory = Some(("app/View.java".to_owned(), 2));
         assert_eq!(below(&type_hierarchy(&index, "Factory", factory.clone(), TypeView::Subtypes)), ["B"]);
@@ -1157,7 +1160,7 @@ mod tests {
             ("Offline.kt", Lang::Kotlin, "open class OfflineFirstTopicsRepository : TopicsRepository\nclass CachedTopicsRepository : OfflineFirstTopicsRepository()\n"),
             ("Fake.java", Lang::Java, "class FakeTopicsRepository implements TopicsRepository {}\n"),
         ]);
-        let mut names: Vec<_> = inheritors(&index, "TopicsRepository").into_iter().map(|t| t.name).collect();
+        let mut names: Vec<_> = inheritors(&index, "TopicsRepository", "TopicsRepository.kt").into_iter().map(|t| t.name).collect();
         names.sort();
         assert_eq!(names, ["CachedTopicsRepository", "FakeTopicsRepository", "OfflineFirstTopicsRepository"]);
     }
