@@ -77,6 +77,15 @@ pub struct Candidate {
     /// The qualified name to import when the candidate is picked, when the
     /// file does not see it yet.
     pub import: Option<String>,
+    /// For a type nested in another, the top-level one it is in, qualified;
+    /// `location` is the one right around it.
+    pub outer: Option<String>,
+    /// How a type or function from another file is seen by its name alone:
+    /// 0 for a function that is, up to [`Self::SEEN`] for a type that is
+    /// more or less directly, beyond when it isn't.
+    pub distance: u8,
+    /// How often a library's class is meant ([`popularity`]).
+    pub popularity: i8,
     /// What its icon tells apart beyond the kind.
     pub flavor: Flavor,
     /// A member's parameters, greyed after its name (IntelliJ's "tail
@@ -117,8 +126,37 @@ pub struct Flavor {
 }
 
 impl Candidate {
+    /// The [`Self::distance`] of what is seen by its name alone, at most.
+    pub const SEEN: u8 = 5;
+
     pub fn new(name: impl Into<String>, kind: CandidateKind, scope: Scope) -> Self {
-        Self { name: name.into(), kind, scope, owner: None, location: None, import: None, flavor: Flavor::default(), tail: None, type_text: None, source: None, lambda: false, trailing: None, lambda_names: Vec::new(), receiver: None, deprecated: false, aliases: Vec::new() }
+        Self { name: name.into(), kind, scope, owner: None, location: None, import: None, outer: None, distance: 0, popularity: 0, flavor: Flavor::default(), tail: None, type_text: None, source: None, lambda: false, trailing: None, lambda_names: Vec::new(), receiver: None, deprecated: false, aliases: Vec::new() }
+    }
+}
+
+/// How much sooner a JDK class is meant than any library's
+/// (`KnownElementWeigher`): `java.util.Date` than `java.sql.Date`; in
+/// Kotlin, some of Kotlin's own go before these (`PreferKotlinxLibrariesWeigher`).
+pub fn popularity(qualified: &str, kotlin: bool) -> i8 {
+    const POPULAR: &[&str] = &[
+        "java.lang.String", "java.lang.Class", "java.lang.System", "java.lang.Runnable", "java.lang.Exception", "java.lang.Throwable", "java.lang.RuntimeException", "java.util.ArrayList", "java.util.HashMap", "java.util.HashSet",
+    ];
+    let package = qualified.rsplit_once('.').map_or("", |(package, _)| package);
+    match qualified {
+        "kotlinx.coroutines.flow.Flow" if kotlin => 9,
+        _ if kotlin && package == "kotlinx.datetime" => 9,
+        "java.lang.Object" => 5,
+        // IntelliJ learns this one from what is picked.
+        "java.util.Map.Entry" | "kotlin.collections.Map.Entry" => 3,
+        _ if POPULAR.contains(&qualified) => 8,
+        _ if package == "java.util" => 7,
+        _ if package == "java.lang" => 6,
+        _ if qualified.starts_with("java.lang") => 5,
+        _ if qualified.starts_with("java.util") => 4,
+        _ if package == "javax.swing" => 3,
+        _ if qualified.starts_with("java.") => 2,
+        _ if qualified.starts_with("javax.") => 1,
+        _ => 0,
     }
 }
 
@@ -224,6 +262,8 @@ pub struct CodeContext {
     /// For a doc comment: Java's members as they are declared, not as
     /// Kotlin's properties.
     pub as_declared: bool,
+    /// A type's name goes there, in Kotlin.
+    pub in_type: bool,
     /// In a comment or a string: no popup.
     pub in_comment_or_string: bool,
     /// The file's package (JVM) or module, for auto-import.
@@ -314,6 +354,10 @@ pub trait CodeModel {
     fn locals(&self, text: &str, offset: usize) -> Vec<Candidate>;
     /// Declarations of the file being edited (its own members first).
     fn file_symbols(&self, text: &str, offset: usize) -> Vec<Candidate>;
+    /// The file's classes that take the name of the one they are in there.
+    fn nested_types(&self, _text: &str, _offset: usize) -> Vec<Candidate> {
+        Vec::new()
+    }
     /// The members of the context's receivers, nearest type first: through
     /// the type's name when `type_access` (`Repo.`), else through a value
     /// (`repo.`).
@@ -321,6 +365,11 @@ pub trait CodeModel {
     /// The `wanted` project and library declarations whose names match
     /// `prefix`, some `limit` of them.
     fn declarations(&self, prefix: &str, limit: usize, wanted: &dyn Fn(&Candidate) -> bool) -> Vec<Candidate>;
+    /// The declarations matching `prefix` that the file imports by name or
+    /// has in its package, however many others there are.
+    fn seen_declarations(&self, _prefix: &str, _ctx: &CodeContext) -> Vec<Candidate> {
+        Vec::new()
+    }
     /// The Kotlin extensions that apply to the context's value and whose
     /// names match what is typed; each one's `import` is what the file must
     /// import unless it sees that already.
@@ -412,14 +461,18 @@ pub fn rank(prefix: &str, candidates: Vec<Candidate>, limit: usize) -> Vec<Candi
             (c.scope != Scope::Keyword || prefix.len() >= 1).then_some((score, c))
         })
         .collect();
-    // Within the same match quality, the nearer scope wins (IntelliJ's
-    // "proximity"); then shorter names (while typing), then alphabetical.
+    // Within the same match quality, what needs no import goes first
+    // (`NotImportedWeigher`, `ExplicitlyImportedWeigher`), then the nearer
+    // scope, the JDK's common classes (IntelliJ's "proximity"); then shorter
+    // names (while typing), then alphabetical.
     let band = |s: i32| s / 100;
     scored.sort_by(|a, b| {
         band(b.0)
             .cmp(&band(a.0))
             .then(a.1.deprecated.cmp(&b.1.deprecated))
+            .then(a.1.distance.cmp(&b.1.distance))
             .then(a.1.scope.cmp(&b.1.scope))
+            .then(b.1.popularity.cmp(&a.1.popularity))
             .then(b.0.cmp(&a.0))
             .then(if prefix.is_empty() { std::cmp::Ordering::Equal } else { a.1.name.len().cmp(&b.1.name.len()) })
             .then(a.1.name.to_lowercase().cmp(&b.1.name.to_lowercase()))
@@ -432,6 +485,41 @@ pub fn rank(prefix: &str, candidates: Vec<Candidate>, limit: usize) -> Vec<Candi
         .filter(|c| seen.insert((c.name.clone(), c.kind.is_callable(), c.kind.is_type(), c.owner.clone(), c.location.clone(), c.tail.clone(), c.source.clone().filter(|_| c.kind.is_callable()))))
         .take(limit)
         .collect()
+}
+
+/// The `ranked` candidates of a Java file with what a longer name starts
+/// with next to that, whatever its own place (`LiftShorterItemsClassifier`):
+/// `List` after `Listener`, a class of the project before the longer one
+/// (`LiftShorterClasses`).
+pub fn lift_shorter(ranked: Vec<Candidate>) -> Vec<Candidate> {
+    let mut named: std::collections::HashMap<String, Vec<usize>> = Default::default();
+    for (i, c) in ranked.iter().enumerate() {
+        named.entry(c.name.clone()).or_default().push(i);
+    }
+    let mut left: Vec<Option<Candidate>> = ranked.into_iter().map(Some).collect();
+    let mut out = Vec::with_capacity(left.len());
+    for i in 0..left.len() {
+        let Some(longer) = left[i].take() else { continue };
+        // Its overloads stay together.
+        let mut run = vec![longer];
+        for next in left[i + 1..].iter_mut() {
+            if next.as_ref().is_some_and(|c| c.name != run[0].name) {
+                break;
+            }
+            run.extend(next.take());
+        }
+        let longer = &run[0];
+        let starts = longer.name.char_indices().skip(1).filter_map(|(end, _)| named.get(&longer.name[..end]));
+        let mut shorter: Vec<usize> = starts.flatten().copied().collect();
+        shorter.sort_unstable();
+        let shorter = shorter.into_iter().filter_map(|i| left[i].take());
+        let is_type = longer.kind.is_type();
+        let (before, after): (Vec<_>, Vec<_>) = shorter.partition(|c| is_type && c.kind.is_type() && matches!(c.scope, Scope::File | Scope::Project));
+        out.extend(before);
+        out.extend(run);
+        out.extend(after);
+    }
+    out
 }
 
 /// The described candidates as the list shows them: one that can be called
@@ -609,6 +697,16 @@ pub fn plain_snippet(snippet: &str) -> (String, Option<usize>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shorter_name_follows_the_longer_one() {
+        let of = |name: &str, kind: CandidateKind| Candidate::new(name, kind, Scope::Library);
+        let method = |tail: &str| Candidate { tail: Some(tail.into()), ..of("shortenAll", CandidateKind::Method) };
+        let ranked = vec![method("(a)"), method("(a, b)"), of("short", CandidateKind::Keyword), of("Short", CandidateKind::Class)];
+        // Not between the longer one's overloads; case counts.
+        let out: Vec<_> = lift_shorter(ranked).into_iter().map(|c| c.name).collect();
+        assert_eq!(out, ["shortenAll", "shortenAll", "short", "Short"]);
+    }
 
     #[test]
     fn orders_server_items() {

@@ -103,6 +103,13 @@ pub fn references(text: &str, script: bool) -> Vec<Reference> {
     names.references.into_iter().map(reference).collect()
 }
 
+/// Whether the name typed from `start` to `end` is a type's: in `val a: Lis`.
+pub fn in_type(text: &str, script: bool, start: usize, end: usize) -> bool {
+    // No type parameter's name, nor a keyword.
+    let named = format!("{}{}Rulezzz{}", &text[..start], &text[start..end], &text[end..]);
+    references(&named, script).iter().any(|r| r.range.start == start && r.used == Used::Type)
+}
+
 pub(super) fn names(text: &str, parsed: &Parsed) -> Names {
     let Parsed { tokens, styled, notes, .. } = parsed;
     let word = |token: usize| text[tokens[token].start..tokens[token].end].trim_matches('`');

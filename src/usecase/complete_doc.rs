@@ -80,7 +80,7 @@ pub fn complete(model: &dyn CodeModel, text: &str, offset: usize, explicit: bool
             candidates.retain(|c| c.name != helper && c.kind != CandidateKind::Keyword && (!types || c.kind.is_type()) && !(kotlin && c.scope == Scope::AnyValue) && !parameters.iter().any(|p| p.name == c.name));
             candidates.extend(parameters);
             let limit = if codes.iter().any(|_| qualifier.is_some()) || typed.is_empty() { MEMBER_LIMIT } else { LIMIT };
-            let mut ranked = described(model, typed, candidates, limit);
+            let mut ranked = described(model, typed, candidates, limit, !kotlin);
             ranked.iter_mut().for_each(|c| c.trailing = None);
             let mut ranked = completion::overloads(ranked);
             if exceptions {

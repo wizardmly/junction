@@ -310,7 +310,7 @@ impl CompletionProvider for IndexCompletion {
                     if let Some(template) = braces {
                         insert(template.start, "{".to_owned());
                     }
-                    let mut text = written(name.clone());
+                    let mut text = c.qualifier + &written(name.clone());
                     // `class.java`, shown as `class` with the rest greyed.
                     if c.candidate.kind == CandidateKind::Keyword {
                         text.push_str(c.candidate.tail.as_deref().unwrap_or_default());
