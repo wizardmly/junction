@@ -262,6 +262,24 @@ impl<'a> Scopes<'a> {
         signature
     }
 
+    /// Whether a Java or Kotlin member takes part in overriding: not a
+    /// private one, a Java field or static, or a member of a companion
+    /// object that has no supertypes of its own (`TAG` is in every class).
+    fn overridable(&mut self, path: &str, member: &Symbol) -> bool {
+        if !is_jvm(path) {
+            return true;
+        }
+        let java = path.ends_with(".java");
+        if java && member.kind == SymbolKind::Field {
+            return false;
+        }
+        let Some(text) = (self.read)(path) else { return true };
+        if super::overloads::modified(&text, member, "private") {
+            return false;
+        }
+        if java { !super::overloads::modified(&text, member, "static") } else { !in_plain_companion(&text, member) }
+    }
+
     /// Whether `below`, named like `above`, can override it: not when their
     /// parameters tell them apart as overloads.
     fn overrides(&mut self, below: (&str, &Symbol), above: (&str, &Symbol)) -> bool {
@@ -305,26 +323,35 @@ impl<'a> Scopes<'a> {
         if self.decls[name].0.len() < 2 {
             return None;
         }
-        // The file's own class first; not the naming type itself, as in
-        // `class Factory : Job.Factory`.
+        // `Job.Factory`: the index keeps only the last name. A qualified one
+        // tells over the file's own namesake.
+        let qualifiers = match by {
+            Some(line) => {
+                self.header(from);
+                self.headers.get(from).and_then(|h| h.as_ref()).map(|(_, text)| imports::qualifiers(text, line, name)).unwrap_or_default()
+            }
+            None => Vec::new(),
+        };
+        if !qualifiers.is_empty() {
+            let (decls, qualified) = &self.decls[name];
+            let (header, _) = self.headers[from].as_ref()?;
+            let mut picked: Vec<usize> = qualifiers.iter().flat_map(|q| imports::resolve_qualified(header, q, name, qualified)).collect();
+            picked.dedup();
+            if !picked.is_empty() {
+                return Some(picked.into_iter().map(|i| decls[i]).collect());
+            }
+        }
+        // The file's own class first; not the naming type itself.
         let here: Vec<Decl<'a>> = self.decls[name].0.iter().filter(|d| d.0 == from && Some(d.2.line) != by).copied().collect();
         if !here.is_empty() {
             return Some(here);
         }
         self.header(from)?;
         let (decls, qualified) = &self.decls[name];
-        let (header, text) = self.headers[from].as_ref()?;
-        // `Job.Factory`: the index keeps only the last name.
-        let qualifiers = by.map(|line| imports::qualifiers(text, line, name)).unwrap_or_default();
-        let picked: Vec<usize> = if qualifiers.is_empty() {
-            // One the header doesn't point at is a library's or the JDK's,
-            // not any of these.
-            imports::resolve(header, name, qualified).unwrap_or_default()
-        } else {
-            let mut picked: Vec<usize> = qualifiers.iter().flat_map(|q| imports::resolve_qualified(header, q, name, qualified)).collect();
-            picked.dedup();
-            picked
-        };
+        let (header, _) = self.headers[from].as_ref()?;
+        // One the header doesn't point at is a library's or the JDK's, not
+        // any of these.
+        let picked = if qualifiers.is_empty() { imports::resolve(header, name, qualified).unwrap_or_default() } else { Vec::new() };
         Some(picked.into_iter().map(|i| decls[i]).collect())
     }
 
@@ -333,6 +360,19 @@ impl<'a> Scopes<'a> {
     fn refers_to(&mut self, from: &str, by: u32, name: &str, path: &str, line: u32) -> bool {
         self.meant(from, Some(by), name).is_none_or(|decls| decls.iter().any(|(p, _, s)| *p == path && s.line == line))
     }
+}
+
+/// Whether the Kotlin member is right in a companion object without
+/// supertypes. Read off the braces: parsing each candidate's file is slow.
+fn in_plain_companion(text: &str, member: &Symbol) -> bool {
+    let Some(at) = crate::domain::rename::offset_of(text, member.line, member.col) else { return false };
+    let Some(from) = text[..at].rfind("companion object") else { return false };
+    let Some(open) = text[from..at].find('{').map(|i| from + i) else { return false };
+    let depth = text[open..at].bytes().try_fold(0i32, |depth, b| {
+        let depth = depth + (b == b'{') as i32 - (b == b'}') as i32;
+        (depth > 0).then_some(depth)
+    });
+    depth == Some(1) && !text[from..open].contains(':')
 }
 
 /// `method`'s parameter types from its file's text, with the type
@@ -457,9 +497,10 @@ fn marks_with(index: &ProjectIndex, path: &str, declared: &Declared, only: Optio
     let nameless: HashMap<u32, &Symbol> = declared.anonymous.iter().flat_map(|a| a.members.iter().map(|m| (*m, &a.class))).collect();
     let mut out = Vec::new();
     let mut scopes = Scopes::new(index, read);
-    // Subtypes per type name, shared by the type and its members.
-    let mut below: HashMap<String, Vec<Decl>> = HashMap::new();
-    let mut members_below: HashMap<String, MembersBelow> = HashMap::new();
+    // Subtypes per type (name and line: a file can have two of a name),
+    // shared by the type and its members.
+    let mut below: HashMap<(String, Option<u32>), Vec<Decl>> = HashMap::new();
+    let mut members_below: HashMap<(String, Option<u32>), MembersBelow> = HashMap::new();
     let mut by_owner: HashMap<&str, ByOwner> = HashMap::new();
     let mut parents: HashMap<(String, Vec<String>), Parent> = HashMap::new();
     let types_here: HashMap<&str, &Symbol> = symbols.iter().filter(|s| is_class_like(s.kind)).map(|s| (s.name.as_str(), s)).collect();
@@ -469,7 +510,7 @@ fn marks_with(index: &ProjectIndex, path: &str, declared: &Declared, only: Optio
             continue;
         }
         if is_class_like(s.kind) {
-            let subs = below.entry(s.name.clone()).or_insert_with(|| subtypes(&mut scopes, &s.name, Some((path, s.line))));
+            let subs = below.entry((s.name.clone(), Some(s.line))).or_insert_with(|| subtypes(&mut scopes, &s.name, Some((path, s.line))));
             let mut targets: Vec<Target> = subs.iter().map(|(p, e, sub)| target(p, e, sub)).collect();
             // A Rust trait is implemented by `impl Trait for T` blocks, known
             // by their methods: one entry per implementing type.
@@ -496,13 +537,17 @@ fn marks_with(index: &ProjectIndex, path: &str, declared: &Declared, only: Optio
         }
         let Some(owner) = owner_of(s) else { continue };
         let nameless = nameless.get(&(at as u32)).copied();
-        let owner_type = nameless.or_else(|| types_here.get(owner).copied());
+        // The one around the member: `CreateCallLink` can be both a row and
+        // a row's id in one file.
+        let around = || symbols.iter().filter(|t| is_class_like(t.kind) && t.name == owner && t.line <= s.line && s.line <= t.end_line).max_by_key(|t| t.line);
+        let owner_type = nameless.or_else(around).or_else(|| types_here.get(owner).copied());
+        let line = owner_type.map(|t| t.line);
         let abstract_owner = owner_type.is_some_and(|t| is_abstract(t.kind));
 
         // Down: the same member in subtypes (Rust: in impls of the trait);
         // an anonymous class has none.
-        let members = (nameless.is_none()).then(|| members_below.entry(owner.to_owned()).or_insert_with(|| {
-            let subs = below.entry(owner.to_owned()).or_insert_with(|| subtypes(&mut scopes, owner, owner_type.map(|t| (path, t.line))));
+        let members = (nameless.is_none()).then(|| members_below.entry((owner.to_owned(), line)).or_insert_with(|| {
+            let subs = below.entry((owner.to_owned(), line)).or_insert_with(|| subtypes(&mut scopes, owner, line.map(|line| (path, line))));
             let mut members: MembersBelow = HashMap::new();
             for (p, _, sub) in subs.iter() {
                 let Some(entry) = index.file(p) else { continue };
@@ -519,8 +564,8 @@ fn marks_with(index: &ProjectIndex, path: &str, declared: &Declared, only: Optio
             }
             members
         }));
-        let mut targets: Vec<Target> = members.and_then(|members| members.get(s.name.as_str())).into_iter().flatten().filter(|(p, _, m)| scopes.overrides((p, m), (path, s))).map(|(p, e, m)| target(p, e, m)).collect();
-        if !targets.is_empty() {
+        let mut targets: Vec<Target> = members.and_then(|members| members.get(s.name.as_str())).into_iter().flatten().filter(|(p, _, m)| scopes.overrides((p, m), (path, s)) && scopes.overridable(p, m)).map(|(p, e, m)| target(p, e, m)).collect();
+        if !targets.is_empty() && scopes.overridable(path, s) {
             sort(&mut targets);
             let kind = if s.decl || abstract_owner { MarkKind::Implemented } else { MarkKind::Overridden };
             out.push(GutterMark { line: s.line, kind, name: s.name.clone(), signature: String::new(), targets });
@@ -546,14 +591,20 @@ fn marks_with(index: &ProjectIndex, path: &str, declared: &Declared, only: Optio
             }
             map
         });
-        let mut seen: HashSet<String> = if nameless.is_some() { HashSet::new() } else { HashSet::from([owner.to_owned()]) };
+        // The types walked, by name and the declarations it means there: the
+        // `Job.Factory` above `class Factory` is another type than it.
+        let mut seen: HashSet<(String, Vec<String>)> = HashSet::new();
+        if nameless.is_none() {
+            seen.insert((owner.to_owned(), Vec::new()));
+            seen.extend(line.map(|line| (owner.to_owned(), vec![format!("{path}:{line}")])));
+        }
         let mut found: Vec<(Target, bool)> = Vec::new();
         while let Some((parent, from, by)) = queue.pop_front() {
-            if !seen.insert(parent.clone()) || seen.len() > 64 {
-                continue;
-            }
             let meant = scopes.meant(&from, by, &parent);
             let key = (parent.clone(), meant.as_ref().map(|d| d.iter().map(|(p, _, s)| format!("{p}:{}", s.line)).collect()).unwrap_or_default());
+            if !seen.insert(key.clone()) || seen.len() > 64 {
+                continue;
+            }
             let info = parents.entry(key).or_insert_with(|| {
                 let mut info = Parent { is_abstract: false, supers: Vec::new() };
                 let decls: Vec<Decl> = match &meant {
@@ -568,7 +619,7 @@ fn marks_with(index: &ProjectIndex, path: &str, declared: &Declared, only: Optio
             });
             let inside = |p: &str, m: &Symbol| meant.as_ref().is_none_or(|decls| decls.iter().any(|(dp, _, d)| *dp == p && d.line <= m.line && m.line <= d.end_line));
             for (p, e, m) in namesakes.get(parent.as_str()).into_iter().flatten() {
-                if !(*p == path && m.line == s.line) && inside(p, m) && scopes.overrides((path, s), (p, m)) {
+                if !(*p == path && m.line == s.line) && inside(p, m) && scopes.overrides((path, s), (p, m)) && scopes.overridable(p, m) {
                     found.push((target(p, e, m), m.decl || info.is_abstract));
                 }
             }
@@ -577,7 +628,7 @@ fn marks_with(index: &ProjectIndex, path: &str, declared: &Declared, only: Optio
             }
             queue.extend(info.supers.iter().cloned());
         }
-        if !found.is_empty() {
+        if !found.is_empty() && scopes.overridable(path, s) {
             let kind = if found.iter().any(|(_, implements)| *implements) { MarkKind::Implementing } else { MarkKind::Overriding };
             out.push(GutterMark { line: s.line, kind, name: s.name.clone(), signature: String::new(), targets: found.into_iter().map(|(t, _)| t).collect() });
         }
@@ -908,6 +959,56 @@ mod tests {
 
     fn supers(index: &ProjectIndex, path: &str, line: u32) -> Option<(SuperOf, Vec<String>)> {
         super_targets(index, path, "", &declared(index, path), line).map(|(of, targets)| (of, targets.iter().map(|t| format!("{}:{}", t.path, t.line)).collect()))
+    }
+
+    #[test]
+    fn a_supertype_of_the_same_name_is_still_above() {
+        let job = "package jobs;\npublic abstract class Job {\n  public interface Factory {\n    Job create();\n  }\n}\n";
+        let noop = "package app\nimport jobs.Job\nclass NoOp {\n  class Factory : Job.Factory {\n    override fun create(): Job = TODO()\n  }\n}\n";
+        let rows = "package app\nsealed class Row {\n  abstract val id: Id\n  sealed class Id {\n    data object Link : Id()\n  }\n  data object Link : Row() {\n    override val id: Id = Id.Link\n  }\n}\n";
+        let index = index_of(&[("jobs/Job.java", Lang::Java, job), ("app/NoOp.kt", Lang::Kotlin, noop), ("app/Row.kt", Lang::Kotlin, rows)]);
+        let read = |p: &str| [("jobs/Job.java", job), ("app/NoOp.kt", noop), ("app/Row.kt", rows)].iter().find(|(path, _)| *path == p).map(|(_, t)| t.to_string());
+        let up = |path: &str, line: u32| {
+            marks_with(&index, path, &declared(&index, path), None, &read)
+                .into_iter()
+                .filter(|m| m.line == line && !m.kind.goes_down())
+                .flat_map(|m| m.targets.into_iter().map(|t| (t.path, t.line)))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(up("app/NoOp.kt", 4), [("jobs/Job.java".to_owned(), 3)]);
+        assert_eq!(up("app/Row.kt", 7), [("app/Row.kt".to_owned(), 2)]);
+    }
+
+    #[test]
+    fn a_qualified_supertype_past_the_constructor_arguments() {
+        let sheet = "package app\nclass Sheet {\n  interface Callback {\n    fun onDone()\n  }\n}\n";
+        let screen = "package app\nclass Screen :\n  Base(\n    layoutId = 1\n  ),\n  Sheet.Callback {\n  override fun onDone() = Unit\n  interface Callback {\n    fun onDone()\n  }\n}\n";
+        let index = index_of(&[("app/Sheet.kt", Lang::Kotlin, sheet), ("app/Screen.kt", Lang::Kotlin, screen)]);
+        let read = |p: &str| Some(if p == "app/Sheet.kt" { sheet } else { screen }.to_string());
+        let up: Vec<(String, u32)> = marks_with(&index, "app/Screen.kt", &declared(&index, "app/Screen.kt"), None, &read)
+            .into_iter()
+            .filter(|m| m.line == 6 && !m.kind.goes_down())
+            .flat_map(|m| m.targets.into_iter().map(|t| (t.path, t.line)))
+            .collect();
+        assert_eq!(up, [("app/Sheet.kt".to_owned(), 3)]);
+    }
+
+    #[test]
+    fn constants_and_private_members_override_nothing() {
+        let base = "package app;\npublic class Base {\n  protected static final String TAG = \"b\";\n  private final int size = 1;\n  public static Base create() { return null; }\n}\n";
+        let sub = "package app\nopen class Sub : Base() {\n  private val size = 2\n  companion object {\n    val TAG = \"s\"\n    fun create() = Sub()\n  }\n}\n";
+        let leaf = "package app\nclass Leaf : Sub() {\n  companion object {\n    val TAG = \"l\"\n  }\n}\n";
+        let index = index_of(&[("app/Base.java", Lang::Java, base), ("app/Sub.kt", Lang::Kotlin, sub), ("app/Leaf.kt", Lang::Kotlin, leaf)]);
+        let files = [("app/Base.java", base), ("app/Sub.kt", sub), ("app/Leaf.kt", leaf)];
+        let read = |p: &str| files.iter().find(|(path, _)| *path == p).map(|(_, t)| t.to_string());
+        for (path, _) in files {
+            let marked: Vec<String> = marks_with(&index, path, &declared(&index, path), None, &read)
+                .into_iter()
+                .filter(|m| !matches!(m.name.as_str(), "Base" | "Sub" | "Leaf"))
+                .map(|m| m.name)
+                .collect();
+            assert_eq!(marked, Vec::<String>::new(), "{path}");
+        }
     }
 
     #[test]
