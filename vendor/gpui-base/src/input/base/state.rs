@@ -3389,6 +3389,17 @@ impl<M: InputModeKind> InputBaseState<M> {
         let row = self.text.offset_to_point(at).row;
         let head = self.text.slice(self.text.line_start_offset(row)..at).to_string();
         match text {
+            // A KDoc link, as `KDocTypedHandler`: `]` after any typed `[`.
+            "[" if kotlin
+                && self.pair_brackets
+                && M::editing_syntax_context(self, at) == crate::input::SyntaxContext::Comment
+                && {
+                    let before = self.text.slice(0..at).to_string();
+                    before.rfind("/**").is_some_and(|open| !before[open..].contains("*/"))
+                } =>
+            {
+                Some(Some((1, "]".into())))
+            }
             "<" if self.pair_brackets => {
                 if next.is_some_and(is_word) || !code(at) {
                     return None;
@@ -8759,6 +8770,10 @@ mod tests {
     ) {
         struct TestLanguages(Rc<dyn crate::input::SyntaxContextProvider>);
         impl crate::input::LanguageProvider for TestLanguages {
+            fn language_name(&self, name: &str) -> SharedString {
+                if matches!(name, "kt" | "kts") { "kotlin".into() } else { name.to_owned().into() }
+            }
+
             fn syntax_context_provider(
                 &self,
                 _: &str,
@@ -13027,6 +13042,39 @@ mod tests {
             }
             SyntaxContext::Code
         }
+    }
+
+    #[gpui::test]
+    fn test_kdoc_link_bracket(cx: &mut TestAppContext) {
+        let typed = |cx: &mut TestAppContext, language: &'static str, text: &str, typed: &str, expected: &str| {
+            let view = InputView::<EditorMode>::build_with(cx, move |window, cx| {
+                crate::input::EditorState::new(window, cx).language(language)
+            });
+            let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+            setup_cursors(&mut cx, &view.input, text);
+            cx.update(|window, cx| {
+                set_test_syntax_provider(Rc::new(CStyleComments), cx);
+                view.input.update(cx, |state, cx| {
+                    for c in typed.chars() {
+                        state.replace_text_in_range(None, &c.to_string(), window, cx);
+                    }
+                });
+            });
+            assert_cursors(&mut cx, &view.input, expected);
+        };
+        // `KDocTypedHandlerTest`.
+        typed(cx, "kotlin", "/** | */", "[", "/** [|] */");
+        typed(cx, "kotlin", "/** a. */\n/**\n * |a\n */", "[", "/** a. */\n/**\n * [|]a\n */");
+        typed(cx, "kotlin", "/** | */", "[]", "/** []| */");
+        typed(cx, "kotlin", "/** | */", "[a]", "/** [a]| */");
+        // An alias types as its language does.
+        typed(cx, "kt", "/** | */", "[", "/** [|] */");
+        typed(cx, "kts", "val a = \"$|\"", "{", "val a = \"${|}\"");
+        typed(cx, "kts", "fun |", "<", "fun <|>");
+        // Not in other comments, nor in Java's.
+        typed(cx, "kotlin", "/** a */\n// |", "[", "/** a */\n// [|");
+        typed(cx, "kotlin", "/* | */", "[", "/* [| */");
+        typed(cx, "java", "/** | */", "[", "/** [| */");
     }
 
     #[gpui::test]

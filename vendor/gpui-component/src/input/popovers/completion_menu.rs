@@ -311,12 +311,14 @@ impl CompletionMenu {
 
         let editor = self.editor.clone();
 
-        cx.spawn_in(window, async move |_, cx| {
-            editor.update_in(cx, |editor, window, cx| {
+        // Junction: before the next key, which may already be waiting: a
+        // task lets it in first, at the caret from before the pick.
+        window.defer(cx, move |window, cx| {
+            editor.update(cx, |editor, cx| {
                 editor.insert_completion(&item, range, window, cx);
             })
-        })
-        .detach();
+            .ok();
+        });
 
         self.dismiss(cx);
     }

@@ -281,6 +281,13 @@ impl FileEditor {
         }
     }
 
+    /// After a method's name in a comment, `(int, String)} `: the types to
+    /// type over, past which the caret goes to the end.
+    pub(super) fn insert_doc_types(&mut self, tail: String, values: Vec<std::ops::Range<usize>>, window: &mut Window, cx: &mut Context<Self>) {
+        let end = tail.len();
+        self.insert_tail(tail, values, end, window, cx);
+    }
+
     /// Puts `tail` at the caret and starts filling in its `values`; past
     /// them the caret goes to `end` of it.
     fn insert_tail(&mut self, tail: String, values: Vec<std::ops::Range<usize>>, end: usize, window: &mut Window, cx: &mut Context<Self>) {

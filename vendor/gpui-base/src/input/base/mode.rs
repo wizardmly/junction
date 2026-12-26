@@ -116,10 +116,10 @@ impl LayoutMode {
         }
     }
 
-    /// Junction: the code editor's language name.
+    /// Junction: the code editor's language, an alias it was given resolved.
     pub(super) fn language_name(&self) -> gpui::SharedString {
         match self {
-            Self::CodeEditor { language, .. } => language.name(),
+            Self::CodeEditor { language, .. } => language.canonical_name(),
             _ => gpui::SharedString::default(),
         }
     }

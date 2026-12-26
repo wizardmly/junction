@@ -1153,12 +1153,14 @@ impl FileEditor {
                 }
                 // A layout tag's required attributes, filled in one by one.
                 // So are a Kotlin lambda's parameters.
-                InputEvent::CompletionCommand { command, argument } if command == crate::ui::completion::TAG_TAIL_COMMAND || command == crate::ui::completion::LAMBDA_COMMAND => {
+                InputEvent::CompletionCommand { command, argument } if [crate::ui::completion::TAG_TAIL_COMMAND, crate::ui::completion::LAMBDA_COMMAND, crate::ui::completion::DOC_TYPES_COMMAND].contains(&command.as_ref()) => {
                     if let Some(tail) = argument.as_deref().and_then(|a| serde_json::from_str::<serde_json::Value>(a).ok()) {
                         let text = tail["text"].as_str().unwrap_or_default().to_owned();
                         let values = tail["values"].as_array().into_iter().flatten().filter_map(|v| Some(v[0].as_u64()? as usize..v[1].as_u64()? as usize)).collect();
                         if command == crate::ui::completion::LAMBDA_COMMAND {
                             this.insert_lambda(text, values, window, cx);
+                        } else if command == crate::ui::completion::DOC_TYPES_COMMAND {
+                            this.insert_doc_types(text, values, window, cx);
                         } else {
                             this.insert_tag_tail(text, values, window, cx);
                         }

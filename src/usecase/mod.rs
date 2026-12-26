@@ -18,6 +18,7 @@ pub mod import_class;
 pub mod clean_up_files;
 pub mod translations;
 pub mod check_syntax;
+pub mod complete_doc;
 pub mod compile_on_save;
 pub mod debug_session;
 pub mod hot_swap;

@@ -6,10 +6,11 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use crate::domain::completion::{self, Candidate, CandidateKind, CodeContext, CodeModel, Flavor, ImplicitMembers, LambdaNames, Scope};
+use crate::domain::completion::{self, Candidate, CandidateKind, CodeContext, CodeModel, DocPlace, Flavor, ImplicitMembers, LambdaNames, Scope};
 use crate::domain::imports::ImportStyle;
 use crate::domain::{java_in_kotlin, kotlin_in_java};
 use crate::index::data_class;
+use crate::index::doc_completion;
 use crate::index::extensions;
 use crate::index::functional;
 use crate::index::implicit_receivers;
@@ -537,7 +538,7 @@ impl CodeModel for IndexCodeModel<'_> {
         };
         let inherited = (self.jvm() && receivers.is_some()).then(|| self.classes_around(text, start));
         let classes = self.jvm().then(|| self.class_paths_around(text, start));
-        CodeContext { prefix: start..offset, member_access: receivers.is_some(), receivers: receivers.unwrap_or_default(), value_types, type_access, reference, inherited, classes, in_comment_or_string, package, imports, implicit_packages }
+        CodeContext { prefix: start..offset, member_access: receivers.is_some(), receivers: receivers.unwrap_or_default(), value_types, type_access, reference, inherited, classes, as_declared: false, in_comment_or_string, package, imports, implicit_packages }
     }
 
     fn locals(&self, text: &str, offset: usize) -> Vec<Candidate> {
@@ -687,7 +688,7 @@ impl CodeModel for IndexCodeModel<'_> {
                     c.owner = Some(simple.to_owned());
                     c.flavor = flavor(m);
                     if let Some(text) = text.filter(|t| !t.is_type) {
-                        if self.lang == Lang::Kotlin && java && !type_access && m.kind.is_callable() && text.type_params.is_empty() {
+                        if self.lang == Lang::Kotlin && java && !type_access && !ctx.as_declared && m.kind.is_callable() && text.type_params.is_empty() {
                             accessors.extend(Accessor::of(out.len(), text));
                         }
                         describe(&mut c, &self.seen(path, m.container.as_deref(), text), None);
@@ -914,6 +915,36 @@ impl CodeModel for IndexCodeModel<'_> {
             members.extend(completion::kotlin_any_members(Some(&presentation::short_type(&first.ty))));
         }
         ImplicitMembers { members, known: implicit_receivers::known(self.index, self.lang, text, at) }
+    }
+
+    fn doc_place(&self, text: &str, offset: usize, explicit: bool) -> Option<DocPlace> {
+        let user = ["USER", "USERNAME"].iter().find_map(|name| std::env::var(name).ok()).filter(|user| !user.is_empty());
+        doc_completion::place(self.lang, text, offset, explicit, user.as_deref())
+    }
+
+    fn qualified_type(&self, c: &Candidate) -> Option<String> {
+        if c.import.is_some() {
+            return c.import.clone();
+        }
+        let (path, line) = c.source.as_ref()?;
+        let symbol = self.index.file(path)?.symbols.iter().find(|s| s.kind.is_type() && s.line == *line && s.name == c.name)?;
+        Some(match self.package_of(path) {
+            Some(package) => format!("{package}.{}", nested_types::path_of(symbol)),
+            None => nested_types::path_of(symbol),
+        })
+    }
+
+    fn unseen_type(&self, name: &str, ctx: &CodeContext) -> Option<String> {
+        let types = self.index.symbols_named(name).filter(|(_, entry, s)| s.kind.is_type() && s.container.is_none() && matches!(entry.lang, Lang::Java | Lang::Kotlin));
+        let mut found: Vec<String> = types.filter_map(|(path, _, _)| Some(format!("{}.{name}", self.package_of(path)?))).collect();
+        found.sort();
+        found.dedup();
+        let seen = |qualified: &String| crate::domain::imports::is_visible(qualified, ctx.package.as_deref(), &ctx.imports, &ctx.implicit_packages);
+        if found.len() == 1 && !seen(&found[0]) { found.pop() } else { None }
+    }
+
+    fn is_exception(&self, name: &str) -> bool {
+        nav::with_supers(self.index, name.to_owned()).iter().any(|ty| matches!(ty.as_str(), "Throwable" | "Exception" | "Error"))
     }
 
     fn keywords(&self) -> &'static [&'static str] {
@@ -1236,7 +1267,7 @@ fn keywords(lang: Lang) -> &'static [&'static str] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::usecase::complete_code;
+    use crate::usecase::{complete_code, complete_doc};
 
     /// The files as a project's; one under `/`, a library's (an absolute
     /// path, in the same directory).
@@ -2152,6 +2183,82 @@ mod tests {
         let locals = complete("t");
         assert_eq!(locals[0], "total", "{locals:?}");
         assert!(!complete("lat").contains(&"later".to_owned()));
+    }
+
+    /// What a doc comment lists at the `|` of `text`, the file `path`: the
+    /// names, and the comment's line with the first picked.
+    fn in_doc(files: &[(&str, &str)], path: &str, text: &str) -> (Vec<String>, String) {
+        let lang = if path.ends_with(".kt") { Lang::Kotlin } else { Lang::Java };
+        let at = text.find('|').unwrap();
+        let text = text.replacen('|', "", 1);
+        let mut files = files.to_vec();
+        files.push((path, &text));
+        let (_dir, index) = project(&files);
+        let model = IndexCodeModel::new(&index, lang, path);
+        let style = IndexCodeModel::import_style(lang).unwrap();
+        let found = complete_doc::complete(&model, &text, at, true, style, &doc_completion::erased, doc_completion::NAME).unwrap_or_default();
+        let picked = found.items.first().map(|item| {
+            let caret = item.range.start + item.caret.unwrap_or(item.text.len());
+            let mut out = text.clone();
+            out.replace_range(item.range.clone(), &item.text);
+            out.insert(caret, '|');
+            out.lines().find(|l| l.contains('|')).unwrap().trim_start_matches([' ', '*', '/']).to_owned()
+        });
+        (found.items.iter().map(|i| i.candidate.name.clone()).collect(), picked.unwrap_or_default())
+    }
+
+    #[test]
+    fn a_kdoc_link() {
+        let files = [
+            ("src/lib/Shape.kt", "package lib\n\nopen class Shape {\n    fun area(): Int = 1\n    companion object {\n        fun unit(): Shape = Shape()\n    }\n}\n\nfun shapeOf(sides: Int): Shape = Shape()\n\nfun String.shaped(): Shape = Shape()\n"),
+            ("src/lib/Holder.java", "package lib;\n\npublic class Holder {\n    public String getName() { return \"\"; }\n    public void setName(String name) {}\n}\n"),
+        ];
+        let of = |line: &str| in_doc(&files, "src/app/Main.kt", &format!("package app\n\nimport lib.Holder\n\n/**\n * {line}\n */\nclass Main(val shade: Int) {{\n    private fun shaping() {{}}\n}}\n"));
+        let (names, picked) = of("See [sha|] too");
+        assert!(["shade", "shaping", "Shape", "shapeOf", "shaped"].iter().all(|n| names.iter().any(|x| x == n)), "{names:?}");
+        assert_eq!(picked, "See [shade|] too");
+        // Not imported: with its package.
+        assert_eq!(of("See [Shap|] too").1, "See [lib.Shape|] too");
+        assert_eq!(of("See [shapeO|] too").1, "See [lib.shapeOf|] too");
+        assert_eq!(of("@see Hol|").1, "@see Holder|");
+        assert_eq!(of("[lib.Shape.a|]").1, "[lib.Shape.area|]");
+        assert_eq!(of("[lib.Sha|]").1, "[lib.Shape|]");
+        assert_eq!(of("[Main.sha|]").0, ["shade", "shaping"]);
+        // As Java declares them.
+        assert_eq!(of("[Holder.getN|]").0, ["getName"]);
+        assert_eq!(of("[Holder.setN|]").0, ["setName"]);
+        // The function itself isn't left out, nor what stands for the link.
+        let (names, _) = in_doc(&[], "src/app/Main.kt", "/**\n * [j|]\n */\nfun join() {}\n");
+        assert_eq!(names, ["join"]);
+    }
+
+    #[test]
+    fn a_javadoc_reference() {
+        let files = [
+            ("src/lib/Topic.java", "package lib;\n\npublic class Topic {\n    public static class Id {}\n    public int find(String name, int... ids) { return 0; }\n    public static final int MAX = 1;\n}\n"),
+            ("src/lib/Broken.java", "package lib;\n\npublic class Broken extends Exception {}\n"),
+            ("src/lib/Brook.java", "package lib;\n\npublic class Brook {}\n"),
+        ];
+        let of = |line: &str| in_doc(&files, "src/app/Main.java", &format!("package app;\n\nimport java.util.List;\n\npublic class Main {{\n    private int count;\n\n    /**\n     * {line}\n     */\n    <T> void load(lib.Topic topic, List<String> names, T value) {{}}\n\n    void loadAll(Topic topic) {{}}\n}}\n"));
+        assert_eq!(of("{@link Top|}").1, "{@link lib.Topic|}");
+        assert_eq!(of("{@link lib.Topic#fi|}").1, "{@link lib.Topic#find(String, int...)}|");
+        assert_eq!(of("{@link lib.Topic#fi|").1, "{@link lib.Topic#find(String, int...)} |");
+        assert_eq!(of("@see #cou|").1, "@see #count|");
+        assert_eq!(of("@see #load|").1, "@see #load(lib.Topic, List, Object) |");
+        assert_eq!(of("@see #loadA|").1, "@see #loadAll(lib.Topic) |");
+        assert_eq!(of("@param na|").1, "@param names|");
+        assert_eq!(of("@param <|").1, "@param <T>|");
+        assert_eq!(of("@par|").0, ["param", "param topic", "param names", "param value", "param <T>"]);
+        assert_eq!(of("@par|").1, "@param |");
+        assert_eq!(of("the {@li| so").1, "the {@link | so");
+        // Exceptions first.
+        assert_eq!(of("@throws Bro|").0, ["Broken", "Brook"]);
+        assert_eq!(of("{@link Bro|}").0, ["Brook", "Broken"]);
+        // Only types without a `#`.
+        assert!(of("{@link cou|}").0.is_empty());
+        // Plain text.
+        assert_eq!(of("the Top| so").1, "the {@link lib.Topic|} so");
+        assert_eq!(of("the Main#cou| so").1, "the {@link Main#count}| so");
     }
 
     #[test]

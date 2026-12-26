@@ -34,6 +34,19 @@ pub fn doc_names(text: &str) -> Vec<(Range<usize>, bool, bool)> {
     parts.map(|(name, part)| (name.clone(), part == javadoc::Part::Value, !text[..name.start].ends_with('#'))).collect()
 }
 
+/// Whether the unfinished Javadoc comment `text` ends in a tag's name
+/// (`Some(None)`), what a tag is about or a reference: where that starts,
+/// and whether a `@param` is about it.
+pub fn doc_end(text: &str) -> Option<Option<(usize, bool)>> {
+    let written = format!("{text}x */");
+    let (range, part) = javadoc::parts(&written).into_iter().find(|(range, _)| range.contains(&text.len()))?;
+    match part {
+        javadoc::Part::Tag => Some(None),
+        javadoc::Part::Value | javadoc::Part::Reference => Some(Some((range.start, part == javadoc::Part::Value))),
+        javadoc::Part::Markup => None,
+    }
+}
+
 /// The errors in a Java file, in order. None when they aren't known: a
 /// `module-info.java`, or code nested too deep.
 pub fn syntax_errors(text: &str) -> Option<Vec<SyntaxError>> {
