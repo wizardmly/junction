@@ -23,6 +23,7 @@ pub mod store;
 pub mod libraries;
 pub mod nav;
 pub mod deprecated_uses;
+pub mod replace_with;
 mod destructuring;
 mod kotlin_signature;
 pub mod kotlin_types;

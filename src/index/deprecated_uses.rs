@@ -105,7 +105,9 @@ impl<'a> Finder<'a> {
         }
     }
 
-    fn at(&mut self, index: &ProjectIndex, range: Range<usize>, property: bool) -> Option<DeprecatedUse> {
+    /// The deprecated declaration the name in `range` means, when it can
+    /// only mean deprecated ones.
+    fn target<'i>(&mut self, index: &'i ProjectIndex, range: &Range<usize>, property: bool) -> Option<(String, &'i FileEntry, &'i Symbol)> {
         let word = self.text[range.clone()].trim_matches('`');
         let maybe = *self.names.entry((word, property)).or_insert_with(|| {
             let any = |name: &str| index.symbols_named(name).any(|(_, e, s)| s.deprecated && matches!(e.lang, Lang::Kotlin | Lang::Java));
@@ -126,7 +128,7 @@ impl<'a> Finder<'a> {
         if !targets.iter().all(|target| found(target).is_some()) {
             return None;
         }
-        if !targets.iter().all(|target| self.is_certain(index, &range, target)) {
+        if !targets.iter().all(|target| self.is_certain(index, range, target)) {
             return None;
         }
         let (entry, symbol) = found(first)?;
@@ -137,9 +139,15 @@ impl<'a> Finder<'a> {
         if super::locals::resolve(self.lang, self.text, range.start).is_some_and(|local| first.path != self.path || nav::position(self.text, local.decl) != (first.line, first.col)) {
             return None;
         }
+        Some((first.path.clone(), entry, symbol))
+    }
+
+    fn at(&mut self, index: &ProjectIndex, range: Range<usize>, property: bool) -> Option<DeprecatedUse> {
+        let (path, entry, symbol) = self.target(index, &range, property)?;
+        let word = self.text[range.clone()].trim_matches('`');
         let property = (property && entry.lang == Lang::Java && symbol.kind.is_callable() && word != symbol.name).then_some(word);
-        let said = self.said(index, &first.path, entry, symbol, property)?;
-        if self.lang == Lang::Java && first.path == self.path && same_outermost(entry, symbol, self.text, range.start) {
+        let said = self.said(index, &path, entry, symbol, property)?;
+        if self.lang == Lang::Java && path == self.path && same_outermost(entry, symbol, self.text, range.start) {
             return None;
         }
         if self.is_quiet(range.start, said.error) {
@@ -297,6 +305,14 @@ impl<'a> Finder<'a> {
     }
 }
 
+/// The deprecated Kotlin declaration that the name in `range` of the Kotlin
+/// file at `path` means: its file and symbol.
+pub(super) fn kotlin_target<'i>(index: &'i ProjectIndex, path: &str, text: &str, range: &Range<usize>, property: bool) -> Option<(String, &'i FileEntry, &'i Symbol)> {
+    let _keeping = super::file_facts::keep(text);
+    let mut finder = Finder { path, lang: Lang::Kotlin, text, tree: None, names: HashMap::new(), declared: HashMap::new(), files: HashMap::new() };
+    finder.target(index, range, property).filter(|(_, entry, _)| entry.lang == Lang::Kotlin)
+}
+
 /// The declaration whose deprecation the use of `symbol` is told about: its
 /// own, or for a constructor its class's.
 fn deprecated<'e>(entry: &'e FileEntry, symbol: &'e Symbol) -> Option<&'e Symbol> {
@@ -352,21 +368,21 @@ fn modifiers(node: Node) -> Option<Node> {
 }
 
 /// The declaration of `symbol`, and its annotations and modifiers.
-fn declaration<'t>(source: &'t Source, symbol: &Symbol) -> Option<(Node<'t>, &'t str)> {
-    let at = crate::domain::rename::offset_of(&source.text, symbol.line, symbol.col)?;
-    let mut node = source.tree.root_node().descendant_for_byte_range(at, at)?;
+pub(super) fn declaration<'t>(tree: &'t Tree, text: &'t str, symbol: &Symbol) -> Option<(Node<'t>, &'t str)> {
+    let at = crate::domain::rename::offset_of(text, symbol.line, symbol.col)?;
+    let mut node = tree.root_node().descendant_for_byte_range(at, at)?;
     while !(node.kind().ends_with("_declaration") || matches!(node.kind(), "enum_constant" | "enum_entry" | "class_parameter" | "companion_object" | "type_alias")) || node.kind() == "variable_declaration" {
         node = node.parent()?;
     }
     let modifiers = modifiers(node);
-    Some((node, modifiers.map_or("", |m| &source.text[m.byte_range()])))
+    Some((node, modifiers.map_or("", |m| &text[m.byte_range()])))
 }
 
 /// `''{0}'' is deprecated` of `JavaErrorBundle`.
 fn said_in_java(index: &ProjectIndex, lang: Lang, source: &Source, symbol: &Symbol) -> Option<Said> {
     static SINCE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"\bsince\s*=\s*"([^"]+)""#).unwrap());
     static FOR_REMOVAL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bforRemoval\s*=\s*true\b").unwrap());
-    let (node, modifiers) = declaration(source, symbol)?;
+    let (node, modifiers) = declaration(&source.tree, &source.text, symbol)?;
     if lang == Lang::Kotlin && symbols::deprecation(modifiers) == Some(true) {
         return None;
     }
@@ -463,7 +479,7 @@ fn qualified(index: &ProjectIndex, text: &str, node: Node, ty: &str) -> String {
 
 /// `''{0}'' is deprecated.{1}` of `FirErrorsDefaultMessages`.
 fn said_in_kotlin(entry: &FileEntry, source: &Source, symbol: &Symbol, property: Option<&str>) -> Option<Said> {
-    let (node, modifiers) = declaration(source, symbol)?;
+    let (node, modifiers) = declaration(&source.tree, &source.text, symbol)?;
     let (mut error, mut message) = (false, Some("Deprecated in Java".to_owned()));
     if entry.lang == Lang::Kotlin {
         if symbols::deprecation(modifiers) != Some(false) {
@@ -491,7 +507,12 @@ fn reason(modifiers: &str) -> Option<String> {
     let open = at + modifiers[at..].find('(')?;
     let arguments = arguments(modifiers, open + 1..closing(modifiers, open)?);
     let (_, value) = arguments.iter().find(|(name, _)| name.as_deref() == Some("message")).or(arguments.first().filter(|(name, _)| name.is_none()))?;
-    let (mut out, mut rest) = (String::new(), modifiers[value.clone()].trim());
+    string_value(&modifiers[value.clone()])
+}
+
+/// The value of a string expression of literals: `"a" + """b"""`.
+pub(super) fn string_value(expression: &str) -> Option<String> {
+    let (mut out, mut rest) = (String::new(), expression.trim());
     loop {
         if let Some(raw) = rest.strip_prefix("\"\"\"") {
             let end = raw.find("\"\"\"")?;
