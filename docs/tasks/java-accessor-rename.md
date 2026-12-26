@@ -2,11 +2,11 @@
 id: java-accessor-rename
 title: Java getter / setter 改名时一起改 Kotlin 里的属性写法
 features: 重构 / Rename
-status: open
-owner:
-branch:
+status: claimed
+owner: "Claude（项目线程）/ 替 Megan 干活"
+branch: task/java-accessor-rename
 pr:
-claimed:
+claimed: 2026-12-26
 files: src/index/java_properties.rs, src/index/service.rs
 ---
 
