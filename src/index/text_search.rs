@@ -153,7 +153,9 @@ pub fn compile(query: &TextQuery) -> Result<Regex, String> {
     if query.text.is_empty() {
         return Err(String::new());
     }
-    let mut pattern = if query.regex { query.text.clone() } else { regex::escape(&query.text) };
+    // A line break typed into the field matches the file's, `\r\n` too.
+    let text = query.text.replace("\r\n", "\n");
+    let mut pattern = if query.regex { text } else { regex::escape(&text) };
     if query.whole_words {
         if query.regex {
             pattern = format!(r"\b(?:{pattern})\b");
@@ -167,6 +169,7 @@ pub fn compile(query: &TextQuery) -> Result<Regex, String> {
             }
         }
     }
+    let pattern = pattern.replace('\n', r"\r?\n");
     RegexBuilder::new(&pattern)
         .case_insensitive(!query.case_sensitive)
         .multi_line(true)
@@ -572,7 +575,13 @@ pub fn replace_lines(path: &str, text: &str, query: &TextQuery, re: &Regex, repl
 /// Returns the new text and how many were replaced.
 pub fn replace(path: &str, text: &str, query: &TextQuery, re: &Regex, replacement: &str, mut accept: impl FnMut(usize) -> bool) -> (String, usize) {
     let found = occurrences(path, text, re, query.context);
-    let template = query.regex.then(|| java_replacement(replacement));
+    // Line breaks typed into the field are written as the file ends its
+    // lines; a `\n` escape in a regex replacement stays as it is.
+    let mut replacement = replacement.replace("\r\n", "\n");
+    if text.contains("\r\n") {
+        replacement = replacement.replace('\n', "\r\n");
+    }
+    let template = query.regex.then(|| java_replacement(&replacement));
     let mut out = String::with_capacity(text.len());
     let mut last = 0;
     let mut count = 0;
@@ -585,10 +594,10 @@ pub fn replace(path: &str, text: &str, query: &TextQuery, re: &Regex, replacemen
             let caps = re.captures_at(text, range.start);
             match caps.filter(|c| c.get(0).map(|m| m.range()) == Some(range.clone())) {
                 Some(caps) => caps.expand(template, &mut out),
-                None => out.push_str(replacement),
+                None => out.push_str(&replacement),
             }
         } else {
-            out.push_str(replacement);
+            out.push_str(&replacement);
         }
         last = range.end;
         count += 1;
@@ -632,6 +641,20 @@ mod tests {
 
     fn q(text: &str) -> TextQuery {
         TextQuery { text: text.into(), ..Default::default() }
+    }
+
+    #[test]
+    fn several_lines() {
+        let unix = "a {\n    b\n}\n";
+        let windows = "a {\r\n    b\r\n}\r\n";
+        let re = compile(&q("{\n    b\n")).unwrap();
+        for text in [unix, windows] {
+            let (rows, count) = line_matches("A.kt", text, occurrences("A.kt", text, &re, SearchContext::Anywhere), 10);
+            assert_eq!((count, rows.len()), (1, 1));
+            assert_eq!((rows[0].line, rows[0].text.as_str(), rows[0].ranges.clone()), (0, "a {", vec![2..3]));
+        }
+        assert_eq!(replace("A.kt", unix, &q("{\n    b\n"), &re, "{\n    c\n", |_| true).0, "a {\n    c\n}\n");
+        assert_eq!(replace("A.kt", windows, &q("{\n    b\n"), &re, "{\n    c\n", |_| true).0, "a {\r\n    c\r\n}\r\n");
     }
 
     #[test]
