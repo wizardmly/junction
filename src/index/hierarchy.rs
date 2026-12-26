@@ -11,8 +11,10 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::domain::imports::{self, Header};
+use crate::domain::overrides::{may_override, parameter_type};
 
 use super::anonymous::{self, Anonymous};
+use super::kotlin_signature::type_params;
 use super::nav::Target;
 use super::store::{FileEntry, ProjectIndex};
 use super::symbols::{Declared, Symbol, SymbolKind};
@@ -219,11 +221,17 @@ struct Scopes<'a> {
     /// What a name means where it is used: (file, line of the naming type,
     /// name).
     meant: HashMap<(String, Option<u32>, String), Option<Vec<Decl<'a>>>>,
+    /// A method's parameter types and the type parameters in its reach, per
+    /// (file, line, column).
+    params: HashMap<(String, u32, u32), Option<Signature>>,
 }
+
+/// A method's parameter types, and the generic names they may use.
+type Signature = (Vec<String>, Vec<String>);
 
 impl<'a> Scopes<'a> {
     fn new(index: &'a ProjectIndex, read: &'a dyn Fn(&str) -> Option<String>) -> Self {
-        Scopes { index, read, headers: HashMap::new(), decls: HashMap::new(), meant: HashMap::new() }
+        Scopes { index, read, headers: HashMap::new(), decls: HashMap::new(), meant: HashMap::new(), params: HashMap::new() }
     }
 
     fn header(&mut self, path: &str) -> Option<&Header> {
@@ -232,6 +240,31 @@ impl<'a> Scopes<'a> {
             self.headers.insert(path.to_owned(), header);
         }
         self.headers.get(path)?.as_ref().map(|(h, _)| h)
+    }
+
+    /// The signature of the Kotlin or Java method `method`; none for other
+    /// members or when the text can't tell.
+    fn signature(&mut self, path: &str, method: &Symbol) -> Option<Signature> {
+        if !is_jvm(path) || !matches!(method.kind, SymbolKind::Method | SymbolKind::Function) {
+            return None;
+        }
+        let key = (path.to_owned(), method.line, method.col);
+        if let Some(known) = self.params.get(&key) {
+            return known.clone();
+        }
+        self.header(path);
+        let text = self.headers.get(path).and_then(|h| h.as_ref()).map(|(_, text)| text.as_str());
+        let signature = text.and_then(|text| read_signature(self.index, path, text, method));
+        self.params.insert(key, signature.clone());
+        signature
+    }
+
+    /// Whether `below`, named like `above`, can override it: not when their
+    /// parameters tell them apart as overloads.
+    fn overrides(&mut self, below: (&str, &Symbol), above: (&str, &Symbol)) -> bool {
+        let (Some(sub), Some(sup)) = (self.signature(below.0, below.1), self.signature(above.0, above.1)) else { return true };
+        let generics: Vec<String> = sub.1.iter().chain(&sup.1).cloned().collect();
+        may_override(&sub.0, &sup.0, &generics)
     }
 
     /// The declarations `name` means in the file at `from`, named by the
@@ -297,6 +330,41 @@ impl<'a> Scopes<'a> {
     fn refers_to(&mut self, from: &str, by: u32, name: &str, path: &str, line: u32) -> bool {
         self.meant(from, Some(by), name).is_none_or(|decls| decls.iter().any(|(p, _, s)| *p == path && s.line == line))
     }
+}
+
+/// `method`'s parameter types from its file's text, with the type
+/// parameters of it and its classes, and the type aliases it names.
+fn read_signature(index: &ProjectIndex, path: &str, text: &str, method: &Symbol) -> Option<Signature> {
+    let at = crate::domain::rename::offset_of(text, method.line, method.col)?;
+    let kotlin = !path.ends_with(".java");
+    let types: Vec<String> = crate::domain::parameter_info::parameters(text, at)?.iter().map(|p| parameter_type(p, kotlin)).collect();
+    // `fun <T> f`, `<T> void f`, and `<T>` after each enclosing class's name.
+    let mut generics = Vec::new();
+    let line = text[..at].rfind('\n').map_or(0, |i| i + 1);
+    let mut lists = Vec::new();
+    if let Some(open) = text[line..at].find('<') {
+        lists.push(line + open);
+    }
+    if let Some(entry) = index.file(path) {
+        for class in entry.symbols.iter().filter(|c| is_class_like(c.kind) && c.line <= method.line && method.line <= c.end_line) {
+            if let Some(name) = crate::domain::rename::offset_of(text, class.line, class.col).filter(|at| text[*at..].starts_with(&class.name)) {
+                lists.push(name + class.name.len());
+            }
+        }
+    }
+    for open in lists {
+        if let Some(list) = text.get(open..).filter(|rest| rest.starts_with('<')) {
+            generics.extend(type_params(list).0.iter().filter_map(|p| p.split_whitespace().next().map(str::to_owned)));
+        }
+    }
+    let aliases = types
+        .iter()
+        .flat_map(|ty| ty.split(|c: char| !(c.is_alphanumeric() || c == '_')))
+        .filter(|word| index.symbols_named(word).any(|(_, _, s)| s.kind == SymbolKind::TypeAlias))
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    generics.extend(aliases);
+    Some((types, generics))
 }
 
 /// Every project type extending `name` (declared at `decl`, when known),
@@ -448,7 +516,7 @@ fn marks_with(index: &ProjectIndex, path: &str, declared: &Declared, only: Optio
             }
             members
         }));
-        let mut targets: Vec<Target> = members.and_then(|members| members.get(s.name.as_str())).into_iter().flatten().map(|(p, e, m)| target(p, e, m)).collect();
+        let mut targets: Vec<Target> = members.and_then(|members| members.get(s.name.as_str())).into_iter().flatten().filter(|(p, _, m)| scopes.overrides((p, m), (path, s))).map(|(p, e, m)| target(p, e, m)).collect();
         if !targets.is_empty() {
             sort(&mut targets);
             let kind = if s.decl || abstract_owner { MarkKind::Implemented } else { MarkKind::Overridden };
@@ -497,7 +565,7 @@ fn marks_with(index: &ProjectIndex, path: &str, declared: &Declared, only: Optio
             });
             let inside = |p: &str, m: &Symbol| meant.as_ref().is_none_or(|decls| decls.iter().any(|(dp, _, d)| *dp == p && d.line <= m.line && m.line <= d.end_line));
             for (p, e, m) in namesakes.get(parent.as_str()).into_iter().flatten() {
-                if !(*p == path && m.line == s.line) && inside(p, m) {
+                if !(*p == path && m.line == s.line) && inside(p, m) && scopes.overrides((path, s), (p, m)) {
                     found.push((target(p, e, m), m.decl || info.is_abstract));
                 }
             }
@@ -837,6 +905,28 @@ mod tests {
 
     fn supers(index: &ProjectIndex, path: &str, line: u32) -> Option<(SuperOf, Vec<String>)> {
         super_targets(index, path, "", &declared(index, path), line).map(|(of, targets)| (of, targets.iter().map(|t| format!("{}:{}", t.path, t.line)).collect()))
+    }
+
+    #[test]
+    fn overloads_override_by_their_parameter_types() {
+        let a = "interface Repo<T> {\n    fun load()\n    fun load(id: Int)\n    fun save(item: T)\n    fun find(name: String)\n}\nopen class Base : Repo<String> {\n    override fun load() {}\n    override fun save(item: String) {}\n    override fun find(name: String) {}\n    open fun find(id: Int) {}\n}\nclass Impl : Base() {\n    override fun load(id: Int) {}\n}\n";
+        let j = "class J implements Repo<Integer> {\n    public void load(int id) {}\n    public void find(java.lang.String name) {}\n}\n";
+        let index = index_of(&[("A.kt", Lang::Kotlin, a), ("J.java", Lang::Java, j)]);
+        let read = |p: &str| Some(if p == "A.kt" { a.to_owned() } else { j.to_owned() });
+        let marks: Vec<(u32, MarkKind, Vec<String>)> = marks_with(&index, "A.kt", &declared(&index, "A.kt"), None, &read)
+            .into_iter()
+            .filter(|m| !m.signature.is_empty() || m.name != "Repo" && m.name != "Base")
+            .map(|m| (m.line, m.kind, m.targets.iter().map(|t| format!("{}:{}", t.path, t.line)).collect()))
+            .collect();
+        let at = |line: u32, down: bool| marks.iter().find(|m| m.0 == line && m.1.goes_down() == down).map(|m| m.2.clone()).unwrap_or_default();
+        assert_eq!(at(1, true), ["A.kt:7"]);
+        assert_eq!(at(2, true), ["A.kt:13", "J.java:1"]);
+        assert_eq!(at(3, true), ["A.kt:8"]);
+        assert_eq!(at(4, true), ["A.kt:9", "J.java:2"]);
+        assert!(at(10, true).is_empty() && at(10, false).is_empty());
+        // Impl's load(Int) implements the interface's, not Base's load().
+        assert_eq!(at(13, false), ["A.kt:2"]);
+        assert!(at(7, true).is_empty());
     }
 
     #[test]
