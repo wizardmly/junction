@@ -993,6 +993,36 @@ impl CodeModel for IndexCodeModel<'_> {
         nav::with_supers(self.index, name.to_owned()).iter().any(|ty| matches!(ty.as_str(), "Throwable" | "Exception" | "Error"))
     }
 
+    fn overridables(&self, text: &str, word: std::ops::Range<usize>) -> Vec<Candidate> {
+        if self.lang != Lang::Kotlin {
+            return Vec::new();
+        }
+        crate::index::overrides::overridables(self.index, self.path, text, word)
+            .into_iter()
+            .map(|(owner, m, overriding)| {
+                let (keyword, kind) = match m.kind {
+                    crate::domain::overrides::MemberKind::Fun => ("fun", CandidateKind::Method),
+                    crate::domain::overrides::MemberKind::Val => ("val", CandidateKind::Property),
+                    crate::domain::overrides::MemberKind::Var => ("var", CandidateKind::Property),
+                };
+                // As IntelliJ's lookup shows it: `override fun name(…): T {...}`.
+                let ty = m.ty.as_ref().map(|t| format!(": {t}")).unwrap_or_default();
+                let tail = match m.kind {
+                    crate::domain::overrides::MemberKind::Fun => format!("({}){ty} {{...}}", m.params.join(", ")),
+                    _ => ty,
+                };
+                let mut c = Candidate::new(format!("override {keyword} {}", m.name), kind, Scope::Member);
+                // Abstract ones first (`PreferAbstractForOverrideWeigher`).
+                c.distance = u8::from(!m.is_abstract);
+                c.aliases = vec![m.name.clone(), "override".to_owned()];
+                c.tail = Some(tail);
+                c.type_text = Some(owner);
+                c.overriding = Some(Box::new(overriding));
+                c
+            })
+            .collect()
+    }
+
     fn keywords(&self, text: &str, word: std::ops::Range<usize>) -> Vec<&'static str> {
         let typed = &text[word.clone()];
         // By its first letter, as typed: keywords are matched from the start.
@@ -2118,6 +2148,36 @@ mod tests {
         let mut names: Vec<String> = complete_code::complete(&model, text, text.find("re\n").unwrap() + 2, false, Some(ImportStyle::Kotlin)).items.into_iter().map(|c| c.candidate.name).collect();
         names.sort();
         assert_eq!(names, ["rekindled", "repeatedly", "return"]);
+    }
+
+    #[test]
+    fn a_class_body_completes_overrides() {
+        let lib = "package lib\n\nclass Bundle\n\nopen class Screen {\n    protected open fun onCreate(saved: Bundle?) {}\n    open val title: String = \"\"\n    fun closed() {}\n}\n\ninterface Clickable {\n    fun onClick(times: Int): Boolean\n}\n";
+        // A path of its own: what is read of a file is cached by it.
+        let (_dir, index) = project(&[("lib/Screens.kt", lib)]);
+        let model = IndexCodeModel::new(&index, Lang::Kotlin, "Main.kt");
+        let complete = |body: &str| {
+            let text = format!("package app\n\nimport lib.Clickable\nimport lib.Screen\n\nclass Main : Screen(), Clickable {{\n{body}\n}}\n");
+            let at = text.find('|').unwrap();
+            complete_code::complete(&model, &text.replacen('|', "", 1), at, false, Some(ImportStyle::Kotlin)).items
+        };
+        let names = |body: &str| complete(body).into_iter().map(|c| c.candidate.name).collect::<Vec<_>>();
+        // By the member's name, the typed modifiers replaced.
+        let found = complete("    onCr|");
+        assert_eq!(found.len(), 1);
+        let written = found[0].candidate.overriding.as_ref().unwrap();
+        assert_eq!(written.code, "protected override fun onCreate(saved: Bundle?) {\n        super.onCreate(saved)\n    }");
+        assert_eq!(found[0].imports.iter().map(|(_, l)| l.trim()).collect::<Vec<_>>(), ["import lib.Bundle"]);
+        assert_eq!(names("    override fun onC|"), ["override fun onClick", "override fun onCreate"]);
+        assert_eq!(names("    override val ti|"), ["override val title"]);
+        // Abstract ones first; `override` lists them with the keyword.
+        let all = names("    over|");
+        assert_eq!(all.first().map(String::as_str), Some("override fun onClick"), "{all:?}");
+        assert!(all.contains(&"override".to_owned()) && !all.iter().any(|n| n.ends_with(" closed")), "{all:?}");
+        // Not in a function, nor what is declared already.
+        assert!(!names("    fun f() {\n        onCr|\n    }").iter().any(|n| n.starts_with("override")));
+        assert!(!names("    override fun onClick(times: Int) = true\n    onCl|").iter().any(|n| n.starts_with("override")));
+        assert!(!names("    val x = object : Screen() {\n    }\n    fun g() = onCr|").iter().any(|n| n.starts_with("override")));
     }
 
     #[test]
