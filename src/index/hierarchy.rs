@@ -777,6 +777,33 @@ pub fn declaration_at(index: &ProjectIndex, path: &str, lang: Lang, text: &str, 
     used.map(|t| (t.path, t.line)).or_else(|| named().filter(|s| s.line <= line && line <= s.end_line).max_by_key(|s| s.line).map(|s| (path.to_owned(), s.line)))
 }
 
+/// The line of the class named `name` around `line` of the file.
+pub fn class_around(index: &ProjectIndex, path: &str, line: u32, name: &str) -> Option<u32> {
+    let around = |s: &&Symbol| is_class_like(s.kind) && s.name == name && (s.line..=s.end_line).contains(&line);
+    index.file(path)?.symbols.iter().filter(around).map(|s| s.line).max()
+}
+
+/// The declarations above the class declared on `line` of the file, those
+/// its supertypes mean rather than every class of their names. The class
+/// may be one without a name.
+pub fn declarations_above(index: &ProjectIndex, path: &str, line: u32) -> HashSet<At> {
+    let read = |p: &str| index.read_text(p);
+    let mut scopes = Scopes::new(index, &read);
+    let mut out = HashSet::new();
+    let Some((path, entry)) = index.files.get_key_value(path) else { return out };
+    let classes = entry.symbols.iter().filter(|s| is_class_like(s.kind)).chain(entry.anonymous.iter().map(|a| &a.class));
+    let mut queue: Vec<Decl> = classes.filter(|s| s.line == line).map(|s| (path.as_str(), entry, s)).collect();
+    while let Some(class) = queue.pop() {
+        for parent in &class.2.supers {
+            let Some(above) = parent_declaration(&mut scopes, class, parent) else { continue };
+            if out.len() < 64 && out.insert((above.0.to_owned(), above.2.line)) {
+                queue.push(above);
+            }
+        }
+    }
+    out
+}
+
 /// A type's declaration: the one at `at`, else the project's first, then
 /// the libraries'.
 fn declaration<'a>(index: &'a ProjectIndex, name: &str, at: Option<&At>) -> Option<Decl<'a>> {
