@@ -109,7 +109,7 @@ impl ExternalIndex {
     }
 
     /// The library symbols that name `parent` as a supertype.
-    pub fn subtypes_of<'a>(&'a self, parent: &str) -> impl Iterator<Item = (&'a str, &'a FileEntry, &'a super::symbols::Symbol)> + 'a {
+    pub fn subtypes_of<'a>(&'a self, parent: &str) -> impl Iterator<Item = (&'a str, &'a FileEntry, &'a super::symbols::Symbol)> + use<'a> {
         self.subtypes.get(parent).into_iter().flatten().filter_map(|(path, i)| {
             let (path, entry) = self.files.get_key_value(&**path)?;
             Some((path.as_str(), entry, entry.symbols.get(*i as usize)?))
