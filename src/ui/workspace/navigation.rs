@@ -82,13 +82,16 @@ impl Workspace {
                     (p, o) => p.or(o),
                 };
                 let symbol = index.file(&t.path).and_then(|e| e.symbols.iter().find(|s| s.kind.is_type() && s.name == name && (member || s.line == t.line)).cloned());
+                // A lambda implementing a functional interface.
+                let lambda = t.label.starts_with("lambda");
                 let icon: gpui_kit::component::Icon = match &symbol {
+                    None if lambda => crate::ui::as_icons::CLASS_ANONYMOUS.into(),
                     None if nameless(&name) && kotlin => crate::ui::as_icons::OBJECT_KOTLIN.into(),
                     None if nameless(&name) => crate::ui::as_icons::CLASS_ANONYMOUS.into(),
                     Some(s) => crate::ui::project_view::type_icon(s, kotlin).into(),
                     None => crate::ui::navigate::symbol_icon(crate::index::symbols::SymbolKind::Class),
                 };
-                let visibility = jvm.then(|| {
+                let visibility = (jvm && !lambda).then(|| {
                     let line = text.lines().nth(t.line as usize).unwrap_or("");
                     let words: Vec<&str> = line.split(|c: char| !c.is_alphanumeric()).collect();
                     let has = |w: &str| words.contains(&w);
@@ -150,9 +153,6 @@ impl Workspace {
 
     /// Opens a file at a position, remembering where we were for Back.
     pub(super) fn go_to_target(&mut self, target: crate::index::nav::Target, window: &mut Window, cx: &mut Context<Self>) {
-        let here = self.current_position(cx);
-        self.recent_places.extend_visit(here.clone());
-        self.nav.jumped_from(here);
         self.open_at(target.path, target.line, target.col, window, cx);
     }
 
@@ -168,6 +168,10 @@ impl Workspace {
     /// Opens a file at a navigation target, scrolled as IntelliJ's
     /// `OpenFileDescriptor`: to a third of the way down even when in view.
     pub(super) fn open_at(&mut self, path: String, line: u32, col: u32, window: &mut Window, cx: &mut Context<Self>) {
+        let here = self.current_position(cx);
+        if here.as_ref().is_some_and(|(p, l, c)| *p != path || (*l, *c) != (line, col)) {
+            self.remember_place(here);
+        }
         self.open_file(path, None, window, cx);
         if let Some(editor) = self.editor().cloned() {
             editor.update(cx, |editor, cx| editor.navigate_to(line, col, window, cx));
@@ -195,18 +199,42 @@ impl Workspace {
         self.find.update(cx, |find, cx| find.step(delta, cx));
     }
 
+    /// Puts the place being left into Back and Recent Locations, unless
+    /// the move is Back / Forward itself or a session coming or going.
+    pub(super) fn remember_place(&mut self, here: Option<(String, u32, u32)>) {
+        if !self.nav_hold {
+            self.recent_places.extend_visit(here.clone());
+            self.nav.jumped_from(here);
+        }
+    }
+
     pub(super) fn navigate_back(&mut self, _: &NavigateBack, window: &mut Window, cx: &mut Context<Self>) {
-        let here = self.current_position(cx);
-        self.recent_places.extend_visit(here.clone());
-        let Some((path, line, col)) = self.nav.back(here) else { return };
-        self.reopen_at(path, line, col, window, cx);
+        self.step_history(false, window, cx);
     }
 
     pub(super) fn navigate_forward(&mut self, _: &NavigateForward, window: &mut Window, cx: &mut Context<Self>) {
+        self.step_history(true, window, cx);
+    }
+
+    fn step_history(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
         let here = self.current_position(cx);
         self.recent_places.extend_visit(here.clone());
-        let Some((path, line, col)) = self.nav.forward(here) else { return };
+        let root = self.model.read(cx).project_root().map(std::path::Path::to_path_buf);
+        // Places in files deleted since are dropped. (`join` keeps a
+        // library file's absolute path.)
+        let exists = |path: &str| root.as_ref().is_none_or(|root| root.join(path).is_file());
+        let mut leaving = here;
+        let target = loop {
+            let step = if forward { self.nav.forward(leaving.take()) } else { self.nav.back(leaving.take()) };
+            match step {
+                Some(place) if !exists(&place.0) => continue,
+                other => break other,
+            }
+        };
+        let Some((path, line, col)) = target else { return };
+        self.nav_hold = true;
         self.reopen_at(path, line, col, window, cx);
+        self.nav_hold = false;
     }
 
     pub(super) fn picker_callback(&self, cx: &mut Context<Self>) -> Rc<dyn Fn(crate::index::nav::Target, &mut Window, &mut gpui_kit::App)> {
@@ -585,8 +613,7 @@ impl Workspace {
                 let (path, here) = { let e = editor.read(cx); (e.path().to_owned(), e.cursor(cx)) };
                 workspace
                     .update(cx, |this, cx| {
-                        this.nav.remember((path.clone(), here.0, here.1));
-                        this.recent_places.visit((path.clone(), here.0, here.1));
+                        this.remember_place(Some((path.clone(), here.0, here.1)));
                         editor.update(cx, |e, cx| e.navigate_to(target_line, col.saturating_sub(1), window, cx));
                     })
                     .ok();

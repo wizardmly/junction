@@ -342,6 +342,11 @@ impl Workspace {
     }
 
     pub(super) fn activate_tab(&mut self, ix: usize, cx: &mut Context<Self>) {
+        // Another file comes to the front: Back returns to this one.
+        let next = self.editors.get(ix).map(|t| t.view.read(cx)).filter(|e| e.revision().is_none()).map(|e| e.path().to_owned());
+        if let Some(here) = self.current_position(cx).filter(|(p, _, _)| next.as_ref().is_some_and(|n| n != p)) {
+            self.remember_place(Some(here));
+        }
         let Some(tab) = self.editors.get_mut(ix) else { return };
         self.tab_clock += 1;
         tab.used = self.tab_clock;
@@ -434,6 +439,11 @@ impl Workspace {
     pub(super) fn close_tabs(&mut self, mut tabs: Vec<usize>, cx: &mut Context<Self>) {
         tabs.sort_unstable();
         tabs.dedup();
+        // Closing the file in front is leaving it: Back reopens it.
+        if matches!(self.front, Front::Editor(ix) if tabs.contains(&ix)) {
+            let here = self.current_position(cx);
+            self.remember_place(here);
+        }
         for ix in tabs.into_iter().rev() {
             if let Some(tab) = self.editors.get(ix) {
                 tab.view.update(cx, |editor, cx| editor.save_now(cx));

@@ -3,6 +3,7 @@
 //! Objective-C).
 
 pub mod anonymous;
+pub mod sam;
 pub mod lambda_names;
 pub mod lang;
 pub mod light_members;

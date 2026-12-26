@@ -410,6 +410,8 @@ pub struct Workspace {
     project: Entity<crate::ui::project_view::ProjectView>,
     /// Navigate › Back / Forward.
     nav: history::NavHistory,
+    /// Set while a move must not be recorded in `nav`.
+    nav_hold: bool,
     /// The Pull Requests tool window, sharing the left side with Commit.
     prs: Entity<crate::ui::pull_requests::PullRequestsView>,
     /// The Changes tool window (compare results); its stripe button shows while it has tabs.
@@ -990,6 +992,7 @@ impl Workspace {
             history_pruned: None,
             project,
             nav: history::NavHistory::default(),
+            nav_hold: false,
             changes,
             timeline: None,
             translations: None,
@@ -1209,6 +1212,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ReopenClosedTab, window, cx| this.reopen_closed_tab(window, cx)))
             .on_action(cx.listener(|this, _: &FileStructure, window, cx| this.file_structure(window, cx)))
             .on_action(cx.listener(|this, _: &GotoLine, window, cx| this.goto_line(window, cx)))
+            // The mouse's side buttons, as IntelliJ's `button4` / `button5`.
+            .on_mouse_down(gpui_kit::MouseButton::Navigate(gpui_kit::NavigationDirection::Back), cx.listener(|this, _, window, cx| this.navigate_back(&NavigateBack, window, cx)))
+            .on_mouse_down(gpui_kit::MouseButton::Navigate(gpui_kit::NavigationDirection::Forward), cx.listener(|this, _, window, cx| this.navigate_forward(&NavigateForward, window, cx)))
             .on_action(cx.listener(Self::navigate_back))
             .on_action(cx.listener(|this, _: &NextOccurrence, _, cx| this.step_occurrence(1, cx)))
             .on_action(cx.listener(|this, _: &PreviousOccurrence, _, cx| this.step_occurrence(-1, cx)))
