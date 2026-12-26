@@ -322,7 +322,7 @@ mod tests {
         let marks: Vec<(u32, MarkKind)> = hierarchy::gutter_marks(&index, "Main.java", &text, &declared).iter().map(|m| (m.line, m.kind)).collect();
         // Not Main's own onTopic, nor its run.
         assert_eq!(marks, [(5, MarkKind::Implementing), (13, MarkKind::Implementing)]);
-        assert_eq!(hierarchy::inheritors(&index, "Listener").len(), 0);
+        assert_eq!(hierarchy::inheritors(&index, "Listener", "Listener.java").len(), 0);
         let tree = hierarchy::method_hierarchy(&index, "Listener", None, "onEnd");
         assert_eq!(tree.children.len(), 4);
         std::fs::remove_dir_all(&index.root).ok();
