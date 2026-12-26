@@ -2,11 +2,11 @@
 id: kotlin-smart-cast-color
 title: "Kotlin 智能转换的背景色"
 features: 编辑器
-status: open
-owner:
-branch:
+status: claimed
+owner: "Claude（项目线程）/ 替 Megan 干活"
+branch: task/kotlin-smart-cast-color
 pr:
-claimed:
+claimed: 2026-12-26
 files: [src/index/kotlin_reference_colors.rs, src/index/smart_cast.rs, src/theme.rs]
 ---
 
