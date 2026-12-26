@@ -565,7 +565,8 @@ impl CodeModel for IndexCodeModel<'_> {
         let inherited = (self.jvm() && receivers.is_some()).then(|| self.classes_around(text, start));
         let classes = self.jvm().then(|| self.class_paths_around(text, start));
         let in_type = self.lang == Lang::Kotlin && receivers.is_none() && reference.is_none() && !in_comment_or_string && crate::index::kotlin_syntax::in_type(text, self.path.ends_with(".kts"), start, offset);
-        CodeContext { in_type, prefix: start..offset, member_access: receivers.is_some(), receivers: receivers.unwrap_or_default(), value_types, type_access, reference, inherited, classes, as_declared: false, in_comment_or_string, package, imports, implicit_packages }
+        let declaration = self.lang == Lang::Kotlin && !self.path.ends_with(".kts") && receivers.is_none() && reference.is_none() && !in_comment_or_string && crate::index::kotlin_syntax::declares(text, start);
+        CodeContext { declaration, in_type, prefix: start..offset, member_access: receivers.is_some(), receivers: receivers.unwrap_or_default(), value_types, type_access, reference, inherited, classes, as_declared: false, in_comment_or_string, package, imports, implicit_packages }
     }
 
     fn locals(&self, text: &str, offset: usize) -> Vec<Candidate> {
@@ -992,8 +993,14 @@ impl CodeModel for IndexCodeModel<'_> {
         nav::with_supers(self.index, name.to_owned()).iter().any(|ty| matches!(ty.as_str(), "Throwable" | "Exception" | "Error"))
     }
 
-    fn keywords(&self) -> &'static [&'static str] {
-        keywords(self.lang)
+    fn keywords(&self, text: &str, word: std::ops::Range<usize>) -> Vec<&'static str> {
+        let typed = &text[word.clone()];
+        // By its first letter, as typed: keywords are matched from the start.
+        let wanted = |k: &str| typed.is_empty() || k.starts_with(typed.chars().next().unwrap_or_default()) && completion::match_score(typed, k).is_some();
+        match self.lang {
+            Lang::Kotlin => crate::index::kotlin_syntax::keywords(text, self.path.ends_with(".kts"), word.start, word.end, &wanted),
+            lang => keywords(lang).iter().copied().filter(|k| wanted(k)).collect(),
+        }
     }
 
     fn describe(&self, candidates: &mut Vec<Candidate>) {
@@ -1576,10 +1583,14 @@ mod tests {
     /// What `X` in the string of `f` lists, `explicit`ly or not: each name,
     /// in the braces it gets.
     fn in_template(string: &str, explicit: bool) -> Vec<String> {
+        in_template_of("f", string, explicit)
+    }
+
+    fn in_template_of(function: &str, string: &str, explicit: bool) -> Vec<String> {
         let files = [("Templates.kt", "package t\n\nclass TemplateUser(val title: TemplateTitle, val age: Int) {\n    fun zebraIn() {}\n}\nclass TemplateTitle(val short: String)\nfun TemplateUser.zebraOut() = 1\nfun zebraTop() = 1\nobject ZebraCrossing\n")];
         let (_dir, index) = project(&files);
         let model = IndexCodeModel::new(&index, Lang::Kotlin, "Main.kt");
-        let text = format!("package t\n\nfun f(user: TemplateUser, zebraArg: Int, other: Unknown) {{\n    println({string})\n}}\n");
+        let text = format!("package t\n\nfun {function}(user: TemplateUser, zebraArg: Int, other: Unknown) {{\n    println({string})\n}}\n");
         let at = text.find('X').unwrap();
         let out = complete_code::complete(&model, &text.replacen('X', "", 1), at, explicit, Some(ImportStyle::Kotlin));
         assert!(out.items.is_empty() || out.replace.end == at && out.template.is_some(), "{string}: {:?}", out.replace);
@@ -1597,7 +1608,8 @@ mod tests {
         let all = in_template("\"$X\"", true);
         assert!(["user", "zebraArg", "{f}"].iter().all(|n| all.iter().any(|a| a == n)), "{all:?}");
         // The keywords of an expression alone.
-        assert!(in_template("\"$thX\"", false).starts_with(&["this".to_owned(), "{throw}".to_owned()]));
+        assert!(in_template("\"$thX\"", false).starts_with(&["{throw}".to_owned()]));
+        assert!(in_template_of("TemplateUser.f", "\"$thX\"", false).starts_with(&["this".to_owned(), "{throw}".to_owned()]));
         assert!(in_template("\"$prX\"", false).iter().all(|n| n != "{private}"));
         for text in ["\"a zebX\"", "\"\\$zebX\"", "\"$zebraArg zebX\"", "'$zebX"] {
             assert!(in_template(text, true).is_empty(), "{text}");
@@ -1993,9 +2005,9 @@ mod tests {
         // Both, the lambda's first.
         let both = listed("class A : Base() {\n    fun emOwn() {}\n    fun f() { source<Int> { em| } }\n}\n");
         assert_eq!(both[..4], ["emit(value: Int)", "emOwn()", "embark()", "emblem"]);
-        // Where a declaration starts, none; where no `this` is, no
-        // extension.
-        assert_eq!(listed("class A : Base() {\n    em|\n}\n"), ["emTop() (lib)"]);
+        // Where a declaration starts, nothing to call; where no `this` is,
+        // no extension.
+        assert_eq!(listed("class A : Base() {\n    em|\n}\n"), Vec::<String>::new());
         assert_eq!(listed("fun f() { em| }\n"), ["emTop() (lib)"]);
         // What a lambda is passed to isn't known: any may apply.
         assert!(listed("fun f() { unknown { em| } }\n").iter().any(|c| c.starts_with("emString")));
@@ -2105,7 +2117,7 @@ mod tests {
         let text = "package lib\n\nfun f() {\n    re\n}\n";
         let mut names: Vec<String> = complete_code::complete(&model, text, text.find("re\n").unwrap() + 2, false, Some(ImportStyle::Kotlin)).items.into_iter().map(|c| c.candidate.name).collect();
         names.sort();
-        assert_eq!(names, ["reified", "rekindled", "repeatedly", "return"]);
+        assert_eq!(names, ["rekindled", "repeatedly", "return"]);
     }
 
     #[test]

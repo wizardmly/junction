@@ -264,6 +264,8 @@ pub struct CodeContext {
     pub as_declared: bool,
     /// A type's name goes there, in Kotlin.
     pub in_type: bool,
+    /// A declaration starts there, where only keywords are listed.
+    pub declaration: bool,
     /// In a comment or a string: no popup.
     pub in_comment_or_string: bool,
     /// The file's package (JVM) or module, for auto-import.
@@ -404,8 +406,9 @@ pub trait CodeModel {
     fn is_exception(&self, _name: &str) -> bool {
         false
     }
-    /// The language's keywords.
-    fn keywords(&self) -> &'static [&'static str];
+    /// The language's keywords that match the word typed at `word` and can
+    /// be written there.
+    fn keywords(&self, text: &str, word: Range<usize>) -> Vec<&'static str>;
     /// Fills the tail and type text of the candidates the list shows, the
     /// ones not described yet (reading their declarations costs), and drops
     /// what turns out not to be reachable (another file's private one).

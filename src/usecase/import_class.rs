@@ -83,8 +83,8 @@ mod tests {
                 .filter(|c| c.name.starts_with(prefix) && wanted(c))
                 .collect()
         }
-        fn keywords(&self) -> &'static [&'static str] {
-            &[]
+        fn keywords(&self, _: &str, _: std::ops::Range<usize>) -> Vec<&'static str> {
+            vec![]
         }
     }
 
@@ -119,8 +119,8 @@ mod tests {
                 let class = |name: &str, q: &str| Candidate { import: Some(q.into()), ..Candidate::new(name, CandidateKind::Class, Scope::Project) };
                 [class("Set", "javaslang.collection.Set"), class("Date", "java.util.Date")].into_iter().filter(|c| c.name.starts_with(prefix) && wanted(c)).collect()
             }
-            fn keywords(&self) -> &'static [&'static str] {
-                &[]
+            fn keywords(&self, _: &str, _: std::ops::Range<usize>) -> Vec<&'static str> {
+                vec![]
             }
         }
         assert_eq!(candidates(&Kotlin, "val keys: Set<NavKey>", 11), None);
