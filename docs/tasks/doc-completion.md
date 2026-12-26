@@ -5,7 +5,7 @@ features: 代码补全
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/doc-completion
-pr:
+pr: 773
 claimed: 2026-12-26
 files: src/index/doc_completion.rs、src/usecase/complete_code.rs、src/ui/completion.rs、src/domain/completion.rs、vendor/gpui-base/src/input/base、vendor/gpui-component/src/input/popovers/completion_menu.rs
 ---
