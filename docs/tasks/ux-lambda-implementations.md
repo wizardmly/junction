@@ -5,7 +5,7 @@ features: 第 11 节
 status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/ux-lambda-implementations
-pr:
+pr: 778
 claimed: 2026-12-26
 files: src/index/sam.rs, src/index/service.rs, src/ui/workspace/navigation.rs
 ---
