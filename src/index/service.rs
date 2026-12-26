@@ -1253,16 +1253,36 @@ impl CodeIndex {
             } else if ProjectIndex::is_external(&decl_path) {
                 std::fs::read_to_string(&decl_path).ok()?
             } else {
-                std::fs::read_to_string(root?.join(&decl_path)).ok()?
+                std::fs::read_to_string(root.as_ref()?.join(&decl_path)).ok()?
             };
             let decl_lang = Self::lang_of(&decl_path, &decl_text)?;
             let declared = super::symbols::declared(decl_lang, &decl_text);
             let ours = declared.symbols.iter().find(|s| s.line == line && s.name == word)?;
             let marks = super::hierarchy::gutter_marks(&index, &decl_path, &decl_text, &declared);
             let kotlin = decl_path.ends_with(".kt");
-            let Some(mut mark) = marks.into_iter().find(|m| m.line == line && m.name == word && m.kind.goes_down()) else {
-                return Some((String::new(), Vec::new()));
+            // Lambdas implement a functional interface too, asked for on
+            // the interface or its method.
+            let interface = match ours.kind {
+                super::symbols::SymbolKind::Interface => Some(ours.name.as_str()),
+                _ => ours.container.as_deref().filter(|_| ours.kind.is_callable()).and_then(|c| c.rsplit('.').next()),
             };
+            let lambdas = interface.map_or_else(Vec::new, |name| {
+                let read = |p: &str| {
+                    if p == path {
+                        Some(text.clone())
+                    } else {
+                        std::fs::read_to_string(root.as_ref()?.join(p)).ok()
+                    }
+                };
+                super::sam::lambdas(&index, &decl_path, name, &read)
+            });
+            let found = marks.into_iter().find(|m| m.line == line && m.name == word && m.kind.goes_down());
+            let mut mark = match found {
+                Some(mark) => mark,
+                None if lambdas.is_empty() => return Some((String::new(), Vec::new())),
+                None => super::hierarchy::GutterMark { line, kind: super::hierarchy::MarkKind::Implemented, name: word.clone(), signature: String::new(), targets: Vec::new() },
+            };
+            mark.targets.extend(lambdas);
             if ours.kind.is_callable() {
                 mark.signature = super::hierarchy::signature(&decl_text, line, &word);
             }
