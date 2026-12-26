@@ -7,11 +7,14 @@
 //! one in its directory (its package), then any.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::ops::Range;
 use std::path::Path;
 
+use super::generate::{ClassInfo, class_at};
 use super::lang::Lang;
 use super::store::ProjectIndex;
-use super::symbols::SymbolKind;
+use super::symbols::{self, SymbolKind};
+use crate::domain::completion::Overriding;
 use crate::domain::imports;
 use crate::domain::overrides::{self as ov, Member, SuperType};
 
@@ -32,6 +35,9 @@ pub fn super_members(index: &ProjectIndex, root: &Path, lang: Lang, from: &str, 
     let direct: Vec<String> = queue.iter().map(|(s, ..)| s.name.clone()).collect();
     let mut visited = HashSet::new();
     let mut out: Vec<(String, Member)> = Vec::new();
+    // Kotlin: the direct supertypes each member with a body comes from.
+    let mut bodies: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut roots: HashMap<String, String> = direct.iter().map(|d| (d.clone(), d.clone())).collect();
     while let Some((sup, outer, referrer, through)) = queue.pop_front() {
         if !visited.insert(sup.name.clone()) || visited.len() > 64 {
             continue;
@@ -68,9 +74,15 @@ pub fn super_members(index: &ProjectIndex, root: &Path, lang: Lang, from: &str, 
                     .filter_map(|name| qualified_name(index, root, &mut sources, &file_header, &name, family))
                     .collect();
             }
+            if kotlin && !member.is_abstract {
+                bodies.entry(ov::label(&member, true)).or_default().extend(roots.get(&sup.name).cloned());
+            }
             out.push((sup.name.clone(), member));
         }
         for next in ov::supertypes(&header, kotlin) {
+            if let Some(root) = roots.get(&sup.name).cloned() {
+                roots.entry(next.name.clone()).or_insert(root);
+            }
             queue.push_back((next, map.clone(), path.to_owned(), through.clone()));
         }
     }
@@ -78,7 +90,74 @@ pub fn super_members(index: &ProjectIndex, root: &Path, lang: Lang, from: &str, 
     // The nearest declaration of each member.
     let mut seen = HashSet::new();
     out.retain(|(_, m)| seen.insert(ov::label(m, kotlin)));
+    for (_, m) in &mut out {
+        m.ambiguous = bodies.get(&ov::label(m, kotlin)).is_some_and(|from| from.len() > 1);
+    }
     out
+}
+
+/// The members of `class_header`'s supertypes the class read as `info`
+/// doesn't declare yet: a method by its signature, a property by its name.
+pub fn undeclared(index: &ProjectIndex, root: &Path, lang: Lang, from: &str, info: &ClassInfo, text: &str) -> Vec<(String, Member)> {
+    let kotlin = lang == Lang::Kotlin;
+    let declared: Vec<(String, Vec<String>, bool)> = info.method_ranges.iter().filter_map(|(_, r)| ov::declared_signature(&text[r.clone()])).collect();
+    let has = |m: &Member| match m.kind {
+        ov::MemberKind::Fun => declared.iter().any(|d| ov::overrides(d, m, kotlin)),
+        _ => info.methods.contains(&m.name) || info.fields.iter().any(|f| f.name == m.name),
+    };
+    super_members(index, root, lang, from, &info.header).into_iter().filter(|(_, m)| !has(m)).collect()
+}
+
+/// What may stand between the start of a member and its name.
+const BEFORE_NAME: &[&str] = &["override", "public", "protected", "internal", "open", "final", "suspend", "operator", "infix", "inline", "abstract", "fun", "val", "var"];
+
+/// The members a Kotlin class can override where the name `word` is typed:
+/// at a member's start, or after `override fun `; what picking one writes
+/// replaces what of its declaration is typed.
+pub fn overridables(index: &ProjectIndex, path: &str, text: &str, word: Range<usize>) -> Vec<(String, Member, Overriding)> {
+    let line = text[..word.start].rfind('\n').map_or(0, |i| i + 1);
+    let from = word.start - text[line..word.start].trim_start().len();
+    let typed: Vec<&str> = text[from..word.start].split_whitespace().collect();
+    let rest = text[word.end..].split('\n').next().unwrap_or_default().trim();
+    if typed.iter().any(|w| !BEFORE_NAME.contains(w)) || !matches!(rest, "" | "}") || path.ends_with(".kts") {
+        return Vec::new();
+    }
+    // Without what is typed of it, the class parses.
+    let blanked = format!("{}{}{}", &text[..from], " ".repeat(word.end - from), &text[word.end..]);
+    if !crate::index::kotlin_syntax::declares(&blanked, from) {
+        return Vec::new();
+    }
+    // In a class's or an object's body, not an object literal's or a file.
+    let Some(tree) = symbols::parse(Lang::Kotlin, &blanked) else { return Vec::new() };
+    let mut node = tree.root_node().descendant_for_byte_range(from, from);
+    while let Some(n) = node {
+        if matches!(n.kind(), "class_body" | "enum_class_body" | "object_literal") {
+            break;
+        }
+        node = n.parent();
+    }
+    if !node.is_some_and(|n| n.kind() == "class_body" && n.parent().is_some_and(|p| matches!(p.kind(), "class_declaration" | "object_declaration" | "companion_object"))) {
+        return Vec::new();
+    }
+    let unit = crate::domain::surround::indent_unit(text);
+    let Ok(info) = class_at(Lang::Kotlin, &blanked, from, &unit) else { return Vec::new() };
+    let properties = typed.iter().any(|w| matches!(*w, "val" | "var"));
+    let functions = typed.contains(&"fun");
+    let indent = &text[line..from];
+    undeclared(index, &index.root, Lang::Kotlin, path, &info, &blanked)
+        .into_iter()
+        .filter(|(_, m)| match m.kind {
+            ov::MemberKind::Fun => !properties,
+            _ => !functions,
+        })
+        .map(|(owner, m)| {
+            let qualifier = m.ambiguous.then(|| owner.clone());
+            let code = ov::generate_with(&m, true, &unit, &ov::Options { qualifier, ..Default::default() });
+            let code = code.replace('\n', &format!("\n{indent}"));
+            let overriding = Overriding { from, code, imports: m.imports.clone() };
+            (owner, m, overriding)
+        })
+        .collect()
 }
 
 /// The superclass (not an interface, `Any` or `Object`) of the class
@@ -166,6 +245,22 @@ fn member_header(lines: &[&str], line: usize, kotlin: bool) -> Option<(String, b
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn qualifies_super_only_where_two_supertypes_have_a_body() {
+        let lib = "package lib\n\nopen class Base {\n    open fun run() {}\n    open fun own() {}\n}\ninterface Task {\n    fun run() {}\n    fun stop()\n}\n";
+        let dir = std::env::temp_dir().join(format!("junction-overrides-ambiguous-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(dir.join("lib")).unwrap();
+        std::fs::write(dir.join("lib/Lib.kt"), lib).unwrap();
+        std::process::Command::new("git").args(["init", "-q"]).current_dir(&dir).output().unwrap();
+        let mut index = ProjectIndex::load(&dir);
+        index.update(&|_, _| {});
+        let members = super_members(&index, &dir, Lang::Kotlin, "lib/A.kt", "class A : Base(), Task {");
+        let ambiguous: Vec<&str> = members.iter().filter(|(_, m)| m.ambiguous).map(|(_, m)| m.name.as_str()).collect();
+        assert_eq!(ambiguous, ["run"]);
+        std::fs::remove_dir_all(dir).ok();
+    }
 
     #[test]
     fn reads_docs_and_imports() {

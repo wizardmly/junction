@@ -34,12 +34,14 @@ pub struct Completion {
     pub qualifier: String,
     /// Picking it puts braces around the string template it is typed in.
     pub braces: bool,
+    /// The other imports it needs, for an override's signature.
+    pub imports: Vec<(usize, String)>,
 }
 
 impl Completion {
     /// One picked as it is.
     fn plain(candidate: Candidate) -> Completion {
-        Completion { candidate, import: None, qualifier: String::new(), braces: false }
+        Completion { candidate, import: None, qualifier: String::new(), braces: false, imports: Vec::new() }
     }
 }
 
@@ -94,6 +96,7 @@ fn listed(model: &dyn CodeModel, text: &str, offset: usize, explicit: bool, styl
         return Completions { replace: ctx.prefix.clone(), items: names.collect(), only, reference: ctx.reference.is_some(), template: None };
     }
     let names = names.chain(literals(&ctx, prefix, kotlin).into_iter().map(Completion::plain));
+    let overridables = if kotlin && !ctx.member_access && ctx.reference.is_none() && !in_template { model.overridables(text, ctx.prefix.clone()) } else { Vec::new() };
     // An extension the file sees is picked as it is, others import.
     let extension = |mut c: Candidate| {
         let visible = |import: &String| imports::is_callable_visible(import, ctx.package.as_deref(), &ctx.imports, &ctx.implicit_packages);
@@ -127,7 +130,11 @@ fn listed(model: &dyn CodeModel, text: &str, offset: usize, explicit: bool, styl
         }
         found
     } else if ctx.declaration {
-        model.keywords(text, ctx.prefix.clone()).into_iter().map(|k| Candidate::new(k, completion::CandidateKind::Keyword, Scope::Keyword)).collect()
+        let keywords = model.keywords(text, ctx.prefix.clone()).into_iter().map(|k| Candidate::new(k, completion::CandidateKind::Keyword, Scope::Keyword));
+        keywords.chain(overridables).collect()
+    } else if !overridables.is_empty() {
+        // After `override fun`: the member's name, not a new one.
+        overridables
     } else {
         let mut all = model.locals(text, offset);
         all.extend(model.file_symbols(text, offset));
@@ -175,6 +182,10 @@ fn listed(model: &dyn CodeModel, text: &str, offset: usize, explicit: bool, styl
     let others = ranked
         .into_iter()
         .map(|candidate| {
+            if let Some(written) = &candidate.overriding {
+                let imports = missing_imports(text, &ctx, &written.imports);
+                return Completion { imports, ..Completion::plain(candidate) };
+            }
             if let Some(style) = style.filter(|_| candidate.kind.is_type() && !ctx.member_access) {
                 return class(candidate, text, &ctx, &own, style);
             }
@@ -188,6 +199,20 @@ fn listed(model: &dyn CodeModel, text: &str, offset: usize, explicit: bool, styl
             Completion { import, ..Completion::plain(candidate) }
         });
     Completions { items: names.chain(others).collect(), replace: ctx.prefix.clone(), only, reference: ctx.reference.is_some(), template: None }
+}
+
+/// The imports of `names` the file doesn't see yet, as edits of its text:
+/// those at one place in one.
+fn missing_imports(text: &str, ctx: &CodeContext, names: &[String]) -> Vec<(usize, String)> {
+    let mut names: Vec<&String> = names.iter().filter(|n| !imports::is_visible(n, ctx.package.as_deref(), &ctx.imports, &ctx.implicit_packages)).collect();
+    names.sort();
+    names.dedup();
+    let mut edits: std::collections::BTreeMap<usize, String> = Default::default();
+    for name in names {
+        let (at, line) = imports::import_edit(ImportStyle::Kotlin, text, name);
+        edits.entry(at).or_default().push_str(&line);
+    }
+    edits.into_iter().collect()
 }
 
 /// Tells how directly the file sees a declaration of another one, as
