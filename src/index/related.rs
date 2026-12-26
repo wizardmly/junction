@@ -45,7 +45,7 @@ fn is_a(supers: &[String], suffix: &str) -> bool {
 }
 
 /// `ActivityMain` of `ActivityMainBinding` as `activity_main`.
-fn layout_of_binding(class: &str) -> String {
+pub(super) fn layout_of_binding(class: &str) -> String {
     let mut out = String::new();
     for c in class.chars() {
         if c.is_uppercase() {
@@ -108,7 +108,7 @@ fn references(text: &str, range: std::ops::Range<usize>) -> Vec<(&'static str, S
 
 /// The project's files declaring the `kind` resource `name` as `from`
 /// sees them: its own module's when it has one.
-fn resource_files<'a>(index: &'a ProjectIndex, root: &Path, from: &str, kind: &str, name: &str) -> Vec<&'a str> {
+pub(super) fn resource_files<'a>(index: &'a ProjectIndex, root: &Path, from: &str, kind: &str, name: &str) -> Vec<&'a str> {
     let mut found: Vec<&str> = index.all_files.iter().map(String::as_str).filter(|f| resource_file(f).is_some_and(|(k, n)| k == kind && n == name)).collect();
     let mut cache = Default::default();
     let module = super::nav::gradle_module(root, from, &mut cache);
