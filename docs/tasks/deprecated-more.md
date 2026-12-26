@@ -2,11 +2,11 @@
 id: deprecated-more
 title: "过时声明的其余部分：重写、ReplaceWith、结构窗口"
 features: 编辑器
-status: open
-owner:
-branch:
+status: claimed
+owner: Claude（项目线程）/ 替 Megan 干活
+branch: task/deprecated-more
 pr:
-claimed:
+claimed: 2026-12-26
 files: [src/index/deprecated_uses.rs, src/ui/file_editor/fixes.rs]
 ---
 
