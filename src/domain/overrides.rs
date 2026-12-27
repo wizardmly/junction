@@ -182,6 +182,9 @@ pub fn substitute(text: &str, map: &[(String, String)]) -> String {
 pub fn member(header: &str, kotlin: bool, in_interface: bool, has_body: bool) -> Option<Member> {
     let header = header.split_whitespace().collect::<Vec<_>>().join(" ");
     let header = header.trim_end_matches(['{', ';', '=']).trim();
+    // `@SuppressWarnings("x")` before the name isn't the parameter list.
+    let header = if kotlin { header.to_owned() } else { split_annotations(header).1 };
+    let header = header.as_str();
     let paren = header.find('(');
     let words: Vec<&str> = header[..paren.unwrap_or(header.len())].split(' ').filter(|w| !w.starts_with('@')).collect();
     let has = |m: &str| words.contains(&m);
@@ -195,11 +198,13 @@ pub fn member(header: &str, kotlin: bool, in_interface: bool, has_body: bool) ->
         if !(in_interface || has("open") || has("abstract") || has("override")) || has("final") {
             return None;
         }
-        let keep: Vec<String> = ["protected", "internal", "suspend", "operator", "infix", "inline", "tailrec"].iter().filter(|m| has(m)).map(|m| m.to_string()).collect();
+        let mut keep: Vec<String> = ["protected", "internal", "suspend", "operator", "infix", "inline", "tailrec"].iter().filter(|m| has(m)).map(|m| m.to_string()).collect();
         match kind {
             MemberKind::Fun => {
                 let open = paren?;
                 let name = header[..open].rsplit(' ').next()?.rsplit('.').next()?.to_owned();
+                // `fun <T : Any> …`: the override has them too.
+                keep.extend(header[..open].split_once("fun <").and_then(|_| split_generics(&header[..open]).0));
                 let params = crate::domain::parameter_info::parameters(header, header[..open].len() - name.len())?;
                 let params = params.into_iter().map(|p| p.split(" = ").next().unwrap_or(&p).trim().to_owned()).collect();
                 let close = crate::domain::intentions::matching(header, open)?;
@@ -240,6 +245,34 @@ pub fn member(header: &str, kotlin: bool, in_interface: bool, has_body: bool) ->
         keep.extend(generics);
         Some(Member { name, params, ty: Some(ty), kind: MemberKind::Fun, keep, throws, is_abstract, doc: None, imports: Vec::new(), through: None, ambiguous: false })
     }
+}
+
+/// A Java declaration's annotations before its parameters, and the rest
+/// of it.
+pub fn split_annotations(header: &str) -> (Vec<String>, String) {
+    let mut annotations = Vec::new();
+    let mut out = String::new();
+    let mut rest = header;
+    while let Some(at) = rest.find('@').filter(|&at| rest.find('(').is_none_or(|paren| at < paren)) {
+        out.push_str(&rest[..at]);
+        let mut end = rest[at + 1..].find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '.'))).map_or(rest.len(), |i| at + 1 + i);
+        if rest[end..].starts_with('(') {
+            end = crate::domain::intentions::matching(rest, end).map_or(rest.len(), |close| close + 1);
+        }
+        annotations.push(rest[at..end].to_owned());
+        rest = rest[end..].trim_start();
+    }
+    out.push_str(rest);
+    (annotations, out.trim().to_owned())
+}
+
+/// A name as Kotlin writes it: a keyword in backticks.
+pub fn escaped(name: &str) -> String {
+    const KEYWORDS: &[&str] = &[
+        "as", "break", "class", "continue", "do", "else", "false", "for", "fun", "if", "in", "interface", "is", "null", "object", "package", "return", "super", "this", "throw", "true", "try", "typealias", "typeof", "val", "var", "when",
+        "while",
+    ];
+    if KEYWORDS.contains(&name) { format!("`{name}`") } else { name.to_owned() }
 }
 
 /// A Java method's text before its parameters, without its own type
@@ -387,7 +420,22 @@ pub fn declared_signature(source: &str) -> Option<(String, Vec<String>, bool)> {
 /// Whether a declared method (`declared_signature`) overrides `m`: the
 /// same name and parameter types.
 pub fn overrides(declared: &(String, Vec<String>, bool), m: &Member, kotlin: bool) -> bool {
-    m.kind == MemberKind::Fun && declared.0 == m.name && declared.1 == m.params.iter().map(|p| parameter_type(p, kotlin)).collect::<Vec<_>>()
+    m.kind == MemberKind::Fun && declared.0 == m.name && declared.1.iter().map(|t| erased(t, kotlin)).eq(m.params.iter().map(|p| erased(&parameter_type(p, kotlin), kotlin)))
+}
+
+/// What two members of the chooser can't both have: the name, and a
+/// function's parameter types.
+pub fn signature_key(m: &Member, kotlin: bool) -> String {
+    match m.kind {
+        MemberKind::Fun => format!("{}({})", m.name, m.params.iter().map(|p| erased(&parameter_type(p, kotlin), kotlin)).collect::<Vec<_>>().join(",")),
+        _ => m.name.clone(),
+    }
+}
+
+/// Kotlin can't overload by nullability, and a Java type may be written
+/// either way.
+fn erased(ty: &str, kotlin: bool) -> String {
+    if kotlin { ty.replace('?', "").replace("<out", "<") } else { ty.to_owned() }
 }
 
 /// Whether a method with parameters `sub` can override one with `sup`
@@ -507,8 +555,12 @@ pub fn generate_with(m: &Member, kotlin: bool, unit: &str, options: &Options) ->
 
 fn generate_code(m: &Member, kotlin: bool, unit: &str, options: &Options) -> String {
     let sup = options.qualifier.as_ref().map_or_else(|| "super".to_owned(), |q| format!("super<{q}>"));
-    let keep = if m.keep.is_empty() { String::new() } else { format!("{} ", m.keep.join(" ")) };
+    // Kotlin writes a function's type parameters after `fun`.
+    let (generics, modifiers): (Vec<&String>, Vec<&String>) = m.keep.iter().partition(|k| kotlin && k.starts_with('<'));
+    let keep: String = modifiers.iter().map(|k| format!("{k} ")).collect();
     if kotlin {
+        let generics: String = generics.iter().map(|g| format!("{g} ")).collect();
+        let name = escaped(&m.name);
         let todo = "TODO(\"Not yet implemented\")";
         match m.kind {
             MemberKind::Fun => {
@@ -517,19 +569,19 @@ fn generate_code(m: &Member, kotlin: bool, unit: &str, options: &Options) -> Str
                 let body = if m.is_abstract {
                     todo.to_owned()
                 } else if unit_returning {
-                    format!("{sup}.{}({})", m.name, arguments(m, true))
+                    format!("{sup}.{name}({})", arguments(m, true))
                 } else {
-                    format!("return {sup}.{}({})", m.name, arguments(m, true))
+                    format!("return {sup}.{name}({})", arguments(m, true))
                 };
-                format!("{keep}override fun {}({}){ty} {{\n{unit}{body}\n}}", m.name, m.params.join(", "))
+                format!("{keep}override fun {generics}{name}({}){ty} {{\n{unit}{body}\n}}", m.params.join(", "))
             }
             MemberKind::Val | MemberKind::Var => {
                 let keyword = if m.kind == MemberKind::Var { "var" } else { "val" };
                 let ty = m.ty.as_ref().map(|t| format!(": {t}")).unwrap_or_default();
-                let getter = if m.is_abstract { todo.to_owned() } else { format!("{sup}.{}", m.name) };
-                let mut out = format!("{keep}override {keyword} {}{ty}\n{unit}get() = {getter}", m.name);
+                let getter = if m.is_abstract { todo.to_owned() } else { format!("{sup}.{name}") };
+                let mut out = format!("{keep}override {keyword} {name}{ty}\n{unit}get() = {getter}");
                 if m.kind == MemberKind::Var {
-                    let setter = if m.is_abstract { "{}".to_owned() } else { format!("{{\n{unit}{unit}{sup}.{} = value\n{unit}}}", m.name) };
+                    let setter = if m.is_abstract { "{}".to_owned() } else { format!("{{\n{unit}{unit}{sup}.{name} = value\n{unit}}}") };
                     out.push_str(&format!("\n{unit}set(value) {setter}"));
                 }
                 out
