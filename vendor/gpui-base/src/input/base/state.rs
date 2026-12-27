@@ -13949,7 +13949,7 @@ mod tests {
         let f = |body: &str| format!("fun f() {{\n{body}\n}}");
         // Kotlin's binary expressions continue twice.
         // (`|` marks the caret, so no `||` here.)
-        for op in ["&&", "==", "!=", "<=", " >", " to", " then"] {
+        for op in ["&&", "==", "!=", "<=", " >", " +", " -", " *", " /", " %", " to", " then"] {
             let line = format!("    val x = a{}{op}", if op.starts_with(' ') { "" } else { " " });
             press(cx, "kotlin", &f(&format!("{line}|")), &f(&format!("{line}\n            |")));
         }
@@ -16807,10 +16807,10 @@ fn continues_statement(line: &str, above: Option<&str>) -> bool {
     goes_on(line, open > 0) && !above.is_some_and(|a| goes_on(a, true))
 }
 
-/// Junction: whether `line` ends with an operator of a binary expression
-/// that isn't arithmetic: logic, a comparison, or an infix call (`a to`).
+/// Junction: whether `line` ends with an operator of a binary expression:
+/// logic, a comparison, arithmetic, or an infix call (`a to`).
 fn ends_with_binary(line: &str) -> bool {
-    if ["&&", "||", "==", "!=", "<=", ">=", " <", " >"].iter().any(|op| line.ends_with(op)) {
+    if ["&&", "||", "==", "!=", "<=", ">=", " <", " >", " +", " -", " *", " /", " %"].iter().any(|op| line.ends_with(op)) {
         return true;
     }
     let Some((before, word)) = line.rsplit_once(' ') else { return false };
