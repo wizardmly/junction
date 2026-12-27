@@ -44,6 +44,7 @@ enum Page {
     Console,
     CodeEditing,
     AutoImport,
+    CodeCompletion,
     CodeFolding,
     EditorFont,
     GutterIcons,
@@ -76,6 +77,7 @@ const TREE: &[(&str, Option<Page>, &[Page])] = &[
             Page::EditorGeneral,
             Page::EditorAppearance,
             Page::AutoImport,
+            Page::CodeCompletion,
             Page::CodeFolding,
             Page::Console,
             Page::EditorTabs,
@@ -105,6 +107,7 @@ impl Page {
             Page::Console => "Console",
             Page::CodeEditing => "Code Editing",
             Page::AutoImport => "Auto Import",
+            Page::CodeCompletion => "Code Completion",
             Page::CodeFolding => "Code Folding",
             Page::EditorFont => "Font",
             Page::GutterIcons => "Gutter Icons",
@@ -131,7 +134,7 @@ impl Page {
     /// Editor Tabs, Gutter Icons and Smart Keys, and Smart Keys' HTML/CSS.
     fn parent(self) -> Option<Page> {
         match self {
-            Page::EditorAppearance | Page::AutoImport | Page::CodeFolding | Page::Console | Page::EditorTabs | Page::GutterIcons | Page::SmartKeys => Some(Page::EditorGeneral),
+            Page::EditorAppearance | Page::AutoImport | Page::CodeCompletion | Page::CodeFolding | Page::Console | Page::EditorTabs | Page::GutterIcons | Page::SmartKeys => Some(Page::EditorGeneral),
             Page::HtmlCss => Some(Page::SmartKeys),
             _ => None,
         }
@@ -174,6 +177,7 @@ impl Page {
             Page::EditorAppearance => &["Show line numbers", "Show whitespaces", "Show indent guides", "Diff", "Merge", "Code Assistance", "Show code lens on scrollbar hover"],
             Page::Console => &["Console", "Override console cycle buffer size", "Cycle buffer"],
             Page::CodeEditing => &["Code Editing", "Quick Documentation", "Show quick documentation on hover", "Editor Tooltips", "Tooltip delay", "Refactorings", "Specify refactoring options", "In modal dialogs", "In the editor"],
+            Page::CodeCompletion => &["Code Completion", "Match case", "First letter only", "All letters"],
             Page::AutoImport => &["Auto Import", "Java", "Kotlin", "Optimize imports on the fly", "Imports"],
             Page::CodeFolding => &["Code Folding", "Fold", "Collapse", "Fold by default", "File header", "Imports", "Custom folding regions", "Android", "String References", "Strings"],
             Page::EditorFont => &["Font", "Size", "Line height"],
@@ -642,6 +646,8 @@ fn copy_options(from: &Settings, to: &mut Settings) {
     to.diff.insert_pair_brace = from.diff.insert_pair_brace;
     to.diff.kotlin_data_class_val = from.diff.kotlin_data_class_val;
     to.diff.smart_end = from.diff.smart_end;
+    to.diff.completion_match_case = from.diff.completion_match_case;
+    to.diff.completion_match_all_letters = from.diff.completion_match_all_letters;
     to.diff.unindent_on_backspace = from.diff.unindent_on_backspace;
     to.diff.reformat_on_paste = from.diff.reformat_on_paste;
     to.diff.xml_closing_tag = from.diff.xml_closing_tag;
@@ -736,6 +742,7 @@ impl Render for SettingsView {
                 Page::Console => self.console_page(&query, cx).into_any_element(),
                 Page::CodeEditing => self.code_editing(&query, cx).into_any_element(),
                 Page::AutoImport => self.auto_import(&query, cx).into_any_element(),
+                Page::CodeCompletion => self.code_completion(&query, cx).into_any_element(),
                 Page::CodeFolding => self.code_folding(&query, cx).into_any_element(),
                 Page::EditorFont => self.editor_font(&query, cx).into_any_element(),
                 Page::GutterIcons => self.gutter_icons(&query, cx).into_any_element(),
@@ -1801,6 +1808,27 @@ impl SettingsView {
             .child(self.section("Kotlin", cx))
             .child(self.check("settings-optimize-kotlin", "Optimize imports on the fly", d.optimize_imports_kotlin, query, |s, v| s.diff.optimize_imports_kotlin = v, cx))
             .child(self.note("Unused imports are removed and the rest sorted when the file is saved, unless the caret is in the import list", cx))
+    }
+
+    /// Editor › General › Code Completion: Match case.
+    fn code_completion(&self, query: &str, cx: &mut Context<Self>) -> impl IntoElement {
+        let d = &self.draft.diff;
+        let entity = cx.entity();
+        v_flex()
+            .gap_2()
+            .child(self.check("settings-completion-match-case", "Match case", d.completion_match_case, query, |s, v| s.diff.completion_match_case = v, cx))
+            .child(
+                div().pl_6().child(
+                    RadioGroup::horizontal("settings-completion-match-letters")
+                        .children(["First letter only", "All letters"])
+                        .selected_index(Some(usize::from(d.completion_match_all_letters)))
+                        .disabled(!d.completion_match_case)
+                        .on_change(move |ix, _, cx| {
+                            let all = *ix == 1;
+                            entity.update(cx, |this, cx| this.set(|s| s.diff.completion_match_all_letters = all, cx))
+                        }),
+                ),
+            )
     }
 
     /// Editor › General › Code Folding: AS's Android section.

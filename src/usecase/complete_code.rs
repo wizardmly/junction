@@ -361,13 +361,13 @@ mod tests {
 
     #[test]
     fn unqualified_with_import() {
-        let text = "package a\n\nfun f() { te }";
-        let at = text.find("te }").unwrap() + 2;
+        let text = "package a\n\nfun f() { Te }";
+        let at = text.find("Te }").unwrap() + 2;
         let model = Model { ctx: CodeContext { prefix: at - 2..at, package: Some("a".into()), ..Default::default() } };
         let out = complete(&model, text, at, false, Some(ImportStyle::Kotlin));
         let names: Vec<&str> = out.items.iter().map(|c| c.candidate.name.as_str()).collect();
-        assert_eq!(names, ["textSize", "TextView"]);
-        assert_eq!(out.items[1].import.as_ref().unwrap().1, "\nimport android.widget.TextView\n");
+        assert_eq!(names, ["TextView"]);
+        assert_eq!(out.items[0].import.as_ref().unwrap().1, "\nimport android.widget.TextView\n");
     }
 
     #[test]

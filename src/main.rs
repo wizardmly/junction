@@ -79,6 +79,7 @@ fn main() {
         settings.apply_git();
         infra::template_store::load();
         ui::common::set_compact(settings.compact);
+        domain::completion::set_match_case(settings.diff.match_case());
         cx.set_global(settings);
         let dark = std::env::var("JUNCTION_THEME").map(|t| t != "light").unwrap_or_else(|_| theme::effective_dark(cx));
         cx.set_global(model::ExcludedHunks::default());
