@@ -243,10 +243,25 @@ pub fn extract(style: ImportStyle, text: &str, plan: &MethodPlan, request: &Extr
     let java = style == ImportStyle::Java;
     // The code, its parameters renamed.
     let mut code = text[plan.range.clone()].to_owned();
+    // Kotlin's parameters can't be assigned: the code works on a `var` copy,
+    // `name1` as IntelliJ calls it.
+    let copies: Vec<Option<String>> = plan
+        .parameters
+        .iter()
+        .zip(&request.parameters)
+        .enumerate()
+        .map(|(i, (p, (name, _)))| {
+            (!java && p.assigned && !request.skipped.contains(&i)).then(|| {
+                let taken = |n: &str| request.parameters.iter().any(|(q, _)| q == n) || code.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| w == n);
+                (1..).map(|k| format!("{name}{k}")).find(|n| !taken(n)).unwrap_or_default()
+            })
+        })
+        .collect();
+    let in_body = |i: usize| copies[i].as_deref().unwrap_or(&request.parameters[i].0);
     let mut renames: Vec<(Range<usize>, &str)> = Vec::new();
-    for (p, (name, _)) in plan.parameters.iter().zip(&request.parameters) {
-        if &p.name != name {
-            renames.extend(p.uses.iter().map(|u| (u.clone(), name.as_str())));
+    for (i, (p, _)) in plan.parameters.iter().zip(&request.parameters).enumerate() {
+        if p.name != in_body(i) {
+            renames.extend(p.uses.iter().map(|u| (u.clone(), in_body(i))));
         }
     }
     renames.extend(plan.receiver_labels.iter().map(|r| (r.clone(), request.name.as_str())));
@@ -277,12 +292,9 @@ pub fn extract(style: ImportStyle, text: &str, plan: &MethodPlan, request: &Extr
                 }
             }
         }
-        // Kotlin's parameters can't be assigned: a `var` copy first.
-        if !java {
-            for (i, (p, (name, _))) in plan.parameters.iter().zip(&request.parameters).enumerate() {
-                if p.assigned && !request.skipped.contains(&i) {
-                    method.push_str(&format!("{inner}var {name} = {name}\n"));
-                }
+        for (copy, (name, _)) in copies.iter().zip(&request.parameters) {
+            if let Some(copy) = copy {
+                method.push_str(&format!("{inner}var {copy} = {name}\n"));
             }
         }
         if plan.expression {
@@ -291,7 +303,8 @@ pub fn extract(style: ImportStyle, text: &str, plan: &MethodPlan, request: &Extr
             method.push_str(&reindent(&code, &statement_indent, &inner));
             method.push('\n');
             if let (Some(output), None) = (&plan.output, &plan.returns) {
-                method.push_str(&format!("{inner}return {}{semi}\n", output.name()));
+                let result = plan.parameters.iter().position(|p| p.name == output.name()).map_or(output.name(), in_body);
+                method.push_str(&format!("{inner}return {result}{semi}\n"));
             }
         }
         method.push_str(&format!("{}}}", plan.member_indent));
@@ -465,7 +478,7 @@ mod tests {
             receiver_labels: Vec::new(),
         };
         let e = extract(ImportStyle::Kotlin, text, &plan, &request("add", &[("s", "Int")], ""), "    ", &[]).unwrap();
-        assert_eq!(apply(text, &e), "fun f() {\n    var s = 0\n    s = add(s)\n    println(s)\n}\n\nprivate fun add(s: Int): Int {\n    var s = s\n    s += 2\n    return s\n}\n");
+        assert_eq!(apply(text, &e), "fun f() {\n    var s = 0\n    s = add(s)\n    println(s)\n}\n\nprivate fun add(s: Int): Int {\n    var s1 = s\n    s1 += 2\n    return s1\n}\n");
         // Checks.
         assert_eq!(check(ImportStyle::Kotlin, &plan, &request("add", &[("s", "")], "")), Err("Specify the type of 's'".into()));
         assert_eq!(check(ImportStyle::Kotlin, &plan, &request("1x", &[("s", "Int")], "")), Err("'1x' is not a valid name".into()));

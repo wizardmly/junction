@@ -810,8 +810,10 @@ impl Workspace {
                 use crate::ui::compile_service::CompileEvent;
                 match event {
                     CompileEvent::Failed { output, .. } if crate::domain::jdk::is_missing_jdk(output) => this.report_gradle_jdk(output, window, cx),
-                    CompileEvent::Failed { module, output } => {
-                        window.push_notification(Notification::error(output.clone()).title(format!("Compilation of {module} failed")), cx)
+                    CompileEvent::Failed { module, build_root, output } => {
+                        // The root module's path, ":", says nothing: its name.
+                        let name = if module == ":" { navigation::gradle_project_name(build_root) } else { module.clone() };
+                        window.push_notification(Notification::error(output.clone()).title(format!("Compilation of {name} failed")), cx)
                     }
                     CompileEvent::Status | CompileEvent::ProblemsChanged => cx.notify(),
                 }
