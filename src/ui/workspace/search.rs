@@ -205,6 +205,11 @@ impl Workspace {
                     editor.update(cx, |e, cx| e.introduce(crate::ui::introduce_dialog::Introduce::Constant, window, cx));
                 }
             })),
+            ("Introduce Field…", "Ctrl+Alt+F", op(|this, window, cx| {
+                if let Some(editor) = this.editor().cloned() {
+                    editor.update(cx, |e, cx| e.introduce(crate::ui::introduce_dialog::Introduce::Field, window, cx));
+                }
+            })),
             ("Generate…", "Alt+Insert", op(|this, window, cx| {
                 if let Some(editor) = this.editor().cloned() {
                     editor.update(cx, |e, cx| e.generate(window, cx));

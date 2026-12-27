@@ -414,8 +414,18 @@ pub fn plan_with(lang: Lang, text: &str, selection: Range<usize>, infer: &Infere
     let (range, expression, expression_node) = match statements(lang, function, &(start..end)) {
         Some(nodes) => (nodes[0].start_byte()..nodes[nodes.len() - 1].end_byte(), false, None),
         None => {
-            let node = super::introduce::expression_node(lang, root, text, start..end).ok_or(NOT_STATEMENTS)?;
-            (node.byte_range(), true, Some(node))
+            // A statement's whole expression (an assignment too), its `;`
+            // left out, is the statement (IntelliJ's ExtractSelector).
+            let whole = root
+                .descendant_for_byte_range(start, end)
+                .and_then(|n| n.parent().filter(|s| s.kind() == "expression_statement" && s.named_child(0) == Some(n) && n.byte_range() == (start..end)));
+            match whole {
+                Some(statement) => (statement.byte_range(), false, None),
+                None => {
+                    let node = super::introduce::expression_node(lang, root, text, start..end).ok_or(NOT_STATEMENTS)?;
+                    (node.byte_range(), true, Some(node))
+                }
+            }
         }
     };
     let mut decls = match lang {
@@ -970,6 +980,12 @@ mod tests {
             ["long", "int", "String", "int", "double", "int", "int", "boolean"]
         );
         assert_eq!(plan(Lang::Java, text, 0..5).unwrap_err(), NO_FUNCTION);
+        // A whole statement's expression, without its `;`, is the statement.
+        let text = "class A {\n  void f(int v) {\n    int sum = 0;\n    sum += v * 2;\n    use(sum);\n  }\n}\n";
+        let p = plan(Lang::Java, text, span(text, "sum += v * 2", "v * 2")).unwrap();
+        assert!(!p.expression);
+        assert_eq!(&text[p.range.clone()], "sum += v * 2;");
+        assert_eq!(p.output, Some(Output::Assigned { name: "sum".into(), ty: "int".into() }));
     }
 
     #[test]

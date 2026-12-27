@@ -10,7 +10,7 @@ use tree_sitter::Node;
 
 use super::lang::Lang;
 use super::symbols;
-use crate::domain::introduce_variable::{ConstantPlan, ExpressionBody, Extraction, Literal, NameSource, Occurrence};
+use crate::domain::introduce_variable::{ConstantPlan, ExpressionBody, FieldPlan, LocalToField, Extraction, Literal, NameSource, Occurrence};
 
 const NO_EXPRESSION: &str = "Cannot find an expression to introduce";
 const NOT_AN_EXPRESSION: &str = "Selected block should represent an expression";
@@ -641,6 +641,113 @@ pub fn constant(lang: Lang, text: &str, range: Range<usize>) -> Result<(Constant
     Ok((plan, taken))
 }
 
+/// The Java local variable whose declared name is at `range`.
+pub fn local_name_at(text: &str, range: Range<usize>) -> Option<Range<usize>> {
+    let tree = symbols::parse(Lang::Java, text)?;
+    // The caret at the name's end too.
+    [range.start, range.start.saturating_sub(1)].into_iter().find_map(|at| {
+        let n = tree.root_node().descendant_for_byte_range(at, at)?;
+        let declarator = n.parent().filter(|p| p.kind() == "variable_declarator" && p.child_by_field_name("name") == Some(n))?;
+        declarator.parent().filter(|d| d.kind() == "local_variable_declaration")?;
+        (range.end <= n.end_byte()).then(|| n.byte_range())
+    })
+}
+
+/// Introduce Field (Java) for the expression at `range`, or for the local
+/// variable declared there (which becomes the field): the edit's plan and
+/// the names already used in the class.
+pub fn field(text: &str, range: Range<usize>) -> Result<(FieldPlan, Vec<String>), String> {
+    let tree = symbols::parse(Lang::Java, text).ok_or(NO_EXPRESSION)?;
+    let root = tree.root_node();
+    let local = local_name_at(text, range.clone());
+    let node = match &local {
+        Some(name) => root.descendant_for_byte_range(name.start, name.end).ok_or(NO_EXPRESSION)?,
+        None => expression_node(Lang::Java, root, text, range.clone()).ok_or(NOT_AN_EXPRESSION)?,
+    };
+    // The class it goes into, and whether it's in static code there.
+    let mut is_static = false;
+    let mut in_code = false;
+    let mut n = node;
+    let body = loop {
+        let p = n.parent().ok_or(NO_CONTAINER)?;
+        let modified_static = |m: Node| m.named_child(0).is_some_and(|m| m.kind() == "modifiers" && text[m.byte_range()].split_whitespace().any(|w| w == "static"));
+        match p.kind() {
+            "method_declaration" | "constructor_declaration" => {
+                in_code = true;
+                is_static |= modified_static(p);
+            }
+            "static_initializer" => (in_code, is_static) = (true, true),
+            "class_body" | "enum_body_declarations" => break p,
+            "interface_body" | "annotation_type_body" => return Err("Cannot introduce a field in an interface".into()),
+            "block" if p.parent().is_some_and(|g| g.kind() == "class_body") => in_code = true,
+            _ => {}
+        }
+        n = p;
+    };
+    if !in_code {
+        return Err(NO_CONTAINER.into());
+    }
+    let line_start = |at: usize| text[..at].rfind('\n').map_or(0, |i| i + 1);
+    let members: Vec<Node> = {
+        let mut cursor = body.walk();
+        body.named_children(&mut cursor).filter(|m| !m.kind().contains("comment")).collect()
+    };
+    // After the last field, else before the first member.
+    let last_field = members.iter().rev().find(|m| m.kind() == "field_declaration");
+    let anchor = *last_field.or(members.first()).ok_or(NO_CONTAINER)?;
+    let insert_at = match last_field {
+        Some(f) => text[f.end_byte()..].find('\n').map_or(text.len(), |i| f.end_byte() + i + 1),
+        None => line_start(anchor.start_byte()),
+    };
+    let indent: String = text[line_start(anchor.start_byte())..].chars().take_while(|c| *c == ' ' || *c == '\t').collect();
+    let mut plan = FieldPlan { extraction: None, local: None, insert_at, indent, is_static, after_field: last_field.is_some() };
+    let taken = text.split(|c: char| !(c.is_alphanumeric() || c == '_')).filter(|w| !w.is_empty()).map(str::to_owned).collect();
+    let Some(name_range) = local else {
+        plan.extraction = Some(extraction(Lang::Java, text, range)?.0);
+        return Ok((plan, taken));
+    };
+    let name = &text[name_range.clone()];
+    let declarator = node.parent().ok_or(NO_CONTAINER)?;
+    let declaration = declarator.parent().ok_or(NO_CONTAINER)?;
+    let mut cursor = declaration.walk();
+    if declaration.named_children(&mut cursor).filter(|c| c.kind() == "variable_declarator").count() > 1 {
+        return Err("Declare the variable on its own first".into());
+    }
+    let ty = declaration.child_by_field_name("type").map(|t| text[t.byte_range()].to_owned()).filter(|t| t != "var").ok_or("Cannot perform refactoring without a type")?;
+    if members.iter().filter(|m| m.kind() == "field_declaration").any(|m| {
+        let mut c = m.walk();
+        m.named_children(&mut c).any(|d| d.child_by_field_name("name").is_some_and(|n| &text[n.byte_range()] == name))
+    }) {
+        return Err(format!("A field named '{name}' already exists"));
+    }
+    // Its uses: the plain names after it in its block (Java can't declare
+    // the name again there).
+    let block = declaration.parent().ok_or(NO_CONTAINER)?;
+    let mut uses = Vec::new();
+    let mut stack = vec![block];
+    while let Some(n) = stack.pop() {
+        if n.kind() == "identifier" && n.start_byte() >= declarator.end_byte() && &text[n.byte_range()] == name {
+            let member = n.parent().is_some_and(|p| {
+                p.kind() == "field_access" && p.child_by_field_name("field") == Some(n) || p.kind() == "method_invocation" && p.child_by_field_name("name") == Some(n)
+            });
+            if !member {
+                uses.push(n.byte_range());
+            }
+        }
+        let mut cursor = n.walk();
+        stack.extend(n.named_children(&mut cursor));
+    }
+    uses.sort_by_key(|r| r.start);
+    plan.local = Some(LocalToField {
+        declaration: declaration.byte_range(),
+        name: name_range,
+        initialized: declarator.child_by_field_name("value").map(|v| v.byte_range()),
+        ty,
+        uses,
+    });
+    Ok((plan, taken))
+}
+
 /// Where Introduce Constant's "Move to another class" puts the constant
 /// in a Java file's class named `class` (a nested one too): before its
 /// first member (an enum's, after its constants), or in its empty body.
@@ -1045,6 +1152,41 @@ mod tests {
     fn at(text: &str, needle: &str) -> Range<usize> {
         let i = text.find(needle).unwrap();
         i..i + needle.len()
+    }
+
+    #[test]
+    fn introduces_fields() {
+        use crate::domain::introduce_variable::introduce_field;
+        let apply = |text: &str, range: Range<usize>, all: bool, name: &str| {
+            let (mut plan, _) = field(text, range).unwrap();
+            if let Some(e) = &mut plan.extraction {
+                e.java_type.get_or_insert_with(|| "int".into());
+            }
+            let done = introduce_field(text, &plan, all, name).unwrap();
+            let mut out = text.to_owned();
+            out.replace_range(done.range.clone(), &done.text);
+            assert_eq!(&out[done.name_at.clone()], name);
+            assert!(done.uses.iter().all(|u| &out[u.clone()] == name));
+            (out, done.uses.len())
+        };
+        let text = "class A {\n    private int a;\n\n    void f(int v) {\n        use(v * 2);\n        use(v * 2);\n    }\n}\n";
+        let (out, uses) = apply(text, at(text, "v * 2"), true, "i");
+        assert_eq!(out, "class A {\n    private int a;\n    private int i;\n\n    void f(int v) {\n        i = v * 2;\n        use(i);\n        use(i);\n    }\n}\n");
+        assert_eq!(uses, 3);
+        // No fields yet; a static method; the expression is the statement.
+        let text = "class A {\n    static void f() {\n        next();\n    }\n}\n";
+        let (out, _) = apply(text, at(text, "next()"), false, "n");
+        assert_eq!(out, "class A {\n    private static int n;\n\n    static void f() {\n        n = next();\n    }\n}\n");
+        // A local variable turns into the field.
+        let text = "class A {\n    void f() {\n        int sum = 0;\n        sum += 1;\n        this.sum(sum);\n    }\n}\n";
+        let name = local_name_at(text, at(text, "sum").start..at(text, "sum").start).unwrap();
+        let (out, uses) = apply(text, name, false, "sum");
+        assert_eq!(out, "class A {\n    private int sum;\n\n    void f() {\n        sum = 0;\n        sum += 1;\n        this.sum(sum);\n    }\n}\n");
+        assert_eq!(uses, 3);
+        let text = "class A {\n    void f() {\n        int[] a;\n        a = null;\n    }\n}\n";
+        let (out, _) = apply(text, at(text, "a;").start..at(text, "a;").start, false, "a");
+        assert_eq!(out, "class A {\n    private int[] a;\n\n    void f() {\n        a = null;\n    }\n}\n");
+        assert!(field("interface I {\n    default void f() {\n        g(1);\n    }\n}\n", 45..46).is_err());
     }
 
     #[test]

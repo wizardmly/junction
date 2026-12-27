@@ -209,6 +209,7 @@ impl Render for IntroduceView {
 pub enum Introduce {
     Variable,
     Constant,
+    Field,
 }
 
 /// Opens Introduce Variable or Constant; Refactor hands the request to
@@ -241,7 +242,7 @@ pub fn open(
             })
             .collect();
         let modifier_label = match (kind, style) {
-            (Introduce::Constant, _) => None,
+            (Introduce::Constant | Introduce::Field, _) => None,
             (_, ImportStyle::Java) => Some("Declare final"),
             _ => Some("Declare with var"),
         };
@@ -255,7 +256,11 @@ pub fn open(
     let on_ok = Rc::new(on_ok);
     window.open_dialog(cx, move |dialog, _, _| {
         let (view_ok, on_ok) = (view.clone(), on_ok.clone());
-        dialog.title(if kind == Introduce::Constant { "Introduce Constant" } else { "Introduce Variable" }).w(px(440.)).child(view.clone()).footer(dialogs::footer("Refactor")).on_ok(move |_, window, cx| {
+        dialog.title(match kind {
+            Introduce::Constant => "Introduce Constant",
+            Introduce::Field => "Introduce Field",
+            Introduce::Variable => "Introduce Variable",
+        }).w(px(440.)).child(view.clone()).footer(dialogs::footer("Refactor")).on_ok(move |_, window, cx| {
             let Ok(request) = view_ok.read(cx).request(cx) else { return false };
             if view_ok.read(cx).choose_visibility {
                 LAST_VISIBILITY.with(|v| v.set(request.visibility));

@@ -369,6 +369,87 @@ pub struct ConstantSlot {
     pub after: String,
 }
 
+/// Java's Introduce Field: an expression's occurrences in a method, or a
+/// local variable to turn into the field, and where the field is declared.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FieldPlan {
+    pub extraction: Option<Extraction>,
+    pub local: Option<LocalToField>,
+    /// The start of the line the field goes before, its indentation.
+    pub insert_at: usize,
+    pub indent: String,
+    pub is_static: bool,
+    /// The line follows the class's other fields (else members of another
+    /// kind, a blank line between).
+    pub after_field: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocalToField {
+    pub declaration: Range<usize>,
+    pub name: Range<usize>,
+    /// The initial value.
+    pub initialized: Option<Range<usize>>,
+    pub ty: String,
+    pub uses: Vec<Range<usize>>,
+}
+
+/// Declares `private [static] T name;` in the class and initializes it
+/// where the expression was (IntelliJ's "Initialize in: current method",
+/// its default): `name = expression;` before the first occurrence's
+/// statement, or in its place when the expression is that statement. A
+/// local variable's declaration becomes the assignment.
+pub fn introduce_field(text: &str, plan: &FieldPlan, all: bool, name: &str) -> Result<Introduced, String> {
+    let ty = match (&plan.local, &plan.extraction) {
+        (Some(local), _) => local.ty.as_str(),
+        (None, Some(e)) => e.java_type.as_deref().ok_or("Cannot perform refactoring without a type")?,
+        (None, None) => return Err("Cannot find an expression to introduce".into()),
+    };
+    let head = format!("{}private {}{ty} ", plan.indent, if plan.is_static { "static " } else { "" });
+    let blank = if plan.after_field { "" } else { "\n" };
+    let mut edits: Vec<(Range<usize>, String, Option<usize>)> = vec![(plan.insert_at..plan.insert_at, format!("{head}{name};\n{blank}"), Some(head.len()))];
+    let line_start = |at: usize| text[..at].rfind('\n').map_or(0, |i| i + 1);
+    if let Some(local) = &plan.local {
+        let at = local.declaration.start;
+        match &local.initialized {
+            Some(value) => {
+                edits.push((at..at, name.to_owned(), None));
+                // `int[] a = {1}` needs its type spelled out in an assignment.
+                let value = &text[value.clone()];
+                let array = if value.starts_with('{') { format!("new {ty}") } else { String::new() };
+                edits.push((local.declaration.clone(), format!(" = {array}{value};"), None));
+            }
+            None => {
+                // The declaration's line goes.
+                let start = line_start(at);
+                let end = text[local.declaration.end..].find('\n').map_or(text.len(), |i| local.declaration.end + i + 1);
+                let alone = text[start..at].trim().is_empty() && text[local.declaration.end..end].trim().is_empty();
+                edits.push((if alone { start..end } else { local.declaration.clone() }, String::new(), None));
+            }
+        }
+        edits.extend(local.uses.iter().map(|r| (r.clone(), name.to_owned(), None)));
+        return Ok(apply_edits(text, edits, name));
+    }
+    let extraction = plan.extraction.as_ref().ok_or("Cannot find an expression to introduce")?;
+    let chosen: Vec<&Occurrence> = if all { extraction.occurrences.iter().collect() } else { extraction.occurrences.get(extraction.selected).into_iter().collect() };
+    let first = *chosen.first().ok_or("Cannot find an expression to introduce")?;
+    let assigned = format!(" = {};", &text[first.range.clone()]);
+    if first.whole {
+        let at = first.statement.start;
+        edits.push((at..at, name.to_owned(), None));
+        edits.push((first.statement.clone(), assigned, None));
+    } else {
+        let at = line_start(first.statement.start);
+        let indent: String = text[at..first.statement.start].chars().take_while(|c| c.is_whitespace()).collect();
+        edits.push((at..at, indent, None));
+        edits.push((at..at, name.to_owned(), None));
+        edits.push((at..at, format!("{assigned}\n"), None));
+        edits.push((first.range.clone(), name.to_owned(), None));
+    }
+    edits.extend(chosen.iter().skip(1).map(|o| (o.range.clone(), name.to_owned(), None)));
+    Ok(apply_edits(text, edits, name))
+}
+
 /// A Java constant's visibility, as IntelliJ's JavaVisibilityPanel offers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Visibility {
