@@ -275,20 +275,26 @@ pub fn list_files(root: &Path) -> Vec<String> {
 /// `git ls-files` of a repository's folder; `None` outside a repository.
 /// (Nested repositories, listed as folders, are left out.)
 fn git_files(dir: &Path) -> Option<Vec<String>> {
-    let output = crate::git::git_process()
-        .args(["ls-files", "-z", "--cached", "--others", "--exclude-standard"])
-        .current_dir(dir)
-        .output()
-        .ok()
-        .filter(|o| o.status.success())?;
+    let ls_files = |args: &[&str]| {
+        crate::git::git_process()
+            .args(["ls-files", "-z"])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+    };
+    // The two listings run side by side: each one reads the whole index, and
+    // one after the other they made listing a project's files twice as slow.
+    let (output, deleted) = std::thread::scope(|scope| {
+        let deleted = scope.spawn(|| ls_files(&["--deleted"]));
+        let output = ls_files(&["--cached", "--others", "--exclude-standard"]);
+        (output, deleted.join().ok().flatten())
+    });
+    let output = output?;
     // Files still in the index but gone from disk (deleted, moved away)
     // aren't in the project any more.
-    let deleted: std::collections::HashSet<Vec<u8>> = crate::git::git_process()
-        .args(["ls-files", "-z", "--deleted"])
-        .current_dir(dir)
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
+    let deleted: std::collections::HashSet<Vec<u8>> = deleted
         .map(|o| o.stdout.split(|b| *b == 0).filter(|p| !p.is_empty()).map(<[u8]>::to_vec).collect())
         .unwrap_or_default();
     Some(
@@ -843,6 +849,22 @@ mod tests {
         assert_eq!(list_files(&ws), vec!["README.md", "app/c.kt"]);
         store.save(&ExcludedFolders::default()).unwrap();
         let _ = std::fs::remove_file(crate::git::roots::mappings_file(&dir.join("ws")).unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn leaves_out_files_deleted_from_disk() {
+        let dir = std::env::temp_dir().join(format!("junction-list-deleted-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["gone.kt", "staged.kt", "untracked.kt"] {
+            std::fs::write(dir.join(name), "x").unwrap();
+        }
+        for args in [&["init", "-q"][..], &["add", "gone.kt", "staged.kt"]] {
+            std::process::Command::new("git").args(args).current_dir(&dir).output().unwrap();
+        }
+        std::fs::remove_file(dir.join("gone.kt")).unwrap();
+        assert_eq!(list_files(&dir), vec!["staged.kt", "untracked.kt"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
