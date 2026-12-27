@@ -2057,14 +2057,15 @@ fn plus_operands<'t>(chain: Node<'t>, text: &str, out: &mut Vec<Node<'t>>) -> bo
     &text[op.byte_range()] == "+" && plus_operands(*left, text, out) && plus_operands(*right, text, out)
 }
 
-/// `"a" + x + "b"` → `"a${x}b"`: a `+` chain starting with a string, so
-/// every `+` in it joins strings.
+/// `"a" + x + "b"` → `"a${x}b"`: a `+` chain starting with a string (a
+/// literal or a `String` variable), so every `+` in it joins strings.
 fn to_template(root: Node, text: &str, caret: usize) -> Option<Intention> {
     let at = innermost(root, caret)?;
     // The outermost `+` chain around the caret.
     let chain = ancestors(at).take_while(|n| n.kind() == "additive_expression" || n == &at || n.parent().is_some_and(|p| p.kind() == "additive_expression")).filter(|n| n.kind() == "additive_expression").last()?;
     let mut operands = Vec::new();
-    if !plus_operands(chain, text, &mut operands) || !operands.first().is_some_and(|o| plain_string(*o, text)) {
+    let string = |o: &Node| plain_string(*o, text) || o.kind() == "simple_identifier" && receiver_type(*o, text, &|_: &str| Vec::new()).is_some_and(|t| t.trim_end_matches('?') == "String");
+    if !plus_operands(chain, text, &mut operands) || !operands.first().is_some_and(string) {
         return None;
     }
     if operands.iter().any(|o| o.kind() == "string_literal" && !plain_string(*o, text)) {
@@ -2110,6 +2111,64 @@ fn to_template(root: Node, text: &str, caret: usize) -> Option<Intention> {
     push(&mut body, &mut pending, "");
     let replacement = format!("\"{body}\"");
     Some(Intention { title: "Convert concatenation to template".into(), range: chain.byte_range(), caret: chain.start_byte() + replacement.len(), replacement })
+}
+
+/// Replace with '+=' and the like (IntelliJ's
+/// ReplaceWithOperatorAssignmentInspection): `x = x + y` → `x += y`, and for
+/// numbers `x = y + x` → `x += y` and `x = x + a + b` → `x += a + b`. Not
+/// for a `var` holding a mutable collection, where `+=` is ambiguous.
+pub fn operator_assignment(text: &str, caret: usize, classes: super::catches::Classes) -> Option<Intention> {
+    let tree = symbols::parse(Lang::Kotlin, text)?;
+    let assignment = innermost(tree.root_node(), caret).into_iter().flat_map(ancestors).find(|n| n.kind() == "assignment")?;
+    let parts = children_all(assignment);
+    let [left, op, right] = parts.as_slice() else { return None };
+    let variable = match left.kind() {
+        "directly_assignable_expression" if left.named_child_count() == 1 => left.named_child(0)?,
+        "simple_identifier" => *left,
+        _ => return None,
+    };
+    if &text[op.byte_range()] != "=" || variable.kind() != "simple_identifier" {
+        return None;
+    }
+    let name = &text[variable.byte_range()];
+    let ty = receiver_type(variable, text, classes).unwrap_or_default();
+    let head = type_head(&ty);
+    if head.starts_with("Mutable") || matches!(head, "ArrayList" | "HashMap" | "HashSet" | "LinkedHashMap" | "LinkedHashSet") {
+        return None;
+    }
+    let number = matches!(head, "Int" | "Long" | "Short" | "Byte" | "Float" | "Double" | "Char");
+    // `x op= rest`: down the left of the chain to where `x` is.
+    let mut tail = String::new();
+    let mut at = *right;
+    let (operator, rest) = loop {
+        if !matches!(at.kind(), "additive_expression" | "multiplicative_expression") {
+            return None;
+        }
+        let parts = children_all(at);
+        let [a, o, b] = parts.as_slice() else { return None };
+        let operator = &text[o.byte_range()];
+        let commutative = matches!(operator, "+" | "*");
+        if &text[a.byte_range()] == name {
+            break (operator, format!("{}{tail}", &text[b.byte_range()]));
+        }
+        if &text[b.byte_range()] == name && number && commutative {
+            break (operator, format!("{}{tail}", &text[a.byte_range()]));
+        }
+        // Deeper only through the same `+` or `*` of numbers.
+        if !(number && commutative && matches!(a.kind(), "additive_expression" | "multiplicative_expression") && a.child(1).is_some_and(|c| &text[c.byte_range()] == operator)) {
+            return None;
+        }
+        tail = format!(" {operator} {}{tail}", &text[b.byte_range()]);
+        at = *a;
+    };
+    let replacement = format!("{name} {operator}= {rest}");
+    Some(Intention { title: format!("Replace with '{operator}='"), range: assignment.byte_range(), caret: assignment.start_byte() + name.len() + 1, replacement })
+}
+
+/// A node's children, its operators included.
+fn children_all(node: Node) -> Vec<Node> {
+    let mut cursor = node.walk();
+    node.children(&mut cursor).collect()
 }
 
 /// Whether an expression needs parentheses as an operand of `+`.
@@ -2839,6 +2898,29 @@ mod tests {
         assert_eq!(run("if (!n.containsKey(k)) n.put(\"x\""), None);
         assert_eq!(run("if (n.containsKey"), None);
         assert_eq!(run("if (!l"), None);
+    }
+
+    #[test]
+    fn replaces_with_operator_assignment() {
+        let classes = |_: &str| -> Vec<String> { Vec::new() };
+        let text = "fun f(name: String, xs: MutableList<Int>) {\n    var n: Int = 0\n    var s: String = name\n    n = n + 2\n    n = 3 * n\n    n = n + 1 + 2\n    n = n - 1 - 2\n    s = s + name\n    s = name + s\n    var ys: MutableList<Int> = xs\n    ys = ys + 1\n}\n";
+        let run = |at: &str| operator_assignment(text, text.find(at).unwrap(), &classes).map(|i| (i.title.clone(), apply(text, &i)));
+        let (title, out) = run("n + 2").unwrap();
+        assert_eq!(title, "Replace with '+='");
+        assert!(out.contains("    n += 2\n"), "{out}");
+        assert!(run("3 * n").unwrap().1.contains("    n *= 3\n"));
+        assert!(run("n + 1 + 2").unwrap().1.contains("    n += 1 + 2\n"));
+        assert!(run("s + name").unwrap().1.contains("    s += name\n"));
+        // `-` doesn't regroup, a string's `+` doesn't turn around, and a
+        // mutable list has both `plus` and `plusAssign`.
+        assert_eq!(run("n - 1 - 2"), None);
+        assert_eq!(run("name + s"), None);
+        assert_eq!(run("ys + 1"), None);
+        // The concatenation of a `String` variable's chain.
+        let text = "fun f(name: String, size: Int) = name + size + name\n";
+        assert_eq!(find(text, "+ size", "Convert concatenation to template").unwrap(), "fun f(name: String, size: Int) = \"$name$size$name\"\n");
+        let text = "class C(private val prefix: String) {\n    fun f(n: Int) = prefix + n\n}\n";
+        assert!(find(text, "+ n", "Convert concatenation to template").unwrap().contains("= \"$prefix$n\""));
     }
 
     #[test]

@@ -2,10 +2,10 @@
 id: kotlin-intentions-opassign
 title: Alt+Enter 补两项：String 变量开头的拼接转模板、x = x + y 改 +=
 features: 意图操作
-status: claimed
+status: done
 owner: Claude（项目线程）/ 替 Megan 干活
 branch: task/kotlin-intentions-opassign
-pr:
+pr: 816
 claimed: 2026-12-27
 files: src/index/intentions.rs, src/domain/intentions.rs, src/ui/file_editor/fixes.rs
 ---
@@ -17,3 +17,8 @@ files: src/index/intentions.rs, src/domain/intentions.rs, src/ui/file_editor/fix
 `ReplaceWithOperatorAssignmentInspection`）。
 
 ## 进度
+
+2026-12-27：完成。`to_template` 的首个操作数现在也认 `String` 类型的简单名字（`receiver_type`，
+含构造属性）；新增 `operator_assignment`（`fixes.rs` 的 typed 列表里注册），family
+“Replace with operator assignment”。单测 `replaces_with_operator_assignment`，Linux 窗口实测两项。
+剩下（未建任务）：左边是 `a.b` / `xs[i]` 的赋值不提供。

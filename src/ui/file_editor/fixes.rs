@@ -263,6 +263,7 @@ impl FileEditor {
                     crate::index::intentions::redundant_conversion(&text, cursor, true, &classes),
                     crate::index::intentions::range_to_indices(&text, cursor, &classes),
                     crate::index::intentions::last_index(&text, cursor, &classes),
+                    crate::index::intentions::operator_assignment(&text, cursor, &classes),
                     crate::index::intentions::kotlin_analog(&text, cursor, &classes),
                     crate::index::intentions::substring_call(&text, cursor, &classes),
                     crate::index::intentions::range_check(&text, cursor, &classes),
