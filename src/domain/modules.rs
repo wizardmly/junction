@@ -5,7 +5,7 @@
 //! `androidTest`, while tests see `main` (and `testFixtures`). Other
 //! modules' tests are never visible.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -134,8 +134,31 @@ impl ModuleGraph {
         builds.sort();
         builds.dedup_by(|a, b| a.0 == b.0);
         let mut modules: Vec<Module> = builds.iter().map(|(dir, _)| Module { dir: dir.clone(), ..Default::default() }).collect();
-        for (i, (_, file)) in builds.iter().enumerate() {
+        // The folder names as compared, worked out once: every dependency of
+        // every module looks them up.
+        let mut by_dir: HashMap<String, usize> = HashMap::new();
+        let mut by_last: HashMap<String, usize> = HashMap::new();
+        for (i, m) in modules.iter().enumerate() {
+            let dir = loose(&m.dir);
+            if !m.dir.is_empty() {
+                by_last.entry(dir.rsplit('/').next().unwrap_or(&dir).to_owned()).or_insert(i);
+            }
+            by_dir.entry(dir).or_insert(i);
+        }
+        // Where Gradle builds start: a project path is relative to its own.
+        let roots: HashSet<&str> = files
+            .iter()
+            .filter_map(|f| {
+                let (dir, name) = f.rsplit_once('/').unwrap_or(("", f));
+                matches!(name, "settings.gradle" | "settings.gradle.kts").then_some(dir)
+            })
+            .collect();
+        for (i, (dir, file)) in builds.iter().enumerate() {
             let Some(text) = read(file) else { continue };
+            let mut root = dir.as_str();
+            while !root.is_empty() && !roots.contains(root) {
+                root = root.rsplit_once('/').map_or("", |(parent, _)| parent);
+            }
             if let Some((types, flavors)) = variant_parts_of(&text, file.ends_with(".kts")) {
                 modules[i].build_types = types;
                 modules[i].flavors = flavors;
@@ -144,12 +167,11 @@ impl ModuleGraph {
             let mut deps = Vec::new();
             for name in named {
                 let wanted = loose(&name);
-                // The folder the path names, else one ending in it (a
-                // module moved with `projectDir`, or under a parent folder).
-                let found = modules.iter().position(|m| loose(&m.dir) == wanted).or_else(|| {
-                    let last = wanted.rsplit('/').next().unwrap_or(&wanted).to_owned();
-                    modules.iter().position(|m| !m.dir.is_empty() && loose(m.dir.rsplit('/').next().unwrap_or(&m.dir)) == last)
-                });
+                // The folder the path names in this build (else anywhere),
+                // else one ending in it (a module moved with `projectDir`,
+                // or under a parent folder).
+                let in_build = (!root.is_empty()).then(|| by_dir.get(&format!("{}/{wanted}", loose(root)))).flatten();
+                let found = in_build.or_else(|| by_dir.get(&wanted)).or_else(|| by_last.get(wanted.rsplit('/').next().unwrap_or(&wanted))).copied();
                 if let Some(j) = found.filter(|j| *j != i && !deps.contains(j)) {
                     deps.push(j);
                 }
@@ -390,6 +412,23 @@ mod tests {
         // Not in a source set: a build script, a library, the root's own folders.
         assert!(g.visible("app/build.gradle.kts", "other/src/main/java/o/Other.kt"));
         assert!(g.visible(app, "/home/u/.gradle/caches/x/Lib.java"));
+    }
+
+    #[test]
+    fn project_paths_are_within_their_own_gradle_build() {
+        let mut builds = Vec::new();
+        for sample in ["jetnews", "owl"] {
+            builds.push((format!("{sample}/settings.gradle.kts"), String::new()));
+            builds.push((format!("{sample}/app/build.gradle.kts"), "dependencies { implementation(project(\":core\")) }".to_owned()));
+            builds.push((format!("{sample}/core/build.gradle.kts"), String::new()));
+        }
+        let builds: Vec<(&str, &str)> = builds.iter().map(|(p, t)| (p.as_str(), t.as_str())).collect();
+        let g = graph(&builds);
+        for (from, own, other) in [("jetnews", "jetnews", "owl"), ("owl", "owl", "jetnews")] {
+            let app = format!("{from}/app/src/main/java/a/A.kt");
+            assert!(g.visible(&app, &format!("{own}/core/src/main/java/c/C.kt")));
+            assert!(!g.visible(&app, &format!("{other}/core/src/main/java/c/C.kt")));
+        }
     }
 
     #[test]

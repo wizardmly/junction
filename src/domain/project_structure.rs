@@ -5,8 +5,9 @@
 //! version, `libs.versions.minSdk.get().toInt()`) edits in place; any
 //! other expression is shown and left alone.
 
+use std::collections::HashMap;
 use std::ops::Range;
-use std::sync::LazyLock;
+use std::sync::{LazyLock, Mutex};
 
 use regex::Regex;
 
@@ -100,10 +101,23 @@ fn is_identifier(text: &str) -> bool {
 
 static CATALOG_REF: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\w+)\.versions\.([\w.]+?)(?:\.get\(\))?(?:\.toInt(?:eger)?\(\))?$").unwrap());
 
+/// The line setting `name`, compiled once: the module graph reads the
+/// variants of every build file, and compiling was most of its time.
+fn property_regex(name: &str) -> Regex {
+    static COMPILED: LazyLock<Mutex<HashMap<String, Regex>>> = LazyLock::new(Default::default);
+    let mut compiled = COMPILED.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(re) = compiled.get(name) {
+        return re.clone();
+    }
+    let re = Regex::new(&format!(r#"(?m)^[ \t]*{name}\b[ \t]*(=[ \t]*|\([ \t]*|[ \t]+)([^\n]*)"#)).unwrap();
+    compiled.insert(name.to_owned(), re.clone());
+    re
+}
+
 /// A property of a module's build script (Kotlin DSL or Groovy): `name =
 /// value`, `name value` or `name(value)`; not set when absent.
 pub fn property(label: &'static str, name: &str, script: &str, catalogs: &[(Catalog, String)]) -> Property {
-    let re = Regex::new(&format!(r#"(?m)^[ \t]*{name}\b[ \t]*(=[ \t]*|\([ \t]*|[ \t]+)([^\n]*)"#)).unwrap();
+    let re = property_regex(name);
     let not_set = Property { label, value: String::new(), site: None, expression: None };
     let Some(c) = re.captures(script) else { return not_set };
     let found = c.get(2).unwrap();
