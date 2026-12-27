@@ -108,7 +108,9 @@ pub(super) fn name_end(text: &str, at: usize) -> usize {
 /// (0-based line, UTF-16 column) of a byte offset.
 pub fn position(text: &str, offset: usize) -> (u32, u32) {
     let before = &text[..offset.min(text.len())];
-    let line = before.matches('\n').count() as u32;
+    // Counted in bytes, many at a time: asked for every name a file colors.
+    let newlines = |chunk: &[u8]| usize::from(chunk.iter().map(|&b| u8::from(b == b'\n')).sum::<u8>());
+    let line = before.as_bytes().chunks(255).map(newlines).sum::<usize>() as u32;
     let line_start = before.rfind('\n').map_or(0, |i| i + 1);
     (line, before[line_start..].encode_utf16().count() as u32)
 }
@@ -888,9 +890,9 @@ pub(super) fn smart_cast(text: &str, at: usize, name: &str) -> Option<String> {
         return None;
     }
     // It is checked, or the subject of a `when`.
-    let checked = text.match_indices(name).any(|(i, _)| {
+    let checked = word_starts(text, name).iter().any(|&i| {
         let after = text[i + name.len()..].trim_start();
-        !text[..i].ends_with(is_word_char) && (after.len() < text.len() - i - name.len() && (after.starts_with("is") || after.starts_with("!is")) || after.starts_with(')') || text[..i].trim_end().ends_with("val"))
+        after.len() < text.len() - i - name.len() && (after.starts_with("is") || after.starts_with("!is")) || after.starts_with(')') || text[..i].trim_end().ends_with("val")
     });
     if !checked {
         return None;
@@ -1067,7 +1069,10 @@ pub(super) fn unmatched_before(text: &str, end: usize, open: char, close: char) 
             passed.push(line_end);
         }
         let line_start = text[..line_end].rfind('\n').map_or(0, |i| i + 1);
-        for (i, c) in code_chars(&text[line_start..line_end]).into_iter().rev() {
+        // Most lines have neither: they needn't be read for strings.
+        let line = &text[line_start..line_end];
+        let code = if line.contains([open, close]) { code_chars(line) } else { Vec::new() };
+        for (i, c) in code.into_iter().rev() {
             if c == close {
                 depth += 1;
             } else if c == open {
@@ -1305,17 +1310,20 @@ pub(crate) fn cached_regex(pattern: &str) -> Option<std::rc::Rc<regex::Regex>> {
     })
 }
 
+/// Where `name` stands in `text` as a whole word, in order.
+pub(super) fn word_starts(text: &str, name: &str) -> std::rc::Rc<[usize]> {
+    super::file_facts::words(text, name).unwrap_or_else(|| {
+        let whole = |i: usize| !text[..i].ends_with(is_word_char) && !text[i + name.len()..].starts_with(is_word_char);
+        text.match_indices(name).map(|(i, _)| i).filter(|&i| whole(i)).collect()
+    })
+}
+
 /// The lines of `text` mentioning `name` as a whole word, in order: where
 /// a declaration of it can be, so the patterns needn't scan the rest.
 pub(super) fn lines_mentioning<'a>(text: &'a str, name: &str) -> Vec<&'a str> {
     let mut out: Vec<&str> = Vec::new();
     let mut last_start = usize::MAX;
-    for (i, _) in text.match_indices(name) {
-        let before = text[..i].chars().next_back();
-        let after = text[i + name.len()..].chars().next();
-        if before.is_some_and(is_word_char) || after.is_some_and(is_word_char) {
-            continue;
-        }
+    for &i in word_starts(text, name).iter() {
         let start = text[..i].rfind('\n').map_or(0, |n| n + 1);
         if start == last_start {
             continue;
@@ -3567,6 +3575,13 @@ pub(super) mod tests {
         let text = "val repo: Repo = x\nval repos = 1 // repo\nprepo()\nfoo(repo, repo)\n";
         assert_eq!(lines_mentioning(text, "repo"), ["val repo: Repo = x", "val repos = 1 // repo", "foo(repo, repo)"]);
         assert_eq!(declared_type(text, "repo").as_deref(), Some("Repo"));
+        // Found once for all the names of the kept text and its copies.
+        let searched: Vec<_> = ["repo", "repos", "x", "$y", "none", "a b"].map(|name| word_starts(text, name).to_vec()).into();
+        let _kept = crate::index::file_facts::keep(text);
+        for of in [text, &text.to_owned(), &text[..30]] {
+            let found: Vec<_> = ["repo", "repos", "x", "$y", "none", "a b"].map(|name| word_starts(of, name).to_vec()).into();
+            assert!(found.iter().zip(&searched).all(|(found, all)| all.starts_with(found) && (of.len() < text.len() || found == all)), "{found:?}");
+        }
         assert!(cached_regex(r"\brepo\b").is_some_and(|re| re.is_match("a repo")));
         assert!(cached_regex("(").is_none());
         let a = crate::index::symbols::extract_shared(Lang::Kotlin, "class A { fun f() {} }");
