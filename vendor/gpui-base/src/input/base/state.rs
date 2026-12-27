@@ -2040,6 +2040,25 @@ impl<M: InputModeKind> InputBaseState<M> {
         Some(start[..start.len() - start.trim_start_matches([' ', '\t']).len()].to_owned())
     }
 
+    /// Junction: whether `line` (on `row`, trimmed) ends with a Kotlin
+    /// binary operator whose next operand is indented from it: not inside
+    /// parentheses it opens, not after another such line, and not in a
+    /// condition.
+    fn binary_continues(&self, row: usize, line: &str, above: Option<&str>) -> bool {
+        let mut open = bracket_balance(line);
+        if open > 0 || !ends_with_binary(line) || above.is_some_and(ends_with_binary) {
+            return false;
+        }
+        for r in (row.saturating_sub(50)..row).rev() {
+            let above = self.text.slice(self.text.line_start_offset(r)..self.text.line_end_offset(r)).to_string();
+            open += bracket_balance(&above);
+            if open > 0 {
+                return !(above.contains("if (") || above.contains("while ("));
+            }
+        }
+        true
+    }
+
     /// Append one indent level, a tab or `tab_size` spaces.
     fn push_indent_unit(&self, indent: &mut String) {
         let tab = self.mode.tab_size();
@@ -2152,6 +2171,14 @@ impl<M: InputModeKind> InputBaseState<M> {
                             }
                             _ => {}
                         }
+                    }
+                    // Junction: Kotlin's binary expressions continue
+                    // twice (Reformat Code's indent), except an `if` or
+                    // `while` condition's operands.
+                    if line_after.trim().is_empty() && self.mode.language_name() == "kotlin" && self.binary_continues(row, line_before.trim(), above.as_deref().map(str::trim)) {
+                        current_indent.push_str(continuation);
+                        current_indent.push_str(continuation);
+                        return current_indent;
                     }
                     if line_after.trim().is_empty() && continues_statement(line_before.trim(), above.as_deref().map(str::trim)) {
                         current_indent.push_str(continuation);
@@ -13900,6 +13927,46 @@ mod tests {
         press(cx, "kotlin", "fun some() {\n    foo(a)| bar()\n}", "fun some() {\n    foo(a)\n    |bar()\n}");
     }
 
+    /// Junction: Enter after an operator indents as Reformat Code does.
+    #[gpui::test]
+    fn test_enter_continues_a_binary_expression(cx: &mut TestAppContext) {
+        let press = |cx: &mut TestAppContext, language: &'static str, text: &str, expected: &str| {
+            let view = InputView::<EditorMode>::build_with(cx, move |window, cx| {
+                crate::input::EditorState::new(window, cx).language(language)
+            });
+            let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+            setup_cursors(&mut cx, &view.input, text);
+            cx.update(|window, cx| {
+                set_test_syntax_provider(Rc::new(CStyleComments), cx);
+                view.input.update(cx, |state, cx| {
+                    state.set_tab_size(crate::input::TabSize { tab_size: 4, hard_tabs: false }, cx);
+                    state.set_code_continuation(Some(if language == "java" { " ".repeat(8) } else { " ".repeat(4) }));
+                    state.enter(&Enter { secondary: false, shift: false }, window, cx);
+                });
+            });
+            assert_cursors(&mut cx, &view.input, expected);
+        };
+        let f = |body: &str| format!("fun f() {{\n{body}\n}}");
+        // Kotlin's binary expressions continue twice.
+        // (`|` marks the caret, so no `||` here.)
+        for op in ["&&", "==", "!=", "<=", " >", " to", " then"] {
+            let line = format!("    val x = a{}{op}", if op.starts_with(' ') { "" } else { " " });
+            press(cx, "kotlin", &f(&format!("{line}|")), &f(&format!("{line}\n            |")));
+        }
+        press(cx, "kotlin", &f("    val x =\n        a &&|"), &f("    val x =\n        a &&\n                |"));
+        // The next operand stays beside; a condition's operands stay level.
+        press(cx, "kotlin", &f("    val x = a &&\n            b &&|"), &f("    val x = a &&\n            b &&\n            |"));
+        press(cx, "kotlin", &f("    if (\n        a &&|"), &f("    if (\n        a &&\n        |"));
+        press(cx, "kotlin", &f("    if (a &&|"), &f("    if (a &&\n        |"));
+        // Back to the statement's indent after its last operand.
+        press(cx, "kotlin", &f("    val x = a then\n            b()|"), &f("    val x = a then\n            b()\n    |"));
+        // Not an infix call: a name after `=` or `return`.
+        press(cx, "kotlin", &f("    val x = step|"), &f("    val x = step\n    |"));
+        press(cx, "kotlin", &f("    return to|"), &f("    return to\n    |"));
+        // Java's continuation is already the double one.
+        press(cx, "java", &f("    boolean x = a ==|"), &f("    boolean x = a ==\n            |"));
+    }
+
     #[gpui::test]
     fn test_enter_after_java_enter_action_cases(cx: &mut TestAppContext) {
         let press = |cx: &mut TestAppContext, language: &'static str, text: &str, expected: &str| {
@@ -16740,6 +16807,21 @@ fn continues_statement(line: &str, above: Option<&str>) -> bool {
     goes_on(line, open > 0) && !above.is_some_and(|a| goes_on(a, true))
 }
 
+/// Junction: whether `line` ends with an operator of a binary expression
+/// that isn't arithmetic: logic, a comparison, or an infix call (`a to`).
+fn ends_with_binary(line: &str) -> bool {
+    if ["&&", "||", "==", "!=", "<=", ">=", " <", " >"].iter().any(|op| line.ends_with(op)) {
+        return true;
+    }
+    let Some((before, word)) = line.rsplit_once(' ') else { return false };
+    let before = before.trim_end();
+    // An operand before it, not `return to` or `val then`.
+    let previous = before.rsplit(|c: char| !c.is_alphanumeric() && c != '_').next().unwrap_or("");
+    ["to", "then", "and", "or", "xor", "shl", "shr", "ushr", "until", "downTo", "provides"].contains(&word)
+        && before.ends_with(|c: char| c.is_alphanumeric() || matches!(c, '_' | ')' | ']' | '}' | '"'))
+        && !["return", "throw", "else", "val", "var", "fun", "class", "object", "by", "in"].contains(&previous)
+}
+
 /// Junction: whether `line` leaves a block open for the lines below: ending
 /// with `{`, or with the arrow of a lambda's parameters (`map { name ->`).
 fn opens_block(line: &str) -> bool {
@@ -16864,10 +16946,8 @@ fn goes_on(line: &str, open_parens: bool) -> bool {
         return false;
     }
     let before = |op: &str| line[..line.len() - op.len()].chars().next_back();
-    for op in ["&&", "||", "?:"] {
-        if line.ends_with(op) {
-            return true;
-        }
+    if line.ends_with("?:") || ends_with_binary(line) {
+        return true;
     }
     if line.ends_with("++") || line.ends_with("--") || line.ends_with("->") || line.ends_with("::") {
         return false;
