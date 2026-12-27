@@ -723,10 +723,13 @@ fn continues_statement(line: &str) -> bool {
 
 /// The start of the line above `line_start` whose `(` or `[` is still
 /// open at it, the outermost one; looking up through lines that don't
-/// end a statement or a block (`;`, `{`, `}`) or hold a `//` comment.
+/// end a statement or a block (`;`, `{`, `}`) or hold a `//` comment, and
+/// that the line below goes on from: an unfinished line above a whole
+/// statement isn't part of it.
 fn statement_start(text: &str, line_start: usize) -> Option<usize> {
     let (mut open, mut most, mut found) = (0i32, 0i32, None);
     let mut end = line_start;
+    let mut below = &text[line_start..line_end(text, line_start)];
     for _ in 0..50 {
         if end == 0 {
             break;
@@ -737,6 +740,11 @@ fn statement_start(text: &str, line_start: usize) -> Option<usize> {
         if code.is_empty() || code_end(line) < line.trim_end().len() || code.ends_with([';', '{', '}']) || code.starts_with(['@', '*']) {
             break;
         }
+        let goes_on = ends_open(code) || code.ends_with(['?', ':', '*', '/', '<', '>', '&', '|']);
+        if !goes_on && !continues_statement(below) {
+            break;
+        }
+        below = line;
         open += bracket_balance(code);
         if open > most {
             (most, found) = (open, Some(start));
@@ -978,6 +986,15 @@ mod tests {
 
     fn java(before: &str, after: &str) {
         check(ImportStyle::Java, before, after);
+    }
+
+    #[test]
+    fn leaves_an_unfinished_line_above_alone() {
+        check(ImportStyle::Java, "  while (a < 10\n  use(of(a|\n  return\n", "  while (a < 10\n  use(of(a));|\n  return\n");
+        check(ImportStyle::Kotlin, "  if (a > 0\n  println(listOf(a|\n", "  if (a > 0\n  println(listOf(a))|\n");
+        // A line the one above goes on to is still completed with it.
+        check(ImportStyle::Java, "  use(a,\n      b|\n", "  use(a,\n      b);|\n");
+        check(ImportStyle::Java, "  use(flag ?\n      b|\n", "  use(flag ?\n      b);|\n");
     }
 
     #[test]
