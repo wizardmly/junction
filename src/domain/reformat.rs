@@ -2274,8 +2274,8 @@ fn reformat_pass(flavor: Flavor, text: &str, only: Option<Range<usize>>, indents
             }
             // A continuation: a chained call or an operator starting the
             // line, or an operator ending the line before. Kotlin's
-            // official style continues by one indent, binary operators by
-            // two; Java by two.
+            // official style continues by one indent, binary operators
+            // (arithmetic too) by two; Java by two.
             arrow = kotlin && code_start.starts_with("->") && !params_end;
             let type_operator = kotlin && ["as ", "as? "].iter().any(|op| code_start.starts_with(op));
             let reason = if (code_start.starts_with('.') && !code_start.starts_with("..") && !code_start[1..].starts_with(|c: char| c.is_ascii_digit())) || code_start.starts_with("?.") {
@@ -2356,7 +2356,7 @@ fn reformat_pass(flavor: Flavor, text: &str, only: Option<Range<usize>>, indents
                 let size = match reason {
                     _ if !kotlin => cont,
                     _ if arrow => step,
-                    Reason::Binary => 2 * cont,
+                    Reason::Binary | Reason::Operator => 2 * cont,
                     Reason::Chain => kc(3),
                     Reason::Elvis if code_start.starts_with("?:") => kc(6),
                     Reason::Assign => kc(2),
@@ -2371,7 +2371,8 @@ fn reformat_pass(flavor: Flavor, text: &str, only: Option<Range<usize>>, indents
                 // (`CallChainWrappingInElvis`); a `.call` after `?: b` calls
                 // on `b`, one deeper.
                 let elvis = code_start.starts_with("?:");
-                let beside = |before: Reason| before == reason && reason != Reason::Assign || elvis && before == Reason::Chain;
+                let binary = |r: Reason| matches!(r, Reason::Binary | Reason::Operator);
+                let beside = |before: Reason| before == reason && reason != Reason::Assign || binary(before) && binary(reason) || elvis && before == Reason::Chain;
                 indent = match &previous {
                     // The arrow is one indent in from its branch, whatever
                     // the conditions before it did.
@@ -10434,7 +10435,9 @@ mod tests {
     #[test]
     fn operator_at_line_end_continues() {
         let text = "fun f() {\nval s = \"a\" +\n\"b\" +\n\"c\"\ni++\nfoo()\n}";
-        assert_eq!(kt(text), "fun f() {\n    val s = \"a\" +\n        \"b\" +\n        \"c\"\n    i++\n    foo()\n}");
+        assert_eq!(kt(text), "fun f() {\n    val s = \"a\" +\n            \"b\" +\n            \"c\"\n    i++\n    foo()\n}");
+        // Under `=` one more; a mix with `&&` stays level.
+        assert_eq!(kt("val s =\n\"a\" +\n\"b\"\nval t = a &&\nb *\nc &&\nd\nval u = 1"), "val s =\n    \"a\" +\n            \"b\"\nval t = a &&\n        b *\n        c &&\n        d\nval u = 1");
         assert_eq!(java("class A {\nint n = 1 *\n2;\nint m = 3;\n}"), "class A {\n    int n = 1 *\n            2;\n    int m = 3;\n}");
     }
 
