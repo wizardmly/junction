@@ -23,6 +23,8 @@ pub enum Action {
     /// Surround With on the expression (`when`: its enum's branches,
     /// `try`: a catch for each exception it throws).
     Surround(Surrounder),
+    /// Introduce Field on the expression (`.field`).
+    IntroduceField,
 }
 
 /// The type a template wants of the expression (`ExpressionTypeFilter`),
@@ -150,15 +152,15 @@ pub const KOTLIN: &[Postfix] = &[
 ];
 
 /// IntelliJ's Java postfix templates (`JavaPostfixTemplateProvider`), in
-/// the popup's (alphabetical) order. Not here: `field` (there is no
-/// Introduce Field), `iop` (Java 25's `IO`), and `!`, `not` by another
-/// key.
+/// the popup's (alphabetical) order. Not here: `iop` (Java 25's `IO`),
+/// and `!`, `not` by another key.
 pub const JAVA: &[Postfix] = &[
     t("arg", "functionCall(expr)", "$CALL$($SELECTION$$END$)", false, Ty::Any),
     t("assert", "assert expr", "assert $SELECTION$;$END$", true, Ty::Boolean),
     s("cast", "((SomeType) expr)", Surrounder::Cast, false),
     t("castvar", "T name = (T)expr", "$TYPE$ $NAME$ = ($TYPE$) $SELECTION$;$END$", true, Ty::Any),
     t("else", "if (!expr)", "if ($SELECTION$) {\n$END$\n}", true, Ty::Boolean),
+    Postfix { key: "field", example: "myField = expr", action: Action::IntroduceField, statement: false, ty: Ty::Any },
     t("for", "for (T item : expr)", "for ($TYPE$ $NAME$ : $SELECTION$) {\n$END$\n}", true, Ty::Iterable),
     t("format", "String.format(expr)", "String.format($SELECTION$, $END$)", false, Ty::Str),
     t("fori", "for (int i = 0; i < expr.length; i++)", "for ($TYPE$ $I$ = 0; $I$ < $BOUND$; $I$++) {\n$END$\n}", true, Ty::Indexed),
@@ -222,6 +224,9 @@ pub struct Operand {
     pub statement: Option<bool>,
     /// It has a `!` before it already.
     pub negated: bool,
+    /// The start of the local declaration it is the whole value of
+    /// (Java's `.try` goes around that too).
+    pub declaration: Option<usize>,
 }
 
 /// Which templates are looked for.
@@ -263,6 +268,8 @@ pub struct Expression {
     pub components: Option<Vec<String>>,
     /// It negated, for the templates that do.
     pub negated: Option<String>,
+    /// See [`Operand::declaration`].
+    pub declaration: Option<usize>,
 }
 
 /// An expression at the dot, its type asked for only once.
@@ -277,7 +284,7 @@ struct Asked<'a> {
 
 impl Asked<'_> {
     fn into_expression(self) -> Expression {
-        Expression { range: self.operand.range, ty: self.ty.into_inner().flatten(), components: self.components.into_inner().flatten(), negated: None }
+        Expression { range: self.operand.range, ty: self.ty.into_inner().flatten(), components: self.components.into_inner().flatten(), negated: None, declaration: self.operand.declaration }
     }
 }
 
@@ -288,7 +295,9 @@ fn applied(site: &Site, table: &'static [Postfix], asked: Vec<Asked>, fits: impl
     let mut templates = Vec::new();
     for postfix in site.templates(table) {
         let (mut sure, mut maybe) = (Vec::new(), Vec::new());
-        for (i, e) in asked.iter().enumerate().filter(|(_, e)| !postfix.statement || e.operand.statement == Some(true)) {
+        // IntelliJ's TryStatementPostfixTemplate takes a declaration too.
+        let declared = |e: &Asked| e.operand.declaration.is_some() && postfix.action == Action::Surround(Surrounder::TryCatch);
+        for (i, e) in asked.iter().enumerate().filter(|(_, e)| !postfix.statement || e.operand.statement == Some(true) || declared(e)) {
             match fits(postfix, e) {
                 Some(true) => sure.push(i),
                 // An unknown type is most likely some object's.
@@ -488,7 +497,7 @@ impl Site<'_> {
         }
         let mut operands = (code.operands)(start..self.end);
         if operands.is_empty() && !self.class {
-            operands.push(Operand { range: start..self.end, statement: None, negated: false });
+            operands.push(Operand { range: start..self.end, statement: None, negated: false, declaration: None });
         }
         let asked = |mut operand: Operand| {
             let innermost = operand.range.start == start;
@@ -862,7 +871,7 @@ pub fn template(p: &Postfix, expr: &str, components: Option<&[String]>, ty: Opti
 /// The live template a Java postfix template expands to, with the
 /// classes it names to import; `known` the expression's type where it
 /// shows.
-pub fn template_java(p: &Postfix, expr: &str, known: Option<&str>) -> Option<(Template, Vec<String>)> {
+pub fn template_java(p: &Postfix, expr: &str, known: Option<&str>, closing: &[(String, String)]) -> Option<(Template, Vec<String>)> {
     let Action::Template(value) = p.action else { return None };
     let mut value = value.to_owned();
     let mut imports = Vec::new();
@@ -897,6 +906,14 @@ pub fn template_java(p: &Postfix, expr: &str, known: Option<&str>) -> Option<(Te
             value = value.replace("$OPTIONAL$", &format!("{class}.{method}"));
             imports.push(format!("java.util.{class}"));
         }
+        // What closing the resource throws, caught (`closing`: each
+        // exception's name and qualified name).
+        "twr" => {
+            for (name, qualified) in closing {
+                value.push_str(&format!(" catch ({name} e) {{\n}}"));
+                imports.push(qualified.clone());
+            }
+        }
         "reqnonnull" => imports.push("java.util.Objects".to_owned()),
         "stream" => imports.push("java.util.Arrays".to_owned()),
         "toLocalDate" => imports.push("java.time.LocalDate".to_owned()),
@@ -930,7 +947,9 @@ pub fn template_java(p: &Postfix, expr: &str, known: Option<&str>) -> Option<(Te
     if value.contains("$NAME$") {
         // A resource is named after its class: `fileInputStream`.
         let class = known.filter(|_| p.key == "twr").map(simple).filter(|c| !c.is_empty());
-        let name = class.map_or_else(|| item_name(expr), |c| c[..1].to_lowercase() + &c[1..]);
+        // `getStream()` names it `stream`.
+        let got = expr.strip_suffix("()").and_then(|call| call.rsplit('.').next()).and_then(|name| name.strip_prefix("get")).filter(|_| class.is_some()).filter(|rest| rest.starts_with(|c: char| c.is_uppercase()));
+        let name = got.or(class).map_or_else(|| item_name(expr), |c| c[..1].to_lowercase() + &c[1..]);
         vars.push(var("NAME", name, true));
     }
     if value.contains("$CALL$") {
@@ -1073,7 +1092,7 @@ mod tests {
         let ty = ty.map(str::to_owned);
         java_at(text, Match::Key, &|_| ty.clone()).map(|f| {
             let (p, e) = (f.templates[0].postfix, &f.expressions[0]);
-            let (template, _) = template_java(p, &text[e.range.clone()], e.ty.as_deref()).unwrap_or_else(|| (Template { name: Cow::Borrowed(""), description: Cow::Borrowed(""), value: Cow::Borrowed(""), vars: Cow::Owned(Vec::new()), contexts: Cow::Borrowed(&[]) }, Vec::new()));
+            let (template, _) = template_java(p, &text[e.range.clone()], e.ty.as_deref(), &[]).unwrap_or_else(|| (Template { name: Cow::Borrowed(""), description: Cow::Borrowed(""), value: Cow::Borrowed(""), vars: Cow::Owned(Vec::new()), contexts: Cow::Borrowed(&[]) }, Vec::new()));
             (p.key, template.value.into_owned())
         })
     }
@@ -1103,7 +1122,7 @@ mod tests {
         assert_eq!(java("        name.fori", Some("String")), None);
         assert_eq!(java("        name.for", Some("String")), None);
         let f = java_at("        topics.for", Match::Key, &|_| Some("List<? extends Topic>".to_owned())).unwrap();
-        let (template, _) = template_java(f.templates[0].postfix, "topics", f.expressions[0].ty.as_deref()).unwrap();
+        let (template, _) = template_java(f.templates[0].postfix, "topics", f.expressions[0].ty.as_deref(), &[]).unwrap();
         assert_eq!(template.vars.iter().map(|v| v.default.as_ref()).collect::<Vec<_>>(), ["Topic", "topic"]);
         assert_eq!(element_type(Some("Map<String, List<Integer>>")), "String");
         assert_eq!(element_type(Some("int[][]")), "int[]");
@@ -1118,9 +1137,9 @@ mod tests {
         assert_eq!(java("        x = new Foo().par", None).unwrap().1, "($SELECTION$)$END$");
         let f = java_at("        x = new Foo().par", Match::Key, &|_| None).unwrap();
         assert_eq!((f.templates[0].postfix.key, &"        x = new Foo().par"[f.expressions[0].range.clone()]), ("par", "new Foo()"));
-        let (template, imports) = template_java(java_find("opt"), "count", Some("int")).unwrap();
+        let (template, imports) = template_java(java_find("opt"), "count", Some("int"), &[]).unwrap();
         assert_eq!((template.value.as_ref(), imports), ("OptionalInt.of($SELECTION$)$END$", vec!["java.util.OptionalInt".to_owned()]));
-        let (template, imports) = template_java(java_find("opt"), "user", Some("User")).unwrap();
+        let (template, imports) = template_java(java_find("opt"), "user", Some("User"), &[]).unwrap();
         assert_eq!((template.value.as_ref(), imports), ("Optional.ofNullable($SELECTION$)$END$", vec!["java.util.Optional".to_owned()]));
         assert_eq!(java("        x = items.stream", Some("int[]")).unwrap().0, "stream");
         assert_eq!(java("        x = items.stream", Some("List<String>")), None, "Arrays.stream takes an array");
@@ -1224,9 +1243,9 @@ mod tests {
     fn java_lists_by_prefix_and_type() {
         let listed = |text: &str, ty: Option<&str>| keys(java_at(text, Match::Prefix, &|_| ty.map(str::to_owned)));
         assert_eq!(listed("        user.n", Some("User")), "nn notnull null");
-        assert_eq!(listed("        items.f", Some("List<String>")), "for fori forr");
-        assert_eq!(listed("        count.f", Some("int")), "fori forr");
-        assert_eq!(listed("        user.f", None), "");
+        assert_eq!(listed("        items.f", Some("List<String>")), "field for fori forr");
+        assert_eq!(listed("        count.f", Some("int")), "field fori forr");
+        assert_eq!(listed("        user.f", None), "field");
         assert_eq!(listed("        String s = user.s", Some("User")), "");
     }
 

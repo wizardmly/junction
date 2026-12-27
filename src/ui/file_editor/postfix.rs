@@ -61,12 +61,18 @@ impl FileEditor {
                     self.declare_var_in_place(window, cx);
                 }
             }
+            // `.field`: Introduce Field on the expression.
+            Action::IntroduceField => {
+                let semicolon = text[cursor..].split('\n').next().unwrap_or("").trim().is_empty();
+                self.replace_postfix_key(range.end, if semicolon { ";" } else { "" }, window, cx);
+                self.introduce_for(crate::ui::introduce_dialog::Introduce::Field, range, window, cx);
+            }
             // Java's `try`: around the whole statement, given its `;`.
             Action::Surround(surrounder @ crate::domain::surround::Surrounder::TryCatch) if java => {
                 let semicolon = text[cursor..].split('\n').next().unwrap_or("").trim().is_empty();
                 self.replace_postfix_key(range.end, if semicolon { ";" } else { "" }, window, cx);
                 let text = self.text(cx);
-                let start = text[..range.start].rfind('\n').map_or(0, |i| i + 1);
+                let start = text[..expression.declaration.unwrap_or(range.start)].rfind('\n').map_or(0, |i| i + 1);
                 let end = text[range.end..].find('\n').map_or(text.len(), |i| range.end + i);
                 self.surround(surrounder, start..end, false, window, cx);
             }
@@ -77,7 +83,11 @@ impl FileEditor {
             Action::Template(_) => {
                 let expr = if java && postfix.key == "if" { postfix_templates::unparenthesized(&expr) } else { &expr };
                 let template = if java {
-                    postfix_templates::template_java(postfix, expr, expression.ty.as_deref())
+                    let closing = match expression.ty.as_deref() {
+                        Some(ty) if postfix.key == "twr" => self.closer_exceptions(&text, range.start, ty, cx),
+                        _ => Vec::new(),
+                    };
+                    postfix_templates::template_java(postfix, expr, expression.ty.as_deref(), &closing)
                 } else {
                     postfix_templates::template(postfix, expr, expression.components.as_deref(), expression.ty.as_deref()).map(|t| (t, Vec::new()))
                 };

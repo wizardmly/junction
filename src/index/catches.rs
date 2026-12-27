@@ -115,6 +115,15 @@ pub fn caught_exceptions(lang: Lang, text: &str, range: Range<usize>, classes: C
     order.into_iter().map(|i| found[i].clone()).collect()
 }
 
+/// What closing a resource of the class `class` throws that the code at
+/// `offset` doesn't handle (IntelliJ's getUnhandledCloserExceptions, for
+/// `.twr`'s catch clauses).
+pub fn unhandled_closer_exceptions(text: &str, offset: usize, class: &str, classes: Classes) -> Vec<Thrown> {
+    let finder = Finder { classes, own: text };
+    let thrown = finder.closer(class);
+    thrown.into_iter().filter(|t| finder.checked(&t.qualified) && !finder.handled(offset, t)).collect()
+}
+
 pub(super) struct Finder<'a> {
     pub(super) classes: Classes<'a>,
     pub(super) own: &'a str,
@@ -202,6 +211,100 @@ impl Finder<'_> {
             }
         }
         packages.first().map_or_else(|| in_package(&h.package), |p| in_package(p))
+    }
+
+    /// What `close()` of `class` declares: its own or a superclass's, else
+    /// its interfaces'; `Closeable`'s or `AutoCloseable`'s by name when
+    /// the JDK's sources aren't there.
+    fn closer(&self, class: &str) -> Vec<Thrown> {
+        let mut queue = std::collections::VecDeque::from([(bare_type(class).to_owned(), self.own.to_owned())]);
+        let mut seen = std::collections::HashSet::new();
+        while let Some((class, context)) = queue.pop_front() {
+            let simple = class.rsplit('.').next().unwrap_or(&class).to_owned();
+            if seen.len() > 32 || !seen.insert(simple.clone()) {
+                continue;
+            }
+            let parsed = self.class_text(&class, &context).and_then(|t| symbols::parse(lang_of(&t), &t).map(|tree| (t, tree)));
+            let found = parsed.as_ref().and_then(|(t, tree)| Some((t, find_class(tree.root_node(), t, &simple)?)));
+            let Some((source, node)) = found else {
+                let by_name = match simple.as_str() {
+                    "Closeable" => Some(("IOException", "java.io.IOException")),
+                    "AutoCloseable" => Some(("Exception", "java.lang.Exception")),
+                    _ => None,
+                };
+                if let Some((name, qualified)) = by_name {
+                    return vec![Thrown { name: name.into(), qualified: qualified.into() }];
+                }
+                continue;
+            };
+            let names = if lang_of(source) == Lang::Kotlin {
+                let found = kotlin_functions(node, source, "close", 0);
+                (!found.is_empty()).then(|| found.into_iter().flat_map(|f| kotlin_throws(f, source)).collect())
+            } else {
+                java_throws(node, source, Some("close"), 0)
+            };
+            if let Some(names) = names {
+                return names.into_iter().map(|n| Thrown { qualified: self.qualify(&n, source), name: n.rsplit('.').next().unwrap_or(&n).to_owned() }).collect();
+            }
+            // The superclass first, then the interfaces.
+            let mut c = node.walk();
+            let mut clauses: Vec<Node> = node.named_children(&mut c).filter(|k| matches!(k.kind(), "superclass" | "super_interfaces" | "extends_interfaces" | "delegation_specifier")).collect();
+            clauses.sort_by_key(|k| k.kind() != "superclass");
+            for clause in clauses {
+                let mut stack = vec![clause];
+                while let Some(n) = stack.pop() {
+                    if matches!(n.kind(), "type_identifier" | "scoped_type_identifier" | "user_type") {
+                        queue.push_back((bare_type(&source[n.byte_range()]).to_owned(), source.clone()));
+                        continue;
+                    }
+                    if matches!(n.kind(), "type_arguments" | "value_arguments") {
+                        continue;
+                    }
+                    let mut c = n.walk();
+                    let children: Vec<Node> = n.named_children(&mut c).collect();
+                    stack.extend(children.into_iter().rev());
+                }
+            }
+        }
+        Vec::new()
+    }
+
+    /// Whether the Java code at `offset` catches `thrown` or its method
+    /// declares it.
+    fn handled(&self, offset: usize, thrown: &Thrown) -> bool {
+        let Some(tree) = symbols::parse(Lang::Java, self.own) else { return false };
+        let ancestors = self.ancestors(&thrown.qualified);
+        let takes = |types: &[&str]| types.iter().any(|t| *t == "Exception" || *t == "Throwable" || *t == thrown.name || ancestors.iter().any(|a| a == t));
+        let text = |n: Node| &self.own[n.byte_range()];
+        let mut node = tree.root_node().descendant_for_byte_range(offset, offset);
+        while let Some(n) = node {
+            match n.kind() {
+                "try_statement" if n.child_by_field_name("body").is_some_and(|b| b.start_byte() <= offset && offset < b.end_byte()) => {
+                    let mut c = n.walk();
+                    let caught: Vec<&str> = n
+                        .named_children(&mut c)
+                        .filter(|k| k.kind() == "catch_clause")
+                        .filter_map(|k| {
+                            let p = k.named_children(&mut k.walk()).find(|p| p.kind() == "catch_formal_parameter")?;
+                            p.named_children(&mut p.walk()).find(|t| t.kind() == "catch_type")
+                        })
+                        .flat_map(|t| text(t).split('|').map(bare_type))
+                        .collect();
+                    if takes(&caught) {
+                        return true;
+                    }
+                }
+                "method_declaration" | "constructor_declaration" => {
+                    let mut c = n.walk();
+                    let declared: Vec<&str> = n.named_children(&mut c).filter(|k| k.kind() == "throws").flat_map(|k| k.named_children(&mut k.walk()).map(|t| bare_type(text(t))).collect::<Vec<_>>()).collect();
+                    return takes(&declared);
+                }
+                "lambda_expression" | "class_body" => return false,
+                _ => {}
+            }
+            node = n.parent();
+        }
+        false
     }
 
     /// The simple names of a class's superclasses, nearest first.
@@ -568,6 +671,28 @@ mod tests {
     const NOT_FOUND: &str = "package java.io;\npublic class FileNotFoundException extends IOException {}\n";
     const READER: &str = "package java.io;\npublic class FileReader {\n    public FileReader(String name) throws FileNotFoundException {}\n    public int read() throws IOException { return 0; }\n}\n";
     const ILLEGAL: &str = "package java.lang;\npublic class IllegalArgumentException extends RuntimeException {}\n";
+
+    #[test]
+    fn finds_what_closing_a_resource_throws() {
+        let files = [
+            ("MyStream", "class MyStream implements AutoCloseable {\n    public void close() throws MyException {}\n}\n"),
+            ("MyException", "class MyException extends Exception {}\n"),
+            ("Child", "class Child extends MyStream {}\n"),
+            ("Quiet", "class Quiet implements java.io.Closeable {\n    public void close() {}\n}\n"),
+            ("Source", "interface Source extends Closeable {}\n"),
+        ];
+        let classes = |name: &str| files.iter().filter(|(n, _)| *n == name).map(|(_, t)| t.to_string()).collect::<Vec<_>>();
+        let thrown = |text: &str, ty: &str| unhandled_closer_exceptions(text, text.find("get").unwrap(), ty, &classes).iter().map(|t| t.name.clone()).collect::<Vec<_>>().join(" ");
+        let body = "class M {\n    void f() {\n        get();\n    }\n}\n";
+        assert_eq!(thrown(body, "MyStream"), "MyException");
+        assert_eq!(thrown(body, "Child"), "MyException");
+        assert_eq!(thrown(body, "Quiet"), "");
+        assert_eq!(thrown(body, "Source"), "IOException");
+        assert_eq!(thrown(body, "AutoCloseable"), "Exception");
+        assert_eq!(thrown(body, "Unknown"), "");
+        assert_eq!(thrown("class M {\n    void f() throws Exception {\n        get();\n    }\n}\n", "MyStream"), "");
+        assert_eq!(thrown("class M {\n    void f() {\n        try {\n            get();\n        } catch (MyException e) {\n        }\n    }\n}\n", "MyStream"), "");
+    }
 
     #[test]
     fn catches_what_java_calls_throw() {

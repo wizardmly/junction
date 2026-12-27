@@ -80,10 +80,9 @@ pub fn declarations_out(lang: Lang, text: &str, range: Range<usize>, defaults: b
     let root = tree.root_node();
     let first = range.start + text[range.clone()].len() - text[range.clone()].trim_start().len();
     let mut node = root.descendant_for_byte_range(first, first)?;
-    let container_kind = if lang == Lang::Kotlin { "statements" } else { "block" };
     let container = loop {
         let parent = node.parent()?;
-        if parent.kind() == container_kind {
+        if matches!((lang, parent.kind()), (Lang::Kotlin, "statements") | (Lang::Java, "block" | "constructor_body")) {
             break parent;
         }
         node = parent;
@@ -252,16 +251,16 @@ pub fn expression_context(lang: Lang, text: &str, range: Range<usize>) -> Option
             );
         }
         _ => {
-            if parent.kind() == "expression_statement" && parent.parent().is_some_and(|b| b.kind() == "block") {
+            if parent.kind() == "expression_statement" && parent.parent().is_some_and(|b| matches!(b.kind(), "block" | "constructor_body")) {
                 context.statement = Some(parent.byte_range());
             }
             let mut up = Some(parent);
             while let Some(n) = up {
                 if n.kind() == "expression_statement" {
-                    context.enclosing = n.parent().filter(|b| b.kind() == "block").map(|_| n.byte_range());
+                    context.enclosing = n.parent().filter(|b| matches!(b.kind(), "block" | "constructor_body")).map(|_| n.byte_range());
                     break;
                 }
-                if matches!(n.kind(), "block" | "lambda_expression" | "class_body") {
+                if matches!(n.kind(), "block" | "constructor_body" | "lambda_expression" | "class_body") {
                     break;
                 }
                 up = n.parent();
@@ -350,7 +349,7 @@ fn cast_types(node: Node, text: &str) -> Vec<String> {
                     checks(left, text, &wanted, op == Some("&&"), &mut out);
                 }
             }
-            "block" => {
+            "block" | "constructor_body" => {
                 // An earlier guard leaving when the check fails.
                 let mut c = parent.walk();
                 let earlier: Vec<Node> = parent.named_children(&mut c).take_while(|s| s.id() != child.id()).collect();
@@ -465,7 +464,7 @@ pub(crate) fn expression_type(lang: Lang, node: Node, text: &str) -> Option<Stri
                 }
                 _ => decl = parent,
             }
-            if decl.kind().ends_with("_declaration") || decl.kind() == "block" {
+            if decl.kind().ends_with("_declaration") || matches!(decl.kind(), "block" | "constructor_body") {
                 break;
             }
         }

@@ -124,7 +124,14 @@ fn operand(node: Node, text: &str) -> Operand {
         "ERROR" | "navigation_expression" | "field_access" | "method_invocation" | "program" | "" => None,
         _ => Some(false),
     };
-    Operand { range: node.byte_range(), statement, negated: parent.is_some_and(|p| is_not(p, text)) }
+    // `String line = reader.readLine().try`: the only variable of its
+    // declaration, which ends right after it.
+    let declaration = parent
+        .filter(|p| p.kind() == "variable_declarator" && p.child_by_field_name("value") == Some(node) && p.end_byte() == node.end_byte())
+        .and_then(|p| Some((p, p.parent()?)))
+        .filter(|(p, d)| d.kind() == "local_variable_declaration" && d.named_child(d.named_child_count().saturating_sub(1) as u32) == Some(*p) && text[p.end_byte()..d.end_byte()].trim() == ";")
+        .map(|(_, d)| d.start_byte());
+    Operand { range: node.byte_range(), statement, negated: parent.is_some_and(|p| is_not(p, text)), declaration }
 }
 
 /// `!x`.
@@ -436,6 +443,9 @@ mod tests {
         assert_eq!(around("map.get(\"a\").size() + a.fori|"), ["map.get(\"a\").size() + a"], "without the JDK's sources");
         assert_eq!(around("map.get(\"a\").for|"), ["map.get(\"a\")"]);
         assert_eq!(around("map.isEmpty().if|"), ["map.isEmpty()"]);
+        assert_eq!(around("String s = map.toString().try|"), ["map.toString()"], "a declaration's value");
+        assert_eq!(around("String s = a + map.toString().try|"), ["a + map.toString()"], "the whole value");
+        assert_eq!(around("use(map.toString().try|)"), Vec::<String>::new());
         assert_eq!(around("return a + \"px\".format|;"), ["\"px\"", "a + \"px\""]);
     }
 }
