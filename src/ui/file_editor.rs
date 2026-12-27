@@ -848,6 +848,7 @@ impl FileEditor {
         let (continuation, code_continuation) = (style.markup_continuation(&self.path, used), style.code_continuation(&self.path, used));
         let parameters = style.parameter_layout(&self.path, used);
         let align_arguments = style.align_call_arguments(&self.path);
+        let indent_case = style.wrapping(crate::domain::code_style::StyleLang::Java).indent_case;
         // IntelliJ's default "Reformat on paste: Indent each line", for the
         // languages Reformat Code knows.
         let paste_mode = crate::settings::Settings::get(cx).diff.reformat_on_paste;
@@ -864,6 +865,7 @@ impl FileEditor {
             let (align, align_records, unaligned) = parameters.map_or((false, false, None), |(a, r, u)| (a, r, Some(u)));
             state.set_parameter_layout(align, align_records, unaligned);
             state.set_align_arguments(align_arguments);
+            state.set_indent_case(indent_case);
         });
     }
 
