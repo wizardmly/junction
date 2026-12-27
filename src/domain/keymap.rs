@@ -332,6 +332,9 @@ impl BundledKeymaps {
                 ("Vcs.Push", "ctrl-shift-k"),
                 ("ChangesView.AddUnversioned", "ctrl-alt-a"),
                 ("ChangesView.ShelveSilently", "ctrl-shift-h"),
+                ("ChangesView.UnshelveSilently", "ctrl-alt-u"),
+                ("Vcs.Log.GoToParent", "right"),
+                ("Vcs.Log.GoToChild", "left"),
                 ("RecentChanges", "alt-shift-c"),
                 ("Git.Branches", "ctrl-shift-`"),
             ] {

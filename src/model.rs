@@ -1113,6 +1113,11 @@ impl RepoModel {
         self.rows.get(&self.commits, hash)
     }
 
+    /// The rows of the parents (or children) of the commit at `row`.
+    pub fn linked_rows(&self, row: usize, parents: bool) -> Vec<usize> {
+        git::log::linked_rows(&self.commits, &self.rows, row, parents)
+    }
+
     pub fn submodule_paths(&self) -> &HashSet<String> {
         &self.submodule_paths
     }

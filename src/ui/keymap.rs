@@ -349,6 +349,8 @@ pub const ENTRIES: &[Entry] = &[
     entry(VCS, "Show Diff", "commit_view::ShowDiff", "Diff.ShowDiff"),
     entry(LOG, "Go to Hash / Branch / Tag…", "git_log::GoToHash", "Vcs.Log.GoToRef"),
     entry(LOG, "Copy Revision Number", "git_log::CopyRevision", ""),
+    entry(LOG, "Go to Parent Commit", "git_log::GoToParent", "Vcs.Log.GoToParent"),
+    entry(LOG, "Go to Child Commit", "git_log::GoToChild", "Vcs.Log.GoToChild"),
     entry(COMMIT, "Commit Message History", "commit_view::ShowMessageHistory", "Vcs.ShowMessageHistory"),
     entry(COMMIT, "Commit", "commit_view::CommitChanges", ""),
     entry(COMMIT, "Commit and Push…", "commit_view::CommitAndPush", ""),
@@ -358,6 +360,7 @@ pub const ENTRIES: &[Entry] = &[
     entry(COMMIT, "Jump to Source", "commit_view::EditSource", "EditSource"),
     entry(COMMIT, "Move to Another Changelist…", "commit_view::MoveToChangelist", "ChangesView.Move"),
     entry(COMMIT, "Shelve Silently", "commit_view::ShelveSilently", "ChangesView.ShelveSilently"),
+    entry(COMMIT, "Unshelve Silently", "shelf_view::UnshelveSilently", "ChangesView.UnshelveSilently"),
 ];
 
 // IntelliJ exposes one Diff.ShowDiff action. Junction has separate listeners

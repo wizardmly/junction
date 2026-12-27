@@ -42,6 +42,7 @@ mod details;
 mod filter_bar;
 mod go_to;
 mod history;
+mod linked;
 mod table;
 
 use branches::*;
@@ -52,7 +53,7 @@ actions!(
     git_log,
     [
         SelectPrevious, SelectNext, SelectFirst, SelectLast, SelectPageUp, SelectPageDown, ExtendPrevious, ExtendNext, ExtendFirst,
-        ExtendLast, SelectAll, CopyRevision, GoToHash, BranchConfirm, ShowDiff
+        ExtendLast, SelectAll, CopyRevision, GoToHash, GoToParent, GoToChild, BranchConfirm, ShowDiff
     ]
 );
 // The changes tree's own Enter (not a keymap shortcut, so rebinding Show Diff keeps it).
@@ -78,6 +79,8 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("secondary-a", SelectAll, Some(CONTEXT)),
         KeyBinding::new("secondary-c", CopyRevision, Some(CONTEXT)),
         KeyBinding::new("secondary-f", GoToHash, Some(CONTEXT)),
+        KeyBinding::new("right", GoToParent, Some(CONTEXT)),
+        KeyBinding::new("left", GoToChild, Some(CONTEXT)),
         KeyBinding::new("secondary-d", ShowDiff, Some(CONTEXT)),
         KeyBinding::new("secondary-d", ShowDiff, Some(CHANGES_CONTEXT)),
         KeyBinding::new("enter", ShowDiffOnEnter, Some(CHANGES_CONTEXT)),

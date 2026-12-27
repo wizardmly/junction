@@ -274,6 +274,22 @@ pub fn write_commit_graph(repository: &Repository) {
         .ok();
 }
 
+/// The rows of the parents (or else the children) of the commit at `row`,
+/// top first: the edges the graph leads from it. A parent the log leaves
+/// out (filtered) has no row.
+pub fn linked_rows(commits: &[Commit], rows: &CommitRows, row: usize, parents: bool) -> Vec<usize> {
+    let Some(commit) = commits.get(row) else { return Vec::new() };
+    let mut linked: Vec<usize> = if parents {
+        commit.parents.iter().filter_map(|p| rows.get(commits, p)).collect()
+    } else {
+        // A child is above its parents in every order the log is read in.
+        (0..row).filter(|&ix| commits[ix].parents.contains(&commit.hash)).collect()
+    };
+    linked.sort_unstable();
+    linked.dedup();
+    linked
+}
+
 /// Finds a commit's row by its hash without scanning the log.
 #[derive(Debug, Default)]
 pub struct CommitRows(std::collections::HashMap<u64, u32>);
@@ -774,6 +790,17 @@ pub fn collapse_linear(
 #[cfg(test)]
 mod collapse_tests {
     use super::*;
+
+    #[test]
+    fn links_a_row_to_its_parents_and_children() {
+        let log = [commit("merge", &["left", "right"]), commit("left", &["base"]), commit("right", &["base"]), commit("base", &["gone"])];
+        let rows = CommitRows::build(&log);
+        assert_eq!(linked_rows(&log, &rows, 0, true), [1, 2]);
+        assert_eq!(linked_rows(&log, &rows, 3, false), [1, 2]);
+        assert_eq!(linked_rows(&log, &rows, 2, false), [0]);
+        assert!(linked_rows(&log, &rows, 3, true).is_empty(), "a parent outside the log has no row");
+        assert!(linked_rows(&log, &rows, 0, false).is_empty());
+    }
 
     fn commit(hash: &str, parents: &[&str]) -> Commit {
         Commit {
