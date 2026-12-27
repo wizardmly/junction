@@ -1184,7 +1184,7 @@ impl<'a> Infer<'a> {
             match n.kind() {
                 "instanceof_expression" if n.child_by_field_name("name").is_some_and(|v| self.str(v) == name) => return Some(self.written_type(n, self.str(n.child_by_field_name("right")?))),
                 "type_pattern" | "record_pattern_component" if n.named_child(1).is_some_and(|v| self.str(v) == name) => return Some(self.written_type(n, self.str(n.named_child(0)?)).filter(|t| t != "var")),
-                "lambda_expression" | "class_body" | "block" | "switch_block" => {}
+                "lambda_expression" | "class_body" | "block" | "constructor_body" | "switch_block" => {}
                 _ => stack.extend(children(n)),
             }
         }
