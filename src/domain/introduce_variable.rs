@@ -118,12 +118,34 @@ fn camel_names(name: &str) -> Vec<String> {
     out
 }
 
-/// A name not `taken`: the name, else the name with 2, 3….
-fn unique(name: &str, taken: &dyn Fn(&str) -> bool) -> String {
+/// A name not `taken`: the name, else the name with a number, counted
+/// from `first`.
+fn unique(name: &str, first: u32, taken: &dyn Fn(&str) -> bool) -> String {
     if !taken(name) {
         return name.to_owned();
     }
-    (2..).map(|i| format!("{name}{i}")).find(|n| !taken(n)).unwrap_or_default()
+    (first..).map(|i| format!("{name}{i}")).find(|n| !taken(n)).unwrap_or_default()
+}
+
+/// Kotlin names an expression that has no name of its own after its type
+/// (`KotlinNameSuggester`): `Int` → `i`, `Topic` → `topic`.
+pub fn named_after_type(source: &NameSource, ty: Option<&str>) -> NameSource {
+    let (NameSource::Unknown, Some(ty)) = (source, ty) else { return source.clone() };
+    if ty.contains("->") {
+        return NameSource::Name("function".into());
+    }
+    let class = ty.trim_end_matches('?').split('<').next().unwrap_or(ty);
+    NameSource::Literal(match class.rsplit('.').next().unwrap_or(class) {
+        "Int" => Literal::Int,
+        "Long" => Literal::Long,
+        "Float" => Literal::Float,
+        "Double" => Literal::Double,
+        "Boolean" => Literal::Boolean,
+        "Char" => Literal::Char,
+        "String" => Literal::String,
+        "Any" | "Unit" | "Nothing" => return NameSource::Unknown,
+        name => return NameSource::Name(name.to_owned()),
+    })
 }
 
 /// The names suggested for an expression, best first; none of them
@@ -152,7 +174,8 @@ pub fn suggest_names(style: ImportStyle, source: &NameSource, taken: &dyn Fn(&st
         } else {
             name
         };
-        let name = unique(&name, taken);
+        // IntelliJ numbers Kotlin's from 1 (`i1`).
+        let name = unique(&name, if style == ImportStyle::Kotlin { 1 } else { 2 }, taken);
         if !out.contains(&name) {
             out.push(name);
         }
@@ -324,7 +347,7 @@ pub fn suggest_constant_names(style: ImportStyle, source: &NameSource, string_co
     // Long texts make poor names: their first few words.
     let from_text = string_content.and_then(|t| constant_name(&words(t).into_iter().take(4).collect::<Vec<_>>().join(" ")));
     for name in from_text.into_iter().chain(suggest_names(style, source, &|_| false).iter().filter_map(|n| constant_name(n))) {
-        let name = unique(&name, taken);
+        let name = unique(&name, if style == ImportStyle::Kotlin { 1 } else { 2 }, taken);
         if !out.contains(&name) {
             out.push(name);
         }
@@ -354,6 +377,78 @@ pub struct ConstantPlan {
     /// expression uses (qualified when the constant moves elsewhere).
     pub class_name: String,
     pub class_fields: Vec<String>,
+}
+
+/// How Kotlin's Introduce Property writes it (IntelliJ's "Introduce as").
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PropertyKind {
+    #[default]
+    Initializer,
+    Getter,
+    Lazy,
+}
+
+impl PropertyKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            PropertyKind::Initializer => "Property with initializer",
+            PropertyKind::Getter => "Property with getter",
+            PropertyKind::Lazy => "Lazy property",
+        }
+    }
+}
+
+/// Kotlin's Introduce Property: the expression's occurrences in the class
+/// (or file) the property is declared in, and where.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PropertyPlan {
+    pub occurrences: Vec<Range<usize>>,
+    pub selected: usize,
+    /// The start of the line the property goes before, its indentation.
+    pub insert_at: usize,
+    pub indent: String,
+    pub source: NameSource,
+    pub kotlin_type: Option<String>,
+    /// The ways it can be written, IntelliJ's choice first.
+    pub kinds: Vec<PropertyKind>,
+    /// The expression is a lambda, whose type has to be written.
+    pub lambda: bool,
+}
+
+/// Declares `private val name` before the member (or top-level
+/// declaration) the expression is in, a blank line after it, and puts the
+/// name at the occurrences replaced. `explicit_type` and `var` are the
+/// initializer's options; a getter and `by lazy` write the type.
+#[allow(clippy::too_many_arguments)]
+pub fn introduce_property(text: &str, plan: &PropertyPlan, all: bool, name: &str, var: bool, explicit_type: bool, kind: PropertyKind) -> Result<Introduced, String> {
+    let chosen: Vec<&Range<usize>> = if all { plan.occurrences.iter().collect() } else { plan.occurrences.get(plan.selected).into_iter().collect() };
+    let first = *chosen.first().ok_or("Cannot find an expression to introduce")?;
+    let kind = if plan.kinds.contains(&kind) { kind } else { plan.kinds.first().copied().unwrap_or_default() };
+    let typed = explicit_type || plan.lambda || kind != PropertyKind::Initializer;
+    let ty = plan.kotlin_type.as_deref().filter(|_| typed).map(|t| format!(": {t}")).unwrap_or_default();
+    let unit = crate::domain::surround::indent_unit(text);
+    // The expression's later lines, moved as far in as its new place.
+    let line = text[..first.start].rfind('\n').map_or(0, |i| i + 1);
+    let from: String = text[line..].chars().take_while(|c| *c == ' ' || *c == '\t').collect();
+    let moved = |to: &str| text[first.clone()].replace(&format!("\n{from}"), &format!("\n{to}"));
+    let indent = &plan.indent;
+    let keyword = if var && kind == PropertyKind::Initializer { "var" } else { "val" };
+    let head = format!("private {keyword} ");
+    let declaration = match kind {
+        PropertyKind::Initializer => format!("{head}{name}{ty} = {}", moved(indent)),
+        PropertyKind::Getter => format!("{head}{name}{ty}\n{indent}{unit}get() = {}", moved(&format!("{indent}{unit}"))),
+        PropertyKind::Lazy => {
+            let expression = moved(&format!("{indent}{unit}"));
+            // A block's own statements, without its braces.
+            let inner = expression.strip_prefix('{').filter(|_| !plan.lambda).and_then(|e| e.strip_suffix('}')).map(|e| e.trim().to_owned()).unwrap_or(expression);
+            format!("{head}{name}{ty} by lazy {{\n{indent}{unit}{inner}\n{indent}}}")
+        }
+    };
+    // A blank line after it, unless one is already there.
+    let blank = if text[plan.insert_at..].starts_with('\n') { "" } else { "\n" };
+    let mut edits: Vec<(Range<usize>, String, Option<usize>)> = vec![(plan.insert_at..plan.insert_at, format!("{indent}{declaration}\n{blank}"), Some(indent.len() + head.len()))];
+    edits.extend(chosen.iter().map(|r| ((*r).clone(), name.to_owned(), None)));
+    Ok(apply_edits(text, edits, name))
 }
 
 /// Where a constant goes in a Java class: the start of the line it goes
@@ -641,7 +736,7 @@ mod tests {
         assert_eq!(constant_name("..."), None);
         let free = |_: &str| false;
         assert_eq!(suggest_constant_names(ImportStyle::Kotlin, &NameSource::Literal(Literal::String), Some("Hello world"), &free), ["HELLO_WORLD", "STRING", "STR", "S", "TEXT", "VALUE"]);
-        assert_eq!(suggest_constant_names(ImportStyle::Kotlin, &NameSource::Literal(Literal::Int), None, &|n| n == "I"), ["I2", "N", "VALUE"]);
+        assert_eq!(suggest_constant_names(ImportStyle::Kotlin, &NameSource::Literal(Literal::Int), None, &|n| n == "I"), ["I1", "N", "VALUE"]);
     }
 
     #[test]
@@ -748,9 +843,12 @@ mod tests {
         assert_eq!(names(&NameSource::Literal(Literal::String)), ["string", "str", "s", "text", "value"]);
         assert_eq!(names(&NameSource::Literal(Literal::Int)), ["i", "n", "value"]);
         assert_eq!(names(&NameSource::Unknown), ["value"]);
-        // Taken names get a number; keywords are escaped.
+        // Taken names get a number, from 1 as `KotlinNameSuggester`'s;
+        // keywords are escaped.
         let taken = |n: &str| n == "name" || n == "value";
-        assert_eq!(suggest_names(ImportStyle::Kotlin, &NameSource::Name("name".into()), &taken), ["name2", "value2"]);
+        assert_eq!(suggest_names(ImportStyle::Kotlin, &NameSource::Name("name".into()), &taken), ["name1", "value1"]);
+        assert_eq!(named_after_type(&NameSource::Unknown, Some("Int")), NameSource::Literal(Literal::Int));
+        assert_eq!(names(&named_after_type(&NameSource::Unknown, Some("List<Topic>?"))), ["list", "value"]);
         assert_eq!(suggest_names(ImportStyle::Kotlin, &NameSource::Name("getClass".into()), &free), ["klass", "value"]);
     }
 

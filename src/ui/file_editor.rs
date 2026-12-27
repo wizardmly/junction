@@ -2727,7 +2727,12 @@ impl FileEditor {
         if self.read_only() {
             return;
         }
-        if kind == Introduce::Field && !matches!(self.jvm_style(), Some((crate::index::lang::Lang::Java, _))) {
+        // Ctrl+Alt+F in a Kotlin file is Introduce Property.
+        let kind = match (kind, self.jvm_style()) {
+            (Introduce::Field, Some((crate::index::lang::Lang::Kotlin, _))) => Introduce::Property,
+            _ => kind,
+        };
+        if kind == Introduce::Field && self.jvm_style().is_none() {
             return Self::hint(Self::introduce_title(kind), "Cannot perform refactoring.\nIntroduce Field works in Java files", window, cx);
         }
         let Some((lang, _)) = self.jvm_style() else {
@@ -2752,6 +2757,7 @@ impl FileEditor {
             crate::ui::introduce_dialog::Introduce::Variable => "Introduce Variable",
             crate::ui::introduce_dialog::Introduce::Constant => "Introduce Constant",
             crate::ui::introduce_dialog::Introduce::Field => "Introduce Field",
+            crate::ui::introduce_dialog::Introduce::Property => "Introduce Property",
         }
     }
 
@@ -2759,7 +2765,7 @@ impl FileEditor {
     /// dialog, then the edit, the caret after the new name.
     pub(super) fn introduce_for(&mut self, kind: crate::ui::introduce_dialog::Introduce, range: Range<usize>, window: &mut Window, cx: &mut Context<Self>) {
         use crate::domain::imports::ImportStyle;
-        use crate::domain::introduce_variable::{introduce, introduce_constant, introduce_field, suggest_constant_names, suggest_names};
+        use crate::domain::introduce_variable::{introduce, introduce_constant, introduce_field, introduce_property, named_after_type, suggest_constant_names, suggest_names};
         use crate::ui::introduce_dialog::Introduce;
         let Some((lang, style)) = self.jvm_style() else { return };
         let title = Self::introduce_title(kind);
@@ -2771,6 +2777,7 @@ impl FileEditor {
         let mut movable: Option<crate::domain::introduce_variable::ConstantPlan> = None;
         // The classes a type found through declarations needs imported.
         let mut imports: Vec<String> = Vec::new();
+        let mut kinds = Vec::new();
         let (suggestions, occurrences, has_type, edit): (Vec<String>, usize, bool, Edit) = match kind {
             Introduce::Variable => match crate::index::introduce::extraction(lang, &text, range.clone()) {
                 Err(message) => return fail(message, window, cx),
@@ -2788,7 +2795,7 @@ impl FileEditor {
                     }
                     typed = extraction.kotlin_type.is_some();
                     (
-                        suggest_names(style, &extraction.source, &|n| taken.iter().any(|t| t == n)),
+                        suggest_names(style, &named_after_type(&extraction.source, extraction.kotlin_type.as_deref()), &|n| taken.iter().any(|t| t == n)),
                         extraction.occurrences.len(),
                         extraction.java_type.is_some(),
                         Box::new(move |text, r| introduce(style, text, &extraction, r.all, &r.name, r.modifier, r.explicit_type)),
@@ -2805,6 +2812,28 @@ impl FileEditor {
                         plan.occurrences.len(),
                         plan.java_type.is_some(),
                         Box::new(move |text, r| introduce_constant(style, text, &plan, r.all, &r.name, r.visibility)),
+                    )
+                }
+            },
+            Introduce::Property => match crate::index::introduce_property::property(&text, range.clone()) {
+                Err(message) => return fail(message, window, cx),
+                Ok((mut plan, taken)) => {
+                    if plan.kotlin_type.is_none() {
+                        if let Some(found) = self.type_at(lang, &text, range.clone(), cx) {
+                            plan.kotlin_type = Some(found.ty);
+                            imports = found.imports;
+                        }
+                    }
+                    if let Err(message) = crate::index::introduce_property::check(&plan) {
+                        return fail(message, window, cx);
+                    }
+                    typed = plan.kotlin_type.is_some();
+                    kinds = plan.kinds.clone();
+                    (
+                        suggest_names(style, &named_after_type(&plan.source, plan.kotlin_type.as_deref()), &|n| taken.iter().any(|t| t == n)),
+                        plan.occurrences.len(),
+                        true,
+                        Box::new(move |text, r| introduce_property(text, &plan, r.all, &r.name, r.modifier, r.explicit_type, r.property)),
                     )
                 }
             },
@@ -2833,9 +2862,9 @@ impl FileEditor {
             return fail("Cannot perform refactoring without a type".into(), window, cx);
         }
         // In the editor (IntelliJ's default): the first name, renamed in place.
-        if kind != Introduce::Constant && crate::settings::Settings::get(cx).diff.refactor_in_editor {
+        if kind == Introduce::Property || kind != Introduce::Constant && crate::settings::Settings::get(cx).diff.refactor_in_editor {
             let Some(name) = suggestions.first().cloned() else { return };
-            let plan = Rc::new(in_place::InPlaceIntroduce { edit, name, suggestions: suggestions.clone(), imports, style, typed, occurrences, final_option: kind == Introduce::Variable });
+            let plan = Rc::new(in_place::InPlaceIntroduce { edit, name, suggestions: suggestions.clone(), imports, style, typed, occurrences, final_option: kind == Introduce::Variable, kinds });
             if occurrences < 2 {
                 return self.introduce_in_place(plan, false, window, cx);
             }

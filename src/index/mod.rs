@@ -43,6 +43,7 @@ pub mod xml_typed;
 pub mod dependencies;
 pub mod locals;
 pub mod introduce;
+pub mod introduce_property;
 pub mod name_suggestions;
 pub mod call_hierarchy;
 pub mod inline;
