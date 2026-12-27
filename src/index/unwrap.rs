@@ -97,7 +97,7 @@ pub fn unwrap_options(lang: Lang, text: &str, offset: usize) -> Vec<Unwrapping> 
         match n.kind() {
             "when_entry" | "switch_block_statement_group" | "switch_rule" => branch = Some(n),
             "when_expression" | "switch_expression" | "switch_statement" => {
-                let statement = n.parent().is_some_and(|p| matches!(p.kind(), "statements" | "control_structure_body" | "block" | "expression_statement"));
+                let statement = n.parent().is_some_and(|p| matches!(p.kind(), "statements" | "control_structure_body" | "block" | "constructor_body" | "expression_statement"));
                 let Some(b) = branch.take() else { continue };
                 let keyword = if n.kind() == "when_expression" { "when" } else { "switch" };
                 let remove = Unwrapping { edit: Intention { title: if keyword == "when" { "Remove 'when' branch".into() } else { "Remove 'case...'".into() }, ..remove_lines(text, b.byte_range()) }, affected: b.byte_range() };
@@ -178,7 +178,7 @@ pub fn unwrap_options(lang: Lang, text: &str, offset: usize) -> Vec<Unwrapping> 
                 out.extend(replace_with(text, n, &lines, format!("Unwrap '{name} {{...}}'")));
             }
             // Java's standalone `{ … }` inside a block.
-            "block" if lang == Lang::Java && n.parent().is_some_and(|p| matches!(p.kind(), "block" | "switch_block_statement_group")) => {
+            "block" if lang == Lang::Java && n.parent().is_some_and(|p| matches!(p.kind(), "block" | "constructor_body" | "switch_block_statement_group")) => {
                 out.extend(replace_with(text, n, &body_lines(text, n), "Unwrap braces".into()));
             }
             "function_declaration" | "method_declaration" | "class_body" => break,
@@ -267,6 +267,16 @@ mod tests {
         let options = unwrap_options(Lang::Java, java, java.find("c(y)").unwrap());
         assert_eq!(options.iter().map(|o| o.edit.title.as_str()).collect::<Vec<_>>(), ["Unwrap braces"]);
         assert_eq!(apply(java, &options[0]), java.replace("    {\n      int y = 1;\n      c(y);\n    }\n", "    int y = 1;\n    c(y);\n"));
+    }
+
+    #[test]
+    fn unwraps_in_a_java_constructor() {
+        let text = "class A {\n  A() {\n    {\n      c();\n    }\n    switch (x) {\n      case 1:\n        a();\n    }\n  }\n}\n";
+        let options = unwrap_options(Lang::Java, text, text.find("c()").unwrap());
+        assert_eq!(options.iter().map(|o| o.edit.title.as_str()).collect::<Vec<_>>(), ["Unwrap braces"]);
+        assert_eq!(apply(text, &options[0]), text.replace("    {\n      c();\n    }\n", "    c();\n"));
+        let options = unwrap_options(Lang::Java, text, text.find("a()").unwrap());
+        assert_eq!(options.iter().map(|o| o.edit.title.as_str()).collect::<Vec<_>>(), ["Unwrap 'switch...'", "Remove 'case...'"]);
     }
 
     #[test]

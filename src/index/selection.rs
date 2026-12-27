@@ -297,9 +297,10 @@ fn move_catch(text: &str, root: tree_sitter::Node, code: usize, sel: Range<usize
     Some(Some(swap(text, a, b, up, sel)))
 }
 
-/// A list of statements: a Kotlin body's `statements`, a Java `{ … }`.
+/// A list of statements: a Kotlin body's `statements`, a Java `{ … }`
+/// (a constructor's is a kind of its own).
 fn is_statement_list(n: tree_sitter::Node) -> bool {
-    matches!(n.kind(), "statements" | "block")
+    matches!(n.kind(), "statements" | "block" | "constructor_body")
 }
 
 /// A statement with blocks a statement can move into and out of.
@@ -623,6 +624,15 @@ mod tests {
         let (down, _) = mv(Lang::Java, java, "foo", false);
         assert_eq!(down, "class A {\n    void m() {\n        for (int i : xs) {\n            foo(1,\n                2);\n            e();\n        }\n    }\n}\n");
         assert_eq!(mv(Lang::Java, &down, "foo", true).0, java);
+        // A constructor's body is a block too.
+        let ctor = "class A {\n    A() {\n        a();\n        if (x) {\n            b();\n        }\n    }\n}\n";
+        let (down, _) = mv(Lang::Java, ctor, "a()", false);
+        assert_eq!(down, "class A {\n    A() {\n        if (x) {\n            a();\n            b();\n        }\n    }\n}\n");
+        assert_eq!(mv(Lang::Java, &down, "a()", true).0, ctor);
+        let ctor = "class A {\n    A() {\n        int x = 1;\n        foo(x,\n            2);\n    }\n}\n";
+        assert_eq!(mv(Lang::Java, ctor, "int x", false).0, "class A {\n    A() {\n        foo(x,\n            2);\n        int x = 1;\n    }\n}\n");
+        let edge = ctor.find("int x").unwrap();
+        assert!(move_statement(Some(Lang::Java), ctor, edge..edge, true).is_none());
         // A plain statement still swaps.
         let plain = "fun f() {\n    a()\n    b()\n}\n";
         assert_eq!(mv(Lang::Kotlin, plain, "a()", false).0, "fun f() {\n    b()\n    a()\n}\n");
