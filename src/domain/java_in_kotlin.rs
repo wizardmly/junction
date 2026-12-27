@@ -3,6 +3,8 @@
 //! (`JavaToKotlinClassMap`), written as IntelliJ shows them: `String!`,
 //! `(Mutable)List<String!>!`.
 
+use super::overrides::{Member, escaped};
+
 /// The property the getter `getter` is in Kotlin: `getText` → `text`,
 /// `getURL` → `url`, `isDirty` → `isDirty`; None when it isn't one's name.
 pub fn property(getter: &str) -> Option<String> {
@@ -70,8 +72,8 @@ impl Null {
         let name = annotation.trim_start_matches('@');
         let name = name.split('(').next().unwrap_or(name).trim();
         match name.rsplit('.').next().unwrap_or(name) {
-            "NonNull" | "NotNull" | "Nonnull" => Null::Never,
-            "Nullable" | "CheckForNull" => Null::Allowed,
+            "NonNull" | "NotNull" | "Nonnull" | "RecentlyNonNull" => Null::Never,
+            "Nullable" | "CheckForNull" | "RecentlyNullable" => Null::Allowed,
             _ => Null::Unsaid,
         }
     }
@@ -136,6 +138,48 @@ pub fn parameter(p: &str) -> String {
         Some(item) => format!("{before}vararg {name}: {}", shown_type(item.trim_end(), null)),
         None => format!("{before}{name}: {}", shown_type(ty, null)),
     }
+}
+
+/// A Java member as a Kotlin class overrides it, with IntelliJ's K2
+/// signatures: `annotations` are those of its declaration, which say
+/// whether it returns null.
+pub fn override_member(m: Member, annotations: &[String]) -> Member {
+    let null = annotations.iter().map(|a| Null::of(a)).find(|n| *n != Null::Unsaid).unwrap_or_default();
+    let ty = m.ty.as_deref().filter(|t| *t != "void").map(|t| override_type(t, null));
+    let params = m
+        .params
+        .iter()
+        .map(|p| {
+            let p = written(&parameter(p));
+            // Its annotations are left out, as their imports would be.
+            let mut p = p.as_str();
+            while p.starts_with('@') {
+                p = p.split_once(' ').map_or("", |(_, rest)| rest);
+            }
+            let (vararg, p) = p.strip_prefix("vararg ").map_or(("", p), |rest| ("vararg ", rest));
+            let Some((name, ty)) = p.split_once(": ") else { return p.to_owned() };
+            format!("{vararg}{}: {ty}", escaped(name))
+        })
+        .collect();
+    // Visibility is inherited; a method's own type parameters stay.
+    let keep = m.keep.iter().filter_map(|k| k.strip_prefix('<')?.strip_suffix('>')).map(|list| format!("<{}>", split(list).into_iter().map(type_parameter).collect::<Vec<_>>().join(", "))).collect();
+    Member { params, ty, keep, throws: None, through: None, ..m }
+}
+
+/// The Java type `ty` as an override writes it: what IntelliJ shows as
+/// `(Mutable)List<String!>!` is `List<String?>?`.
+pub fn override_type(ty: &str, null: Null) -> String {
+    written(&shown_type(ty, null))
+}
+
+fn written(shown: &str) -> String {
+    shown.replace("(Mutable)Map.(Mutable)Entry", "Map.Entry").replace("(Mutable)", "").replace("(out) ", "out ").replace('!', "?")
+}
+
+/// `T extends Base` as `T : Base?`; unbounded, it may be null too.
+fn type_parameter(p: &str) -> String {
+    let (name, bound) = p.split_once(" extends ").map_or((p.trim(), "Object"), |(name, bound)| (name.trim(), bound.split('&').next().unwrap_or(bound).trim()));
+    format!("{name} : {}", override_type(bound, Null::Unsaid))
 }
 
 fn primitive(ty: &str) -> Option<&'static str> {

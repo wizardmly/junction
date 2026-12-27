@@ -18,6 +18,7 @@ use crate::domain::completion::Overriding;
 use crate::domain::generate;
 use crate::domain::imports::ImportStyle;
 use crate::domain::imports;
+use crate::domain::{java_in_kotlin, kotlin_in_java};
 use crate::domain::overrides::{self as ov, Member, SuperType};
 
 /// The directory part of a project path.
@@ -60,32 +61,60 @@ pub fn super_members(index: &ProjectIndex, root: &Path, lang: Lang, from: &str, 
         let in_interface = symbol.kind == SymbolKind::Interface || header.split_whitespace().any(|w| w == "interface");
         // A Java default method reached through a direct superinterface.
         let through = through.or_else(|| (!kotlin && in_interface && direct.contains(&sup.name)).then(|| sup.name.clone()));
+        // A supertype is read in its own language, and a member of the
+        // other one rewritten in the class's.
+        let source_kotlin = entry.lang == Lang::Kotlin;
         for m in &entry.symbols {
             let owner = m.container.as_deref().and_then(|c| c.rsplit(['.', ':']).next());
             if owner != Some(sup.name.as_str()) || !matches!(m.kind, SymbolKind::Method | SymbolKind::Function | SymbolKind::Property) {
                 continue;
             }
-            let Some((member_header, has_body)) = member_header(&lines, m.line as usize, kotlin) else { continue };
-            let Some(mut member) = ov::member(&ov::substitute(&member_header, &map), kotlin, in_interface, has_body) else { continue };
-            member.doc = ov::doc_comment(&lines, m.line as usize);
-            member.through = through.clone();
-            // The classes its signature names as the supertype's file sees
-            // them; type arguments come from the class itself.
-            if let Some(declared) = ov::member(&member_header, kotlin, in_interface, has_body) {
-                member.imports = ov::type_names(&declared, kotlin)
-                    .into_iter()
-                    .filter(|name| !map.iter().any(|(p, _)| p == name))
-                    .filter_map(|name| qualified_name(index, root, &mut sources, &file_header, &name, family))
-                    .collect();
+            let Some((member_header, has_body)) = member_header(&lines, m.line as usize, source_kotlin) else { continue };
+            let Some(declared) = ov::member(&member_header, source_kotlin, in_interface, has_body) else { continue };
+            // What the signature names, as the supertype's file writes it
+            // (but with the class's language's types).
+            let rewrite = |d: Member, annotations: &[String]| match (source_kotlin, kotlin) {
+                (false, true) => vec![java_in_kotlin::override_member(d, annotations)],
+                (true, false) => kotlin_in_java::override_members(&d),
+                _ => vec![d],
+            };
+            let written: Vec<Member> = if source_kotlin == kotlin {
+                ov::member(&ov::substitute(&member_header, &map), kotlin, in_interface, has_body).into_iter().collect()
+            } else {
+                let annotations = annotations(&lines, m.line as usize, &member_header);
+                rewrite(declared.clone(), &annotations).into_iter().map(|c| substituted(c, &map)).collect()
+            };
+            let declared = rewrite(declared, &[]);
+            for mut member in written {
+                member.doc = ov::doc_comment(&lines, m.line as usize);
+                member.through = through.clone();
+                // The classes its signature names; type arguments come
+                // from the class itself.
+                if let Some(declared) = declared.iter().find(|d| d.name == member.name) {
+                    member.imports = ov::type_names(declared, kotlin)
+                        .into_iter()
+                        .filter(|name| !map.iter().any(|(p, _)| p == name))
+                        .filter_map(|name| {
+                            let found = qualified_name(index, root, &mut sources, &file_header, &name, family);
+                            if source_kotlin == kotlin { found } else { imported_across(&name, found, kotlin) }
+                        })
+                        .collect();
+                }
+                if kotlin && !member.is_abstract {
+                    bodies.entry(ov::signature_key(&member, true)).or_default().extend(roots.get(&sup.name).cloned());
+                }
+                out.push((sup.name.clone(), member));
             }
-            if kotlin && !member.is_abstract {
-                bodies.entry(ov::label(&member, true)).or_default().extend(roots.get(&sup.name).cloned());
-            }
-            out.push((sup.name.clone(), member));
         }
-        for next in ov::supertypes(&header, kotlin) {
+        for mut next in ov::supertypes(&header, source_kotlin) {
             if let Some(root) = roots.get(&sup.name).cloned() {
                 roots.entry(next.name.clone()).or_insert(root);
+            }
+            // Its type arguments too are written for the class.
+            if source_kotlin != kotlin {
+                for arg in &mut next.args {
+                    *arg = if kotlin { java_in_kotlin::override_type(arg, java_in_kotlin::Null::Unsaid) } else { kotlin_in_java::returned(&format!("{}?", arg.trim_end_matches('?'))) };
+                }
             }
             queue.push_back((next, map.clone(), path.to_owned(), through.clone()));
         }
@@ -93,9 +122,9 @@ pub fn super_members(index: &ProjectIndex, root: &Path, lang: Lang, from: &str, 
     out.extend(ov::root_members(kotlin));
     // The nearest declaration of each member.
     let mut seen = HashSet::new();
-    out.retain(|(_, m)| seen.insert(ov::label(m, kotlin)));
+    out.retain(|(_, m)| seen.insert(ov::signature_key(m, kotlin)));
     for (_, m) in &mut out {
-        m.ambiguous = bodies.get(&ov::label(m, kotlin)).is_some_and(|from| from.len() > 1);
+        m.ambiguous = bodies.get(&ov::signature_key(m, kotlin)).is_some_and(|from| from.len() > 1);
     }
     out
 }
@@ -355,6 +384,42 @@ fn qualified_name(index: &ProjectIndex, root: &Path, sources: &mut HashMap<Strin
     declared.then(|| format!("{}.{name}", header.package))
 }
 
+/// `m` with the class's type arguments for its supertype's parameters,
+/// which may already be marked nullable.
+fn substituted(mut m: Member, map: &[(String, String)]) -> Member {
+    let replace = |t: &String| ov::substitute(t, map).replace("??", "?");
+    m.params = m.params.iter().map(replace).collect();
+    m.ty = m.ty.as_ref().map(replace);
+    m.keep = m.keep.iter().map(replace).collect();
+    m
+}
+
+/// What to import for `name` in a signature rewritten from the other
+/// language, `found` being what the supertype's file means by it.
+fn imported_across(name: &str, found: Option<String>, kotlin: bool) -> Option<String> {
+    const COLLECTIONS: &[&str] = &["Collection", "Iterator", "List", "ListIterator", "Map", "Set"];
+    if kotlin {
+        // Kotlin has these without an import, as its own types.
+        return found.filter(|q| !q.starts_with("java.lang.") && !(q.starts_with("java.util.") && COLLECTIONS.contains(&name)));
+    }
+    found.or_else(|| {
+        if COLLECTIONS.contains(&name) {
+            Some(format!("java.util.{name}"))
+        } else if name.strip_prefix("Function").is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())) {
+            Some(format!("kotlin.jvm.functions.{name}"))
+        } else {
+            (name == "Unit").then(|| "kotlin.Unit".to_owned())
+        }
+    })
+}
+
+/// The annotations of the Java member declared at `line`: on the lines
+/// above it and before its name.
+fn annotations(lines: &[&str], line: usize, header: &str) -> Vec<String> {
+    let above = lines[..line.min(lines.len())].iter().rev().map(|l| l.trim()).take_while(|l| l.starts_with('@'));
+    above.chain([header.trim()]).flat_map(|l| ov::split_annotations(l).0).collect()
+}
+
 /// A member's declaration from its line to where its body or initializer
 /// starts, and whether it has one.
 fn member_header(lines: &[&str], line: usize, kotlin: bool) -> Option<(String, bool)> {
@@ -464,6 +529,78 @@ mod tests {
         let supers = |lang, header: &str| super_constructors(&index, &dir, lang, "a/C.java", header);
         assert_eq!(supers(Lang::Java, "public class C extends Animal implements Shape {"), Some(("Animal".into(), vec![vec!["String name".into()], vec!["String name".into(), "int age".into()]])));
         assert_eq!(supers(Lang::Kotlin, "class Dog : Round, Pet {"), Some(("Pet".into(), vec![vec!["name: String".into(), "age: Int".into()], vec!["n: Int".into()]])));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    fn project(name: &str, files: &[(&str, &str)]) -> (std::path::PathBuf, ProjectIndex) {
+        let dir = std::env::temp_dir().join(format!("junction-overrides-{name}-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        for (path, text) in files {
+            let full = dir.join(path);
+            std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+            std::fs::write(full, text).unwrap();
+        }
+        std::process::Command::new("git").args(["init", "-q"]).current_dir(&dir).output().unwrap();
+        let mut index = ProjectIndex::load(&dir);
+        index.update(&|_, _| {});
+        (dir, index)
+    }
+
+    /// IntelliJ's `overrideImplement` cases with Java supertypes.
+    #[test]
+    fn kotlin_overrides_java_members() {
+        let (dir, index) = project("kotlin-java", &[
+            ("foo/Intf.java", "package foo;\n\nimport java.util.List;\nimport foo.model.Item;\n\npublic interface Intf<K> {\n    void fooBar(int i, String[] s, Object foo);\n    <T extends K> T onTypingEvent();\n    List<Item> items(List<String> x, String... object);\n}\n"),
+            ("foo/model/Item.java", "package foo.model;\n\npublic class Item {}\n"),
+            ("foo/Screen.java", "package foo;\n\nimport androidx.annotation.NonNull;\nimport androidx.annotation.Nullable;\n\npublic class Screen extends Base<Integer> {\n    @Override\n    @SuppressWarnings(\"unused\")\n    protected void onCreate(@Nullable Bundle state) {}\n    @NonNull\n    public String title(@NonNull String s1, @Nullable String s2) { return s1; }\n}\n"),
+            ("foo/Base.java", "package foo;\n\npublic class Base<V> {\n    public V value(V fallback) { return fallback; }\n    public final void sealed() {}\n}\n"),
+        ]);
+        let written = |header: &str| {
+            let members = super_members(&index, &dir, Lang::Kotlin, "app/Impl.kt", header);
+            members.into_iter().filter(|(owner, _)| owner != "Any").map(|(_, m)| ov::generate(&m, true, "    ").lines().next().unwrap().to_owned()).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            written("class Impl : Intf<String> {"),
+            [
+                "override fun fooBar(i: Int, s: Array<out String?>?, foo: Any?) {",
+                "override fun <T : String?> onTypingEvent(): T? {",
+                "override fun items(x: List<String?>?, vararg `object`: String?): List<Item?>? {",
+            ]
+        );
+        assert_eq!(
+            written("class Impl : Screen() {"),
+            ["override fun onCreate(state: Bundle?) {", "override fun title(s1: String, s2: String?): String {", "override fun value(fallback: Int?): Int? {"]
+        );
+        let members = super_members(&index, &dir, Lang::Kotlin, "app/Impl.kt", "class Impl : Intf<String> {");
+        let items = &members.iter().find(|(_, m)| m.name == "items").unwrap().1;
+        assert_eq!(items.imports, ["foo.model.Item"]);
+        // What the class has, however it writes nullability, isn't offered.
+        let text = "class Impl : Screen() {\n    override fun onCreate(state: Bundle) {}\n}\n";
+        let info = class_at(Lang::Kotlin, text, text.find("override").unwrap(), "    ").unwrap();
+        let left: Vec<String> = undeclared(&index, &dir, Lang::Kotlin, "app/Impl.kt", &info, text).into_iter().map(|(_, m)| m.name).collect();
+        assert!(!left.contains(&"onCreate".to_owned()) && left.contains(&"title".to_owned()), "{left:?}");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn java_overrides_kotlin_members() {
+        let (dir, index) = project("java-kotlin", &[
+            ("lib/Shape.kt", "package lib\n\ninterface Shape<T> {\n    var name: String\n    fun area(scale: Int, items: List<T>): Double\n    fun <R : Any> map(f: (T) -> R)\n    suspend fun load()\n}\n"),
+        ]);
+        let members = super_members(&index, &dir, Lang::Java, "app/Circle.java", "public class Circle implements Shape<String> {");
+        let ours: Vec<&Member> = members.iter().filter(|(owner, _)| owner == "Shape").map(|(_, m)| m).collect();
+        let written: Vec<String> = ours.iter().map(|m| ov::generate(m, false, "    ").lines().nth(1).unwrap().to_owned()).collect();
+        assert_eq!(
+            written,
+            [
+                "public String getName() {",
+                "public void setName(String value) {",
+                "public double area(int scale, List<String> items) {",
+                "public <R> void map(Function1<? super String, ? extends R> f) {",
+            ]
+        );
+        assert_eq!(ours[2].imports, ["java.util.List"]);
+        assert_eq!(ours[3].imports, ["kotlin.jvm.functions.Function1"]);
         std::fs::remove_dir_all(dir).ok();
     }
 }

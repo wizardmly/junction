@@ -3,6 +3,8 @@
 //! (`KotlinToJavaTypeMap`), written as IntelliJ shows them:
 //! `setTopics(List<Topic> value)`.
 
+use super::overrides::{Member, MemberKind};
+
 /// The getter of the property `name`: `title` → `getTitle`, `isRead` as it
 /// is.
 pub fn getter(name: &str) -> String {
@@ -193,6 +195,39 @@ pub fn parameters(list: &str, open: &[String]) -> Vec<(String, bool)> {
         Some((format!("{ty}{} {}", if vararg { "..." } else { "" }, name.trim()), default))
     };
     written.filter_map(one).collect()
+}
+
+/// A Kotlin member as a Java class overrides it: a property by its
+/// accessors. None of a `suspend` function, whose signature Java can't
+/// be given, nor of a property that doesn't say its type.
+pub fn override_members(m: &Member) -> Vec<Member> {
+    if m.keep.iter().any(|k| k == "suspend") {
+        return Vec::new();
+    }
+    let visibility = if m.keep.iter().any(|k| k == "protected") { "protected" } else { "public" };
+    // Its own type parameters, which take a subclass of their bound.
+    let mut open: Vec<String> = Vec::new();
+    let generics = m.keep.iter().filter_map(|k| k.strip_prefix('<')?.strip_suffix('>')).map(|list| {
+        open.extend(split(list, ",").into_iter().map(|p| p.split(':').next().unwrap_or(p).trim().trim_start_matches("reified ").to_owned()));
+        let one = |p: &str| {
+            let (name, bound) = p.split_once(':').map_or((p.trim(), ""), |(n, b)| (n.trim(), b.trim()));
+            let name = name.trim_start_matches("reified ");
+            if matches!(bound, "" | "Any" | "Any?") { name.to_owned() } else { format!("{name} extends {}", returned(&format!("{bound}?"))) }
+        };
+        format!("<{}>", split(list, ",").into_iter().map(one).collect::<Vec<_>>().join(", "))
+    });
+    let keep: Vec<String> = std::iter::once(visibility.to_owned()).chain(generics).collect();
+    let java = |name: String, params: Vec<String>, ty: String| Member { name, params, ty: Some(ty), kind: MemberKind::Fun, keep: keep.clone(), through: None, ..m.clone() };
+    if m.kind == MemberKind::Fun {
+        let params = parameters(&format!("({})", m.params.join(", ")), &open).into_iter().map(|(p, _)| p).collect();
+        return vec![java(m.name.clone(), params, m.ty.as_deref().map_or_else(|| "void".to_owned(), returned))];
+    }
+    let Some(ty) = m.ty.as_deref() else { return Vec::new() };
+    let mut out = vec![java(getter(&m.name), Vec::new(), returned(ty))];
+    if m.kind == MemberKind::Var {
+        out.push(java(setter(&m.name), vec![format!("{} value", parameter(ty, &[]))], "void".to_owned()));
+    }
+    out
 }
 
 /// `text` at each `by` outside of brackets.

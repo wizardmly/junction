@@ -1110,6 +1110,7 @@ IntelliJ 的 Code › Override Methods（Ctrl+O）和 Implement Methods（Ctrl+I
 | 重载区分：已有成员按名字和参数类型比较（`a.b.C` 与 `C` 视为同一类型，参数名不算），类里已覆盖 `f(x: Int)` 时 `f(s: String)` 仍在列表里 | ✅ |
 | Kotlin `super<Interface>` 限定：类有多个直接超类型时，调用直接超类型的成员写成 `super<Base>.f(s)` / `super<Greeter>.hello()`（同名成员来自多个超类型时不写会编译不过） | ✅ |
 | Java 的 Insert @Override 选项（对话框列表下方，默认勾选） | ✅ |
+| 父类型是另一种语言（2026-12-27）：按父类型自己的语言解析，再转成当前类的写法，补全和对话框都生效。Kotlin 继承 Java 照 IntelliJ K2 的签名：没有注解的引用类型可空（`s: Array<out String?>?`、`List<String?>?`），`@NonNull` / `@Nullable`（含 `@RecentlyNonNull` 等）决定是否带 `?`，基本类型是 `Int` 等，`String...` 是 `vararg`，不写 `public` / `protected`，关键字参数名加反引号，泛型方法写成 `<T : Base?>`（以前这些成员全部缺失，只列得出 `Any` 的三个，例如 `Activity.onCreate`）。Java 实现 Kotlin：类型按 Java 写（`double area(int scale, List<String> items)`），属性是 getter / setter，需要时加 `java.util.List`、`kotlin.jvm.functions.Function1` 等 import（以前写出错误的签名）。顺带修正：Kotlin 泛型方法的重写保留 `<T>`；判断是否已声明、去重不看可空性和返回类型。没做：Java 重写 Kotlin 成员时不加 `@NotNull` / `@Nullable`，不列 `suspend` 函数；Java 原始类型（`List` 不带实参）不补 `<*>` | ✅ Linux 实测，Windows 需真机验证 |
 | 顺带修正：超类型同名时（如两个文件里都有 `Base`），以前取索引里的第一个，可能列出别人的成员；现在依次优先同一文件、同一目录（同包），父类的父类从声明它的文件出发找 | ✅ |
 | 签名里类型的 import：生成的签名用到的类（参数、返回值、`throws`）按超类型所在文件的 import 或它的包找到全名，当前文件看不到的（不同包、没导入、不是 `.*` 或默认导入）就在同一次编辑里加上 import；类型参数换成的实参来自当前类，不另外导入。代码：`ov::type_names`、`index::overrides::qualified_name` | ✅ |
 | Copy JavaDoc 选项（Kotlin / Java 对话框都有，默认不勾）：勾上后把超类型成员上方的 `/** … */` 文档注释（跳过注解）复制到生成的成员前面 | ✅ |
