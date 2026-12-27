@@ -2,11 +2,11 @@
 id: java-postfix-field-iop
 title: Java 后缀补全 field / iop 和 try、twr 的剩余行为
 features: [Live Templates]
-status: open
-owner:
-branch:
+status: claimed
+owner: Claude（项目线程）/ 替 Megan 干活
+branch: task/java-postfix-field-iop
 pr:
-claimed:
+claimed: 2026-12-27
 files: [src/domain/postfix_templates.rs, src/ui/file_editor/postfix.rs, src/index/postfix.rs]
 ---
 
