@@ -682,6 +682,10 @@ struct Open {
     header: bool,
     /// A `{`, not a `(` or `[`.
     brace: bool,
+    /// A Kotlin lambda's parameters on their own lines, up to its `->`.
+    params: bool,
+    /// An `if (` or `while (`.
+    condition: bool,
     /// A class's (or object's, enum's…) body: its blank lines are in
     /// declarations.
     declarations: bool,
@@ -2240,9 +2244,14 @@ fn reformat_pass(flavor: Flavor, text: &str, only: Option<Range<usize>>, indents
         if let Some(col) = bracket_col {
             closed_to = Some(col);
         }
+        // The `->` that ends a lambda's parameters: its body starts.
+        let params_end = trimmed == "->" && stack.last().is_some_and(|open| open.params);
+        if let Some(open) = stack.last_mut().filter(|_| params_end) {
+            open.params = false;
+        }
         let mut indent = match (closed_to, stack.last()) {
             (Some(line_indent), _) => line_indent,
-            (None, Some(open)) => open.content + if open.case_body { step } else { 0 },
+            (None, Some(open)) => open.content + if open.case_body || open.params { step } else { 0 },
             (None, None) => 0,
         };
         let code_start = trimmed;
@@ -2267,7 +2276,7 @@ fn reformat_pass(flavor: Flavor, text: &str, only: Option<Range<usize>>, indents
             // line, or an operator ending the line before. Kotlin's
             // official style continues by one indent, binary operators by
             // two; Java by two.
-            arrow = kotlin && code_start.starts_with("->");
+            arrow = kotlin && code_start.starts_with("->") && !params_end;
             let type_operator = kotlin && ["as ", "as? "].iter().any(|op| code_start.starts_with(op));
             let reason = if (code_start.starts_with('.') && !code_start.starts_with("..") && !code_start[1..].starts_with(|c: char| c.is_ascii_digit())) || code_start.starts_with("?.") {
                 Reason::Chain
@@ -2276,6 +2285,8 @@ fn reformat_pass(flavor: Flavor, text: &str, only: Option<Range<usize>>, indents
             } else if arrow {
                 // A `when` branch's arrow on its own line: one indent.
                 Reason::Elvis
+            } else if kotlin && code_start.starts_with("by ") {
+                Reason::Binary
             } else if type_operator {
                 // `as Foo` under a call chain stays beside it.
                 if previous.as_ref().is_some_and(|p| p.reason == Reason::Chain) { Reason::Chain } else { Reason::Binary }
@@ -2290,20 +2301,20 @@ fn reformat_pass(flavor: Flavor, text: &str, only: Option<Range<usize>>, indents
             } else if flavor == Flavor::Java && (code_start.starts_with("throws ") || starts_supertype_list(code_start)) {
                 // Throws keyword / Extends keyword on next line: the header goes on.
                 Reason::Header
-            } else if kotlin && (["get(", "get() ", "set(", "private set", "protected set", "internal set"].iter().any(|a| code_start.starts_with(a)) || code_start == "get()") {
+            } else if kotlin && (accessor(after_annotations(code_start)) || code_start.starts_with('@') && after_annotations(code_start).is_empty() && raw[ix + 1..].iter().map(|l| after_annotations(l.trim())).find(|l| !l.is_empty() && !l.starts_with("//")).is_some_and(accessor)) {
                 // A Kotlin property's accessors sit under it.
                 Reason::Accessor
             } else {
                 match &previous {
                     Some(p) if !p.opened && p.depth == stack.len() => {
                         let prev = p.code.as_str();
-                        if prev.ends_with("&&") || prev.ends_with("||") || kotlin && ends_with_infix(prev) {
+                        if prev.ends_with("&&") || prev.ends_with("||") || ends_with_comparison(prev) || kotlin && ends_with_infix(prev) {
                             Reason::Binary
                         } else if prev.ends_with('=') && !prev.ends_with("==") || kotlin && prev.ends_with("->") {
                             Reason::Assign
                         } else if ends_with_operator(prev) {
                             Reason::Operator
-                        } else if kotlin && prev.ends_with(':') && !prev.ends_with("::") || (p.reason == Reason::Header || kotlin && supertypes_wrapped(prev) || flavor == Flavor::Java && java_header_list(prev)) && prev.ends_with(',') {
+                        } else if kotlin && prev.ends_with(':') && !prev.ends_with("::") || (p.reason == Reason::Header || kotlin && (supertypes_wrapped(prev) || prev.strip_prefix(')').is_some_and(|rest| rest.trim_start().starts_with(':'))) || flavor == Flavor::Java && java_header_list(prev)) && prev.ends_with(',') {
                             Reason::Header
                         } else if flavor == Flavor::Groovy && prev.ends_with(',') && stack.last().is_none_or(|o| o.brace) {
                             // A command's arguments without parentheses:
@@ -2321,7 +2332,7 @@ fn reformat_pass(flavor: Flavor, text: &str, only: Option<Range<usize>>, indents
                     // continuation; the operands after line up with it.
                     Some(p) if p.opened && p.depth == stack.len() && flavor == Flavor::Java => {
                         let prev = p.code.as_str();
-                        if prev.ends_with("&&") || prev.ends_with("||") || java_ternary_end(prev) {
+                        if prev.ends_with("&&") || prev.ends_with("||") || ends_with_comparison(prev) || java_ternary_end(prev) {
                             in_opened = true;
                             Reason::Binary
                         } else if ends_with_operator(prev) {
@@ -2334,6 +2345,9 @@ fn reformat_pass(flavor: Flavor, text: &str, only: Option<Range<usize>>, indents
                     _ => Reason::None,
                 }
             };
+            // Kotlin's `if (a ||` … operands stay level (IntelliJ's
+            // `suppressBinaryExpressionIndent`).
+            let reason = if kotlin && matches!(reason, Reason::Binary | Reason::Operator) && stack.last().is_some_and(|o| o.condition) { Reason::None } else { reason };
             // `&& b` first in a bracket the line before opened: likewise.
             if flavor == Flavor::Java && matches!(reason, Reason::Binary | Reason::Operator) && previous.as_ref().is_some_and(|p| p.opened && p.depth == stack.len()) {
                 in_opened = true;
@@ -2522,6 +2536,11 @@ fn reformat_pass(flavor: Flavor, text: &str, only: Option<Range<usize>>, indents
         } else {
             apply_brackets(&mut stack, &info.brackets, leading_closers, ix, indent, indent, cont, step, None, [false, false, false, false, flat_top, false, false, false], text_line, &bodies[ix], flavor == Flavor::Java, bracket_sizes);
         }
+        if kotlin && is_code_line && stack.len() > depth && lambda_parameter_lines(&raw, &lines, ix) {
+            if let Some(open) = stack.last_mut() {
+                open.params = true;
+            }
+        }
         // Ensure right margin is not exceeded: a block comment's or Javadoc's
         // line past the margin breaks at a space (the comment alone on it).
         let mut line_out = line_out;
@@ -2582,7 +2601,7 @@ fn reformat_pass(flavor: Flavor, text: &str, only: Option<Range<usize>>, indents
                 line_reasons[ix] = if continued == Reason::None { closer_reason } else { continued };
                 let starts_if = code.starts_with("if ") || code.starts_with("else if ");
                 let if_indent = if starts_if { Some(indent) } else { previous.as_ref().filter(|_| body_line).and_then(|p| p.if_indent) };
-                previous = Some(Previous { code: code_text.trim_end().to_owned(), opened: stack.len() > depth, depth: stack.len(), reason: continued, indent, head, if_indent, line: out.last().cloned().unwrap_or_default(), closer_reason });
+                previous = Some(Previous { code: code_text.trim_end().to_owned(), opened: stack.len() > depth || params_end, depth: stack.len(), reason: continued, indent, head, if_indent, line: out.last().cloned().unwrap_or_default(), closer_reason });
             }
             // A `case …:` label: what follows is its body.
             let in_case_list = case_list.is_some();
@@ -3040,7 +3059,7 @@ fn group_declarations(out: &mut [String], choppable: &[bool], align: [bool; 4]) 
 /// `for (…)`, `while (…)`, `do`; or ends with Kotlin's `if (…)`
 /// expression: `return if (…)`, `val x = if (…)`.
 fn statement_head(code: &str) -> bool {
-    if head_at_start(code) {
+    if head_at_start(code) || code.ends_with(" else") {
         return true;
     }
     code.match_indices("if").any(|(i, _)| {
@@ -7440,7 +7459,7 @@ fn apply_brackets(stack: &mut Vec<Open>, brackets: &[(usize, char)], skip: usize
                 } else {
                     base + if array { cont } else { step }
                 };
-                stack.push(Open { line_indent: base, content, line, case_body: false, header: false, brace: true, declarations, bracket: None })
+                stack.push(Open { line_indent: base, content, line, case_body: false, header: false, brace: true, params: false, condition: false, declarations, bracket: None })
             }
             '(' | '[' => {
                 // Java's Align when multiline for a call: under its first argument.
@@ -7481,8 +7500,9 @@ fn apply_brackets(stack: &mut Vec<Open>, brackets: &[(usize, char)], skip: usize
                     first_paren = false;
                 }
                 let header = *c == '(' && header_paren(text.get(..*at).unwrap_or(""));
+                let condition = *c == '(' && matches!(last_word(text.get(..*at).unwrap_or("").trim_end()), "if" | "while");
                 let bracket = (align_brackets && *c == '(').then(|| text.get(..*at).unwrap_or("")).filter(|before| is_call_or_declaration(before) && !annotation_paren(before) && !creates(before)).map(|_| text[..*at].chars().count());
-                stack.push(Open { line_indent, content, line, case_body: false, header, brace: false, declarations: false, bracket });
+                stack.push(Open { line_indent, content, line, case_body: false, header, brace: false, params: false, condition, declarations: false, bracket });
             }
             _ => {
                 if let Some(open) = stack.pop() {
@@ -7751,7 +7771,7 @@ fn normalize(line: &str, info: &Line, lead: usize, flavor: Flavor, closes_header
                 }
                 continue;
             }
-            '+' | '-' | '*' | '/' | '%' if flavor != Flavor::Groovy && arithmetic(&chars, k, &is_code, &out) => {
+            '+' | '-' | '*' | '/' | '%' if flavor != Flavor::Groovy && arithmetic(&chars, k, &is_code, &out, kotlin) => {
                 // A binary `a + b`: spaced or not as the setting says, but
                 // never so that `a - -b` runs together into `--`.
                 let spaced = spaces.around(&c.to_string());
@@ -8135,7 +8155,7 @@ fn unary(chars: &[(usize, char)], k: usize, is_code: &dyn Fn(usize) -> bool, out
     let before = out.trim_end();
     let last = before.chars().last();
     let word = last_word(before);
-    let keyword = matches!(word, "return" | "else" | "if" | "while" | "throw" | "case" | "yield" | "assert" | "default") || kotlin && matches!(word, "in" | "is" | "when" | "to" | "until" | "downTo" | "step" | "and" | "or" | "as");
+    let keyword = keyword_before_sign(before, word, kotlin);
     let cast = last == Some(')') && sign_after_paren(before);
     let operand = last.is_some_and(|l| l.is_alphanumeric() || matches!(l, '_' | ')' | ']' | '}' | '"' | '\'' | '`' | '!')) && !keyword && !cast || before.ends_with("++") || before.ends_with("--");
     match c {
@@ -8190,10 +8210,23 @@ fn unclosed_brace(text: &str) -> bool {
     false
 }
 
+/// Whether a sign after `word`, the last of `before`, is a prefix one:
+/// `return -x`, `x to -1`. Java's `case` and `default` are Kotlin names, and
+/// an infix function's name (`step`, `to`) is one only after its receiver.
+fn keyword_before_sign(before: &str, word: &str, kotlin: bool) -> bool {
+    match word {
+        "return" | "else" | "if" | "while" | "throw" => true,
+        "case" | "yield" | "assert" | "default" | "new" | "instanceof" | "do" => !kotlin,
+        "in" | "is" | "when" | "as" => kotlin,
+        "to" | "until" | "downTo" | "step" | "and" | "or" => kotlin && ends_with_infix(before),
+        _ => false,
+    }
+}
+
 /// Whether the `+ - * / %` at `k` is a binary operator on its own (not
 /// `++`, `+=`, `->`, a sign, `1e-5`, `<*>`, `import a.*`): what the code
 /// before it ends with is an operand, not a keyword.
-fn arithmetic(chars: &[(usize, char)], k: usize, is_code: &dyn Fn(usize) -> bool, out: &str) -> bool {
+fn arithmetic(chars: &[(usize, char)], k: usize, is_code: &dyn Fn(usize) -> bool, out: &str, kotlin: bool) -> bool {
     let c = chars[k].1;
     let at = |n: isize| chars.get(k.checked_add_signed(n)?).filter(|(j, _)| is_code(*j)).map(|(_, ch)| *ch);
     let next = at(1);
@@ -8211,8 +8244,7 @@ fn arithmetic(chars: &[(usize, char)], k: usize, is_code: &dyn Fn(usize) -> bool
     if matches!(c, '+' | '-') && number && (word.ends_with(['e', 'E']) && !word.starts_with("0x") || word.ends_with(['p', 'P'])) {
         return false;
     }
-    const KEYWORDS: &[&str] = &["return", "case", "else", "in", "is", "throw", "yield", "when", "if", "while", "do", "to", "until", "downTo", "step", "and", "or", "assert", "default", "new", "instanceof", "as"];
-    if KEYWORDS.contains(&word) {
+    if keyword_before_sign(before, word, kotlin) {
         return false;
     }
     !(last == ')' && sign_after_paren(before))
@@ -8333,6 +8365,72 @@ fn ends_with_infix(line: &str) -> bool {
     // An operand, not `return step` or `val to`.
     let previous = before.rsplit(|c: char| !c.is_alphanumeric() && c != '_').next().unwrap_or("");
     before.ends_with(|c: char| c.is_alphanumeric() || matches!(c, '_' | ')' | ']' | '}' | '?')) && !["return", "throw", "else", "val", "var", "fun", "class", "object", "by", "in"].contains(&previous)
+}
+
+/// Whether line `ix` opens a lambda whose parameters are on the lines
+/// below, up to a `->` on its own line (`combine(a, b) {` / `x,` / `y,` /
+/// `->`), not a `when` with such branches.
+fn lambda_parameter_lines(raw: &[&str], lines: &[Line], ix: usize) -> bool {
+    let code = |j: usize| raw[j].split("//").next().unwrap_or("").trim();
+    let head = code(ix);
+    if !head.ends_with('{') || head.contains("when (") || head.ends_with("when {") {
+        return false;
+    }
+    let mut depth = 0i32;
+    let mut parameters = false;
+    // A parameter without its `,`: only the last.
+    let mut last = false;
+    for j in ix + 1..raw.len() {
+        let line = code(j);
+        if line.is_empty() || lines[j].starts_in.is_some_and(|s| s != State::Code) {
+            continue;
+        }
+        if depth == 0 && line == "->" {
+            return parameters;
+        }
+        if last {
+            return false;
+        }
+        for (_, c) in &lines[j].brackets {
+            depth += if matches!(c, '(' | '[' | '{') { 1 } else { -1 };
+        }
+        if depth < 0 {
+            return false;
+        }
+        if depth == 0 {
+            parameters = true;
+            last = !line.ends_with(',');
+        }
+    }
+    false
+}
+
+fn ends_with_comparison(line: &str) -> bool {
+    ["==", "!=", "<=", ">=", " <", " >"].iter().any(|op| line.ends_with(op))
+}
+
+/// A Kotlin property's `get()` / `set(…)`.
+fn accessor(code: &str) -> bool {
+    ["get(", "set(", "private set", "protected set", "internal set"].iter().any(|a| code.starts_with(a))
+}
+
+/// The line after the annotations that start it: `@Composable get() = x`.
+fn after_annotations(code: &str) -> &str {
+    let mut rest = code;
+    while let Some(after) = rest.strip_prefix('@') {
+        let name = after.find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '.' | ':'))).unwrap_or(after.len());
+        rest = &after[name..];
+        if rest.starts_with('(') {
+            let mut depth = 0;
+            let close = rest.find(|c: char| {
+                depth += i32::from(c == '(') - i32::from(c == ')');
+                depth == 0
+            });
+            rest = close.map_or("", |at| &rest[at + 1..]);
+        }
+        rest = rest.trim_start();
+    }
+    rest
 }
 
 fn ends_with_operator(line: &str) -> bool {
@@ -8603,6 +8701,54 @@ mod tests {
     fn when_branch_with_if_is_one_entry() {
         let text = "val s = when (x) {\n1 ->\nif (a) b\nelse c\nelse -> d\n}";
         assert_eq!(kt(text), "val s = when (x) {\n    1 ->\n        if (a) b\n        else c\n\n    else -> d\n}");
+    }
+
+    /// IntelliJ's `LambdaParameterList` trailing comma test data.
+    #[test]
+    fn lambda_parameters_on_their_own_lines() {
+        for text in [
+            "val x = {\n        x: Comparable<Comparable<Number>>,\n        y: String,\n    ->\n    println(\"1\")\n}",
+            "fun f() {\n    combine(a, b) {\n            (x, y),\n            z,\n        ->\n        use(z)\n    }\n}",
+            "val x: (Pair<Int, Int>, Int) -> Unit = {\n        (\n            x,\n            y,\n        ),\n        z,\n    ->\n    println(x)\n}",
+            "val s = when (x) {\n    A,\n    B,\n        ->\n        1\n}",
+        ] {
+            let flat: Vec<&str> = text.lines().map(str::trim).collect();
+            assert_eq!(kt(&flat.join("\n")), text);
+        }
+    }
+
+    #[test]
+    fn conditions_keep_their_operands_level() {
+        for text in [
+            "fun f() {\n    if (a ||\n        b != c ||\n        d\n    ) {\n        g()\n    }\n}",
+            "fun f() {\n    if (\n        a ||\n        b ||\n        c\n    ) {\n        g()\n    } else if (d &&\n        e &&\n        f\n    ) {\n        h()\n    }\n}",
+            "fun f() {\n    while (a\n        && b\n        && c\n    ) {\n        g()\n    }\n    val x = foo(\n        a &&\n                b,\n    )\n}",
+        ] {
+            let flat: Vec<&str> = text.lines().map(str::trim).collect();
+            assert_eq!(kt(&flat.join("\n")), text);
+        }
+    }
+
+    #[test]
+    fn continuations_after_comparisons_and_by() {
+        for text in [
+            "fun f() {\n    val a = it.className ==\n            receiver.name\n    val b = size >\n            limit\n    val currentRoute\n            by state.collect()\n}",
+            "class A(\n    val x: Int,\n) : Node(),\n    DrawModifierNode {\n    val y = 1\n}",
+            "fun f() {\n    val x = if (a) b else\n        c(d)\n    g()\n}",
+            "private val shapes: Shapes\n    @Composable\n    get() = MaterialTheme.shapes\n\nval title: TextStyle\n    @Composable get() = TextStyle(\n        size = 1,\n    )",
+        ] {
+            let flat: Vec<&str> = text.lines().map(str::trim).collect();
+            assert_eq!(kt(&flat.join("\n")), text);
+        }
+    }
+
+    #[test]
+    fn signs_after_names_that_are_java_keywords() {
+        for text in ["val medium = default + tiny", "val b = step - 1", "val c = a to -1", "val d = x step -1", "val e = assert * 2", "fun f() = return -x"] {
+            assert_eq!(kt(text), text);
+        }
+        assert_eq!(kt("val m = default+tiny"), "val m = default + tiny");
+        assert_eq!(java("int x() default -1;"), "int x() default -1;");
     }
 
     #[test]
