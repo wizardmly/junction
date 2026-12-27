@@ -42,6 +42,13 @@ pub enum ShelfEvent {
 
 impl EventEmitter<ShelfEvent> for ShelfView {}
 
+gpui_kit::actions!(shelf_view, [UnshelveSilently]);
+const CONTEXT: &str = "Shelf";
+
+pub fn init(cx: &mut App) {
+    cx.bind_keys([gpui_kit::KeyBinding::new("secondary-alt-u", UnshelveSilently, Some(CONTEXT))]);
+}
+
 pub struct ShelfView {
     model: Entity<RepoModel>,
     shelves: Vec<Shelf>,
@@ -53,6 +60,8 @@ pub struct ShelfView {
     selected: Option<String>,
     show_deleted: bool,
     files: Entity<TreeState>,
+    /// The shelf list's, for the view's shortcuts once a row is clicked.
+    focus: gpui_kit::FocusHandle,
     kinds: HashMap<String, FileChangeKind>,
     old_paths: HashMap<String, String>,
     last_file: Option<SharedString>,
@@ -87,6 +96,7 @@ impl ShelfView {
             selected: None,
             show_deleted: false,
             files,
+            focus: cx.focus_handle(),
             kinds: HashMap::new(),
             old_paths: HashMap::new(),
             last_file: None,
@@ -342,6 +352,13 @@ impl ShelfView {
         self.unshelve_to(shelf, keep, None, cx);
     }
 
+    /// Ctrl+Alt+U: straight into the active changelist, no dialog. The shelf
+    /// stays, as with IntelliJ's "Remove successfully applied files from
+    /// the shelf" off, its default.
+    fn unshelve_silently(&mut self, cx: &mut Context<Self>) {
+        self.unshelve(true, cx);
+    }
+
     /// Unshelves `shelf`, filing its files into `changelist` when given.
     fn unshelve_to(&mut self, shelf: Shelf, keep: bool, changelist: Option<String>, cx: &mut Context<Self>) {
         let Some(repository) = self.owner_repository(cx) else { return };
@@ -473,6 +490,7 @@ impl ShelfView {
             .when(selected, |el| el.bg(palette.selection))
             .when(!selected, |el| el.hover(|s| s.bg(palette.hover)))
             .on_click(cx.listener(move |this, event: &gpui_kit::ClickEvent, window, cx| {
+                window.focus(&this.focus, cx);
                 this.select(Some(id.clone()), cx);
                 if event.click_count() == 2 && !deleted {
                     this.unshelve_dialog(window, cx);
@@ -487,7 +505,7 @@ impl ShelfView {
                     }
                 })
             })
-            .context_menu(move |menu, _, _| {
+            .context_menu(move |menu, _, cx| {
                 let entity = menu_entity.clone();
                 let id = menu_id.clone();
                 let act = move |f: fn(&mut ShelfView, &mut Window, &mut Context<ShelfView>)| {
@@ -503,6 +521,7 @@ impl ShelfView {
                     }
                 };
                 menu.item(PopupMenuItem::new("Unshelve…").on_click(act(|this, window, cx| this.unshelve_dialog(window, cx))))
+                    .item(crate::ui::file_menus::action_entry("Unshelve Silently", "shelf_view::UnshelveSilently", cx).on_click(act(|this, _, cx| this.unshelve_silently(cx))))
                     .item(PopupMenuItem::new("Unshelve and Keep in Shelf").on_click(act(|this, _, cx| this.unshelve(true, cx))))
                     .separator()
                     .when(deleted, |menu| menu.item(PopupMenuItem::new("Restore").on_click(act(|this, _, cx| this.restore(cx)))))
@@ -623,6 +642,9 @@ impl Render for ShelfView {
 
         v_flex()
             .size_full()
+            .key_context(CONTEXT)
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &UnshelveSilently, _, cx| this.unshelve_silently(cx)))
             .child(
                 h_flex()
                     .h(px(crate::ui::common::toolbar_height()))

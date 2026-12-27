@@ -501,6 +501,8 @@ impl LogView {
             .on_action(cx.listener(Self::on_select_all))
             .on_action(cx.listener(Self::on_copy_revision))
             .on_action(cx.listener(Self::on_go_to_hash))
+            .on_action(cx.listener(Self::on_go_to_parent))
+            .on_action(cx.listener(Self::on_go_to_child))
             .on_action(cx.listener(Self::on_show_diff))
             .flex_1()
             .min_h_0()
