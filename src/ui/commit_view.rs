@@ -1697,6 +1697,9 @@ impl CommitView {
 
 impl Render for CommitView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.model.read(cx).unversioned() {
+            return crate::ui::vcs_empty_state::commit(&self.model, cx).into_any_element();
+        }
         let commit_area = Settings::get(cx).non_modal_commit || self.in_dialog;
         v_flex()
             .key_context(CONTEXT)
@@ -1716,5 +1719,6 @@ impl Render for CommitView {
             .child(self.render_toolbar(cx))
             .child(self.render_tree(cx))
             .when(commit_area, |el| el.child(self.render_commit_area(window, cx)))
+            .into_any_element()
     }
 }

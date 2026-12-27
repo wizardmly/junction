@@ -360,8 +360,13 @@ pub fn open_cloned(model: Entity<RepoModel>, dir: PathBuf, window: &mut Window, 
     });
 }
 
-/// Create Git Repository: pick a folder and `git init` it.
+/// Create Git Repository: the open project's folder, when it has no version
+/// control; else pick a folder. Then `git init` it.
 pub fn init(model: Entity<RepoModel>, cx: &mut App) {
+    let project = { let m = model.read(cx); m.project_root().filter(|_| m.unversioned()).map(std::path::Path::to_path_buf) };
+    if let Some(dir) = project {
+        return model.update(cx, |m, cx| m.init_repository(dir, cx));
+    }
     let receiver = cx.prompt_for_paths(PathPromptOptions {
         files: false,
         directories: true,

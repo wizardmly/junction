@@ -377,7 +377,12 @@ pub(super) fn main_menu(
         menu.action_context(f.clone()).menu("SDK Manager", Box::new(OpenSdkManager)).menu("Device Manager", Box::new(ToggleDeviceManagerWindow)).menu("Layout Inspector", Box::new(ToggleLayoutInspectorWindow)).menu("Profiler", Box::new(ToggleProfilerWindow)).menu("App Inspection", Box::new(ToggleAppInspectionWindow))
     });
     let (e, f) = (entity.clone(), focus.clone());
-    let menu = menu.submenu("Git", window, cx, move |menu, window, cx| {
+    // Without version control the menu only offers to set it up.
+    let unversioned = entity.read(cx).model.read(cx).unversioned();
+    let menu = menu.submenu(if unversioned { "VCS" } else { "Git" }, window, cx, move |menu, window, cx| {
+        if unversioned {
+            return menu.item(PopupMenuItem::new("Create Git Repository…").on_click(model_op(&e, |model, _, cx| clone_dialog::init(model, cx))));
+        }
         let e2 = e.clone();
         let e3 = e.clone();
         let f2 = f.clone();

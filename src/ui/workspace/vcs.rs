@@ -202,6 +202,9 @@ impl Workspace {
 
     pub(super) fn on_commit(&mut self, _: &CommitChanges, window: &mut Window, cx: &mut Context<Self>) {
         crate::ui::file_editor::documents::save_all_documents_now(cx);
+        if self.model.read(cx).unversioned() {
+            return;
+        }
         if !Settings::get(cx).non_modal_commit {
             return self.open_modal_commit(window, cx);
         }
@@ -239,14 +242,23 @@ impl Workspace {
     }
 
     pub(super) fn on_push(&mut self, _: &PushChanges, window: &mut Window, cx: &mut Context<Self>) {
+        if self.model.read(cx).unversioned() {
+            return;
+        }
         dialogs::push(self.model.clone(), window, cx);
     }
 
     pub(super) fn on_update(&mut self, _: &UpdateProject, window: &mut Window, cx: &mut Context<Self>) {
+        if self.model.read(cx).unversioned() {
+            return;
+        }
         dialogs::update_project(self.model.clone(), window, cx);
     }
 
     pub(super) fn on_show_branches(&mut self, _: &ShowBranches, window: &mut Window, cx: &mut Context<Self>) {
+        if self.model.read(cx).unversioned() {
+            return;
+        }
         self.open_branches(window, cx);
     }
 
@@ -269,6 +281,9 @@ impl Workspace {
     }
 
     pub(super) fn on_stash(&mut self, _: &StashChanges, window: &mut Window, cx: &mut Context<Self>) {
+        if self.model.read(cx).unversioned() {
+            return;
+        }
         dialogs::stash(self.model.clone(), window, cx);
     }
 
@@ -318,7 +333,12 @@ impl Workspace {
     /// IntelliJ's VCS Operations quick list, numbered like the original:
     /// 1–9 run an entry at once, ↑ ↓ and Enter pick one.
     pub(super) fn on_vcs_operations(&mut self, _: &VcsOperations, window: &mut Window, cx: &mut Context<Self>) {
-        let items: Rc<Vec<Option<(&'static str, &'static str, VcsRun)>>> = Rc::new(Self::vcs_operation_list());
+        let mut items = Self::vcs_operation_list();
+        if self.model.read(cx).unversioned() {
+            let init: VcsRun = Rc::new(|this, _, cx| crate::ui::clone_dialog::init(this.model.clone(), cx));
+            items = vec![Some(("Create Git Repository…", "", init))];
+        }
+        let items = Rc::new(items);
         let runs: Rc<Vec<VcsRun>> = Rc::new(items.iter().flatten().map(|(_, _, run)| run.clone()).collect());
         let selected = Rc::new(std::cell::Cell::new(0usize));
         let workspace = cx.entity();

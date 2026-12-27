@@ -751,6 +751,16 @@ pub fn recent_projects() -> Vec<PathBuf> {
         .unwrap_or_default()
 }
 
+/// Where Junction keeps the data of a folder that has no git folder to hold
+/// it, keyed by its path.
+pub fn folder_data_dir(folder: &std::path::Path) -> PathBuf {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    folder.hash(&mut hasher);
+    let name = folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    config_dir().unwrap_or_else(std::env::temp_dir).join("folders").join(format!("{name}-{:016x}", hasher.finish()))
+}
+
 pub fn remember_project(path: &std::path::Path) {
     let Some(dir) = config_dir() else { return };
     let mut recent = recent_projects();

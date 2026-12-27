@@ -975,13 +975,14 @@ impl FileEditor {
         } };
         // A library's source (External Libraries) isn't in the repository.
         let external = crate::index::store::ProjectIndex::is_external(&path);
-        let (base, unversioned) = if revision.is_none() && !external && image.is_none() {
+        // (A project without version control has nothing to compare with.)
+        let (base, unversioned) = if revision.is_none() && !external && image.is_none() && repository.is_versioned() {
             match repository.run(["show", &format!("HEAD:{own}")]) {
                 Ok(base) => (base, false),
                 Err(_) => (String::new(), repository.run(["ls-files", "--error-unmatch", "--", &own]).is_err()),
             }
         } else {
-            (content.clone(), false)
+            (content.clone(), !repository.is_versioned())
         };
         let language = crate::infra::file_type_store::language_of(&repository.root().join(&own)).unwrap_or_else(|| language_for(&path).to_owned());
         let initial = content.clone();

@@ -257,6 +257,9 @@ impl GitTarget {
 }
 
 pub fn git_submenu(menu: PopupMenu, target: GitTarget, window: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
+    if target.model.read(cx).unversioned() {
+        return menu;
+    }
     menu.submenu("Git", window, cx, move |m, _, cx| git_items(m, &target, cx))
 }
 

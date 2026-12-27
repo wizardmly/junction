@@ -51,6 +51,7 @@ pub struct Repository {
     git_dir: PathBuf,
     executable: PathBuf,
     console: GitConsole,
+    versioned: bool,
 }
 
 /// Settings › Git: path to the git executable ("git" = found on PATH) and
@@ -247,14 +248,20 @@ impl Repository {
         let mut lines = stdout.lines();
         let root = PathBuf::from(lines.next().context("missing toplevel")?);
         let git_dir = PathBuf::from(lines.next().context("missing git dir")?);
-        Ok(Self { root, git_dir, executable, console })
+        Ok(Self { root, git_dir, executable, console, versioned: true })
     }
 
-    /// A folder outside every repository (the top of a folder of roots):
-    /// files are read from it; git finds nothing there.
+    /// A folder outside every repository (a project without version control,
+    /// or the top of a folder of roots): files are read from it; git finds
+    /// nothing there. What a repository would keep in its git folder goes to
+    /// Junction's own, never into the project.
     pub fn unversioned_folder(root: PathBuf, console: GitConsole) -> Self {
-        let git_dir = root.join(".git");
-        Self { root, git_dir, executable: executable(), console }
+        let git_dir = crate::settings::folder_data_dir(&root);
+        Self { root, git_dir, executable: executable(), console, versioned: false }
+    }
+
+    pub fn is_versioned(&self) -> bool {
+        self.versioned
     }
 
     pub fn root(&self) -> &Path {
@@ -536,5 +543,14 @@ mod console_tests {
             assert!(!is_query(&args(action)), "{action}");
         }
         assert_eq!(printable("--format=\u{1e}%H\u{1f}%s"), "--format=%x1e%H%x1f%s");
+    }
+    /// A folder without version control gets nothing written into it.
+    #[test]
+    fn keeps_an_unversioned_folders_data_outside_it() {
+        let folder = std::env::temp_dir().join("junction-plain-folder");
+        let repository = Repository::unversioned_folder(folder.clone(), GitConsole::default());
+        assert!(!repository.is_versioned());
+        assert_eq!(repository.root(), folder);
+        assert!(!repository.git_dir().starts_with(&folder));
     }
 }

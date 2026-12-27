@@ -489,6 +489,12 @@ impl RepoModel {
                 if let Some(repository) = nested {
                     return self.open_project(path, repository, true, cx);
                 }
+                // Any other folder opens without version control. (One with a
+                // `.git` git can't read keeps the error.)
+                if !fixable && path.is_dir() && let Ok(folder) = std::path::absolute(&path) && !folder.ancestors().any(|d| d.join(".git").exists()) {
+                    let repository = Repository::unversioned_folder(folder.clone(), self.console.clone());
+                    return self.open_project(folder, repository, false, cx);
+                }
                 self.open_problem = match error.downcast_ref::<git::OpenError>() {
                     Some(git::OpenError::GitMissing(_)) => Some(OpenProblem::GitMissing),
                     Some(git::OpenError::Unsafe(root)) => Some(OpenProblem::Unsafe(root.clone())),
@@ -1053,6 +1059,11 @@ impl RepoModel {
         self.repository.as_ref()
     }
 
+    /// The open project is a folder without version control.
+    pub fn unversioned(&self) -> bool {
+        self.repository.as_ref().is_some_and(|r| !r.is_versioned())
+    }
+
     pub fn console(&self) -> &GitConsole {
         &self.console
     }
@@ -1143,7 +1154,7 @@ impl RepoModel {
     /// Loads the log alone, for a new filter: refs and the working tree
     /// haven't changed, and `git status` is the slow part of a reload.
     fn reload_log(&mut self, cx: &mut Context<Self>) {
-        let Some(repository) = self.repository.clone() else { return };
+        let Some(repository) = self.repository.clone().filter(Repository::is_versioned) else { return };
         let filter = self.effective_filter(cx);
         let states = self.root_states.clone();
         self.loading = true;
@@ -1210,6 +1221,9 @@ impl RepoModel {
     /// (of every root, in a multi-root project).
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         let Some(repository) = self.repository.clone() else { return };
+        if !repository.is_versioned() {
+            return self.reload_unversioned(repository.root().to_path_buf(), cx);
+        }
         let filter = self.effective_filter(cx);
         let project_root = self.project_root.clone();
         let console = self.console.clone();
@@ -1337,6 +1351,30 @@ impl RepoModel {
             })
             .ok();
         }));
+    }
+
+    /// A folder without version control has nothing to load: only what is
+    /// left of the previous project goes. A repository made in it since
+    /// (`git init` in the terminal) is picked up.
+    fn reload_unversioned(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
+        if folder.join(".git").exists() && Repository::discover(&folder, self.console.clone()).is_ok() {
+            return self.open(folder, cx);
+        }
+        (self._reload_task, self._log_task) = (None, None);
+        (self.loading, self.status_loaded) = (false, true);
+        self.refs = Arc::default();
+        self.log_refs = Arc::default();
+        self.status = WorkingTreeStatus::default();
+        self.project_status = Arc::default();
+        self.state = RepositoryState::Normal;
+        self.web_repo = None;
+        self.submodule_paths.clear();
+        self.details_cache.clear();
+        self.set_log(LoadedLog { commits: Vec::new(), graph: GraphLayout::default(), rows: Default::default(), complete: true });
+        (self.selected, self.details, self.error) = (None, None, None);
+        cx.emit(RepoEvent::Reloaded);
+        cx.emit(RepoEvent::LogLoaded);
+        cx.notify();
     }
 
     /// Keeps every root's state and what is built from it: the Commit
