@@ -519,6 +519,9 @@ pub struct InputBaseState<M: InputModeKind> {
     /// Junction: whether a call's arguments line up with the first one
     /// (Java's ALIGN_MULTILINE_PARAMETERS_IN_CALLS).
     pub(super) align_arguments: bool,
+    /// Junction: whether Java's `case` labels go a level in from their
+    /// `switch` (INDENT_CASE_FROM_SWITCH).
+    pub(super) indent_case: bool,
     /// Junction: see [`PasteHook`].
     pub(super) paste_hook: Option<PasteHook>,
     /// Junction: IntelliJ's Overwrite mode (Insert): typed text replaces the
@@ -955,6 +958,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             align_parameters: [false; 2],
             parameter_indent: None,
             align_arguments: false,
+            indent_case: true,
             paste_hook: None,
             overwrite: false,
             column_mode: false,
@@ -2128,7 +2132,7 @@ impl<M: InputModeKind> InputBaseState<M> {
                         }
                     }
                 }
-                if rules.opens_indent(line_before.trim_end()) {
+                if rules.opens_indent(line_before.trim_end()) || self.java_switch_label(&line_before) {
                     let tab = self.mode.tab_size();
                     if tab.hard_tabs {
                         current_indent.push('\t');
@@ -2912,7 +2916,9 @@ impl<M: InputModeKind> InputBaseState<M> {
                     start.push_str(&level);
                 }
                 target = start;
-            } else if open > 0 || (rules.opens_indent(text.trim_end()) && code(start + text.trim_end().len())) {
+            } else if open > 0
+                || ((rules.opens_indent(text.trim_end()) || self.java_switch_label(&text)) && code(start + text.trim_end().len()))
+            {
                 target.push_str(&level);
             }
         }
@@ -3750,7 +3756,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             language.as_ref(),
             "java" | "kotlin" | "groovy" | "c" | "cpp" | "javascript" | "typescript" | "go" | "swift" | "dart" | "scala" | "rust"
         );
-        if !c_like || (!kotlin && !matches!(typed, "{" | "}")) {
+        if !c_like || (!kotlin && !matches!(typed, "{" | "}") && !(typed == ":" && language == "java")) {
             return;
         }
         let caret = self.cursor();
@@ -3795,6 +3801,8 @@ impl<M: InputModeKind> InputBaseState<M> {
             self.proper_indent(row, &rest)
         } else if kotlin {
             self.kotlin_continuation_indent(row, word)
+        } else if typed == ":" && self.java_switch_label(word) {
+            self.java_case_indent(start)
         } else {
             None
         };
@@ -3808,6 +3816,56 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.replace_text_in_ranges(&[(start..start + indent.len(), target)], window, cx);
         self.set_cursor_to((caret as isize + shift) as usize);
         self.update_preferred_column();
+    }
+
+    /// Junction: whether `line` is a Java `case …:` or `default:` label,
+    /// whose statements go a level deeper (IntelliJ's
+    /// `isColonAfterLabelOrCase`).
+    fn java_switch_label(&self, line: &str) -> bool {
+        let code = line.trim();
+        self.mode.language_name() == "java"
+            && code.ends_with(':')
+            && !code.ends_with("::")
+            && !code.contains("->")
+            && (code.starts_with("case ") || code.strip_prefix("default").is_some_and(|rest| rest.trim_start() == ":"))
+    }
+
+    /// Junction: where the label of the line starting at `start` belongs, as
+    /// IntelliJ re-indents it once its `:` is typed
+    /// (`JavaTypedHandlerBase.autoIndentCase`): by the innermost open
+    /// `switch`.
+    fn java_case_indent(&self, start: usize) -> Option<String> {
+        let mut from = start.saturating_sub(65536);
+        while !self.text.is_char_boundary(from) {
+            from += 1;
+        }
+        let scan = self.text.slice(from..start).to_string();
+        let mut depth = 0usize;
+        let open = scan.char_indices().rev().find_map(|(i, c)| {
+            if !matches!(c, '{' | '}') || M::editing_syntax_context(self, from + i) != crate::input::SyntaxContext::Code {
+                return None;
+            }
+            if c == '}' {
+                depth += 1;
+            } else if depth == 0 {
+                return Some(i);
+            } else {
+                depth -= 1;
+            }
+            None
+        })?;
+        let head = scan[..open].trim_end();
+        let at = head.rfind("switch")?;
+        let selector = head[at + "switch".len()..].trim_start();
+        if !selector.starts_with('(') || !selector.ends_with(')') {
+            return None;
+        }
+        let line = &head[head[..at].rfind('\n').map_or(0, |i| i + 1)..at];
+        let mut indent = line[..line.len() - line.trim_start_matches([' ', '\t']).len()].to_owned();
+        if self.indent_case {
+            self.push_indent_unit(&mut indent);
+        }
+        Some(indent)
     }
 
     /// Junction: the indent of a Kotlin line at `row` whose text before the
@@ -4837,6 +4895,11 @@ impl<M: InputModeKind> InputBaseState<M> {
     pub fn set_parameter_layout(&mut self, align: bool, align_records: bool, unaligned: Option<String>) {
         self.align_parameters = [align, align_records];
         self.parameter_indent = unaligned;
+    }
+
+    /// Junction: Code Style's Java "Indent 'case' branches".
+    pub fn set_indent_case(&mut self, indent: bool) {
+        self.indent_case = indent;
     }
 
     /// Junction: whether Enter lines up a call's next argument with the
