@@ -287,6 +287,7 @@ pub const ENTRIES: &[Entry] = &[
     entry(REFACTOR, "Extract Method…", "file_editor::ExtractMethod", "ExtractMethod"),
     entry(REFACTOR, "Introduce Variable…", "file_editor::IntroduceVariable", "IntroduceVariable"),
     entry(REFACTOR, "Introduce Constant…", "file_editor::IntroduceConstant", "IntroduceConstant"),
+    entry(REFACTOR, "Introduce Field…", "file_editor::IntroduceField", "IntroduceField"),
     entry(REFACTOR, "Introduce Parameter…", "file_editor::IntroduceParameter", "IntroduceParameter"),
     entry(BUILD, "Make Project", "workspace::MakeProject", "CompileDirty"),
     entry(BUILD, "Download Sources", "workspace::DownloadAllSources", ""),

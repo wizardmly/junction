@@ -331,6 +331,7 @@ pub(super) fn main_menu(
                 let code = |label: &'static str, name: &'static str, action: Box<dyn gpui_kit::Action>, cx: &App| editor_command(&e2, label.into(), name, action, cx);
                 menu.item(code("Variable…", "file_editor::IntroduceVariable", Box::new(fe::IntroduceVariable), cx))
                     .item(code("Constant…", "file_editor::IntroduceConstant", Box::new(fe::IntroduceConstant), cx))
+                    .item(code("Field…", "file_editor::IntroduceField", Box::new(fe::IntroduceField), cx))
                     .item(code("Parameter…", "file_editor::IntroduceParameter", Box::new(fe::IntroduceParameter), cx))
                     .separator()
                     .item(code("Method…", "file_editor::ExtractMethod", Box::new(fe::ExtractMethod), cx))

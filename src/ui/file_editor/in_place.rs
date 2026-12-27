@@ -29,6 +29,8 @@ pub(super) struct InPlaceIntroduce {
     pub(super) style: ImportStyle,
     pub(super) typed: bool,
     pub(super) occurrences: usize,
+    /// Whether the declaration can be `final` (not Introduce Field's).
+    pub(super) final_option: bool,
 }
 
 /// The variable being named: its plan, the text before it was declared,
@@ -131,7 +133,7 @@ impl FileEditor {
         let kotlin = state.plan.style == ImportStyle::Kotlin;
         match key.key.as_str() {
             "v" if kotlin => self.toggle_in_place(|s| s.modifier = !s.modifier, window, cx),
-            "f" if !kotlin => self.toggle_in_place(|s| s.modifier = !s.modifier, window, cx),
+            "f" if !kotlin && state.plan.final_option => self.toggle_in_place(|s| s.modifier = !s.modifier, window, cx),
             "t" if kotlin && state.plan.typed => self.toggle_in_place(|s| s.explicit_type = !s.explicit_type, window, cx),
             _ => return false,
         }
@@ -203,7 +205,7 @@ impl FileEditor {
             .border_color(palette.border)
             .when(kotlin, |el| el.child(option("in-place-var", "Declare with var  Alt+V", state.modifier, |s| s.modifier = !s.modifier)))
             .when(kotlin && state.plan.typed, |el| el.child(option("in-place-type", "Specify type explicitly  Alt+T", state.explicit_type, |s| s.explicit_type = !s.explicit_type)))
-            .when(!kotlin, |el| el.child(option("in-place-final", "Declare final  Alt+F", state.modifier, |s| s.modifier = !s.modifier)));
+            .when(!kotlin && state.plan.final_option, |el| el.child(option("in-place-final", "Declare final  Alt+F", state.modifier, |s| s.modifier = !s.modifier)));
         Some(
             deferred(
                 anchored().position(point(bounds.left() - px(4.), bounds.bottom() + px(2.))).snap_to_window_with_margin(px(8.)).child(

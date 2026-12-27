@@ -716,6 +716,14 @@ Linux 实测（Xvfb）：`Shapes.kt` 里 7 条 import（含重复的 `java.io.Fi
 
 Linux 实测（Xvfb）：Kotlin 里光标在 `user.getName()` 上按 Ctrl+Alt+V，弹出 Expressions 列表（`user`、`user.getName()`、`"Hello " + user.getName()`、`println(…)`），选第二项时代码里对应高亮；对话框建议 `name`、`value`，3 处出现默认全部替换；Refactor 后在第一处语句前插入 `val name = user.getName()`，三处都换成 `name`。
 
+Java 的 Introduce Field（Ctrl+Alt+F，macOS ⌘⌥F，2026-12-27）：
+
+| 功能 | 状态 |
+|---|---|
+| Java 文件里 Ctrl+Alt+F、右键 / 菜单 Refactor › Introduce Field…、Find Action；选表达式的方式同上。照 IntelliJ 的默认“Initialize in: current method”：类里（最后一个字段之后，没有字段时第一个成员之前）声明 `private T name;`（静态方法里 `private static`），第一处所在语句前插入 `name = 表达式;`（表达式本身是整条语句时原地改成赋值）；就地改名、多处替换和 Introduce Variable 相同 | ✅（Linux 实测） |
+| 光标在局部变量的声明名上：这个局部变量变成字段（声明处留 `name = 初值;`，没有初值就删掉声明行） | ✅（Linux 实测） |
+| 没做：“Initialize in” 的字段声明 / 构造函数两个选项、可见性和 Declare final、接口里的提示以外的处理；Kotlin 的 Introduce Property | ❌ |
+
 ## 27. Introduce Constant（2026-10-15）
 
 | 功能 | 状态 |
@@ -1205,6 +1213,7 @@ Linux 实测（Xvfb，trans 示例）：`bg_button.xml`（pressed 引用渐变 s
 | 功能 | 状态 |
 |---|---|
 | 选区：同一代码块里的若干完整语句（前后空白不计），或一个完整表达式；只选了半条语句时提示 “Selected block should represent a set of statements or an expression” | ✅ |
+| Java 里选中整条语句的表达式、不带 `;`（如 `sum += v * 2`）按整条语句提取，照 IntelliJ 的 ExtractSelector（2026-12-27） | ✅ |
 | 参数：选区里读到的、在选区之前声明的局部变量和参数，按首次出现的顺序；类型取声明处写的（Kotlin `n: Int`、Java `java.util.List<Integer> items`），Kotlin 未写类型时按初始化表达式推断（字面量、比较 / 逻辑运算为 Boolean、`Point(…)` 构造、算术里已知类型的变量、`for (i in 0..n)` 为 Int），推断不出时留空让用户在对话框填 | ✅ |
 | Kotlin 参数和结果的推断类型（2026-12-22，照 IntelliJ 的 `extractFunction/parameters` 测试数据）：没写类型的局部变量、for 循环变量、lambda 参数、解构出来的变量（`for ((id, topic) in map)`）按 `index::kotlin_types` 推出完整类型（`List<Topic>`）并补 import；选区在 lambda 里用到外层的 `it` 时它变成参数 `it: Topic`，选区自己的 lambda 里的 `it` 不算。推不出时仍留空 | 🟡（Linux 实测：`topics.forEach { println(it.id) }` 里提取得到 `private fun extracted(it: Topic)`，原处 `extracted(it)`，补 `import demo.Topic`。没做：IntelliJ 对部分提取出的表达式会写明返回类型，这里仍交给编译器推断） |
 | 结果：选区里声明、选区之后还用到的变量（调用处 `val b = extracted(n)` / `long b = extracted(n);`，新方法末尾 `return b`），或选区之前声明、在选区里赋值且之后还用到的变量（`s = add(s)`；Kotlin 参数是 val，新函数开头先 `var s1 = s`，函数体里用 `s1`，照 IntelliJ 的 `mirrorVarName`，2026-12-27）；超过一个时提示 “There are multiple output values for the selected code fragment” | ✅ |

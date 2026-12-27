@@ -111,6 +111,7 @@ actions!(
         HighlightUsagesInFile,
         IntroduceVariable,
         IntroduceConstant,
+        IntroduceField,
         ExtractMethod,
         IntroduceParameter,
         ChangeSignature,
@@ -200,6 +201,7 @@ pub fn init(cx: &mut gpui_kit::App) {
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-f7" } else { "ctrl-f7" }, FindUsagesInFile, Some(CONTEXT)),
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-alt-v" } else { "ctrl-alt-v" }, IntroduceVariable, Some(CONTEXT)),
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-alt-c" } else { "ctrl-alt-c" }, IntroduceConstant, Some(CONTEXT)),
+        KeyBinding::new(if cfg!(target_os = "macos") { "cmd-alt-f" } else { "ctrl-alt-f" }, IntroduceField, Some(CONTEXT)),
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-alt-m" } else { "ctrl-alt-m" }, ExtractMethod, Some(CONTEXT)),
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-alt-p" } else { "ctrl-alt-p" }, IntroduceParameter, Some(CONTEXT)),
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-f6" } else { "ctrl-f6" }, ChangeSignature, Some(CONTEXT)),
@@ -2712,6 +2714,10 @@ impl FileEditor {
         self.introduce(crate::ui::introduce_dialog::Introduce::Constant, window, cx);
     }
 
+    fn introduce_field_action(&mut self, _: &IntroduceField, window: &mut Window, cx: &mut Context<Self>) {
+        self.introduce(crate::ui::introduce_dialog::Introduce::Field, window, cx);
+    }
+
     /// Refactor › Introduce Variable (Ctrl+Alt+V) / Constant (Ctrl+Alt+C):
     /// the selected expression, or with none the one chosen from those at
     /// the caret.
@@ -2721,12 +2727,19 @@ impl FileEditor {
         if self.read_only() {
             return;
         }
+        if kind == Introduce::Field && !matches!(self.jvm_style(), Some((crate::index::lang::Lang::Java, _))) {
+            return Self::hint(Self::introduce_title(kind), "Cannot perform refactoring.\nIntroduce Field works in Java files", window, cx);
+        }
         let Some((lang, _)) = self.jvm_style() else {
             let refactor = if kind == Introduce::Variable { ServerRefactor::ExtractVariable } else { ServerRefactor::ExtractConstant };
             return self.server_refactor(refactor, window, cx);
         };
         let text = self.text(cx);
         let selection = self.state.read(cx).selected_range();
+        // Introduce Field on a local's declared name turns it into the field.
+        if let Some(name) = (kind == Introduce::Field).then(|| crate::index::introduce::local_name_at(&text, selection.clone())).flatten() {
+            return self.introduce_for(kind, name, window, cx);
+        }
         match crate::index::introduce::expressions_at(lang, &text, selection) {
             Err(message) => Self::hint(Self::introduce_title(kind), format!("Cannot perform refactoring.\n{message}"), window, cx),
             Ok(ranges) if ranges.len() == 1 => self.introduce_for(kind, ranges[0].clone(), window, cx),
@@ -2738,6 +2751,7 @@ impl FileEditor {
         match kind {
             crate::ui::introduce_dialog::Introduce::Variable => "Introduce Variable",
             crate::ui::introduce_dialog::Introduce::Constant => "Introduce Constant",
+            crate::ui::introduce_dialog::Introduce::Field => "Introduce Field",
         }
     }
 
@@ -2745,7 +2759,7 @@ impl FileEditor {
     /// dialog, then the edit, the caret after the new name.
     pub(super) fn introduce_for(&mut self, kind: crate::ui::introduce_dialog::Introduce, range: Range<usize>, window: &mut Window, cx: &mut Context<Self>) {
         use crate::domain::imports::ImportStyle;
-        use crate::domain::introduce_variable::{introduce, introduce_constant, suggest_constant_names, suggest_names};
+        use crate::domain::introduce_variable::{introduce, introduce_constant, introduce_field, suggest_constant_names, suggest_names};
         use crate::ui::introduce_dialog::Introduce;
         let Some((lang, style)) = self.jvm_style() else { return };
         let title = Self::introduce_title(kind);
@@ -2794,14 +2808,34 @@ impl FileEditor {
                     )
                 }
             },
+            Introduce::Field => match crate::index::introduce::field(&text, range.clone()) {
+                Err(message) => return fail(message, window, cx),
+                Ok((mut plan, taken)) => {
+                    let taken_name = |n: &str| taken.iter().any(|t| t == n);
+                    let (suggestions, occurrences, has_type) = match (&plan.local, &mut plan.extraction) {
+                        (Some(local), _) => (vec![text[local.name.clone()].to_owned()], 1, true),
+                        (None, Some(extraction)) => {
+                            if extraction.java_type.is_none() {
+                                if let Some(found) = self.type_at(lang, &text, range.clone(), cx) {
+                                    extraction.java_type = Some(found.ty);
+                                    imports = found.imports;
+                                }
+                            }
+                            (suggest_names(style, &extraction.source, &taken_name), extraction.occurrences.len(), extraction.java_type.is_some())
+                        }
+                        (None, None) => return,
+                    };
+                    (suggestions, occurrences, has_type, Box::new(move |text, r| introduce_field(text, &plan, r.all, &r.name)))
+                }
+            },
         };
         if style == ImportStyle::Java && !has_type {
             return fail("Cannot perform refactoring without a type".into(), window, cx);
         }
         // In the editor (IntelliJ's default): the first name, renamed in place.
-        if kind == Introduce::Variable && crate::settings::Settings::get(cx).diff.refactor_in_editor {
+        if kind != Introduce::Constant && crate::settings::Settings::get(cx).diff.refactor_in_editor {
             let Some(name) = suggestions.first().cloned() else { return };
-            let plan = Rc::new(in_place::InPlaceIntroduce { edit, name, suggestions: suggestions.clone(), imports, style, typed, occurrences });
+            let plan = Rc::new(in_place::InPlaceIntroduce { edit, name, suggestions: suggestions.clone(), imports, style, typed, occurrences, final_option: kind == Introduce::Variable });
             if occurrences < 2 {
                 return self.introduce_in_place(plan, false, window, cx);
             }
@@ -4385,6 +4419,7 @@ impl Render for FileEditor {
             .on_action(cx.listener(|this, _: &RearrangeCode, window, cx| this.rearrange_code(window, cx)))
             .on_action(cx.listener(Self::introduce_variable_action))
             .on_action(cx.listener(Self::introduce_constant_action))
+            .on_action(cx.listener(Self::introduce_field_action))
             .on_action(cx.listener(Self::extract_method_action))
             .on_action(cx.listener(Self::introduce_parameter_action))
             .on_action(cx.listener(Self::change_signature_action))
@@ -4620,6 +4655,7 @@ impl Render for FileEditor {
                                         .separator()
                                         .menu_with_disabled("Introduce Variable…", read_only, Box::new(IntroduceVariable))
                                         .menu_with_disabled("Introduce Constant…", read_only, Box::new(IntroduceConstant))
+                                        .menu_with_disabled("Introduce Field…", read_only, Box::new(IntroduceField))
                                         .menu_with_disabled("Introduce Parameter…", read_only, Box::new(IntroduceParameter))
                                         .menu_with_disabled(if java_file { "Extract Method…" } else { "Extract Function…" }, read_only, Box::new(ExtractMethod))
                                         .separator()
