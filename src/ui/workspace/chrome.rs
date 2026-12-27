@@ -237,6 +237,23 @@ impl Workspace {
             .into_any_element()
     }
 
+    /// The branch widget of a project without version control: "Version
+    /// control", offering to set it up.
+    fn render_no_vcs_widget(&self) -> impl IntoElement {
+        let model = self.model.clone();
+        Button::new("vcs-widget")
+            .ghost()
+            .small()
+            .tooltip("Configure a version control for the project")
+            .child(h_flex().gap_1().child("Version control").child(Icon::new(icons::CHEVRON_DOWN).xsmall()))
+            .dropdown_menu(move |menu, _, _| {
+                let (init, clone) = (model.clone(), model.clone());
+                menu.item(PopupMenuItem::new("Create Git Repository…").on_click(move |_, _, cx| clone_dialog::init(init.clone(), cx)))
+                    .separator()
+                    .item(PopupMenuItem::new("Clone Repository…").on_click(move |_, window, cx| clone_dialog::clone(clone.clone(), window, cx)))
+            })
+    }
+
     pub(super) fn render_title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = cx.palette().clone();
         let model = self.model.read(cx);
@@ -260,6 +277,7 @@ impl Workspace {
         // (Sync keeps a closed project's builds: the Welcome screen has no run widget.)
         let open = { let m = self.model.read(cx); m.project_root().is_some() || m.repository().is_some() };
         let gradle = open && crate::ui::sync_service::SyncService::global(cx).read(cx).has_builds();
+        let unversioned = self.model.read(cx).unversioned();
         let entity = cx.entity();
         let popup = self.branches_popup.clone();
         TitleBar::new().child(
@@ -332,44 +350,49 @@ impl Workspace {
                             }
                         }),
                 )
-                .child(
-                    Popover::new("branches-popover")
-                        .anchor(gpui_kit::Anchor::TopLeft)
-                        .open(self.branches_open)
-                        .track_focus(&popup.read(cx).search_focus(cx))
-                        .on_open_change({
-                            let entity = entity.clone();
-                            move |open, window, cx| {
-                                let open = *open;
-                                entity.update(cx, |this, cx| {
-                                    if open {
-                                        this.open_branches(window, cx);
-                                    } else {
-                                        this.branches_open = false;
-                                        cx.notify();
-                                    }
-                                })
-                            }
-                        })
-                        .trigger(
-                            Button::new("vcs-widget")
-                                .ghost()
-                                .small()
-                                .icon(Icon::new(icons::BRANCH).small())
-                                .label(branch)
-                                .when_some(track, |el, (behind, ahead)| {
-                                    el.child(
-                                        h_flex()
-                                            .gap_1()
-                                            .text_xs()
-                                            .when(behind > 0, |el| el.child(div().text_color(palette.link).child(format!("↓{behind}"))))
-                                            .when(ahead > 0, |el| el.child(div().text_color(palette.status_added).child(format!("↑{ahead}")))),
-                                    )
-                                })
-                                .child(Icon::new(icons::CHEVRON_DOWN).xsmall()),
-                        )
-                        .child(popup),
-                )
+                .map(|el| {
+                    if unversioned {
+                        return el.child(self.render_no_vcs_widget());
+                    }
+                    el.child(
+                        Popover::new("branches-popover")
+                            .anchor(gpui_kit::Anchor::TopLeft)
+                            .open(self.branches_open)
+                            .track_focus(&popup.read(cx).search_focus(cx))
+                            .on_open_change({
+                                let entity = entity.clone();
+                                move |open, window, cx| {
+                                    let open = *open;
+                                    entity.update(cx, |this, cx| {
+                                        if open {
+                                            this.open_branches(window, cx);
+                                        } else {
+                                            this.branches_open = false;
+                                            cx.notify();
+                                        }
+                                    })
+                                }
+                            })
+                            .trigger(
+                                Button::new("vcs-widget")
+                                    .ghost()
+                                    .small()
+                                    .icon(Icon::new(icons::BRANCH).small())
+                                    .label(branch)
+                                    .when_some(track, |el, (behind, ahead)| {
+                                        el.child(
+                                            h_flex()
+                                                .gap_1()
+                                                .text_xs()
+                                                .when(behind > 0, |el| el.child(div().text_color(palette.link).child(format!("↓{behind}"))))
+                                                .when(ahead > 0, |el| el.child(div().text_color(palette.status_added).child(format!("↑{ahead}")))),
+                                        )
+                                    })
+                                    .child(Icon::new(icons::CHEVRON_DOWN).xsmall()),
+                            )
+                            .child(popup),
+                    )
+                })
                 .child(div().flex_1())
                 .when_some(busy, |el, busy| {
                     el.child(div().text_xs().text_color(palette.text_secondary).child(format!("{busy}…")))
@@ -377,7 +400,7 @@ impl Workspace {
                 // (Windows: the title bar is the window's caption, where a press
                 // starts a window drag and the click never ends; the toolbar
                 // occludes it so its buttons get their clicks.)
-                .child(h_flex().occlude().gap_1().child(tool_button("tb-update", icons::VCS_UPDATE, if cfg!(target_os = "macos") { "Update Project…  ⌘T" } else { "Update Project…  Ctrl+T" }).on_click(cx.listener(
+                .child(h_flex().occlude().gap_1().when(!unversioned, |el| el.child(tool_button("tb-update", icons::VCS_UPDATE, if cfg!(target_os = "macos") { "Update Project…  ⌘T" } else { "Update Project…  Ctrl+T" }).on_click(cx.listener(
                     |this, _, window, cx| dialogs::update_project(this.model.clone(), window, cx),
                 )))
                 .child(tool_button("tb-commit", icons::CHECKED, if cfg!(target_os = "macos") { "Commit…  ⌘K" } else { "Commit…  Ctrl+K" }).on_click(cx.listener(
@@ -388,7 +411,7 @@ impl Workspace {
                 )))
                 .child(tool_button("tb-fetch", icons::VCS_FETCH, "Fetch").on_click(cx.listener(
                     |this, _, _, cx| this.model.update(cx, |m, cx| m.fetch_all(cx)),
-                )))
+                ))))
                 // Android Studio's, for Gradle projects: Make, the device and
                 // run configuration pickers, Run / Rerun, Stop, Sync.
                 .when(gradle, |el| {

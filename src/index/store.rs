@@ -421,7 +421,9 @@ impl ProjectIndex {
             .output()
             .ok()?;
         let dir = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-        (!dir.is_empty()).then(|| PathBuf::from(dir).join("junction").join("index.bin"))
+        // A folder outside every repository keeps it in Junction's own.
+        let dir = if dir.is_empty() { crate::settings::folder_data_dir(root) } else { PathBuf::from(dir).join("junction") };
+        Some(dir.join("index.bin"))
     }
 
     /// The cached index for a project, or an empty one.

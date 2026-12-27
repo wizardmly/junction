@@ -94,7 +94,8 @@ impl Workspace {
             // Coverage with the first Run with Coverage.
             ToolWindow::Coverage => !self.coverage.read(cx).is_empty(),
             // Non-modal commit off: no Commit tool window, as in IntelliJ.
-            ToolWindow::Commit => Settings::get(cx).non_modal_commit,
+            ToolWindow::Commit => Settings::get(cx).non_modal_commit && !self.model.read(cx).unversioned(),
+            ToolWindow::PullRequests => !self.model.read(cx).unversioned(),
             _ => true,
         }
     }
@@ -396,6 +397,9 @@ impl Workspace {
     /// Alt+0: the Commit tool window, or (non-modal commit off) the Git
     /// tool window's Local Changes tab.
     pub(super) fn toggle_commit_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.model.read(cx).unversioned() {
+            return;
+        }
         if Settings::get(cx).non_modal_commit {
             return self.shortcut_tool(ToolWindow::Commit, window, cx);
         }
@@ -429,6 +433,25 @@ impl Workspace {
                 .when(value == current, |el| el.border_b_2().border_color(palette.accent).text_color(palette.text))
                 .when(value != current, |el| el.text_color(palette.text_secondary))
         };
+        if self.model.read(cx).unversioned() {
+            return v_flex()
+                .size_full()
+                .bg(palette.panel)
+                .child(
+                    h_flex()
+                        .h(px(crate::ui::common::header_height()))
+                        .px_2()
+                        .border_b_1()
+                        .border_color(palette.border)
+                        .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("Version Control"))
+                        .child(div().flex_1())
+                        .child(tool_button("git-hide", icons::HIDE, "Hide").on_click(cx.listener(|this, _, _, cx| {
+                            this.tools.hide(ToolWindow::Git);
+                            cx.notify();
+                        }))),
+                )
+                .child(div().flex_1().min_h_0().child(crate::ui::vcs_empty_state::tool_window(&self.model, cx)));
+        }
         let current = self.bottom_tab;
         let non_modal = Settings::get(cx).non_modal_commit;
         let has_submodules = self.model.read(cx).repository().is_some_and(|r| r.root().join(".gitmodules").exists());

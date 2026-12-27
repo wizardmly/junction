@@ -450,8 +450,11 @@ impl ProjectView {
         let nested: Vec<String> = roots.iter().filter(|(_, p)| !p.is_empty()).map(|(_, p)| format!("{p}/")).collect();
         // Mark Directory As › Excluded: shown as excluded folders.
         let marked: Vec<String> = crate::infra::excluded_store::load(&root).folders().iter().map(|f| format!("{f}/")).collect();
+        // Without version control nothing is ignored, but the build folders
+        // the file list skips still show, as excluded.
+        let skipped = self.model.as_ref().is_some_and(|m| m.read(cx).unversioned()).then(|| self.files.to_vec());
         let task = cx.background_spawn(async move {
-            let mut ignored = Vec::new();
+            let mut ignored = skipped.map(|files| skipped_folders(&roots[0].0, &files)).unwrap_or_default();
             for (root, prefix) in roots {
                 let Ok(output) = crate::git::git_process()
                     .args(["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"])
@@ -1348,6 +1351,24 @@ struct WalkCtx<'a> {
     package_dots: bool,
 }
 
+/// The folders `list_files` leaves out of a folder without version control
+/// (`git::roots::SKIP`), beside the files it does list, as `name/` paths.
+fn skipped_folders(root: &Path, files: &[String]) -> Vec<String> {
+    let mut dirs = std::collections::BTreeSet::from([""]);
+    for file in files {
+        dirs.extend(file.match_indices('/').map(|(i, _)| &file[..=i]));
+    }
+    let mut found = Vec::new();
+    for dir in dirs {
+        for name in crate::git::roots::SKIP.iter().filter(|n| **n != ".git") {
+            if root.join(dir).join(name).is_dir() {
+                found.push(format!("{dir}{name}/"));
+            }
+        }
+    }
+    found
+}
+
 fn extension(name: &str) -> String {
     name.rsplit_once('.').map(|(_, e)| e.to_lowercase()).unwrap_or_default()
 }
@@ -1753,5 +1774,20 @@ impl Render for ProjectView {
                         )
                     }),
             )
+    }
+}
+
+#[cfg(test)]
+mod skipped_tests {
+    use super::skipped_folders;
+
+    #[test]
+    fn finds_the_build_folders_beside_listed_files() {
+        let dir = std::env::temp_dir().join(format!("junction-skipped-{}", std::process::id()));
+        for folder in ["build", ".git", "app/build", "app/src"] {
+            std::fs::create_dir_all(dir.join(folder)).unwrap();
+        }
+        assert_eq!(skipped_folders(&dir, &["app/src/A.kt".to_owned()]), ["build/", "app/build/"]);
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
