@@ -7266,6 +7266,9 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
                 }
                 self.set_cursor_to(target);
                 self.update_preferred_column();
+                // Junction: typing a closer ends the completion lookup, as in
+                // IntelliJ. Left open, its next Enter replaced the closer too.
+                M::hide_context_menu(self, cx);
                 if let Some(at) = val_at {
                     self.insert_kotlin_val(at, window, cx);
                 }
