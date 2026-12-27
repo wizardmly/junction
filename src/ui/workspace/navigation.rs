@@ -661,7 +661,7 @@ impl Workspace {
 
 /// The root project's name as Gradle (and Android Studio) has it:
 /// settings.gradle's `rootProject.name`, else the folder's, spaces as `_`.
-fn gradle_project_name(root: &std::path::Path) -> String {
+pub(super) fn gradle_project_name(root: &std::path::Path) -> String {
     let declared = ["settings.gradle.kts", "settings.gradle"].iter().find_map(|f| {
         let text = std::fs::read_to_string(root.join(f)).ok()?;
         let line = text.lines().find(|l| l.trim_start().starts_with("rootProject.name"))?;

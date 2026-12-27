@@ -20,7 +20,7 @@ pub enum CompileEvent {
     Status,
     /// A compile failed without compiler messages (a broken build script, no
     /// JDK…): the end of Gradle's output says why.
-    Failed { module: String, output: String },
+    Failed { module: String, build_root: std::path::PathBuf, output: String },
 }
 
 #[derive(Default)]
@@ -115,7 +115,7 @@ impl CompileService {
                 if failed_quietly {
                     let tail: Vec<&str> = report.output.lines().filter(|l| !l.trim().is_empty()).collect();
                     let tail = tail[tail.len().saturating_sub(12)..].join("\n");
-                    cx.emit(CompileEvent::Failed { module: module.path.clone(), output: tail });
+                    cx.emit(CompileEvent::Failed { module: module.path.clone(), build_root: module.build_root.clone(), output: tail });
                 }
                 cx.emit(CompileEvent::ProblemsChanged);
                 cx.emit(CompileEvent::Status);
