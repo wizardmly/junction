@@ -230,7 +230,8 @@ impl CompletionProvider for IndexCompletion {
                 _ => Vec::new(),
             };
             if let Some(items) = server.await {
-                return Ok(CompletionResponse::Array(named.into_iter().chain(server_items(lang, &text, offset, explicit, &rope, items, postfix)).collect()));
+                let items = named.into_iter().chain(server_items(lang, &text, offset, explicit, &rope, items, postfix)).collect();
+                return Ok(CompletionResponse::Array(if explicit { items } else { unless_meaningless(items, &text, offset, &rope) }));
             }
             let (found, flavors) = {
                 let Ok(index) = index.read() else { return Ok(CompletionResponse::Array(Vec::new())) };
@@ -358,7 +359,8 @@ impl CompletionProvider for IndexCompletion {
             for (exact, item) in templates.into_iter().rev() {
                 items.insert(if exact { 0 } else { starting.min(items.len()) }, item);
             }
-            Ok(CompletionResponse::Array(named.into_iter().chain(items).collect()))
+            let items = named.into_iter().chain(items).collect();
+            Ok(CompletionResponse::Array(if explicit { items } else { unless_meaningless(items, &text, offset, &rope) }))
         })
     }
 
@@ -379,6 +381,26 @@ impl CompletionProvider for IndexCompletion {
             _ => false,
         }
     }
+}
+
+/// IntelliJ's `hideAutopopupIfMeaningless`: when everything an autopopup
+/// would offer is already typed, and none of it says more than its name (a
+/// parameter list, a package, a template, an import), nothing pops up, so
+/// Enter breaks the line.
+fn unless_meaningless(items: Vec<CompletionItem>, text: &str, offset: usize, rope: &Rope) -> Vec<CompletionItem> {
+    use CompletionItemKind as Kind;
+    let meaningless = |item: &CompletionItem| {
+        let Some(CompletionTextEdit::Edit(edit)) = &item.text_edit else { return false };
+        let start = rope.position_to_offset(&edit.range.start);
+        let name = item.label.trim_end_matches("()");
+        let typed = start <= offset && text.get(start..).is_some_and(|rest| rest.starts_with(name));
+        let says_more = item.label_details.as_ref().is_some_and(|d| d.detail.is_some())
+            || item.additional_text_edits.is_some()
+            || item.command.is_some()
+            || matches!(item.kind, Some(Kind::FUNCTION | Kind::METHOD | Kind::CONSTRUCTOR | Kind::CLASS | Kind::INTERFACE | Kind::ENUM | Kind::STRUCT | Kind::MODULE | Kind::TYPE_PARAMETER | Kind::SNIPPET));
+        typed && !says_more
+    };
+    if items.iter().all(meaningless) { Vec::new() } else { items }
 }
 
 /// What a picked name comes with.
@@ -1054,4 +1076,31 @@ fn catalog_completions(catalogs: &[crate::domain::version_catalog::Catalog], pat
         })
         .collect();
     Some(items)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hides_an_autopopup_with_nothing_new() {
+        let text = "return second";
+        let rope = Rope::from_str(text);
+        let item = |label: &str, kind, detail: Option<&str>| CompletionItem {
+            label: label.to_owned(),
+            kind: Some(kind),
+            label_details: Some(CompletionItemLabelDetails { detail: detail.map(str::to_owned), description: Some("Int".to_owned()) }),
+            text_edit: Some(CompletionTextEdit::Edit(TextEdit {
+                range: lsp_types::Range { start: rope.offset_to_position(7), end: rope.offset_to_position(13) },
+                new_text: label.to_owned(),
+            })),
+            ..Default::default()
+        };
+        let shown = |items| unless_meaningless(items, text, text.len(), &rope).len();
+        // The word itself, and nothing to add to it.
+        assert_eq!(shown(vec![item("second", CompletionItemKind::VARIABLE, None)]), 0);
+        // A call still needs its parentheses; a longer name is a choice.
+        assert_eq!(shown(vec![item("second", CompletionItemKind::FUNCTION, Some("()"))]), 1);
+        assert_eq!(shown(vec![item("second", CompletionItemKind::VARIABLE, None), item("secondary", CompletionItemKind::VARIABLE, None)]), 2);
+    }
 }
