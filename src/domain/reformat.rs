@@ -660,6 +660,9 @@ struct Previous {
     /// `for (…)`, `while (…)`, `do`. The next line is the body, one
     /// indent in from this (the head's first line's indent).
     head: Option<usize>,
+    /// The indent of the `if` that an `else` on the next line goes with: a
+    /// line starting with it, or that head's body.
+    if_indent: Option<usize>,
     /// Its text as laid out.
     line: String,
     /// A line of closers (`}`, `)`): the continuation of the line that
@@ -2245,6 +2248,7 @@ fn reformat_pass(flavor: Flavor, text: &str, only: Option<Range<usize>>, indents
         let code_start = trimmed;
         let is_code_line = matches!(starts, State::Code);
         let mut continued = Reason::None;
+        let mut arrow = false;
         let mut header = false;
         let mut body_line = false;
         let mut in_opened = false;
@@ -2263,13 +2267,18 @@ fn reformat_pass(flavor: Flavor, text: &str, only: Option<Range<usize>>, indents
             // line, or an operator ending the line before. Kotlin's
             // official style continues by one indent, binary operators by
             // two; Java by two.
+            arrow = kotlin && code_start.starts_with("->");
+            let type_operator = kotlin && ["as ", "as? "].iter().any(|op| code_start.starts_with(op));
             let reason = if (code_start.starts_with('.') && !code_start.starts_with("..") && !code_start[1..].starts_with(|c: char| c.is_ascii_digit())) || code_start.starts_with("?.") {
                 Reason::Chain
             } else if code_start.starts_with("?:") {
                 Reason::Elvis
-            } else if kotlin && code_start.starts_with("->") {
+            } else if arrow {
                 // A `when` branch's arrow on its own line: one indent.
                 Reason::Elvis
+            } else if type_operator {
+                // `as Foo` under a call chain stays beside it.
+                if previous.as_ref().is_some_and(|p| p.reason == Reason::Chain) { Reason::Chain } else { Reason::Binary }
             } else if code_start.starts_with("&&") || code_start.starts_with("||") || !kotlin && (code_start.starts_with("? ") || code_start.starts_with(": ")) {
                 Reason::Binary
             } else if flavor == Flavor::Java && ["+ ", "- ", "* ", "/ ", "% "].iter().any(|op| code_start.starts_with(op)) {
@@ -2288,7 +2297,7 @@ fn reformat_pass(flavor: Flavor, text: &str, only: Option<Range<usize>>, indents
                 match &previous {
                     Some(p) if !p.opened && p.depth == stack.len() => {
                         let prev = p.code.as_str();
-                        if prev.ends_with("&&") || prev.ends_with("||") {
+                        if prev.ends_with("&&") || prev.ends_with("||") || kotlin && ends_with_infix(prev) {
                             Reason::Binary
                         } else if prev.ends_with('=') && !prev.ends_with("==") || kotlin && prev.ends_with("->") {
                             Reason::Assign
@@ -2332,6 +2341,7 @@ fn reformat_pass(flavor: Flavor, text: &str, only: Option<Range<usize>>, indents
             if reason != Reason::None && !in_opened {
                 let size = match reason {
                     _ if !kotlin => cont,
+                    _ if arrow => step,
                     Reason::Binary => 2 * cont,
                     Reason::Chain => kc(3),
                     Reason::Elvis if code_start.starts_with("?:") => kc(6),
@@ -2349,6 +2359,9 @@ fn reformat_pass(flavor: Flavor, text: &str, only: Option<Range<usize>>, indents
                 let elvis = code_start.starts_with("?:");
                 let beside = |before: Reason| before == reason && reason != Reason::Assign || elvis && before == Reason::Chain;
                 indent = match &previous {
+                    // The arrow is one indent in from its branch, whatever
+                    // the conditions before it did.
+                    _ if arrow => indent + size,
                     Some(p) if !p.opened && p.depth == stack.len() && p.reason != Reason::None && reason != Reason::Header => {
                         if beside(p.reason) { p.indent } else { p.indent + size }
                     }
@@ -2417,6 +2430,13 @@ fn reformat_pass(flavor: Flavor, text: &str, only: Option<Range<usize>>, indents
                     body_line = true;
                 }
             }
+            // An `else` under the `if` that started its line, not at the
+            // statement's indent (`val x =` over `if (a) b` / `else c`).
+            if kotlin && code_start.strip_prefix("else").is_some_and(|rest| (rest.is_empty() || rest.starts_with(' ')) && !rest.trim_start().starts_with("->")) {
+                if let Some(col) = previous.as_ref().filter(|p| p.depth == stack.len() && !p.opened).and_then(|p| p.if_indent) {
+                    indent = col;
+                }
+            }
             // A lambda's `{` on a line of its own (In lambda declaration: Next
             // line): at the level of the line with its `->`.
             if flavor == Flavor::Java && code_start.starts_with('{') {
@@ -2479,6 +2499,9 @@ fn reformat_pass(flavor: Flavor, text: &str, only: Option<Range<usize>>, indents
             (true, true) => new_line,
             (false, _) => (*text_line).to_owned(),
         };
+        // What follows a `when` arrow on its own line is laid out from the
+        // branch, not from the arrow (`WhenEntryExpr`).
+        let entry = arrow.then(|| indent.saturating_sub(step));
         // The rest of the line's brackets, where they are in the new line.
         let depth = stack.len();
         if is_code_line {
@@ -2486,6 +2509,7 @@ fn reformat_pass(flavor: Flavor, text: &str, only: Option<Range<usize>>, indents
             let lead_out = line_out.len() - line_out.trim_start().len();
             // An unselected line keeps its indent: its brackets go by it.
             let at = if selected { indent } else { lead_out };
+            let at = entry.map_or(at, |entry| at.min(entry));
             let base = if header { if selected { header_unaligned } else { at }.saturating_sub(header_size) } else { bracket_base.filter(|_| selected).unwrap_or(at) };
             // A constructor after its modifiers' own line (Wrap after modifier list): `Name(` declares too.
             let after_modifiers = flavor == Flavor::Java && previous.as_ref().is_some_and(|p| p.depth == stack.len() && modifier_list_line(&p.code));
@@ -2542,6 +2566,7 @@ fn reformat_pass(flavor: Flavor, text: &str, only: Option<Range<usize>>, indents
             // line goes on from: a head's body, a `.call` after `}`.
             if !code_text.trim().is_empty() {
                 let code = code_text.trim();
+                let (indent, continued) = entry.map_or((indent, continued), |entry| (entry, Reason::None));
                 let mut head = statement_head(code).then_some(indent);
                 // A head over lines: `if (a &&` … `b)`.
                 if let Some((at_depth, at_indent)) = split_head.filter(|(d, _)| stack.len() <= *d) {
@@ -2555,7 +2580,9 @@ fn reformat_pass(flavor: Flavor, text: &str, only: Option<Range<usize>>, indents
                 }
                 let closer_reason = closed_from.filter(|_| continued == Reason::None).map_or(Reason::None, |l| line_reasons.get(l).copied().unwrap_or(Reason::None));
                 line_reasons[ix] = if continued == Reason::None { closer_reason } else { continued };
-                previous = Some(Previous { code: code_text.trim_end().to_owned(), opened: stack.len() > depth, depth: stack.len(), reason: continued, indent, head, line: out.last().cloned().unwrap_or_default(), closer_reason });
+                let starts_if = code.starts_with("if ") || code.starts_with("else if ");
+                let if_indent = if starts_if { Some(indent) } else { previous.as_ref().filter(|_| body_line).and_then(|p| p.if_indent) };
+                previous = Some(Previous { code: code_text.trim_end().to_owned(), opened: stack.len() > depth, depth: stack.len(), reason: continued, indent, head, if_indent, line: out.last().cloned().unwrap_or_default(), closer_reason });
             }
             // A `case …:` label: what follows is its body.
             let in_case_list = case_list.is_some();
@@ -2645,7 +2672,12 @@ fn when_entries(out: &mut Vec<String>, choppable: &mut Vec<bool>, align: bool, l
                 if depth == w.depth && comment_only {
                     w.comment = true;
                 } else if depth == w.depth && !lead_closer {
-                    let continues = w.open || ["->", ".", "?.", "?:", "&&", "||"].iter().any(|p| trimmed.starts_with(p));
+                    // An `if`'s `else`, not the branch `else ->`.
+                    let else_of_if = trimmed.strip_prefix("else").filter(|rest| rest.is_empty() || rest.starts_with(' ')).is_some_and(|rest| {
+                        let rest = rest.trim_start();
+                        !rest.starts_with("->") && !(rest.is_empty() && out[i + 1..].iter().map(|l| l.trim()).find(|l| !l.is_empty()).is_some_and(|l| l.starts_with("->")))
+                    });
+                    let continues = w.open || else_of_if || ["->", ".", "?.", "?:", "&&", "||"].iter().any(|p| trimmed.starts_with(p));
                     if continues {
                         if let Some(e) = w.entries.last_mut() {
                             e.1 = i;
@@ -2674,7 +2706,8 @@ fn when_entries(out: &mut Vec<String>, choppable: &mut Vec<bool>, align: bool, l
                             k += 1;
                         }
                     }
-                    w.open = [",", "->", "&&", "||", "="].iter().any(|p| trimmed.ends_with(p));
+                    // Or a head whose body is on the next line (`-> if (a)`).
+                    w.open = [",", "->", "&&", "||", "="].iter().any(|p| trimmed.ends_with(p)) || statement_head(trimmed);
                 } else if !comment_only {
                     if let Some(e) = w.entries.last_mut() {
                         e.1 = i;
@@ -8289,6 +8322,19 @@ fn java_ternary_end(line: &str) -> bool {
     (line.ends_with(" ?") || line.ends_with(" :")) && !start.starts_with("case ") && !start.starts_with("default") && !start.starts_with("for ")
 }
 
+/// The line ends with an operator that is a word: an infix call (`a then`,
+/// `key to`) or a type operator (`x as`, `x !is`).
+fn ends_with_infix(line: &str) -> bool {
+    let Some((before, word)) = line.rsplit_once(' ') else { return false };
+    if !["as", "as?", "is", "!is", "to", "then", "and", "or", "xor", "shl", "shr", "ushr", "until", "downTo", "step", "provides"].contains(&word) {
+        return false;
+    }
+    let before = before.trim_end();
+    // An operand, not `return step` or `val to`.
+    let previous = before.rsplit(|c: char| !c.is_alphanumeric() && c != '_').next().unwrap_or("");
+    before.ends_with(|c: char| c.is_alphanumeric() || matches!(c, '_' | ')' | ']' | '}' | '?')) && !["return", "throw", "else", "val", "var", "fun", "class", "object", "by", "in"].contains(&previous)
+}
+
 fn ends_with_operator(line: &str) -> bool {
     let Some(last) = line.chars().last() else { return false };
     let before = line[..line.len() - 1].chars().last();
@@ -8521,6 +8567,42 @@ mod tests {
             kt(text),
             "fun f() {\n    items.filter {\n        it > 1\n    }\n        .map { x ->\n            x * 2\n        }\n    val y = foo(\n        a,\n        b\n    )\n    bar(baz {\n        qux()\n    })\n    val z =\n        1 + 2\n}"
         );
+    }
+
+    /// IntelliJ's `WhenEntryExpr` test data.
+    #[test]
+    fn when_arrow_on_its_own_line() {
+        let want = "fun some(x: Any) {\n    when (x) {\n        is Int ->\n            0\n\n        3 ->\n            2\n\n        in 0..3 ->\n            2\n\n        else ->\n            1\n    }\n    when (x) {\n        is Int -> {\n            0\n        }\n\n        3 -> {\n            2\n        }\n\n        in 0..3 -> {\n            2\n        }\n\n        else -> {\n            1\n        }\n    }\n    when (x) {\n        is Int -> {\n            0\n        }\n\n        3 -> {\n            2\n        }\n\n        in 0..3 -> {\n            2\n        }\n\n        else -> {\n            1\n        }\n    }\n    when (x) {\n        is\n        Int,\n            -> {\n            0\n        }\n\n        3,\n            -> {\n            2\n        }\n\n        in\n        0..3,\n            -> {\n            2\n        }\n\n        else\n            -> {\n            1\n        }\n    }\n    when (x) {\n        is\n        Int,\n            -> listOf(\n            0\n        )\n\n        3,\n            -> if (true)\n            listOf(4)\n        else\n            listOf(\n                5\n            )\n\n        in\n        0..3,\n            -> run {\n            listOf(2)\n        }\n\n        else\n            -> when {\n            true -> listOf(1)\n            false -> listOf(2)\n        }\n    }\n}";
+        let text: Vec<&str> = want.lines().map(str::trim).collect();
+        assert_eq!(kt(&text.join("\n")), want);
+    }
+
+    #[test]
+    fn infix_and_type_operator_continuations() {
+        let text = "fun f() {\nfoo(\nFontScale(2f) then\nForcedSize(size),\n)\nval p = key to\nvalue\nval t = a as\nString\nval w = createWorker()\n.build()\nas? Worker\n?: fail()\nval s = step\nnext()\nreturn to\n}";
+        assert_eq!(
+            kt(text),
+            "fun f() {\n    foo(\n        FontScale(2f) then\n                ForcedSize(size),\n    )\n    val p = key to\n            value\n    val t = a as\n            String\n    val w = createWorker()\n        .build()\n        as? Worker\n        ?: fail()\n    val s = step\n    next()\n    return to\n}"
+        );
+    }
+
+    #[test]
+    fn else_lines_up_with_its_if() {
+        for text in [
+            "fun f() {\n    val x =\n        if (a) b\n        else c\n    g()\n}",
+            "fun f() {\n    val x = if (a)\n        b\n    else\n        c\n    g()\n}",
+            "fun f() {\n    if (a)\n        if (b)\n            c()\n        else\n            d()\n    else\n        e()\n}",
+            "fun f() {\n    val x =\n        if (a)\n            b\n        else if (c)\n            d\n        else\n            e\n}",
+        ] {
+            let flat: Vec<&str> = text.lines().map(str::trim).collect();
+            assert_eq!(kt(&flat.join("\n")), text);
+        }
+    }
+
+    #[test]
+    fn when_branch_with_if_is_one_entry() {
+        let text = "val s = when (x) {\n1 ->\nif (a) b\nelse c\nelse -> d\n}";
+        assert_eq!(kt(text), "val s = when (x) {\n    1 ->\n        if (a) b\n        else c\n\n    else -> d\n}");
     }
 
     #[test]
