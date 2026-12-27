@@ -1991,6 +1991,42 @@ impl<M: InputModeKind> InputBaseState<M> {
         Some(indent)
     }
 
+    /// Junction: when `row` is the `}` closing the block of a Kotlin call
+    /// chain's link (`.map {` … `}`), that link's row and the indent of the
+    /// line the chain started on.
+    fn closed_chain_link(&self, row: usize) -> Option<(usize, String)> {
+        if self.mode.language_name() != "kotlin" {
+            return None;
+        }
+        let line = |r: usize| self.text.slice(self.text.line_start_offset(r)..self.text.line_end_offset(r)).to_string();
+        let width = |l: &str| l.len() - l.trim_start_matches([' ', '\t']).len();
+        let chained = |l: &str| l.trim_start().starts_with('.') || l.trim_start().starts_with("?.");
+        let closer = |l: &str| l.trim_start().starts_with(['}', ')']);
+        let close = line(row);
+        if !close.trim_start().starts_with('}') {
+            return None;
+        }
+        let depth = width(&close);
+        // The nearest line above at the `}`'s depth opens its block.
+        let mut rows = (row.saturating_sub(500)..row).rev().filter_map(|r| {
+            let text = line(r);
+            (!text.trim().is_empty()).then_some((r, text))
+        });
+        let (link, opener) = rows.find(|(_, l)| width(l) <= depth && !closer(l))?;
+        if width(&opener) != depth || !chained(&opener) {
+            return None;
+        }
+        for (_, l) in rows {
+            if width(&l) < depth {
+                return Some((link, l[..width(&l)].to_owned()));
+            }
+            if width(&l) == depth && !chained(&l) && !closer(&l) {
+                return None;
+            }
+        }
+        None
+    }
+
     /// Junction: the indent of the line where the statement that `line`
     /// (on `row`) finishes started, when that is a line above.
     fn finished_statement_indent(&self, row: usize, line: &str) -> Option<String> {
@@ -2124,15 +2160,23 @@ impl<M: InputModeKind> InputBaseState<M> {
                     // A statement finished on a continuation line: back to
                     // where it started (a level in after its `{`).
                     if line_after.trim().is_empty() {
+                        // After the `}` of a call chain's lambda: a new
+                        // statement, back where the chain started.
+                        if let Some((_, indent)) = self.closed_chain_link(row) {
+                            return indent;
+                        }
                         if let Some(mut indent) = self.finished_statement_indent(row, line_before.trim()) {
-                            if line_before.trim_end().ends_with('{') {
+                            if opens_block(&line_before) {
                                 self.push_indent_unit(&mut indent);
                             }
                             return indent;
                         }
                     }
                 }
-                if rules.opens_indent(line_before.trim_end()) || self.java_switch_label(&line_before) {
+                if rules.opens_indent(line_before.trim_end())
+                    || self.java_switch_label(&line_before)
+                    || self.mode.language_name() == "kotlin" && opens_block(&line_before)
+                {
                     let tab = self.mode.tab_size();
                     if tab.hard_tabs {
                         current_indent.push('\t');
@@ -2895,7 +2939,8 @@ impl<M: InputModeKind> InputBaseState<M> {
             let markup = self.markup_enter_indent(&rules, end);
             // A call chain's `.next()` lines get a continuation indent.
             let chained = |line: &str| line.trim_start().starts_with('.') || line.trim_start().starts_with("?.");
-            if chained(&rest) && !chained(&text) {
+            // Not after the `}` of an earlier link's lambda, already there.
+            if chained(&rest) && !chained(&text) && self.closed_chain_link(above).is_none() {
                 target.push_str(&level);
             }
             // An opener left open on it (or the language's own rule).
@@ -2912,7 +2957,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             if let Some(markup) = markup {
                 target = markup;
             } else if let Some(mut start) = finished {
-                if text.trim_end().ends_with('{') {
+                if opens_block(&text) {
                     start.push_str(&level);
                 }
                 target = start;
@@ -16695,6 +16740,13 @@ fn continues_statement(line: &str, above: Option<&str>) -> bool {
     goes_on(line, open > 0) && !above.is_some_and(|a| goes_on(a, true))
 }
 
+/// Junction: whether `line` leaves a block open for the lines below: ending
+/// with `{`, or with the arrow of a lambda's parameters (`map { name ->`).
+fn opens_block(line: &str) -> bool {
+    let line = line.trim_end();
+    line.ends_with('{') || line.ends_with("->") && line.matches('{').count() > line.matches('}').count()
+}
+
 /// Junction: where the statement that `line` (trimmed) finishes started,
 /// as an index into `above` (the lines above it with text, trimmed of
 /// trailing space, nearest first), when it started on a line above: the
@@ -16720,7 +16772,7 @@ fn finished_statement_start(line: &str, above: &[String], bare: bool) -> Option<
     }
     // A block's body goes by the line opening its parentheses
     // (`if (a &&` / `b) {`), but by its own line in a call chain.
-    if line.ends_with('{') {
+    if opens_block(line) {
         return start;
     }
     // Up past lines leaving it going, and above a call chain's `.next()`.
