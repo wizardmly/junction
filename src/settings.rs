@@ -363,6 +363,10 @@ pub struct DiffSettings {
     /// Smart Keys › Kotlin: Auto-add val keyword to data/inline class
     /// constructor parameters.
     pub kotlin_data_class_val: bool,
+    /// Editor › General › Code Completion: Match case (on), and whether
+    /// it is "All letters" rather than "First letter only".
+    pub completion_match_case: bool,
+    pub completion_match_all_letters: bool,
     /// Smart Keys: End on blank line moves caret to indent position.
     pub smart_end: bool,
     /// Smart Keys: Unindent on Backspace.
@@ -441,6 +445,8 @@ impl Default for DiffSettings {
             tab_out: true,
             insert_pair_brace: true,
             kotlin_data_class_val: true,
+            completion_match_case: true,
+            completion_match_all_letters: false,
             smart_end: true,
             unindent_on_backspace: BackspaceUnindent::default(),
             reformat_on_paste: crate::domain::reformat::PasteReformat::default(),
@@ -546,8 +552,20 @@ impl Breadcrumbs {
 }
 
 impl DiffSettings {
-    fn fields(&mut self) -> [(&'static str, &mut bool); 52] {
+    /// What completion lists match by.
+    pub fn match_case(&self) -> crate::domain::completion::MatchCase {
+        use crate::domain::completion::MatchCase;
+        match (self.completion_match_case, self.completion_match_all_letters) {
+            (false, _) => MatchCase::Off,
+            (true, false) => MatchCase::FirstLetter,
+            (true, true) => MatchCase::AllLetters,
+        }
+    }
+
+    fn fields(&mut self) -> [(&'static str, &mut bool); 54] {
         [
+            ("diff_completion_match_case", &mut self.completion_match_case),
+            ("diff_completion_match_all_letters", &mut self.completion_match_all_letters),
             ("diff_smart_end", &mut self.smart_end),
             ("diff_insert_pair_brace", &mut self.insert_pair_brace),
             ("diff_kotlin_data_class_val", &mut self.kotlin_data_class_val),
@@ -1139,6 +1157,7 @@ impl Settings {
         settings.save();
         settings.apply_git();
         crate::ui::common::set_compact(settings.compact);
+        crate::domain::completion::set_match_case(settings.diff.match_case());
         cx.set_global(settings);
         cx.refresh_windows();
     }

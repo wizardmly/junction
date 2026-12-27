@@ -434,24 +434,59 @@ pub trait CodeModel {
     fn describe(&self, _candidates: &mut Vec<Candidate>) {}
 }
 
+/// Settings › Editor › General › Code Completion › Match case (IntelliJ's
+/// `COMPLETION_CASE_SENSITIVE`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MatchCase {
+    Off,
+    /// Android Studio's default.
+    #[default]
+    FirstLetter,
+    AllLetters,
+}
+
+/// The setting every completion list goes by; set when settings load.
+static MATCH_CASE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(1);
+
+pub fn set_match_case(match_case: MatchCase) {
+    MATCH_CASE.store(match_case as u8, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn match_case() -> MatchCase {
+    match MATCH_CASE.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => MatchCase::Off,
+        2 => MatchCase::AllLetters,
+        _ => MatchCase::FirstLetter,
+    }
+}
+
 /// How well `name` matches the typed `prefix`, IntelliJ-style, or `None`.
 /// The first letter must match; every next typed letter continues the
 /// current word or starts a later one ("gTV" → "getTextView"). Exact case
 /// and plain prefixes score higher.
 pub fn match_score(prefix: &str, name: &str) -> Option<i32> {
+    score_in(match_case(), prefix, name)
+}
+
+fn score_in(mode: MatchCase, prefix: &str, name: &str) -> Option<i32> {
     if prefix.is_empty() {
         return Some(0);
     }
     let p: Vec<char> = prefix.chars().collect();
     let n: Vec<char> = name.chars().collect();
-    if !n.first().is_some_and(|c| c.eq_ignore_ascii_case(&p[0])) {
+    let same = |a: char, b: char| if mode == MatchCase::AllLetters { a == b } else { a.eq_ignore_ascii_case(&b) };
+    let first = *n.first()?;
+    if !same(first, p[0]) {
+        return None;
+    }
+    // "First letter only": `s` does not complete `String`, nor `S` `size`.
+    if mode == MatchCase::FirstLetter && (p[0].is_uppercase() || p[0].is_lowercase()) && p[0].is_uppercase() != first.is_uppercase() {
         return None;
     }
     if name.starts_with(prefix) {
         return Some(1000 - (n.len() as i32 - p.len() as i32).min(100) + if name.len() == prefix.len() { 200 } else { 0 });
     }
-    let lower = name.to_lowercase();
-    if lower.starts_with(&prefix.to_lowercase()) {
+    if mode != MatchCase::AllLetters && name.to_lowercase().starts_with(&prefix.to_lowercase()) {
         return Some(800 - (n.len() as i32 - p.len() as i32).min(100));
     }
     // Camel humps: each typed letter continues the word or starts a new one.
@@ -459,13 +494,13 @@ pub fn match_score(prefix: &str, name: &str) -> Option<i32> {
         .map(|i| i == 0 || n[i].is_uppercase() && !n[i - 1].is_uppercase() || n[i - 1] == '_' || n[i].is_ascii_digit() && !n[i - 1].is_ascii_digit())
         .collect();
     let (mut ni, mut humps) = (0usize, 0);
-    for (pi, c) in p.iter().enumerate() {
-        let continues = ni < n.len() && n[ni].eq_ignore_ascii_case(c) && (pi == 0 || !c.is_uppercase() || starts[ni]);
+    for (pi, &c) in p.iter().enumerate() {
+        let continues = ni < n.len() && same(n[ni], c) && (pi == 0 || !c.is_uppercase() || starts[ni]);
         if continues {
             ni += 1;
             continue;
         }
-        let next = (ni..n.len()).find(|&i| starts[i] && n[i].eq_ignore_ascii_case(c))?;
+        let next = (ni..n.len()).find(|&i| starts[i] && same(n[i], c))?;
         humps += 1;
         ni = next + 1;
     }
@@ -736,7 +771,8 @@ mod tests {
         // The exact match, then the server's order among prefix matches.
         assert_eq!(order_server("pr", &items, 10), [4, 1, 0]);
         assert_eq!(order_server("", &items, 2), [3, 1]);
-        assert_eq!(order_server("P", &items, 10), [2, 1, 0, 4]);
+        // Match case: `P` is only the capital's.
+        assert_eq!(order_server("P", &items, 10), [2]);
         // A derived item goes after the plain ones.
         let items = [("iter().le", "le", "0"), ("len", "len", "1"), ("le", "le", "2")];
         assert_eq!(order_server("le", &items, 10), [2, 1, 0]);
@@ -755,14 +791,20 @@ mod tests {
     fn camel_humps_like_intellij() {
         assert!(match_score("gTV", "getTextView").is_some());
         assert!(match_score("getTV", "getTextView").is_some());
-        assert!(match_score("tv", "TextView").is_some());
+        // Match case: first letter only.
+        assert!(match_score("tv", "TextView").is_none());
+        assert!(match_score("gtv", "getTextView").is_some());
+        assert!(match_score("Size", "size").is_none());
+        assert!(score_in(MatchCase::Off, "tv", "TextView").is_some());
+        assert!(score_in(MatchCase::AllLetters, "gtv", "getTextView").is_none());
+        assert!(score_in(MatchCase::AllLetters, "gTV", "getTextView").is_some());
         assert!(match_score("TV", "TextView").is_some());
         assert!(match_score("xy", "TextView").is_none());
         // The first letter must match.
         assert!(match_score("View", "TextView").is_none());
         // Exact case beats any case, which beats humps.
-        assert!(match_score("Str", "String") > match_score("str", "String"));
-        assert!(match_score("str", "String") > match_score("SB", "StringBuilder"));
+        assert!(match_score("Str", "String") > score_in(MatchCase::Off, "str", "String"));
+        assert!(score_in(MatchCase::Off, "str", "String") > match_score("SB", "StringBuilder"));
     }
 
     #[test]

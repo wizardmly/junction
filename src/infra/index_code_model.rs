@@ -1640,9 +1640,10 @@ mod tests {
 
     #[test]
     fn a_string_templates_name() {
-        assert_eq!(in_template("\"a $zebX\"", false), ["zebraArg", "{zebraTop}", "ZebraCrossing"]);
+        assert_eq!(in_template("\"a $zebX\"", false), ["zebraArg", "{zebraTop}"]);
+        assert_eq!(in_template("\"a $ZebX\"", false), ["ZebraCrossing"]);
         // The braces keep the text after it apart.
-        assert_eq!(in_template("\"a $zebXbla\"", false), ["{zebraArg}", "{zebraTop}", "{ZebraCrossing}"]);
+        assert_eq!(in_template("\"a $zebXbla\"", false), ["{zebraArg}", "{zebraTop}"]);
         assert_eq!(in_template("\"\"\"$zebraAX\"\"\"", false), ["zebraArg"]);
         // Only asked for before anything is typed.
         assert!(in_template("\"$X\"", false).is_empty());
@@ -1697,7 +1698,8 @@ mod tests {
         assert_eq!(of("RefShape::claX"), ["class", "class.java"]);
         assert!(!of("RefKind::X").contains(&"AA".to_owned()));
         // Not a parameter, an abstract class or a keyword.
-        assert_eq!(of("::refX"), ["refOwn", "refValue", "refTop", "RefJava", "RefConcrete"]);
+        assert_eq!(of("::refX"), ["refOwn", "refValue", "refTop"]);
+        assert_eq!(of("::RefX"), ["RefJava", "RefConcrete"]);
         assert!(["refOwn", "refValue", "Main"].iter().all(|n| of("::X").iter().any(|c| c == n)));
         assert_eq!(of("Unresolved::X"), ["class", "class.java"]);
     }
@@ -1729,7 +1731,7 @@ mod tests {
         // The parameters of the functions that are seen, but not the ones
         // of an object that a function makes, in this file or another.
         let names = completed(&files, &own("zebraX"));
-        assert_eq!(names, ["zebraNear(s: String) (p): Int", "zebraOut(n: Int) (p): Unit", "Zebra: "]);
+        assert_eq!(names, ["zebraNear(s: String) (p): Int", "zebraOut(n: Int) (p): Unit"]);
         // In the object itself.
         let text = own("").replace("zebraRun() {}", "zebraRun() { zebraRX }");
         assert!(completed(&files, &text)[0].starts_with("zebraRun()"));
@@ -2042,7 +2044,7 @@ mod tests {
         );
         // A class's inherited ones, and what a class above it has through
         // its name.
-        assert_eq!(listed("class A : Base() {\n    fun f() { em| }\n}\n"), ["embark()", "emblem", "emerge()", "emTop() (lib)", "EMPTY"]);
+        assert_eq!(listed("class A : Base() {\n    fun f() { em| }\n}\n"), ["embark()", "emblem", "emerge()", "emTop() (lib)"]);
         // Both, the lambda's first.
         let both = listed("class A : Base() {\n    fun emOwn() {}\n    fun f() { source<Int> { em| } }\n}\n");
         assert_eq!(both[..4], ["emit(value: Int)", "emOwn()", "embark()", "emblem"]);
@@ -2099,7 +2101,7 @@ mod tests {
         let mut listed: Vec<String> = complete_code::complete(&model, text, text.find("hid\n").unwrap() + 3, false, Some(ImportStyle::Kotlin)).items.into_iter().map(|c| c.import.map_or(c.candidate.name, |i| i.1.trim().to_owned())).collect();
         listed.sort();
         // The project's internal ones may be of the same module.
-        assert_eq!(listed, ["import lib.HidD", "import lib.hidE", "import lib.hideOut", "import other.hidiOut"]);
+        assert_eq!(listed, ["import lib.hidE", "import lib.hideOut", "import other.hidiOut"]);
     }
 
     #[test]
@@ -2144,8 +2146,8 @@ mod tests {
         assert_eq!(listed("app", "shelf.shut"), ["shut"]);
         assert_eq!(listed("lib", "shelf.shut"), ["shut", "shutOwn"]);
         assert_eq!(listed("app", "shutter.shut"), ["shutAll"]);
-        assert_eq!(listed("app", "Shut"), ["Shutter", "shutter"]);
-        assert_eq!(listed("lib", "Shut"), ["ShutHelper", "Shutter", "ShutterImpl", "shutter"]);
+        assert_eq!(listed("app", "Shut"), ["Shutter"]);
+        assert_eq!(listed("lib", "Shut"), ["ShutHelper", "Shutter", "ShutterImpl"]);
     }
 
     #[test]
@@ -2271,13 +2273,14 @@ mod tests {
         let base = "package a;\n\npublic class Counting {\n    protected int count;\n    public static int COUNT = 1;\n    public void counted() {}\n    private void country() {}\n}\n";
         let (_dir, index) = project(&[("a/Counting.java", base)]);
         let model = IndexCodeModel::new(&index, Lang::Java, "a/A.java");
-        let listed = |method: &str| -> Vec<String> {
-            let text = format!("package a;\n\nclass A extends Counting {{\n    {method} {{\n        cou\n    }}\n}}\n");
-            let at = text.find("cou\n").unwrap() + 3;
+        let listed = |method: &str, typed: &str| -> Vec<String> {
+            let text = format!("package a;\n\nclass A extends Counting {{\n    {method} {{\n        {typed}\n    }}\n}}\n");
+            let at = text.find(&format!("{typed}\n")).unwrap() + typed.len();
             complete_code::complete(&model, &text, at, false, Some(ImportStyle::Java)).items.into_iter().map(|c| c.candidate.name).collect()
         };
-        assert_eq!(listed("void f()"), ["count", "counted", "COUNT", "Counting"]);
-        assert_eq!(listed("static void f()"), ["COUNT", "Counting"]);
+        // Match case: each first letter lists its own.
+        assert_eq!(listed("void f()", "cou"), ["count", "counted"]);
+        assert_eq!(listed("static void f()", "COU"), ["COUNT", "Counting"]);
     }
 
     #[test]
@@ -2484,7 +2487,7 @@ mod tests {
         ];
         let of = |line: &str| in_doc(&files, "src/app/Main.kt", &format!("package app\n\nimport lib.Holder\n\n/**\n * {line}\n */\nclass Main(val shade: Int) {{\n    private fun shaping() {{}}\n}}\n"));
         let (names, picked) = of("See [sha|] too");
-        assert!(["shade", "shaping", "Shape", "shapeOf", "shaped"].iter().all(|n| names.iter().any(|x| x == n)), "{names:?}");
+        assert!(["shade", "shaping", "shapeOf", "shaped"].iter().all(|n| names.iter().any(|x| x == n)), "{names:?}");
         assert_eq!(picked, "See [shade|] too");
         // Not imported: with its package.
         assert_eq!(of("See [Shap|] too").1, "See [lib.Shape|] too");
