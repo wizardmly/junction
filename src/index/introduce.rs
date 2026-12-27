@@ -147,7 +147,7 @@ pub fn expressions_at(lang: Lang, text: &str, selection: Range<usize>) -> Result
                 out.push(node.byte_range());
             }
             match node.parent() {
-                Some(p) if !matches!(p.kind(), "statements" | "block" | "class_body" | "source_file" | "program") => node = p,
+                Some(p) if !matches!(p.kind(), "statements" | "block" | "constructor_body" | "class_body" | "source_file" | "program") => node = p,
                 _ => break,
             }
         }
@@ -161,7 +161,8 @@ pub fn expressions_at(lang: Lang, text: &str, selection: Range<usize>) -> Result
 fn is_block(lang: Lang, node: Node) -> bool {
     match lang {
         Lang::Kotlin => node.kind() == "statements",
-        _ => node.kind() == "block",
+        // A Java constructor's body is a block of its own kind.
+        _ => matches!(node.kind(), "block" | "constructor_body"),
     }
 }
 
@@ -700,9 +701,29 @@ pub fn field(text: &str, range: Range<usize>) -> Result<(FieldPlan, Vec<String>)
         None => line_start(anchor.start_byte()),
     };
     let indent: String = text[line_start(anchor.start_byte())..].chars().take_while(|c| *c == ' ' || *c == '\t').collect();
-    let mut plan = FieldPlan { extraction: None, local: None, insert_at, indent, is_static, after_field: last_field.is_some() };
-    let taken = text.split(|c: char| !(c.is_alphanumeric() || c == '_')).filter(|w| !w.is_empty()).map(str::to_owned).collect();
+    let class_name = body.parent().and_then(|c| c.child_by_field_name("name")).map(|n| &text[n.byte_range()]);
+    let qualifier = match class_name.filter(|_| is_static) {
+        Some(class) => format!("{class}."),
+        None => "this.".to_owned(),
+    };
+    // IntelliJ makes it `final` when the only constructor assigns it, not
+    // inside an `if` or a loop.
+    let only_constructor = !is_static && members.iter().filter(|m| m.kind() == "constructor_declaration").count() == 1;
+    let in_constructor = |n: Node| {
+        let statement = std::iter::successors(Some(n), |n| n.parent()).find(|n| n.parent().is_some_and(|p| matches!(p.kind(), "block" | "constructor_body")));
+        only_constructor && statement.and_then(|s| s.parent()).is_some_and(|p| p.kind() == "constructor_body")
+    };
+    let mut plan = FieldPlan { extraction: None, local: None, insert_at, indent, is_static, after_field: last_field.is_some(), shadowed: Vec::new(), qualifier, is_final: false };
+    // A parameter's or local's name can be the field's (`this.name`);
+    // another field's can't.
+    let taken: Vec<String> = members
+        .iter()
+        .filter(|m| m.kind() == "field_declaration")
+        .flat_map(|m| m.children_by_field_name("declarator", &mut m.walk()).filter_map(|d| d.child_by_field_name("name")).map(|n| text[n.byte_range()].to_owned()).collect::<Vec<_>>())
+        .collect();
     let Some(name_range) = local else {
+        plan.shadowed = declared_names(Lang::Java, node, text);
+        plan.is_final = in_constructor(node);
         plan.extraction = Some(extraction(Lang::Java, text, range)?.0);
         return Ok((plan, taken));
     };
@@ -738,6 +759,11 @@ pub fn field(text: &str, range: Range<usize>) -> Result<(FieldPlan, Vec<String>)
         stack.extend(n.named_children(&mut cursor));
     }
     uses.sort_by_key(|r| r.start);
+    let written = |r: &Range<usize>| {
+        let used = root.descendant_for_byte_range(r.start, r.end);
+        used.and_then(|n| n.parent().map(|p| (n, p))).is_some_and(|(n, p)| p.kind() == "update_expression" || p.kind() == "assignment_expression" && p.child_by_field_name("left") == Some(n))
+    };
+    plan.is_final = declarator.child_by_field_name("value").is_some() && !uses.iter().any(written) && in_constructor(declaration);
     plan.local = Some(LocalToField {
         declaration: declaration.byte_range(),
         name: name_range,
@@ -938,7 +964,7 @@ pub fn template_contexts(lang: Lang, text: &str, offset: usize) -> Vec<crate::do
             return Vec::new();
         }
         match (lang, kind) {
-            (Lang::Kotlin, "statements" | "function_body" | "lambda_literal" | "control_structure_body") | (Lang::Java, "block" | "switch_block_statement_group") => {
+            (Lang::Kotlin, "statements" | "function_body" | "lambda_literal" | "control_structure_body") | (Lang::Java, "block" | "constructor_body" | "switch_block_statement_group") => {
                 let mut out = vec![Context::Expression];
                 if statement_start {
                     out.push(Context::Statement);
@@ -1187,6 +1213,19 @@ mod tests {
         let (out, _) = apply(text, at(text, "a;").start..at(text, "a;").start, false, "a");
         assert_eq!(out, "class A {\n    private int[] a;\n\n    void f() {\n        a = null;\n    }\n}\n");
         assert!(field("interface I {\n    default void f() {\n        g(1);\n    }\n}\n", 45..46).is_err());
+        // An expression in a constructor can be a variable too.
+        let text = "class A {\n    A() {\n        use(1 + 2);\n    }\n}\n";
+        assert!(extraction(Lang::Java, text, at(text, "1 + 2")).is_ok());
+        // A parameter's name takes `this.`; the only constructor's is final.
+        let text = "class A {\n    A(int arg) {\n        arg;\n    }\n}\n";
+        let (out, _) = apply(text, at(text, "arg;").start..at(text, "arg;").start + 3, false, "arg");
+        assert_eq!(out, "class A {\n    private final int arg;\n\n    A(int arg) {\n        this.arg = arg;\n    }\n}\n");
+        let text = "class A {\n    static void f(int v) {\n        use(v + 1);\n        use(v + 1);\n    }\n}\n";
+        let (out, _) = apply(text, at(text, "v + 1"), true, "v");
+        assert_eq!(out, "class A {\n    private static int v;\n\n    static void f(int v) {\n        A.v = v + 1;\n        use(A.v);\n        use(A.v);\n    }\n}\n");
+        let text = "class A {\n    A() {\n        int n = 1;\n    }\n}\n";
+        let (out, _) = apply(text, at(text, "n =").start..at(text, "n =").start, false, "n");
+        assert_eq!(out, "class A {\n    private final int n;\n\n    A() {\n        n = 1;\n    }\n}\n");
     }
 
     #[test]

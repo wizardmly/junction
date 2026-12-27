@@ -382,6 +382,12 @@ pub struct FieldPlan {
     /// The line follows the class's other fields (else members of another
     /// kind, a blank line between).
     pub after_field: bool,
+    /// The method's parameters and locals: a field named like one of them
+    /// is written after `this.` (`qualifier`).
+    pub shadowed: Vec<String>,
+    pub qualifier: String,
+    /// Assigned once, by the only constructor's own body: `final`.
+    pub is_final: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -405,7 +411,12 @@ pub fn introduce_field(text: &str, plan: &FieldPlan, all: bool, name: &str) -> R
         (None, Some(e)) => e.java_type.as_deref().ok_or("Cannot perform refactoring without a type")?,
         (None, None) => return Err("Cannot find an expression to introduce".into()),
     };
-    let head = format!("{}private {}{ty} ", plan.indent, if plan.is_static { "static " } else { "" });
+    let modifier = match (plan.is_static, plan.is_final) {
+        (true, _) => "static ",
+        (false, true) => "final ",
+        _ => "",
+    };
+    let head = format!("{}private {modifier}{ty} ", plan.indent);
     let blank = if plan.after_field { "" } else { "\n" };
     let mut edits: Vec<(Range<usize>, String, Option<usize>)> = vec![(plan.insert_at..plan.insert_at, format!("{head}{name};\n{blank}"), Some(head.len()))];
     let line_start = |at: usize| text[..at].rfind('\n').map_or(0, |i| i + 1);
@@ -434,19 +445,27 @@ pub fn introduce_field(text: &str, plan: &FieldPlan, all: bool, name: &str) -> R
     let chosen: Vec<&Occurrence> = if all { extraction.occurrences.iter().collect() } else { extraction.occurrences.get(extraction.selected).into_iter().collect() };
     let first = *chosen.first().ok_or("Cannot find an expression to introduce")?;
     let assigned = format!(" = {};", &text[first.range.clone()]);
+    let qualifier = plan.shadowed.iter().any(|s| s == name).then_some(plan.qualifier.as_str());
+    let qualify = |edits: &mut Vec<(Range<usize>, String, Option<usize>)>, at: usize| edits.extend(qualifier.map(|q| (at..at, q.to_owned(), None)));
     if first.whole {
         let at = first.statement.start;
+        qualify(&mut edits, at);
         edits.push((at..at, name.to_owned(), None));
         edits.push((first.statement.clone(), assigned, None));
     } else {
         let at = line_start(first.statement.start);
         let indent: String = text[at..first.statement.start].chars().take_while(|c| c.is_whitespace()).collect();
         edits.push((at..at, indent, None));
+        qualify(&mut edits, at);
         edits.push((at..at, name.to_owned(), None));
         edits.push((at..at, format!("{assigned}\n"), None));
+        qualify(&mut edits, first.range.start);
         edits.push((first.range.clone(), name.to_owned(), None));
     }
-    edits.extend(chosen.iter().skip(1).map(|o| (o.range.clone(), name.to_owned(), None)));
+    for o in chosen.iter().skip(1) {
+        qualify(&mut edits, o.range.start);
+        edits.push((o.range.clone(), name.to_owned(), None));
+    }
     Ok(apply_edits(text, edits, name))
 }
 

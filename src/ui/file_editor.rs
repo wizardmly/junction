@@ -3107,6 +3107,13 @@ impl FileEditor {
         crate::index::catches::caught_exceptions(lang, text, range, &|name| self.class_texts(name, false, cx))
     }
 
+    /// What closing a `ty` resource at `offset` throws unhandled, as names
+    /// and qualified names.
+    pub(super) fn closer_exceptions(&self, text: &str, offset: usize, ty: &str, cx: &gpui_kit::App) -> Vec<(String, String)> {
+        let thrown = crate::index::catches::unhandled_closer_exceptions(text, offset, ty, &|name| self.class_texts(name, false, cx));
+        thrown.into_iter().map(|t| (t.name, t.qualified)).collect()
+    }
+
     /// The type of the Kotlin expression at `range`, inferred by the index
     /// where no declaration writes it; None in other files.
     fn kotlin_type(&self, text: &str, range: Range<usize>, cx: &gpui_kit::App) -> Option<crate::index::types::Typed> {
