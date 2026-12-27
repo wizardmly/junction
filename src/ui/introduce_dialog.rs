@@ -32,6 +32,8 @@ use crate::ui::dialogs;
 
 /// What Refactor asks for.
 pub struct IntroduceRequest {
+    /// Introduce Property's "Introduce as".
+    pub property: crate::domain::introduce_variable::PropertyKind,
     pub name: String,
     pub all: bool,
     /// Kotlin `var`, Java `final`.
@@ -119,7 +121,7 @@ impl IntroduceView {
         } else {
             None
         };
-        Ok(IntroduceRequest { name, all: self.all, modifier: self.modifier, explicit_type: self.explicit_type, visibility: self.visibility, move_to, enum_constant: self.enum_constant && self.enum_offered(cx) })
+        Ok(IntroduceRequest { property: Default::default(), name, all: self.all, modifier: self.modifier, explicit_type: self.explicit_type, visibility: self.visibility, move_to, enum_constant: self.enum_constant && self.enum_offered(cx) })
     }
 }
 
@@ -210,6 +212,8 @@ pub enum Introduce {
     Variable,
     Constant,
     Field,
+    /// Kotlin's; named in the editor, without this dialog.
+    Property,
 }
 
 /// Opens Introduce Variable or Constant; Refactor hands the request to
@@ -242,7 +246,7 @@ pub fn open(
             })
             .collect();
         let modifier_label = match (kind, style) {
-            (Introduce::Constant | Introduce::Field, _) => None,
+            (Introduce::Constant | Introduce::Field | Introduce::Property, _) => None,
             (_, ImportStyle::Java) => Some("Declare final"),
             _ => Some("Declare with var"),
         };
@@ -259,6 +263,7 @@ pub fn open(
         dialog.title(match kind {
             Introduce::Constant => "Introduce Constant",
             Introduce::Field => "Introduce Field",
+            Introduce::Property => "Introduce Property",
             Introduce::Variable => "Introduce Variable",
         }).w(px(440.)).child(view.clone()).footer(dialogs::footer("Refactor")).on_ok(move |_, window, cx| {
             let Ok(request) = view_ok.read(cx).request(cx) else { return false };

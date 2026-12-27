@@ -722,7 +722,15 @@ Java 的 Introduce Field（Ctrl+Alt+F，macOS ⌘⌥F，2026-12-27）：
 |---|---|
 | Java 文件里 Ctrl+Alt+F、右键 / 菜单 Refactor › Introduce Field…、Find Action；选表达式的方式同上。照 IntelliJ 的默认“Initialize in: current method”：类里（最后一个字段之后，没有字段时第一个成员之前）声明 `private T name;`（静态方法里 `private static`），第一处所在语句前插入 `name = 表达式;`（表达式本身是整条语句时原地改成赋值）；就地改名、多处替换和 Introduce Variable 相同。2026-12-27：名字和方法里的参数、局部变量重名时写成 `this.name`（静态方法写 `类名.name`）；唯一构造函数自己的语句里赋值时字段声明成 `final` | ✅（Linux 实测） |
 | 光标在局部变量的声明名上：这个局部变量变成字段（声明处留 `name = 初值;`，没有初值就删掉声明行） | ✅（Linux 实测） |
-| 没做：“Initialize in” 的字段声明 / 构造函数两个选项、可见性和 Declare final 两个开关、接口里的提示以外的处理；Kotlin 的 Introduce Property | ❌ |
+| 没做：“Initialize in” 的字段声明 / 构造函数两个选项、可见性和 Declare final 两个开关、接口里的提示以外的处理 | ❌ |
+
+Kotlin 的 Introduce Property（Ctrl+Alt+F，2026-12-27，照 IntelliJ K2 的 `KotlinIntroducePropertyHandler`）：
+
+| 功能 | 状态 |
+|---|---|
+| Kotlin 文件里 Ctrl+Alt+F / Introduce Field…：在表达式所在的类（或文件顶层）里、读它的成员之前声明 `private val name = 表达式`，类里同样的表达式可以一起替换；就地改名，浮层里 “Introduce as” 可切换 Property with initializer / with getter（`get() =`，接口里只有这一种）/ Lazy property（`by lazy {}`），初始值写法可勾 `var` 和显式类型。表达式用到函数参数、局部变量、`it` 时提示 “Can't introduce property for this expression”；用到主构造函数里不带 `val` 的参数时没有 getter 写法 | ✅ Linux 实测，Windows 需真机验证 |
+| 没做：同时在类和文件里时选目标代码块的弹窗（取最近的类）；`if (…) { … }` 分支里的代码块整体抽取；扩展函数里隐式接收者的成员不识别 | ❌ |
+| 没有名字的 Kotlin 表达式按类型起名（`Int` → `i`，重名 `i1`，同 `KotlinNameSuggester`），Introduce Variable 同样 | ✅ |
 
 ## 27. Introduce Constant（2026-10-15）
 

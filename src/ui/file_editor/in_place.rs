@@ -9,12 +9,13 @@
 use std::rc::Rc;
 
 use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::radio::RadioGroup;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::{Context, InteractiveElement as _, IntoElement, ParentElement as _, StatefulInteractiveElement as _, Styled as _, Window, anchored, deferred, point, prelude::FluentBuilder as _, px};
 
 use super::FileEditor;
 use crate::domain::imports::ImportStyle;
-use crate::domain::introduce_variable::Introduced;
+use crate::domain::introduce_variable::{Introduced, PropertyKind};
 use crate::theme::ActivePalette as _;
 use crate::ui::introduce_dialog::IntroduceRequest;
 
@@ -31,6 +32,8 @@ pub(super) struct InPlaceIntroduce {
     pub(super) occurrences: usize,
     /// Whether the declaration can be `final` (not Introduce Field's).
     pub(super) final_option: bool,
+    /// Introduce Property's ways to write it; none for the others.
+    pub(super) kinds: Vec<PropertyKind>,
 }
 
 /// The variable being named: its plan, the text before it was declared,
@@ -41,6 +44,7 @@ pub(super) struct InPlace {
     original: String,
     modifier: bool,
     explicit_type: bool,
+    property: PropertyKind,
     /// The suggestion Up / Down last put in.
     selected: usize,
 }
@@ -50,7 +54,7 @@ impl FileEditor {
     /// it in place.
     pub(super) fn introduce_in_place(&mut self, plan: Rc<InPlaceIntroduce>, all: bool, window: &mut Window, cx: &mut Context<Self>) {
         let name = plan.name.clone();
-        let state = InPlace { plan, all, original: self.text(cx), modifier: false, explicit_type: false, selected: 0 };
+        let state = InPlace { plan, all, original: self.text(cx), modifier: false, explicit_type: false, property: Default::default(), selected: 0 };
         self.declare_in_place(state, &name, window, cx);
     }
 
@@ -59,6 +63,7 @@ impl FileEditor {
     fn declare_in_place(&mut self, state: InPlace, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         let plan = state.plan.clone();
         let request = IntroduceRequest {
+            property: state.property,
             name: name.to_owned(),
             all: state.all,
             modifier: state.modifier,
@@ -72,7 +77,8 @@ impl FileEditor {
             Err(message) => return Self::hint("Introduce Variable", format!("Cannot perform refactoring.\n{message}"), window, cx),
         };
         // Kotlin writes the type only when asked to.
-        let imports: &[String] = if plan.style == ImportStyle::Java || state.explicit_type { &plan.imports } else { &[] };
+        // (a getter and `by lazy` always do).
+        let imports: &[String] = if plan.style == ImportStyle::Java || state.explicit_type || state.property != PropertyKind::Initializer { &plan.imports } else { &[] };
         let (replaced, replacement, shift) = super::with_imports(plan.style, &state.original, done.range.clone(), &done.text, imports);
         let mut target = state.original.clone();
         target.replace_range(replaced, &replacement);
@@ -132,9 +138,9 @@ impl FileEditor {
         let Some(state) = &self.in_place else { return false };
         let kotlin = state.plan.style == ImportStyle::Kotlin;
         match key.key.as_str() {
-            "v" if kotlin => self.toggle_in_place(|s| s.modifier = !s.modifier, window, cx),
+            "v" if kotlin && state.property == PropertyKind::Initializer => self.toggle_in_place(|s| s.modifier = !s.modifier, window, cx),
             "f" if !kotlin && state.plan.final_option => self.toggle_in_place(|s| s.modifier = !s.modifier, window, cx),
-            "t" if kotlin && state.plan.typed => self.toggle_in_place(|s| s.explicit_type = !s.explicit_type, window, cx),
+            "t" if kotlin && state.plan.typed && state.property == PropertyKind::Initializer => self.toggle_in_place(|s| s.explicit_type = !s.explicit_type, window, cx),
             _ => return false,
         }
         true
@@ -189,6 +195,20 @@ impl FileEditor {
                 })
         });
         let kotlin = state.plan.style == ImportStyle::Kotlin;
+        // `var` and the type are choices of a declaration with a value.
+        let value = state.property == PropertyKind::Initializer;
+        let kinds = (state.plan.kinds.len() > 1).then(|| {
+            let entity = entity.clone();
+            let kinds = state.plan.kinds.clone();
+            let chosen = kinds.iter().position(|k| *k == state.property);
+            v_flex().gap_1().child("Introduce as:").child(RadioGroup::vertical("in-place-kind").children(kinds.iter().map(|k| k.label())).selected_index(chosen).on_change(move |ix: &usize, window, cx| {
+                let kind = kinds[*ix];
+                entity.update(cx, |this, cx| {
+                    this.toggle_in_place(|s| s.property = kind, window, cx);
+                    this.focus(window, cx);
+                })
+            }))
+        });
         let option = |id: &'static str, label: &'static str, checked: bool, toggle: fn(&mut InPlace)| {
             let entity = entity.clone();
             Checkbox::new(id).label(label).checked(checked).on_click(move |_, window, cx| {
@@ -203,8 +223,9 @@ impl FileEditor {
             .pt_1()
             .border_t_1()
             .border_color(palette.border)
-            .when(kotlin, |el| el.child(option("in-place-var", "Declare with var  Alt+V", state.modifier, |s| s.modifier = !s.modifier)))
-            .when(kotlin && state.plan.typed, |el| el.child(option("in-place-type", "Specify type explicitly  Alt+T", state.explicit_type, |s| s.explicit_type = !s.explicit_type)))
+            .children(kinds)
+            .when(kotlin && value, |el| el.child(option("in-place-var", "Declare with var  Alt+V", state.modifier, |s| s.modifier = !s.modifier)))
+            .when(kotlin && value && state.plan.typed, |el| el.child(option("in-place-type", "Specify type explicitly  Alt+T", state.explicit_type, |s| s.explicit_type = !s.explicit_type)))
             .when(!kotlin && state.plan.final_option, |el| el.child(option("in-place-final", "Declare final  Alt+F", state.modifier, |s| s.modifier = !s.modifier)));
         Some(
             deferred(

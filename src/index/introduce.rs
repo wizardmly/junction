@@ -52,7 +52,7 @@ fn is_value(node: Node) -> bool {
     }
 }
 
-fn is_expression(lang: Lang, node: Node, text: &str) -> bool {
+pub(super) fn is_expression(lang: Lang, node: Node, text: &str) -> bool {
     let Some(parent) = node.parent() else { return false };
     let kind = node.kind();
     if literal(lang, node, text).is_some() {
@@ -186,7 +186,7 @@ fn is_whole(lang: Lang, node: Node, statement: Node) -> bool {
     }
 }
 
-fn normalized(text: &str) -> String {
+pub(super) fn normalized(text: &str) -> String {
     text.chars().filter(|c| !c.is_whitespace()).collect()
 }
 
