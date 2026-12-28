@@ -10,6 +10,14 @@ use gpui::{
 use lsp_types::CompletionItem;
 
 const MAX_MENU_HEIGHT: Pixels = px(240.);
+
+/// Junction: the same number of rows when the editor font grows.
+fn menu_height(font_size: Option<Pixels>) -> Pixels {
+    match font_size {
+        Some(size) => MAX_MENU_HEIGHT * (size / px(12.)).max(1.),
+        None => MAX_MENU_HEIGHT,
+    }
+}
 const POPOVER_GAP: Pixels = px(4.);
 
 use crate::{
@@ -346,6 +354,10 @@ impl CompletionMenu {
             self.on_action_up(window, cx);
         } else if action.partial_eq(&input::MoveDown) {
             self.on_action_down(window, cx);
+        } else if action.partial_eq(&input::MovePageUp) {
+            self.on_action_page(false, window, cx);
+        } else if action.partial_eq(&input::MovePageDown) {
+            self.on_action_page(true, window, cx);
         } else {
             return false;
         }
@@ -374,6 +386,27 @@ impl CompletionMenu {
         self.list.update(cx, |this, cx| {
             this.on_action_select_next(&actions::SelectDown, window, cx)
         });
+    }
+
+    /// Junction: IntelliJ's `ScrollingUtil.movePageDown` / `movePageUp`: by
+    /// one row less than the list shows, stopping at its ends.
+    fn on_action_page(&mut self, down: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let rem = window.rem_size();
+        let (count, selected, font) = {
+            let delegate = self.list.read(cx).delegate();
+            (delegate.items.len(), delegate.selected_ix, delegate.font_size.unwrap_or(rem * 0.75))
+        };
+        if count == 0 {
+            return;
+        }
+        let shown = (menu_height(self.list.read(cx).delegate().font_size) / (font + rem * 0.5)) as usize;
+        let step = shown.max(2) - 1;
+        let ix = if down { (selected + step).min(count - 1) } else { selected.saturating_sub(step) };
+        self.list.update(cx, |list, cx| {
+            list.set_selected_index(Some(IndexPath::new(ix)), window, cx);
+            list.scroll_to_selected_item(window, cx);
+        });
+        cx.notify();
     }
 
     /// Synchronize a hidden editor menu without dismissing a newer response.
@@ -627,11 +660,7 @@ impl Render for CompletionMenu {
             return Empty.into_any_element();
         };
         let configured_max = editor.read(cx).lsp().completion_menu.max_width;
-        // Junction: the same number of rows when the editor font grows.
-        let max_height = match self.list.read(cx).delegate().font_size {
-            Some(size) => MAX_MENU_HEIGHT * (size / px(12.)).max(1.),
-            None => MAX_MENU_HEIGHT,
-        };
+        let max_height = menu_height(self.list.read(cx).delegate().font_size);
         let abs_pos = editor.read(cx).input_bounds().origin + pos;
         // IntelliJ's lookup goes above the caret's line when it doesn't fit
         // below and there is more room above; it never covers the line.

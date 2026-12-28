@@ -201,6 +201,52 @@ impl InputBaseState<EditorMode> {
         self.request_completions(provider, new_offset, completion_context, window, cx);
     }
 
+    /// Junction: the character before (or, `forward`, after) a lone caret
+    /// while the completion list is open.
+    pub(crate) fn completion_passes_char(&self, forward: bool) -> Option<char> {
+        if !self.extras.context_menu_content.completion.open || !self.selections.is_single() || !self.active_selection().is_empty() {
+            return None;
+        }
+        let at = self.cursor();
+        if forward {
+            self.text.slice(at..self.text.len()).chars().next()
+        } else {
+            self.text.slice(0..at).to_string().chars().next_back()
+        }
+    }
+
+    /// Junction: IntelliJ keeps the lookup while Backspace and the arrows
+    /// shorten or grow what is typed of the word being completed, and closes
+    /// it once the caret leaves that word.
+    pub(crate) fn refilter_completion_after(&mut self, passed: char, window: &mut Window, cx: &mut Context<Self>) {
+        let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+        let Some(provider) = self.extras.lsp.completion_provider.clone() else {
+            return;
+        };
+        if !is_word(passed) {
+            return;
+        }
+        let offset = self.cursor();
+        let before = self.text.slice(0..offset).to_string();
+        let mut start = before.char_indices().rev().take_while(|(_, c)| is_word(*c)).last().map_or(offset, |(i, _)| i);
+        if start == offset {
+            // Nothing of the word is left: only after a dot is there still a list.
+            if !before.ends_with('.') {
+                return;
+            }
+            start -= 1;
+        }
+        let query = before[start..].to_string();
+        let completion = &mut self.extras.context_menu_content.completion;
+        completion.trigger_start_offset = Some(start);
+        completion.query.clone_from(&query);
+        let context = CompletionContext {
+            trigger_kind: lsp_types::CompletionTriggerKind::TRIGGER_CHARACTER,
+            trigger_character: Some(query),
+        };
+        self.request_completions(provider, offset, context, window, cx);
+    }
+
     /// Junction: asks for completions at the caret without typing (IntelliJ's
     /// Ctrl+Space), for the word the caret ends.
     pub fn trigger_completion(&mut self, window: &mut Window, cx: &mut Context<Self>) {

@@ -114,6 +114,19 @@ impl InputModeKind for EditorMode {
         }
     }
 
+    fn completion_passes(state: &InputBaseState<Self>, forward: bool) -> Option<char> {
+        state.completion_passes_char(forward)
+    }
+
+    fn refilter_completion(
+        state: &mut InputBaseState<Self>,
+        passed: char,
+        window: &mut Window,
+        cx: &mut gpui::Context<InputBaseState<Self>>,
+    ) {
+        state.refilter_completion_after(passed, window, cx);
+    }
+
     fn on_text_typed(
         state: &mut InputBaseState<Self>,
         range: &std::ops::Range<usize>,

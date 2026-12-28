@@ -4266,7 +4266,16 @@ impl<M: InputModeKind> InputBaseState<M> {
         Some((caret..line_end, format!("{head}\n{indent}}}"), head.len()))
     }
 
-    pub(super) fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn backspace(&mut self, action: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
+        // Junction: the completion list stays while its word shrinks.
+        let listed = M::completion_passes(self, false);
+        self.backspace_edit(action, window, cx);
+        if let Some(passed) = listed {
+            M::refilter_completion(self, passed, window, cx);
+        }
+    }
+
+    fn backspace_edit(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
         // Nothing to delete at the start of the text. Propagate so an ancestor
         // (e.g. a command palette navigating back a level) can act on it.
         // This is harmless when nothing upstream is bound to backspace. With multiple

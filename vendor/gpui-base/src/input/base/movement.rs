@@ -305,6 +305,8 @@ impl<M: InputModeKind> InputBaseState<M> {
             return;
         }
 
+        // Junction: an open completion list follows the caret in its word.
+        let listed = M::completion_passes(self, false);
         self.move_all_cursors(
             |s, sel| {
                 let offset = if sel.is_empty() {
@@ -318,6 +320,9 @@ impl<M: InputModeKind> InputBaseState<M> {
             window,
             cx,
         );
+        if let Some(passed) = listed {
+            M::refilter_completion(self, passed, window, cx);
+        }
     }
 
     pub(super) fn right(&mut self, _: &MoveRight, window: &mut Window, cx: &mut Context<Self>) {
@@ -331,6 +336,8 @@ impl<M: InputModeKind> InputBaseState<M> {
             return;
         }
 
+        // Junction: an open completion list follows the caret in its word.
+        let listed = M::completion_passes(self, true);
         self.move_all_cursors(
             |s, sel| {
                 let offset = if sel.is_empty() {
@@ -344,6 +351,9 @@ impl<M: InputModeKind> InputBaseState<M> {
             window,
             cx,
         );
+        if let Some(passed) = listed {
+            M::refilter_completion(self, passed, window, cx);
+        }
     }
 
     pub(super) fn up(&mut self, action: &MoveUp, window: &mut Window, cx: &mut Context<Self>) {
@@ -362,16 +372,24 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.move_vertical(1, true, window, cx);
     }
 
-    pub(super) fn page_up(&mut self, _: &MovePageUp, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn page_up(&mut self, action: &MovePageUp, window: &mut Window, cx: &mut Context<Self>) {
+        // Junction: in an open completion list these page through it.
+        if M::handle_context_menu_action(self, Box::new(action.clone()), window, cx) {
+            return;
+        }
         self.page(false, false, window, cx);
     }
 
     pub(super) fn page_down(
         &mut self,
-        _: &MovePageDown,
+        action: &MovePageDown,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Junction: in an open completion list these page through it.
+        if M::handle_context_menu_action(self, Box::new(action.clone()), window, cx) {
+            return;
+        }
         self.page(true, false, window, cx);
     }
 
