@@ -23,6 +23,66 @@ const TYPES: &[&str] = &["class", "interface", "object", "enum", "record"];
 
 pub fn complete(style: ImportStyle, text: &str, caret: usize, unit: &str) -> Edited {
     let kotlin = style == ImportStyle::Kotlin;
+    let (start, end) = (line_start(text, caret), line_end(text, caret));
+    // A new line at the caret, nothing fixed.
+    let new_line_here = || {
+        let line = &text[start..end];
+        let indent = &line[..line.len() - line.trim_start().len()];
+        let ctx = Ctx { text, start, end, indent, unit, comment: String::new(), kotlin };
+        ctx.new_line_after(line)
+    };
+    let row = text[..start].matches('\n').count();
+    // Nothing in a raw string or a block comment is code, nor what the
+    // line leaves one open with.
+    let lines = crate::domain::reformat::line_brackets(text, kotlin);
+    if [row, row + 1].iter().any(|row| lines.get(*row).is_some_and(|(in_text, _)| *in_text)) {
+        return new_line_here();
+    }
+    // A `when` branch whose body, or more conditions, are on the next line.
+    if kotlin && branch_goes_on(text, start, end) {
+        return new_line_here();
+    }
+    let edit = fix(style, text, caret, unit);
+    // The fixers see the caret's lines, not the whole tree: a fix that
+    // leaves a file whose brackets matched with ones that don't is wrong
+    // (`fun f(` over its parameters would get a second `)` and body).
+    if brackets_match(kotlin, text) && !brackets_match(kotlin, &edit.text) {
+        return new_line_here();
+    }
+    edit
+}
+
+/// `is A ->` over a body further in, or `A,` over more of the branch's
+/// conditions and its `->`.
+fn branch_goes_on(text: &str, start: usize, end: usize) -> bool {
+    let line = &text[start..end];
+    let code = line[..code_end(line)].trim_end();
+    let indent = |l: &str| l.len() - l.trim_start().len();
+    let mut below = text[end..].split('\n').skip(1).filter(|l| !l.trim().is_empty());
+    if code.ends_with("->") {
+        return below.next().is_some_and(|l| indent(l) > indent(line));
+    }
+    code.ends_with(',') && below.map(str::trim).find(|l| !l.ends_with(',')).is_some_and(|l| l.starts_with("->"))
+}
+
+/// Whether every bracket in the code of `text` is closed, in order.
+fn brackets_match(kotlin: bool, text: &str) -> bool {
+    let mut stack = Vec::new();
+    for c in crate::domain::reformat::line_brackets(text, kotlin).into_iter().flat_map(|(_, brackets)| brackets) {
+        match c {
+            '(' | '[' | '{' => stack.push(c),
+            _ => {
+                if stack.pop() != Some(match c { ')' => '(', ']' => '[', _ => '{' }) {
+                    return false;
+                }
+            }
+        }
+    }
+    stack.is_empty()
+}
+
+fn fix(style: ImportStyle, text: &str, caret: usize, unit: &str) -> Edited {
+    let kotlin = style == ImportStyle::Kotlin;
     let start = line_start(text, caret);
     let end = line_end(text, caret);
     // A statement over several lines is completed as a whole, as
@@ -94,9 +154,15 @@ struct Ctx<'a> {
 
 impl Ctx<'_> {
     fn statement(&self, code: &str) -> Edited {
-        // `} else …`, `} catch …`: the closing brace stays in front.
+        // `} else …`, `} catch …`: the closing brace stays in front, with
+        // nothing between it and `,` `.` `)`.
         let (prefix, rest) = match code.strip_prefix('}') {
-            Some(rest) => ("} ", rest.trim_start()),
+            Some(rest) => {
+                let rest = rest.trim_start();
+                let keyword = ["else", "catch", "finally", "while"].contains(&first_word(rest));
+                // As written otherwise: a `.call` may be on the next line.
+                (if keyword { "} " } else { &code[..code.len() - rest.len()] }, rest)
+            }
             None => ("", code),
         };
         // The `}` closing a block: a new line after it.
@@ -185,6 +251,8 @@ impl Ctx<'_> {
         }
         let (cond, tail) = match after.strip_prefix('(') {
             Some(inside) => match matching_paren(inside) {
+                // A condition over several lines keeps the one before `)`.
+                Some(close) if inside[..close].contains('\n') => (inside[..close].trim_start().to_owned(), inside[close + 1..].trim_start()),
                 Some(close) => (inside[..close].trim().to_owned(), inside[close + 1..].trim_start()),
                 None => (close_open(inside.trim_end()).0, ""),
             },
@@ -686,6 +754,10 @@ impl Ctx<'_> {
     /// A `when` branch: `1`, `1, 2`, `is A`, `else` or `1 ->` gets
     /// `-> {` and a block; one with a body is a statement as any other.
     fn when_entry(&self, code: &str) -> Option<Edited> {
+        // The end of a branch's body (`Library(` … `)`), not a condition.
+        if code.starts_with([')', ']', '}']) {
+            return None;
+        }
         match code.split_once("->") {
             Some((condition, body)) => match body.trim() {
                 "" => Some(self.block(&format!("{} ->", condition.trim_end()))),
@@ -769,7 +841,8 @@ fn statement_start(text: &str, line_start: usize) -> Option<usize> {
 /// is still open.
 fn statement_end(text: &str, top: usize, end: usize) -> Option<usize> {
     let lines = &text[top..end];
-    if lines.split('\n').any(|l| code_end(l) < l.trim_end().len()) {
+    // Nor where a raw string starts: where it ends isn't looked for.
+    if lines.split('\n').any(|l| code_end(l) < l.trim_end().len() || l.contains("\"\"\"")) {
         return None;
     }
     let mut open: i32 = lines.split('\n').map(|l| bracket_balance(l.trim())).sum();
@@ -793,7 +866,7 @@ fn statement_end(text: &str, top: usize, end: usize) -> Option<usize> {
         // A comment, or a whole statement or block that can't be part of
         // the caret's line (`foo(|` / `bar();`): the caret's line is the
         // statement when nothing was taken in yet.
-        if code.starts_with(['@', '*']) || code.starts_with("//") || code.starts_with("/*") {
+        if code.starts_with(['@', '*']) || code.starts_with("//") || code.starts_with("/*") || code.contains("\"\"\"") {
             return (end == first).then_some(end);
         }
         let before = end;
@@ -1111,6 +1184,25 @@ mod tests {
         kt("    val x = listOf(\n        1,\n        2|\n", "    val x = listOf(\n        1,\n        2)|\n");
         // A comment above keeps it to the caret's line.
         java("    foo(a, // x\n        b|\n", "    foo(a, // x\n        b;|\n");
+    }
+
+    #[test]
+    fn whole_code_only_gets_a_new_line() {
+        // The caret at the end of the line that starts with `at`.
+        let check = |style: ImportStyle, text: &str, at: &str| {
+            let caret = text.find(at).unwrap() + at.len();
+            let out = complete(style, text, caret, "    ").text;
+            let lines = |s: &str| s.lines().filter(|l| !l.trim().is_empty()).collect::<Vec<_>>().join("\n");
+            assert_eq!(lines(&out), lines(text), "{at}");
+        };
+        let kotlin = "@Composable\nfun Screen(\n    @Preview(name = \"a\")\n    onClick: (String) -> Unit,\n    modifier: Modifier,\n) {\n    val flow = combine(a, b) { x, y ->\n        x\n    }.map {\n        it\n    }\n        .stateIn(\n            scope = scope,\n        )\n    when (state) {\n        null,\n        State.Off,\n        -> Unit\n\n        State.Loading ->\n            Wheel()\n    }\n    val text = \"\"\"\n        see https://a.b\n    \"\"\".trimIndent()\n}\n";
+        let more = "fun f(a: Int) {\n    when (a) {\n        1 -> Library(\n            b = {\n                c()\n            },\n            d = d,\n        )\n    }\n    if (a > 0 ||\n        a < -1\n    ) {\n        e()\n    }\n    expect(\n        \"\"\"\n        x\n        \"\"\",\n    )\n}\n";
+        for at in ["1 -> Library(", "d = d,", "        )", "if (a > 0 ||", "expect("] {
+            check(ImportStyle::Kotlin, more, at);
+        }
+        for at in ["fun Screen(", "@Preview(name = \"a\")", "-> Unit,", "}.map {", ".stateIn(", "scope = scope,", "null,", "State.Loading ->", "val text = \"\"\"", "https://a.b", "\"\"\".trimIndent()"] {
+            check(ImportStyle::Kotlin, kotlin, at);
+        }
     }
 
     #[test]
