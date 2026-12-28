@@ -157,6 +157,26 @@ const KOTLIN_IMPLICIT: &[&str] = &[
     "contains", "get", "set", "invoke", "iterator", "next", "hasNext", "compareTo", "equals", "plusAssign", "minusAssign", "timesAssign", "divAssign", "remAssign",
 ];
 
+/// The names a piece of code mentions. Kotlin names have no `$`, so
+/// `"$name"` in a string template mentions `name`.
+pub fn mentioned_names(style: ImportStyle, code: &str) -> impl Iterator<Item = &str> {
+    let java = style == ImportStyle::Java;
+    code.split(move |c: char| !(c.is_alphanumeric() || c == '_' || java && c == '$')).filter(|w| !w.is_empty())
+}
+
+/// Whether the file uses `import`, whose last segment is `name`.
+fn is_used(style: ImportStyle, words: &HashSet<&str>, import: &Import, name: &str) -> bool {
+    let kotlin = style == ImportStyle::Kotlin;
+    name == "*"
+        // `` `when` `` is mentioned as `when`.
+        || words.contains(import.alias.unwrap_or(name).trim_matches('`'))
+        || kotlin && KOTLIN_IMPLICIT.contains(&name)
+        // Destructuring calls `component1()`…
+        || kotlin && name.strip_prefix("component").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        // Gradle's assignment plugin calls `assign` for `=`.
+        || kotlin && import.path == "org.gradle.kotlin.dsl.assign"
+}
+
 struct Import<'a> {
     is_static: bool,
     /// `a.b.C`, `a.b.*`.
@@ -302,18 +322,12 @@ pub fn optimize_with(style: ImportStyle, text: &str, stars: &StarImports) -> Opt
         offset += raw.len();
     }
     let block = block?;
-    let words: HashSet<&str> = text[..block.start]
-        .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
-        .chain(text[block.end..].split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$')))
-        .filter(|w| !w.is_empty())
-        .collect();
+    let words: HashSet<&str> = mentioned_names(style, &text[..block.start]).chain(mentioned_names(style, &text[block.end..])).collect();
     let mut seen = HashSet::new();
     let mut kept: Vec<&Import> = Vec::new();
     for import in &imports {
         let (owner, name) = import.path.rsplit_once('.').unwrap_or(("", import.path));
-        let used = name == "*"
-            || words.contains(import.alias.unwrap_or(name))
-            || style == ImportStyle::Kotlin && KOTLIN_IMPLICIT.contains(&name);
+        let used = is_used(style, &words, import, name);
         let redundant = !import.is_static
             && import.alias.is_none()
             && name != "*"
@@ -413,14 +427,13 @@ pub fn unused_imports(style: ImportStyle, text: &str) -> Vec<(u32, String)> {
     let words: HashSet<&str> = text
         .lines()
         .filter(|l| !(l.trim_start().starts_with("import ") || l.trim_start().starts_with("package ")))
-        .flat_map(|l| l.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$')))
-        .filter(|w| !w.is_empty())
+        .flat_map(|l| mentioned_names(style, l))
         .collect();
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     for (line, import) in &imports {
         let (owner, name) = import.path.rsplit_once('.').unwrap_or(("", import.path));
-        let used = name == "*" || words.contains(import.alias.unwrap_or(name)) || style == ImportStyle::Kotlin && KOTLIN_IMPLICIT.contains(&name);
+        let used = is_used(style, &words, import, name);
         let redundant = !import.is_static
             && import.alias.is_none()
             && name != "*"
@@ -712,5 +725,17 @@ mod tests {
         assert_eq!(resolve_qualified(&h, "Base", "Factory", &fs), [0]);
         assert_eq!(resolve_qualified(&h, "x.y", "Factory", &fs), [2]);
         assert_eq!(resolve_qualified(&header("package z\nimport y.*\n"), "Base", "Factory", &fs), [3]);
+    }
+
+    #[test]
+    fn names_used_without_a_plain_mention() {
+        let text = "package a.b\n\nimport c.APP_URI\nimport c.`when`\nimport c.component1\nimport c.component\nimport org.gradle.kotlin.dsl.assign\n\nfun f() {\n    val u = \"$APP_URI/home\"\n    `when`(u)\n    val (x, y) = p\n}\n";
+        let unused: Vec<String> = unused_imports(ImportStyle::Kotlin, text).into_iter().map(|(_, path)| path).collect();
+        assert_eq!(unused, ["c.component"]);
+        let edit = optimize(ImportStyle::Kotlin, text).expect("sorted and one import removed");
+        for kept in ["c.APP_URI", "c.`when`", "c.component1", "org.gradle.kotlin.dsl.assign"] {
+            assert!(edit.text.contains(kept), "{kept}: {}", edit.text);
+        }
+        assert!(!edit.text.contains("import c.component\n"), "{}", edit.text);
     }
 }
