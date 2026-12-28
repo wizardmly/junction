@@ -2599,6 +2599,8 @@ pub struct SymbolMatch {
     /// …), for its icon.
     pub detail: Option<String>,
     pub score: i32,
+    /// Lists strike its name through, as IntelliJ's do.
+    pub deprecated: bool,
 }
 
 /// IntelliJ-style matching: the query's characters in order, each one
@@ -2921,7 +2923,7 @@ fn symbols_matching(index: &ProjectIndex, query: &str, qualifier: &[&str], types
     }
     found.sort_by(|a, b| b.0.cmp(&a.0).then(a.3.name.len().cmp(&b.3.name.len())).then(a.1.cmp(b.1)));
     found.truncate(limit);
-    found.into_iter().map(|(score, p, e, s)| SymbolMatch { target: symbol_target(p, e.lang, s), kind: s.kind, detail: s.detail.clone(), score }).collect()
+    found.into_iter().map(|(score, p, e, s)| SymbolMatch { target: symbol_target(p, e.lang, s), kind: s.kind, detail: s.detail.clone(), score, deprecated: s.deprecated }).collect()
 }
 
 /// File Structure (Ctrl+F12): the file's symbols in source order.
@@ -2930,7 +2932,7 @@ pub fn file_symbols(index: &ProjectIndex, path: &str) -> Vec<SymbolMatch> {
     let mut out: Vec<SymbolMatch> = entry
         .symbols
         .iter()
-        .map(|s| SymbolMatch { target: symbol_target(path, entry.lang, s), kind: s.kind, detail: s.detail.clone(), score: 0 })
+        .map(|s| SymbolMatch { target: symbol_target(path, entry.lang, s), kind: s.kind, detail: s.detail.clone(), score: 0, deprecated: s.deprecated })
         .collect();
     out.sort_by_key(|m| (m.target.line, m.target.col));
     out
@@ -2962,7 +2964,7 @@ pub fn inherited_members(index: &ProjectIndex, path: &str) -> Vec<(u32, SymbolMa
                     continue;
                 }
                 let target = symbol_target(super_path, super_entry.lang, m);
-                out.push((class.line, SymbolMatch { target, kind: m.kind, detail: m.detail.clone(), score: 0 }, name.clone()));
+                out.push((class.line, SymbolMatch { target, kind: m.kind, detail: m.detail.clone(), score: 0, deprecated: m.deprecated }, name.clone()));
             }
             queue.extend(super_type.supers.iter().cloned());
         }
