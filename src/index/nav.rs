@@ -457,8 +457,22 @@ pub(super) fn definitions_until(index: &ProjectIndex, path: &str, lang: Lang, te
     if jvm && qualifier(text, range.start).is_none() {
         let imports = &facts.header().imports;
         if imports.iter().any(|(name, _)| *name == word) {
-            candidates.retain(|(_, t)| !super::overloads::imported_from_elsewhere(index, imports, &word, t));
+            candidates.retain(|(_, t)| !super::overloads::imported_from_elsewhere(index, imports, &word, path, t));
         }
+    }
+    // `Call.Factory` where `Call` is a library's that isn't on this machine:
+    // not another class's `Factory`. (Java also imports what no source
+    // declares, a Kotlin file's `UtilsKt`.)
+    if lang == Lang::Kotlin
+        && let Some((class, at)) = qualifier(text, range.start)
+        && class.starts_with(char::is_uppercase)
+        && class.chars().all(is_word_char)
+        && !text[..code_before(text, at)].ends_with('.')
+        && !candidates.is_empty()
+        && super::overloads::of_missing_library(index, &facts.header().imports, &class)
+    {
+        let extension = |t: &Target| index.file(&t.path).is_some_and(|e| e.symbols.iter().any(|s| (s.line, s.col) == (t.line, t.col) && s.detail.as_deref().is_some_and(|d| d.split(' ').any(|w| w == "extension"))));
+        candidates.retain(|(_, t)| extension(t));
     }
     // The overload a Kotlin or Java call means.
     let mut seen = false;
@@ -882,10 +896,14 @@ pub(super) fn receiver_type(index: &ProjectIndex, lang: Lang, text: &str, start:
     // A member of another receiver: `System.out` → the field `out` of `System`.
     if depth < 2 {
         let owner = receiver_type(index, lang, text, at, depth + 1)?;
-        for (p, _, s) in index.symbols_named(&name) {
-            if !owned_by(s.container.as_deref(), &owner) {
-                continue;
-            }
+        let mut members: Vec<_> = index.symbols_named(&name).filter(|(_, _, s)| owned_by(s.container.as_deref(), &owner)).collect();
+        // Another app module's class of the same name: the one this file
+        // imports or shares a package with comes first.
+        if members.len() > 1 {
+            let seen = super::kotlin_types::packages_of(text, owner.split('.').next().unwrap_or(&owner));
+            members.sort_by_key(|(p, _, _)| !super::kotlin_types::in_packages(p, &seen));
+        }
+        for (p, _, s) in members {
             // The lines the entry was built from: an open file's unsaved text.
             let line = index.read_text(p).and_then(|t| t.lines().nth(s.line as usize).map(str::to_owned))?;
             if let Some(ty) = declared_type(&line, &name).or_else(|| return_type(&line, &name)) {
@@ -1360,7 +1378,8 @@ fn declared_type(text: &str, name: &str) -> Option<String> {
     let name = regex::escape(name);
     let patterns = [
         format!(r"\b([A-Z][\w]*)\s*(?:<[^;=(){{}}]*>)?(?:\[\])?\s*[*&]?\s*\b{name}\s*[;=,)]"),
-        format!(r"\b(?:val|var|let|const)?\s*\b{name}\s*:\s*(?:\[)?([A-Z]\w*)"),
+        // A nested class's with its outer one: `state: UiState.Ready`.
+        format!(r"\b(?:val|var|let|const)?\s*\b{name}\s*:\s*(?:\[)?([A-Z]\w*(?:\.[A-Z]\w*)*)"),
         format!(r"\b{name}\s*(?::=|=)\s*(?:new\s+|&)?([A-Z]\w*)\s*[(<{{.]"),
     ];
     for pattern in patterns {
@@ -3278,6 +3297,40 @@ pub(super) mod tests {
             assert_eq!(found.iter().map(|t| t.line).collect::<Vec<_>>(), [line], "{package}");
             std::fs::remove_dir_all(&dir).ok();
         }
+    }
+
+    /// An import of a library class that isn't here, or of one nested class,
+    /// rules out the others of the name.
+    #[test]
+    fn an_import_rules_out_the_others_of_the_name() {
+        let screen = "package app\nsealed class Screen {\n    data object Player : Screen()\n}\nfun Call.log() = 1\nclass Model {\n    class Factory\n    val repeat = 1\n}\n";
+        let result = "package core\nclass Result {\n    class Success\n}\n";
+        let feed = "package ui\nclass Feed {\n    class Success\n}\n";
+        let app = "package app\nimport lib.Player\nimport lib.Call\nimport ui.Feed.Success\nfun use(a: Call.Factory) {\n    Player.repeat\n    Call.log()\n    check<Success>()\n}\n";
+        let (dir, index) = project(&[("app/Screen.kt", screen), ("core/Result.kt", result), ("ui/Feed.kt", feed), ("app/App.kt", app)]);
+        let at = |what: &str, word: &str| {
+            let at = app.find(what).unwrap() + what.find(word).unwrap();
+            definitions(&index, "app/App.kt", Lang::Kotlin, app, at).iter().map(|t| (t.path.clone(), t.line)).collect::<Vec<_>>()
+        };
+        assert_eq!(at("Call.Factory", "Factory"), []);
+        assert_eq!(at("Player.repeat", "Player"), []);
+        assert_eq!(at("Player.repeat", "repeat"), []);
+        assert_eq!(at("Call.log", "log"), [("app/Screen.kt".to_owned(), 4)]);
+        assert_eq!(at("check<Success>", "Success"), [("ui/Feed.kt".to_owned(), 2)]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Each app module has its own `UiState.Ready`: the member's type is read
+    /// from the one of this package.
+    #[test]
+    fn a_member_s_type_is_read_from_the_package_s_own_class() {
+        let tv = "package tv\nsealed class UiState {\n    class Ready(val player: Tv) : UiState()\n}\nclass Tv\n";
+        let wear = "package wear\nsealed class UiState {\n    class Ready(val player: Wear) : UiState()\n}\nclass Wear {\n    val episode = 1\n}\nclass Phone {\n    val episode = 2\n}\n";
+        let screen = "package wear\nfun show(state: UiState.Ready) = state.player.episode\n";
+        let (dir, index) = project(&[("app/tv/State.kt", tv), ("app/wear/State.kt", wear), ("app/wear/Screen.kt", screen)]);
+        let found = definitions(&index, "app/wear/Screen.kt", Lang::Kotlin, screen, screen.find("episode").unwrap());
+        assert_eq!(found.iter().map(|t| t.line).collect::<Vec<_>>(), [5]);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

@@ -297,7 +297,7 @@ pub fn it_lambda(index: &ProjectIndex, text: &str, at: usize) -> Option<usize> {
 
 /// The packages, as folders (`a/b`), where a file with this `text` finds
 /// `name`: its own and those it imports it (or `*`) from.
-fn packages_of(text: &str, name: &str) -> Vec<String> {
+pub(super) fn packages_of(text: &str, name: &str) -> Vec<String> {
     let mut out = Vec::new();
     for line in text.lines().map(str::trim) {
         if let Some(package) = line.strip_prefix("package ") {
@@ -312,6 +312,11 @@ fn packages_of(text: &str, name: &str) -> Vec<String> {
         }
     }
     out
+}
+
+/// Whether the file at `path` is in one of the [`packages_of`] folders.
+pub(super) fn in_packages(path: &str, packages: &[String]) -> bool {
+    path.rsplit_once('/').is_some_and(|(folder, _)| packages.iter().any(|p| folder.strip_suffix(p.as_str()).is_some_and(|before| before.is_empty() || before.ends_with('/'))))
 }
 
 /// Whether each class `ty` names has the type arguments it needs:
@@ -1226,8 +1231,7 @@ impl<'a> Infer<'a> {
         // with (each app module has its own `DetailsScreen`), then by path:
         // the index keeps them in no order.
         let seen = packages_of(text, name);
-        let unseen = |path: &str| !path.rsplit_once('/').is_some_and(|(folder, _)| seen.iter().any(|p| folder.strip_suffix(p.as_str()).is_some_and(|before| before.is_empty() || before.ends_with('/'))));
-        found.sort_by_cached_key(|&(rank, distance, far, path, s)| (rank, distance, far, unseen(path), path, s.line));
+        found.sort_by_cached_key(|&(rank, distance, far, path, s)| (rank, distance, far, !in_packages(path, &seen), path, s.line));
         let mut fallback = None;
         // Those that fit, as far from the receiver as the first that does.
         let mut fitting: Vec<Callee> = Vec::new();
