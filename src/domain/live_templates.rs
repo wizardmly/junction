@@ -807,6 +807,32 @@ pub fn builtin(kotlin: bool) -> &'static [Template] {
     if kotlin { KOTLIN } else { JAVA }
 }
 
+const fn var(name: &'static str, default: &'static str, stop: bool) -> Var {
+    Var { name: s(name), default: s(default), stop, copy_of: None, computed: None, skip: false }
+}
+
+const COMPOSE_CODE: &[Context] = &[Context::Statement, Context::Expression, Context::Class, Context::TopLevel, Context::Object];
+
+/// Android Studio's "AndroidCompose" group (compose-ide-plugin's
+/// AndroidCompose.xml): offered in Kotlin files of Compose modules.
+const COMPOSE: &[Template] = &[
+    Template { name: s("W"), description: s("Surround with widget"), value: s("$WIDGET$ {\n$SELECTION$$END$\n}"), vars: Cow::Borrowed(&[var("WIDGET", "androidx.compose.foundation.layout.Box", true)]), contexts: Cow::Borrowed(COMPOSE_CODE) },
+    Template { name: s("WR"), description: s("Surround with Row"), value: s("$WIDGET$ {\n$SELECTION$$END$\n}"), vars: Cow::Borrowed(&[var("WIDGET", "androidx.compose.foundation.layout.Row", false)]), contexts: Cow::Borrowed(COMPOSE_CODE) },
+    Template { name: s("WC"), description: s("Surround with Column"), value: s("$WIDGET$ {\n$SELECTION$$END$\n}"), vars: Cow::Borrowed(&[var("WIDGET", "androidx.compose.foundation.layout.Column", false)]), contexts: Cow::Borrowed(COMPOSE_CODE) },
+    Template { name: s("comp"), description: s("Create @Composable function"), value: s("@androidx.compose.runtime.Composable\nfun $NAME$(modifier: androidx.compose.ui.Modifier = androidx.compose.ui.Modifier) {\n$END$\n}"), vars: Cow::Borrowed(&[var("NAME", "", true)]), contexts: Cow::Borrowed(COMPOSE_CODE) },
+    Template { name: s("paddp"), description: s("Add padding Modifier in dp"), value: s("androidx.compose.ui.Modifier.padding($DP$.dp)"), vars: Cow::Borrowed(&[var("DP", "", true)]), contexts: Cow::Borrowed(&[Context::Expression]) },
+    Template { name: s("weight"), description: s("Add weight Modifier"), value: s("androidx.compose.ui.Modifier.weight($WEIGHT$)"), vars: Cow::Borrowed(&[var("WEIGHT", "", true)]), contexts: Cow::Borrowed(&[Context::Expression]) },
+];
+
+pub fn compose_templates() -> &'static [Template] {
+    COMPOSE
+}
+
+/// Whether a template is offered: the Compose group's only with Compose.
+fn offered(template: &Template, compose: bool) -> bool {
+    compose || !COMPOSE.contains(template)
+}
+
 /// A template the person made (Settings › Editor › Live Templates, the
 /// "user" group, as IntelliJ's): its text's `$NAME$` variables are tab
 /// stops in order, a repeated one following the first; it applies in
@@ -1083,7 +1109,8 @@ pub fn templates(kotlin: bool) -> Vec<Template> {
 
 fn templates_in(custom: &CustomTemplates, kotlin: bool) -> Vec<Template> {
     let mut out: Vec<Template> = custom.user.iter().filter_map(|u| u.template(kotlin)).collect();
-    out.extend(builtin(kotlin).iter().filter(|t| custom.is_enabled(kotlin, &t.name)).cloned());
+    let compose: &[Template] = if kotlin { COMPOSE } else { &[] };
+    out.extend(builtin(kotlin).iter().chain(compose).filter(|t| custom.is_enabled(kotlin, &t.name)).cloned());
     out
 }
 
@@ -1096,17 +1123,18 @@ impl Template {
     }
 }
 
-/// The template an abbreviation expands to here.
-pub fn find(kotlin: bool, abbreviation: &str, contexts: &[Context]) -> Option<Template> {
-    templates(kotlin).into_iter().find(|t| t.name == abbreviation && !t.surrounds() && t.contexts.iter().any(|c| contexts.contains(c)))
+/// The template an abbreviation expands to here; `compose`: the file is in
+/// a Compose module.
+pub fn find(kotlin: bool, abbreviation: &str, contexts: &[Context], compose: bool) -> Option<Template> {
+    templates(kotlin).into_iter().find(|t| t.name == abbreviation && !t.surrounds() && offered(t, compose) && t.contexts.iter().any(|c| contexts.contains(c)))
 }
 
 /// The surround templates of a language that are on, once per
 /// abbreviation (the person's first).
-pub fn surrounding(kotlin: bool) -> Vec<Template> {
+pub fn surrounding(kotlin: bool, compose: bool) -> Vec<Template> {
     let mut out: Vec<Template> = Vec::new();
     for t in templates(kotlin) {
-        if t.surrounds() && !out.iter().any(|o| o.name == t.name) {
+        if t.surrounds() && offered(&t, compose) && !out.iter().any(|o| o.name == t.name) {
             out.push(t);
         }
     }
@@ -1141,13 +1169,13 @@ pub fn shortened(template: &Template) -> (Template, Vec<String>) {
 /// caret, as IntelliJ's `LiveTemplateCompletionContributor`: those that
 /// apply here whose abbreviation starts with it (`so` → `sout`, `soutv`).
 /// Nothing for an empty word.
-pub fn completing(kotlin: bool, typed: &str, contexts: &[Context]) -> Vec<Template> {
+pub fn completing(kotlin: bool, typed: &str, contexts: &[Context], compose: bool) -> Vec<Template> {
     if typed.is_empty() {
         return Vec::new();
     }
     let mut out: Vec<Template> = Vec::new();
     for t in templates(kotlin) {
-        if t.name.starts_with(typed) && !t.surrounds() && t.contexts.iter().any(|c| contexts.contains(c)) && !out.iter().any(|o| o.name == t.name) {
+        if t.name.starts_with(typed) && !t.surrounds() && offered(&t, compose) && t.contexts.iter().any(|c| contexts.contains(c)) && !out.iter().any(|o| o.name == t.name) {
             out.push(t);
         }
     }
@@ -1434,7 +1462,7 @@ mod tests {
 
     #[test]
     fn offers_templates_starting_with_the_word() {
-        let names = |typed, contexts: &[Context]| super::completing(true, typed, contexts).into_iter().map(|t| t.name.into_owned()).collect::<Vec<_>>();
+        let names = |typed, contexts: &[Context]| super::completing(true, typed, contexts, false).into_iter().map(|t| t.name.into_owned()).collect::<Vec<_>>();
         assert_eq!(names("so", &[Context::Statement]), ["sout", "soutv", "soutf", "soutp"]);
         assert!(names("sout", &[Context::Class]).is_empty());
         assert!(names("", &[Context::Statement]).is_empty());
@@ -1451,7 +1479,7 @@ mod tests {
     #[test]
     fn surrounds_with_templates() {
         let wl = builtin(false).iter().find(|t| t.name == "WL").unwrap();
-        assert!(wl.surrounds() && find(false, "WL", &[Context::Statement]).is_none());
+        assert!(wl.surrounds() && find(false, "WL", &[Context::Statement], false).is_none());
         let e = expand_around(wl, "    a();\n    if (b) {\n        c();\n    }\n", "    ", "    ");
         assert_eq!(e.text, "$LOCK$.writeLock().lock();\n    try { \n        a();\n        if (b) {\n            c();\n        }\n    } finally {\n        $LOCK$.writeLock().unlock();\n    }\n".replace("$LOCK$", ""));
         assert_eq!(e.stops, vec![vec![0..0, e.text.find(".writeLock().unlock").unwrap()..e.text.find(".writeLock().unlock").unwrap()]]);
@@ -1482,8 +1510,8 @@ mod tests {
         // EXPR with its escaped copy.
         assert_eq!(e.stops.len(), 1);
         assert_eq!(e.stops[0].len(), 2);
-        assert_eq!(find(true, "sout", &[Context::Statement, Context::Expression]).map(|t| t.value), Some(s("println($END$)")));
-        assert!(find(true, "sout", &[Context::TopLevel]).is_none());
+        assert_eq!(find(true, "sout", &[Context::Statement, Context::Expression], false).map(|t| t.value), Some(s("println($END$)")));
+        assert!(find(true, "sout", &[Context::TopLevel], false).is_none());
     }
 
     #[test]

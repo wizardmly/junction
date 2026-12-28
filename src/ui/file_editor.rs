@@ -3027,7 +3027,8 @@ impl FileEditor {
         let lines = crate::domain::surround::lines_of(&text, selection.clone());
         let partial = !selection.is_empty() && !text[selection.clone()].contains('\n') && text[selection.clone()].trim() != text[lines.clone()].trim();
         let range = if partial { selection } else { lines };
-        let templates = crate::domain::live_templates::surrounding(style == crate::domain::imports::ImportStyle::Kotlin);
+        let compose = self.compose_enabled(&text, cx);
+        let templates = crate::domain::live_templates::surrounding(style == crate::domain::imports::ImportStyle::Kotlin, compose);
         if templates.is_empty() || text[range.clone()].trim().is_empty() {
             return Self::hint("Surround with Live Template", "No templates", window, cx);
         }

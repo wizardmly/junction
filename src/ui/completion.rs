@@ -229,8 +229,10 @@ impl CompletionProvider for IndexCompletion {
                 Ok(index) if postfix => postfix_items(&index, lang, &text, offset, &rope),
                 _ => Vec::new(),
             };
+            // Compose's live templates are listed where Compose is on.
+            let compose = lang == crate::index::lang::Lang::Kotlin && index.read().is_ok_and(|index| crate::index::compose::compose_file(&index.modules, &path, &text));
             if let Some(items) = server.await {
-                let items = named.into_iter().chain(server_items(lang, &text, offset, explicit, &rope, items, postfix)).collect();
+                let items = named.into_iter().chain(server_items(lang, &text, offset, explicit, &rope, items, postfix, compose)).collect();
                 return Ok(CompletionResponse::Array(if explicit { items } else { unless_meaningless(items, &text, offset, &rope) }));
             }
             let (found, flavors) = {
@@ -254,7 +256,7 @@ impl CompletionProvider for IndexCompletion {
             // The index's names typed this far: templates that aren't an
             // exact match go after them.
             let starting = found.items.iter().filter(|c| c.candidate.name.starts_with(&typed) || c.candidate.kind == CandidateKind::LambdaParameters).count();
-            let templates: Vec<_> = if found.only || reference || template.is_some() { Vec::new() } else { template_items(lang, &text, found.replace.start, &typed, range).into_iter().chain(postfix).collect() };
+            let templates: Vec<_> = if found.only || reference || template.is_some() { Vec::new() } else { template_items(lang, &text, found.replace.start, &typed, range, compose).into_iter().chain(postfix).collect() };
             let mut items: Vec<CompletionItem> = found
                 .items
                 .into_iter()
@@ -484,7 +486,7 @@ pub const VALUE_POPUP_COMMAND: &str = "junction.xmlValuePopup";
 /// the editor's positions, `name()` for a call with the caret inside, the
 /// type or package at the right; live templates among them as for the
 /// index's.
-fn server_items(lang: crate::index::lang::Lang, text: &str, offset: usize, explicit: bool, rope: &Rope, items: Vec<CompletionItem>, postfix: Vec<(bool, CompletionItem)>) -> Vec<CompletionItem> {
+fn server_items(lang: crate::index::lang::Lang, text: &str, offset: usize, explicit: bool, rope: &Rope, items: Vec<CompletionItem>, postfix: Vec<(bool, CompletionItem)>, compose: bool) -> Vec<CompletionItem> {
     use crate::domain::completion::{order_server, plain_snippet};
     let start = offset - text[..offset].chars().rev().take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '$').map(char::len_utf8).sum::<usize>();
     let typed = &text[start..offset];
@@ -548,7 +550,7 @@ fn server_items(lang: crate::index::lang::Lang, text: &str, offset: usize, expli
     let mut seen = std::collections::HashSet::new();
     out.retain(|i| seen.insert((i.label.clone(), i.detail.clone())));
     let starting = out.iter().filter(|i| i.label.starts_with(typed)).count();
-    for (exact, item) in template_items(lang, text, start, typed, word).into_iter().chain(postfix).rev() {
+    for (exact, item) in template_items(lang, text, start, typed, word, compose).into_iter().chain(postfix).rev() {
         out.insert(if exact { 0 } else { starting.min(out.len()) }, item);
     }
     out
@@ -590,7 +592,7 @@ fn postfix_items(index: &crate::index::store::ProjectIndex, lang: crate::index::
 /// they apply, as IntelliJ lists them: the abbreviation with the
 /// description at the right; picking one expands it (the editor runs the
 /// item's command). Whether each matches the word exactly comes with it.
-fn template_items(lang: crate::index::lang::Lang, text: &str, start: usize, typed: &str, range: lsp_types::Range) -> Vec<(bool, CompletionItem)> {
+fn template_items(lang: crate::index::lang::Lang, text: &str, start: usize, typed: &str, range: lsp_types::Range, compose: bool) -> Vec<(bool, CompletionItem)> {
     use crate::domain::live_templates as lt;
     let Some(style) = IndexCodeModel::import_style(lang) else { return Vec::new() };
     let kotlin = style == crate::domain::imports::ImportStyle::Kotlin;
@@ -599,7 +601,7 @@ fn template_items(lang: crate::index::lang::Lang, text: &str, start: usize, type
         return Vec::new();
     }
     let contexts = crate::index::introduce::template_contexts(lang, text, start);
-    lt::completing(kotlin, typed, &contexts)
+    lt::completing(kotlin, typed, &contexts, compose)
         .into_iter()
         .map(|t| {
             let item = CompletionItem {

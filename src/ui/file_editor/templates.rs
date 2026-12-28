@@ -89,7 +89,8 @@ impl FileEditor {
         }
         let contexts = crate::index::introduce::template_contexts(lang, &text, start);
         let kotlin = style == crate::domain::imports::ImportStyle::Kotlin;
-        let Some(template) = find(kotlin, &text[start..cursor], &contexts) else { return false };
+        let compose = self.compose_enabled(&text, cx);
+        let Some(template) = find(kotlin, &text[start..cursor], &contexts, compose) else { return false };
         // Its computed variables from the code here, its qualified names
         // shortened (imported).
         let choices = choice_variables(&template);

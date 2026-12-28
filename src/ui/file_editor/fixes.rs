@@ -126,6 +126,10 @@ pub(super) enum Choice {
     Unwrap(crate::domain::intentions::Intention),
     /// A surround live template, numbered after the surrounders.
     LiveTemplate(crate::domain::live_templates::Template, char),
+    /// Compose's "Surround with widget": the widgets to choose from.
+    SurroundWidgets(Vec<(&'static str, crate::domain::live_templates::Template)>),
+    /// One of them.
+    Widget(&'static str, crate::domain::live_templates::Template),
     /// Go to Custom Folding: a region's indented name; the range is where
     /// its opening comment starts.
     Region(String),
@@ -150,6 +154,8 @@ pub(super) fn choice_label(choice: &Choice, style: crate::domain::imports::Impor
         Choice::LayoutFix(fix) => (Some(icons::INTENTION_BULB), fix.edit.title.clone()),
         Choice::ExtractString(..) => (Some(icons::INTENTION_BULB), "Extract string resource".to_owned()),
         Choice::Unwrap(i) => (None, i.title.clone()),
+        Choice::SurroundWidgets(_) => (Some(icons::INTENTION_BULB), "Surround with widget".to_owned()),
+        Choice::Widget(label, _) => (None, (*label).to_owned()),
         Choice::Region(label) => (None, label.clone()),
         Choice::Server(action) => (Some(icons::INTENTION_BULB), action.title.clone()),
         Choice::Refactor(action, _) => (None, action.title.clone()),
@@ -207,6 +213,10 @@ impl FileEditor {
             let kotlin = style == crate::domain::imports::ImportStyle::Kotlin;
             let settings = crate::settings::Settings::get(cx).clone();
             let on = |i: &crate::domain::intentions::Intention| settings.intention_on(kotlin, &i.title);
+            // Compose's actions come first, as Android Studio ranks them.
+            if lang == crate::index::lang::Lang::Kotlin {
+                items.extend(self.compose_choices(&text, cursor, &settings, cx));
+            }
             for intention in crate::domain::intentions::intentions(style, &text, cursor).into_iter().filter(on) {
                 items.push((intention.range.clone(), Choice::Intention(intention)));
             }
@@ -423,7 +433,8 @@ impl FileEditor {
         // The surround live templates after them, as IntelliJ's popup.
         // A whole line that is one expression: the templates take the line.
         let range = expression.clone().filter(|e| text[lines.clone()].trim() != &text[e.clone()]).unwrap_or_else(|| lines.clone());
-        for t in crate::domain::live_templates::surrounding(style == crate::domain::imports::ImportStyle::Kotlin) {
+        let compose = self.compose_enabled(&text, cx);
+        for t in crate::domain::live_templates::surrounding(style == crate::domain::imports::ImportStyle::Kotlin, compose) {
             let key = mnemonic(items.len());
             items.push((range.clone(), Choice::LiveTemplate(t, key)));
         }
@@ -435,6 +446,35 @@ impl FileEditor {
     }
 
     /// Surround with Live Template's popup: the templates, numbered.
+    /// Whether the file is Kotlin with Compose on: its module or imports.
+    pub(super) fn compose_enabled(&self, text: &str, cx: &mut Context<Self>) -> bool {
+        self.path.ends_with(".kt")
+            && self.code_index.as_ref().is_some_and(|i| i.read(cx).index.read().is_ok_and(|index| crate::index::compose::compose_file(&index.modules, &self.path, text)))
+    }
+
+    /// Android Studio's Compose intentions at the caret or the selection:
+    /// Surround with widget, Remove wrapper.
+    fn compose_choices(&self, text: &str, cursor: usize, settings: &crate::settings::Settings, cx: &mut Context<Self>) -> Vec<(std::ops::Range<usize>, Choice)> {
+        use crate::index::compose;
+        let mut out = Vec::new();
+        if !self.compose_enabled(text, cx) {
+            return out;
+        }
+        if settings.intention_on(true, "Surround with widget") {
+            if let Some(range) = compose::surround_range(text, self.state.read(cx).selected_range()) {
+                let templates = crate::domain::live_templates::surrounding(true, true);
+                let widgets: Vec<_> = compose::WIDGETS.iter().filter_map(|(label, name)| templates.iter().find(|t| t.name == *name).map(|t| (*label, t.clone()))).collect();
+                if !widgets.is_empty() {
+                    out.push((range, Choice::SurroundWidgets(widgets)));
+                }
+            }
+        }
+        if let Some(intention) = compose::remove_wrapper(text, cursor).filter(|i| settings.intention_on(true, &i.title)) {
+            out.push((intention.range.clone(), Choice::Intention(intention)));
+        }
+        out
+    }
+
     pub(super) fn choose_live_template(&mut self, templates: Vec<crate::domain::live_templates::Template>, range: std::ops::Range<usize>, window: &mut Window, cx: &mut Context<Self>) {
         use crate::domain::surround::mnemonic;
         let items = templates.into_iter().enumerate().map(|(i, t)| (range.clone(), Choice::LiveTemplate(t, mnemonic(i)))).collect();
@@ -535,7 +575,13 @@ impl FileEditor {
                 state.edit_range(range, &fix.replacement, window, cx);
             }),
             Choice::Surround(surrounder, _, expression) => self.surround(surrounder, range, expression, window, cx),
-            Choice::LiveTemplate(template, _) => self.surround_with_template(template, range, window, cx),
+            Choice::LiveTemplate(template, _) | Choice::Widget(_, template) => self.surround_with_template(template, range, window, cx),
+            Choice::SurroundWidgets(widgets) => {
+                let items = widgets.into_iter().map(|(label, t)| (range.clone(), Choice::Widget(label, t))).collect();
+                self.context_actions = Some(ContextActions { items, title: None, selected: 0, at: popup.at, caret: None });
+                window.focus(&self.context_focus, cx);
+                cx.notify();
+            }
             Choice::Region(_) => self.go_to_custom_region(range.start, window, cx),
             Choice::Generate(member) => self.generate_member(member, window, cx),
             Choice::TypeInfo(_, ty) => self.show_type(range, ty, cx),

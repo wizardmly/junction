@@ -23,7 +23,7 @@ pub struct Unwrapping {
 
 /// A body's statements: inside its braces, blank edge lines and their
 /// common indent removed.
-fn body_lines(text: &str, body: Node) -> Vec<String> {
+pub(super) fn body_lines(text: &str, body: Node) -> Vec<String> {
     lines_in(text, body.byte_range())
 }
 
@@ -50,7 +50,7 @@ fn lines_in(text: &str, range: Range<usize>) -> Vec<String> {
 
 /// `construct` replaced by `lines`, indented as it was; the caret at the
 /// first one.
-fn replace_with(text: &str, construct: Node, lines: &[String], title: String) -> Option<Unwrapping> {
+pub(super) fn replace_with(text: &str, construct: Node, lines: &[String], title: String) -> Option<Unwrapping> {
     let line_start = text[..construct.start_byte()].rfind('\n').map_or(0, |i| i + 1);
     let indent = &text[line_start..construct.start_byte()];
     if !indent.trim().is_empty() {

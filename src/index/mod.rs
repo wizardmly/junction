@@ -8,6 +8,7 @@ pub mod related;
 pub mod view_binding;
 pub mod xml_refs;
 pub mod lambda_names;
+pub mod compose;
 pub mod lang;
 pub mod light_members;
 pub mod sources;
