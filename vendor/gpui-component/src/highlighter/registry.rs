@@ -603,11 +603,16 @@ pub type LanguageParserFactory =
 /// with one inside another after it.
 pub type TokenColors = fn(&str) -> Vec<(std::ops::Range<usize>, &'static str)>;
 
+/// Junction: the byte ranges of a text, in order, that the grammar can't
+/// read; the highlighter parses them as spaces, so every offset holds.
+pub type ParseMask = fn(&str) -> Vec<std::ops::Range<usize>>;
+
 /// Registry for code highlighter languages.
 pub struct LanguageRegistry {
     /// Junction: by the exact name a highlighter is made for, so an alias
     /// (`kts`) can have its own.
     token_colors: Mutex<HashMap<SharedString, TokenColors>>,
+    parse_masks: Mutex<HashMap<SharedString, ParseMask>>,
     languages: Mutex<HashMap<SharedString, GrammarConfig>>,
     parser_factories: Mutex<HashMap<SharedString, LanguageParserFactory>>,
     /// Bumped by every registration; see [`Self::generation`].
@@ -619,6 +624,7 @@ impl LanguageRegistry {
     pub fn singleton() -> &'static LazyLock<LanguageRegistry> {
         static INSTANCE: LazyLock<LanguageRegistry> = LazyLock::new(|| LanguageRegistry {
             token_colors: Mutex::new(HashMap::new()),
+            parse_masks: Mutex::new(HashMap::new()),
             languages: Mutex::new(
                 languages::Language::all()
                     .map(|language| (language.name().into(), language.config()))
@@ -656,6 +662,15 @@ impl LanguageRegistry {
     pub fn register_token_colors(&self, lang: &str, colors: TokenColors) {
         self.token_colors.lock().unwrap().insert(lang.to_string().into(), colors);
         self.generation.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Junction: parse `lang` with what `mask` returns taken as spaces.
+    pub fn register_parse_mask(&self, lang: &str, mask: ParseMask) {
+        self.parse_masks.lock().unwrap().insert(lang.to_string().into(), mask);
+    }
+
+    pub(crate) fn parse_mask(&self, lang: &str) -> Option<ParseMask> {
+        self.parse_masks.lock().unwrap().get(lang).copied()
     }
 
     pub(crate) fn token_colors(&self, lang: &str) -> Option<TokenColors> {
@@ -750,6 +765,7 @@ mod tests {
     fn registrations_preserve_exact_names_before_alias_fallback() {
         let registry = super::LanguageRegistry {
             token_colors: std::sync::Mutex::new(std::collections::HashMap::new()),
+            parse_masks: std::sync::Mutex::new(std::collections::HashMap::new()),
             languages: std::sync::Mutex::new(std::collections::HashMap::new()),
             parser_factories: std::sync::Mutex::new(std::collections::HashMap::new()),
             generation: std::sync::atomic::AtomicU64::new(0),
@@ -775,6 +791,7 @@ mod tests {
     fn custom_canonical_registration_does_not_enable_disabled_aliases() {
         let registry = super::LanguageRegistry {
             token_colors: std::sync::Mutex::new(std::collections::HashMap::new()),
+            parse_masks: std::sync::Mutex::new(std::collections::HashMap::new()),
             languages: std::sync::Mutex::new(std::collections::HashMap::new()),
             parser_factories: std::sync::Mutex::new(std::collections::HashMap::new()),
             generation: std::sync::atomic::AtomicU64::new(0),

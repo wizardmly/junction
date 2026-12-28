@@ -539,3 +539,42 @@ fn bench_syntax_context() {
         println!("{:>7} lines {:>9} bytes   full parse {:>8.2} ms   query after edit {:>6.3} ms   further query {:>6.4} ms", src.lines().count(), src.len(), full.as_secs_f64() * 1000.0, total.as_secs_f64() * 50.0, repeat.as_secs_f64());
     }
 }
+
+/// Compose's `@Composable () -> Unit`, which the grammar alone reads as the
+/// annotation's arguments, parses in the editor, typed or loaded.
+#[test]
+fn annotated_function_types_parse_in_the_editor() {
+    use gpui_kit::component::highlighter::{syntax_folds, SyntaxHighlighter};
+
+    crate::ui::file_editor::register_grammars();
+    let src = "fun Screen(\n    content: @Composable () -> Unit,\n) {\n    content()\n}\n";
+    let mut highlighter = SyntaxHighlighter::new("kotlin");
+    let mut text = Rope::from(src);
+    assert!(highlighter.update(None, &text, None));
+    let tree = highlighter.tree().unwrap();
+    assert!(!tree.root_node().has_error(), "{}", tree.root_node().to_sexp());
+    assert!(syntax_folds(tree, "kotlin").iter().any(|f| (f.start_line, f.end_line) == (2, 4)), "the body folds");
+
+    // Typing the `(` that makes it one: the same tree as a fresh parse.
+    let at = src.find("() ->").unwrap();
+    text.replace(at..at + 1, "");
+    let mut typed = SyntaxHighlighter::new("kotlin");
+    assert!(typed.update(None, &text, None));
+    text.replace(at..at, "(");
+    assert!(typed.update(Some(single_line_insert(&text, at, 1)), &text, None));
+    assert_eq!(typed.tree().unwrap().root_node().to_sexp(), tree.root_node().to_sexp());
+}
+
+/// A call's parentheses fold with two arguments, a trailing lambda being
+/// one of them.
+#[test]
+fn a_trailing_lambda_counts_for_folding_a_call() {
+    use gpui_kit::component::highlighter::{syntax_folds, SyntaxHighlighter};
+
+    let text = Rope::from("fun f() {\n    Column(\n        modifier = m,\n    ) {\n        g()\n    }\n    h(\n        a,\n    )\n}\n");
+    let mut highlighter = SyntaxHighlighter::new("kotlin");
+    assert!(highlighter.update(None, &text, None));
+    let folds: Vec<usize> = syntax_folds(highlighter.tree().unwrap(), "kotlin").iter().map(|f| f.start_line).collect();
+    assert!(folds.contains(&1), "{folds:?}");
+    assert!(!folds.contains(&6), "one argument alone doesn't: {folds:?}");
+}

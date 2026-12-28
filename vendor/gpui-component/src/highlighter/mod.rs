@@ -11,6 +11,8 @@ mod fold_rules;
 mod input_adapter;
 #[cfg(feature = "tree-sitter")]
 pub(crate) use input_adapter::input_highlighter_factory;
+#[cfg(feature = "tree-sitter")]
+pub use input_adapter::syntax_folds;
 
 #[cfg(not(feature = "tree-sitter"))]
 pub(crate) fn input_highlighter_factory() -> gpui_base::input::InputHighlighterFactory {
