@@ -272,6 +272,8 @@ pub enum FileEditorEvent {
     ChooseTests { title: String, targets: Vec<crate::index::nav::Target>, at: Point<Pixels> },
     /// Find Usages of the identifier at a byte offset of this text.
     FindUsages { text: String, offset: usize },
+    /// Alt+Enter › Replace usages of … in whole project.
+    ReplaceEverywhere { first: Box<crate::index::replace_with::Replace> },
     /// Show Usages (Ctrl+Alt+F7): the same usages in a popup at `at`.
     ShowUsages { text: String, offset: usize, at: Option<Point<Pixels>> },
     /// Refactor › Rename (Shift+F6) of the identifier at this offset; in
