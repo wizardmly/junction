@@ -960,7 +960,10 @@ pub fn template_contexts(lang: Lang, text: &str, offset: usize) -> Vec<crate::do
     let mut n = Some(node);
     while let Some(x) = n {
         let kind = x.kind();
-        if kind.contains("comment") || kind.contains("string") {
+        if kind.contains("comment") {
+            return vec![Context::Comment];
+        }
+        if kind.contains("string") {
             return Vec::new();
         }
         match (lang, kind) {
@@ -1253,7 +1256,7 @@ mod tests {
         assert_eq!(template_contexts(Lang::Kotlin, kt, at("fun0")), vec![Context::Class]);
         assert_eq!(template_contexts(Lang::Kotlin, kt, at("maino")), vec![Context::Class, Context::Object]);
         assert_eq!(template_contexts(Lang::Kotlin, kt, kt.rfind("main").unwrap() - 0), vec![Context::TopLevel]);
-        assert_eq!(template_contexts(Lang::Kotlin, kt, kt.rfind("sout").unwrap()), vec![]);
+        assert_eq!(template_contexts(Lang::Kotlin, kt, kt.rfind("sout").unwrap()), vec![Context::Comment]);
         let java = "class A {\n  psvm\n  void f() {\n    if (a) {\n    } else-if\n    sout\n  }\n}\n";
         assert_eq!(template_contexts(Lang::Java, java, java.find("psvm").unwrap()), vec![Context::Class]);
         assert!(template_contexts(Lang::Java, java, java.find("else-if").unwrap()).contains(&Context::Else));

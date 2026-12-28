@@ -6,16 +6,17 @@
 use super::live_templates::{Context, UserTemplate};
 
 /// IntelliJ's context option names for Kotlin.
-const KOTLIN: [(Context, &str); 5] = [
+const KOTLIN: [(Context, &str); 6] = [
     (Context::Statement, "KOTLIN_STATEMENT"),
     (Context::Expression, "KOTLIN_EXPRESSION"),
     (Context::Class, "KOTLIN_CLASS"),
     (Context::TopLevel, "KOTLIN_TOPLEVEL"),
     (Context::Object, "KOTLIN_OBJECT_DECLARATION"),
+    (Context::Comment, "KOTLIN_COMMENT"),
 ];
 
 /// And for Java: a class member is a declaration.
-const JAVA: [(Context, &str); 3] = [(Context::Statement, "JAVA_STATEMENT"), (Context::Expression, "JAVA_EXPRESSION"), (Context::Class, "JAVA_DECLARATION")];
+const JAVA: [(Context, &str); 4] = [(Context::Statement, "JAVA_STATEMENT"), (Context::Expression, "JAVA_EXPRESSION"), (Context::Class, "JAVA_DECLARATION"), (Context::Comment, "JAVA_COMMENT")];
 
 fn attr(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -162,7 +163,7 @@ mod tests {
         assert_eq!(t.defaults, vec![("content".to_owned(), "msg".to_owned())]);
         assert_eq!(t.skip, vec!["METHOD_NAME".to_owned()]);
         assert_eq!(t.java, vec![Context::Statement]);
-        assert_eq!(t.kotlin, vec![Context::Statement, Context::Expression, Context::Class, Context::Object]);
+        assert_eq!(t.kotlin, vec![Context::Statement, Context::Expression, Context::Class, Context::Object, Context::Comment]);
         assert_eq!((templates[1].text.as_str(), templates[1].enabled), ("x\ny", false));
         assert!(import("<application/>").is_err());
         assert!(import("not xml").is_err());

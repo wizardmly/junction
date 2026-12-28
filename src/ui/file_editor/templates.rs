@@ -46,6 +46,10 @@ impl FileEditor {
         if let Some(t) = &mut self.template {
             // The caret left the template's current variable: it's over.
             let inside = t.session.stops.get(t.session.current).is_some_and(|g| g.iter().any(|r| r.start <= cursor && cursor <= r.end));
+            // An open completion list takes Tab first, as IntelliJ's.
+            if inside && forward && self.state.read(cx).is_completion_menu_open(cx) {
+                return false;
+            }
             if inside {
                 let next = if forward { t.session.next() } else { t.session.previous() };
                 let done = next.is_none();

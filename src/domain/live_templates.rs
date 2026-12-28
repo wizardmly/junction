@@ -34,6 +34,8 @@ pub enum Context {
     Object,
     /// Java: after an `if`'s block (else-if).
     Else,
+    /// Inside a comment.
+    Comment,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -58,6 +60,15 @@ pub struct Var {
 pub enum Computed {
     /// `className()` / `kotlinClassName()`.
     ClassName,
+    /// Android's `logm` script: the function's name and its parameters'
+    /// values, as a Kotlin (true) or Java string.
+    LogCall(bool),
+    /// Android's `logt` scripts: the file's name without its extension, or
+    /// the class's, cut to the 23 characters a log tag may have.
+    LogTagFile,
+    LogTagClass,
+    /// Android's `const` script: `new Random().nextInt(1000)`.
+    Random,
     /// `methodName()` / `kotlinFunctionName()`.
     MethodName,
     /// Java soutp's `parameterInfo()`: `"a = " + a + ", b = " + b`.
@@ -457,6 +468,18 @@ fn compute(c: Computed, scope: &Scope, values: &[(String, String)]) -> Option<St
     let non_empty = |s: &str| (!s.is_empty()).then(|| s.to_owned());
     match c {
         Computed::ClassName => non_empty(&scope.class_name),
+        Computed::LogCall(kotlin) => {
+            let parts: Vec<String> = scope
+                .parameters
+                .iter()
+                .map(|(n, _)| if kotlin { format!("{n} = ${n}") } else { format!("{n} = [\" + {n} + \"]") })
+                .collect();
+            let with = if parts.is_empty() { String::new() } else { format!(" with: {}", parts.join(", ")) };
+            Some(format!("\"{}() called{with}\"", scope.method_name))
+        }
+        Computed::LogTagFile => non_empty(scope.file_name.rsplit_once('.').map_or(scope.file_name.as_str(), |(n, _)| n)).map(|n| n.chars().take(23).collect()),
+        Computed::LogTagClass => non_empty(&scope.class_name).map(|n| n.chars().take(23).collect()),
+        Computed::Random => Some((std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos()) / 1000 % 1000).to_string()),
         Computed::MethodName => non_empty(&scope.method_name),
         Computed::ParameterInfo => {
             let parts: Vec<String> = scope.parameters.iter().enumerate().map(|(i, (n, _))| format!("\"{}{n} = \" + {n}", if i == 0 { "" } else { ", " })).collect();
@@ -824,8 +847,13 @@ const COMPOSE: &[Template] = &[
     Template { name: s("weight"), description: s("Add weight Modifier"), value: s("androidx.compose.ui.Modifier.weight($WEIGHT$)"), vars: Cow::Borrowed(&[var("WEIGHT", "", true)]), contexts: Cow::Borrowed(&[Context::Expression]) },
 ];
 
-pub fn compose_templates() -> &'static [Template] {
-    COMPOSE
+/// The built-in templates of a language by group, as Settings lists them:
+/// Android Studio's Android groups beside IntelliJ's.
+pub fn builtin_groups(kotlin: bool) -> impl Iterator<Item = (&'static str, &'static [Template])> {
+    use super::android_templates::{JAVA_GROUPS, KOTLIN_GROUPS};
+    let compose: &[(&str, &[Template])] = if kotlin { &[("AndroidCompose", COMPOSE)] } else { &[] };
+    let android = if kotlin { KOTLIN_GROUPS } else { JAVA_GROUPS };
+    android.iter().chain(compose).copied().chain([(if kotlin { "Kotlin" } else { "Java" }, builtin(kotlin))])
 }
 
 /// Whether a template is offered: the Compose group's only with Compose.
@@ -1109,8 +1137,9 @@ pub fn templates(kotlin: bool) -> Vec<Template> {
 
 fn templates_in(custom: &CustomTemplates, kotlin: bool) -> Vec<Template> {
     let mut out: Vec<Template> = custom.user.iter().filter_map(|u| u.template(kotlin)).collect();
-    let compose: &[Template] = if kotlin { COMPOSE } else { &[] };
-    out.extend(builtin(kotlin).iter().chain(compose).filter(|t| custom.is_enabled(kotlin, &t.name)).cloned());
+    // (IntelliJ's own first: they win an abbreviation both have.)
+    let groups = builtin_groups(kotlin).filter(|(g, _)| matches!(*g, "Kotlin" | "Java")).chain(builtin_groups(kotlin).filter(|(g, _)| !matches!(*g, "Kotlin" | "Java")));
+    out.extend(groups.flat_map(|(_, templates)| templates).filter(|t| custom.is_enabled(kotlin, &t.name)).cloned());
     out
 }
 
@@ -1225,7 +1254,8 @@ pub fn expand_around(template: &Template, selection: &str, indent: &str, unit: &
     for (n, line) in template.value.split('\n').enumerate() {
         let line = if n == 0 { line } else { line.trim_start() };
         let closing = line.starts_with('}');
-        let level = if closing { depth.saturating_sub(1) } else { depth };
+        // A chained call's next line is a continuation.
+        let level = if closing { depth.saturating_sub(1) } else { depth + usize::from(line.starts_with('.')) };
         if n > 0 {
             out.push('\n');
             if !line.trim().is_empty() || line.contains("$END$") {
@@ -1722,7 +1752,8 @@ mod tests {
         assert_eq!(kotlin[0].name, "logd");
         assert!(!kotlin.iter().any(|t| t.name == "sout"));
         assert!(templates_in(&custom, false).iter().any(|t| t.name == "sout"));
-        assert!(!templates_in(&custom, false).iter().any(|t| t.name == "logd"));
+        // (Java's `logd` is Android's, not the person's Kotlin one.)
+        assert!(templates_in(&custom, false).iter().any(|t| t.name == "logd" && t.value.ends_with(';')));
         assert_eq!(variables(&custom.user[0].text), ["TAG", "MSG"]);
         let e = expand(&kotlin[0], "", "    ");
         assert_eq!(e.text, "Log.d(TAG, \": ${}\")");
@@ -1731,7 +1762,7 @@ mod tests {
         assert_eq!(e.stops[1].len(), 2);
         assert_eq!(e.end, e.text.len());
         let off = CustomTemplates { user: vec![UserTemplate { enabled: false, ..custom.user[0].clone() }], disabled: Vec::new(), groups: Vec::new() };
-        assert!(templates_in(&off, true).iter().all(|t| t.name != "logd"));
+        assert!(templates_in(&off, true).iter().all(|t| t.name != "logd" || t.value.starts_with("android.")));
     }
 
     #[test]
@@ -1759,5 +1790,26 @@ mod tests {
         assert_eq!((session.edge(6, true), session.edge(6, false)), (Some(4), Some(8)));
         assert_eq!((session.edge(4, true), session.edge(8, false)), (None, None));
         assert_eq!((session.edge(3, true), session.edge(12, false)), (None, None));
+    }
+
+    #[test]
+    fn android_templates_expand() {
+        let scope = Scope { class_name: "AVeryLongMainActivityClassName".into(), method_name: "onClick".into(), file_name: "MainActivity.kt".into(), parameters: vec![("view".into(), "View".into()), ("id".into(), "Int".into())], ..Scope::default() };
+        let template = |kotlin, name: &str| templates_in(&CustomTemplates::default(), kotlin).into_iter().find(|t| t.name == name).unwrap();
+        let text = |kotlin, name: &str| {
+            let (t, imports) = shortened(&resolved(&template(kotlin, name), &scope));
+            (expand(&t, "", "    ").text, imports)
+        };
+        assert_eq!(text(true, "logd"), ("Log.d(TAG, \"onClick: \")".to_owned(), vec!["android.util.Log".to_owned()]));
+        assert_eq!(text(true, "logm").0, "Log.d(TAG, \"onClick() called with: view = $view, id = $id\")");
+        assert_eq!(text(false, "logm").0, "Log.d(TAG, \"onClick() called with: view = [\" + view + \"], id = [\" + id + \"]\");");
+        assert_eq!(text(true, "logr").0, "Log.d(TAG, \"onClick() returned: $result\")");
+        assert_eq!(text(true, "logt").0, "private const val TAG = \"MainActivity\"");
+        assert_eq!(text(false, "logt").0, "private static final String TAG = \"AVeryLongMainActivityCl\";");
+        assert_eq!(text(true, "toast").1, ["android.widget.Toast"]);
+        assert_eq!(text(true, "IntentView").0, "val intent = Intent()\n    .setAction(Intent.ACTION_VIEW)\n    .setData(Uri.parse())\n\nstartActivity(intent)");
+        // In comments only the comment templates; in a class no statements.
+        assert!(find(true, "ctrue", &[Context::Comment], false).is_some() && find(true, "logd", &[Context::Comment], false).is_none());
+        assert!(find(true, "logd", &[Context::Class], false).is_none());
     }
 }
