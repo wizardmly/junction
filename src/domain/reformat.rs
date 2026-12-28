@@ -493,6 +493,12 @@ pub(crate) fn java_code_mask(text: &str) -> Vec<bool> {
     mask
 }
 
+/// Each line's brackets in code, and whether it starts inside a raw
+/// string or a block comment.
+pub(crate) fn line_brackets(text: &str, kotlin: bool) -> Vec<(bool, Vec<char>)> {
+    scan(text, kotlin).into_iter().map(|line| (matches!(line.starts_in, Some(State::Raw | State::Block(_))), line.brackets.into_iter().map(|(_, c)| c).collect())).collect()
+}
+
 fn scan(text: &str, kotlin: bool) -> Vec<Line> {
     let mut lines = Vec::new();
     let mut stack = vec![State::Code];
