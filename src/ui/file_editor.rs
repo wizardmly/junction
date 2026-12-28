@@ -351,6 +351,9 @@ pub(crate) fn register_grammars() {
     registry.register_token_colors("kotlin", colors);
     registry.register_token_colors("kt", file_colors);
     registry.register_token_colors("kts", script_colors);
+    for name in ["kotlin", "kt", "kts"] {
+        registry.register_parse_mask(name, crate::index::symbols::kotlin_unreadable);
+    }
 }
 
 /// Android Studio colors built-in types (`int`, `i32`) as keywords; the

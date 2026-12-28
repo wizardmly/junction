@@ -1,6 +1,6 @@
 #[cfg(test)]
 use crate::highlighter::HighlightTheme;
-use crate::highlighter::{LanguageRegistry, TokenColors};
+use crate::highlighter::{LanguageRegistry, ParseMask, TokenColors};
 
 use anyhow::{Context, Result, anyhow};
 use gpui::{HighlightStyle, SharedString};
@@ -61,6 +61,10 @@ pub struct SyntaxHighlighter {
     /// Parsed injection trees.
     /// These are built once in update() and queried multiple times in match_styles().
     injection_layers: Vec<InjectionLayer>,
+    /// Junction: what the grammar can't read, to parse as spaces.
+    parse_mask: Option<ParseMask>,
+    /// Junction: the ranges `tree` was last parsed with as spaces.
+    masked: Vec<Range<usize>>,
     /// Junction: the language's own highlighting, when it has any.
     token_colors: Option<TokenColors>,
     /// Junction: what it gave for the text it was last asked about.
@@ -180,6 +184,62 @@ impl<'a> Iterator for ByteChunks<'a> {
 /// can ask for an offset inside a multi-byte character. Slicing `&str` there
 /// panics, and a panic inside tree-sitter's `extern "C"` read callback aborts
 /// the process, so the chunk is sliced as bytes.
+/// Junction: `text` with the ranges `mask` returns as spaces (line breaks
+/// kept), and those ranges. `old_tree` hears of the ranges that differ from
+/// `previous`, which no edit covers, so it reads them again.
+pub(crate) fn mask_source(
+    mask: ParseMask,
+    text: &Rope,
+    previous: &[Range<usize>],
+    old_tree: Option<&mut Tree>,
+) -> (Rope, Vec<Range<usize>>) {
+    let string = text.to_string();
+    let spans = mask(&string);
+    let mut source = text.clone();
+    for span in &spans {
+        let blank: String = string[span.clone()]
+            .bytes()
+            .map(|b| if b.is_ascii_whitespace() { b as char } else { ' ' })
+            .collect();
+        source.replace(span.clone(), &blank);
+    }
+    if let Some(tree) = old_tree {
+        let changed = spans
+            .iter()
+            .filter(|span| !previous.contains(span))
+            .chain(previous.iter().filter(|span| !spans.contains(span)));
+        for span in changed {
+            let start = span.start.min(string.len());
+            let end = span.end.min(string.len());
+            let point = |at: usize| {
+                let point = text.offset_to_point(at);
+                Point::new(point.row, point.column)
+            };
+            tree.edit(&InputEdit {
+                start_byte: start,
+                old_end_byte: end,
+                new_end_byte: end,
+                start_position: point(start),
+                old_end_position: point(end),
+                new_end_position: point(end),
+            });
+        }
+    }
+    (source, spans)
+}
+
+/// Junction: moves masked ranges along with `edit`, dropping those it touches.
+fn follow_edit(masked: &mut Vec<Range<usize>>, edit: &InputEdit) {
+    masked.retain_mut(|span| {
+        if span.start >= edit.old_end_byte {
+            *span = span.start - edit.old_end_byte + edit.new_end_byte..span.end - edit.old_end_byte + edit.new_end_byte;
+            true
+        } else {
+            span.end <= edit.start_byte
+        }
+    });
+}
+
 pub(crate) fn parse_input_bytes(text: &Rope, offset: usize) -> &[u8] {
     if offset >= text.len() {
         return &[];
@@ -404,6 +464,7 @@ impl SyntaxHighlighter {
         match Self::build_for_language(&lang) {
             Ok(mut result) => {
                 result.token_colors = LanguageRegistry::singleton().token_colors(lang);
+                result.parse_mask = LanguageRegistry::singleton().parse_mask(lang);
                 result
             }
             Err(err) => {
@@ -438,6 +499,8 @@ impl SyntaxHighlighter {
             tree_current: false,
             reparse_timed_out: false,
             injection_layers: Vec::new(),
+            parse_mask: None,
+            masked: Vec::new(),
             token_colors: None,
             colored: RefCell::new(None),
         }
@@ -565,6 +628,8 @@ impl SyntaxHighlighter {
             tree_current: false,
             reparse_timed_out: false,
             injection_layers: Vec::new(),
+            parse_mask: None,
+            masked: Vec::new(),
             token_colors: None,
             colored: RefCell::new(None),
         })
@@ -584,6 +649,7 @@ impl SyntaxHighlighter {
     pub fn edit_tree(&mut self, edit: Option<InputEdit>, text: &Rope) {
         if let (Some(edit), Some(tree)) = (edit, self.tree.as_mut()) {
             tree.edit(&edit);
+            follow_edit(&mut self.masked, &edit);
         }
         self.edit_injection_layers(edit.as_ref());
         self.text = text.clone();
@@ -685,7 +751,17 @@ impl SyntaxHighlighter {
             .unwrap_or(self.parser.parse("", None).unwrap());
         for edit in edits {
             old_tree.edit(edit);
+            follow_edit(&mut self.masked, edit);
         }
+
+        let source = match self.parse_mask {
+            Some(mask) => {
+                let (source, masked) = mask_source(mask, text, &self.masked, Some(&mut old_tree));
+                self.masked = masked;
+                source
+            }
+            None => text.clone(),
+        };
 
         let mut timed_out = false;
         let start = Instant::now();
@@ -704,7 +780,7 @@ impl SyntaxHighlighter {
 
         let options = ParseOptions::new().progress_callback(&mut progress);
         let new_tree = self.parser.parse_with_options(
-            &mut move |offset, _| parse_input_bytes(text, offset),
+            &mut |offset, _| parse_input_bytes(&source, offset),
             Some(&old_tree),
             Some(options),
         );
@@ -728,6 +804,16 @@ impl SyntaxHighlighter {
         self.reparse_timed_out = false;
         self.parse_injection_layers(&new_tree);
         true
+    }
+
+    /// Junction: what a background parse needs to take the mask's ranges as
+    /// spaces, and the ranges the current tree was parsed with.
+    pub(crate) fn mask_data(&self) -> Option<(ParseMask, Vec<Range<usize>>)> {
+        self.parse_mask.map(|mask| (mask, self.masked.clone()))
+    }
+
+    pub(crate) fn set_masked(&mut self, masked: Vec<Range<usize>>) {
+        self.masked = masked;
     }
 
     /// Returns the data needed to compute injection layers on a background thread.
@@ -1095,15 +1181,20 @@ impl SyntaxHighlighter {
             }
         };
         let options = ParseOptions::new().progress_callback(&mut progress);
-        let text = &self.text;
+        let mut old_tree = old_tree.clone();
+        let (source, masked) = match self.parse_mask {
+            Some(mask) => mask_source(mask, &self.text, &self.masked, Some(&mut old_tree)),
+            None => (self.text.clone(), Vec::new()),
+        };
         let tree = self.parser.parse_with_options(
-            &mut |offset, _| parse_input_bytes(text, offset),
-            Some(old_tree),
+            &mut |offset, _| parse_input_bytes(&source, offset),
+            Some(&old_tree),
             Some(options),
         );
         match tree {
             Some(tree) => {
                 self.tree = Some(tree);
+                self.masked = masked;
                 self.tree_current = true;
                 self.reparse_timed_out = false;
             }

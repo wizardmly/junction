@@ -80,12 +80,14 @@ fn kotlin(node: Node) -> Option<(usize, usize)> {
         "function_body" | "control_structure_body" if starts_with_brace(node) => whole(node),
         "anonymous_initializer" | "secondary_constructor" | "try_expression" | "catch_block" | "finally_block"
         | "when_expression" => braces(node),
-        // A call with two arguments or more (`shouldFoldCall`), and an
-        // annotation's arguments: from `(` to `)`.
+        // A call with two arguments or more, a trailing lambda being one
+        // (`shouldFoldCall`), and an annotation's arguments: from `(` to `)`.
         "value_arguments" => {
             let parent = node.parent()?;
             let call = parent.kind() == "call_suffix"
-                && children(node).filter(|c| c.kind() == "value_argument").count() >= 2;
+                && children(node).filter(|c| c.kind() == "value_argument").count()
+                    + usize::from(children(parent).any(|c| c.kind() == "annotated_lambda"))
+                    >= 2;
             let annotation = parent.kind() == "constructor_invocation" && is_in_annotation(parent);
             (call || annotation).then(|| whole(node)).flatten()
         }

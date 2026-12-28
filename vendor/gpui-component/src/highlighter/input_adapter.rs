@@ -17,7 +17,7 @@ use gpui_base::input::{
 use ropey::Rope;
 use tree_sitter::{InputEdit, ParseOptions, Point};
 
-use super::{LanguageRegistry, SyntaxHighlighter, highlighter::parse_input_bytes};
+use super::{LanguageRegistry, SyntaxHighlighter, highlighter::{mask_source, parse_input_bytes}};
 
 pub(crate) fn input_highlighter_factory() -> InputHighlighterFactory {
     Rc::new(|language| {
@@ -67,6 +67,7 @@ impl TreeSitterInputHighlighter {
         let language = highlighter.borrow().language().clone();
         let old_tree = highlighter.borrow().tree().cloned();
         let injection_data = highlighter.borrow().injection_parse_data();
+        let mask_data = highlighter.borrow().mask_data();
         let text = text.clone();
         let text_for_apply = text.clone();
         let cancel = Arc::new(AtomicBool::new(false));
@@ -96,8 +97,13 @@ impl TreeSitterInputHighlighter {
                         }
                     };
                     let options = ParseOptions::new().progress_callback(&mut progress);
+                    let mut old_tree = old_tree;
+                    let (source, masked) = match mask_data {
+                        Some((mask, previous)) => mask_source(mask, &text, &previous, old_tree.as_mut()),
+                        None => (text.clone(), Vec::new()),
+                    };
                     let tree = parser.parse_with_options(
-                        &mut |offset, _| parse_input_bytes(&text, offset),
+                        &mut |offset, _| parse_input_bytes(&source, offset),
                         old_tree.as_ref(),
                         Some(options),
                     )?;
@@ -112,14 +118,16 @@ impl TreeSitterInputHighlighter {
                     } else {
                         Vec::new()
                     };
-                    Some((tree, injections, folds))
+                    Some((tree, injections, folds, masked))
                 })
                 .await;
 
-            if let Some((tree, injections, folds)) = result {
-                highlighter
-                    .borrow_mut()
-                    .apply_background_tree(tree, &text_for_apply, injections);
+            if let Some((tree, injections, folds, masked)) = result {
+                {
+                    let mut highlighter = highlighter.borrow_mut();
+                    highlighter.apply_background_tree(tree, &text_for_apply, injections);
+                    highlighter.set_masked(masked);
+                }
                 let _ = entity.update(cx, |state, cx| {
                     state.apply_highlighter_fold_candidates(folds, cx);
                 });
@@ -243,6 +251,11 @@ fn to_tree_sitter_edit(edit: BaseInputEdit) -> InputEdit {
 }
 
 use super::fold_rules::last_row;
+
+/// Junction: the folds the editor takes from `tree`, for the app's tests.
+pub fn syntax_folds(tree: &tree_sitter::Tree, language: &str) -> Vec<FoldRange> {
+    extract_fold_ranges(tree, language)
+}
 
 fn extract_fold_ranges(tree: &tree_sitter::Tree, language: &str) -> Vec<FoldRange> {
     extract_fold_ranges_in_range(tree, 0..usize::MAX, language)

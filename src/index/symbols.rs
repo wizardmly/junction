@@ -459,6 +459,24 @@ fn blank_unread(text: &str) -> std::borrow::Cow<'_, str> {
 /// Only annotations where a type starts (after `:`, `,`, `<`, `(`, `->`
 /// or `=`) and followed by space and `(` are blanked.
 pub fn blank_type_annotations(text: &str) -> std::borrow::Cow<'_, str> {
+    let spans = type_annotation_spans(text);
+    if spans.is_empty() { std::borrow::Cow::Borrowed(text) } else { std::borrow::Cow::Owned(blanked(text, spans)) }
+}
+
+/// What of a Kotlin `text` the grammar can't read, for the editor's own
+/// parse to take as spaces: context parameters and the annotations
+/// [blank_type_annotations] blanks, in order.
+pub fn kotlin_unreadable(text: &str) -> Vec<std::ops::Range<usize>> {
+    let mut spans = super::context_parameters::unread(text);
+    if spans.is_empty() {
+        return type_annotation_spans(text);
+    }
+    spans.extend(type_annotation_spans(&blanked(text, spans.clone())));
+    spans.sort_by_key(|span| span.start);
+    spans
+}
+
+fn type_annotation_spans(text: &str) -> Vec<std::ops::Range<usize>> {
     let bytes = text.as_bytes();
     let mut spans: Vec<std::ops::Range<usize>> = Vec::new();
     let mut from = 0;
@@ -487,7 +505,7 @@ pub fn blank_type_annotations(text: &str) -> std::borrow::Cow<'_, str> {
             from = end;
         }
     }
-    if spans.is_empty() { std::borrow::Cow::Borrowed(text) } else { std::borrow::Cow::Owned(blanked(text, spans)) }
+    spans
 }
 
 /// `text` with spaces, but its line breaks, for the `spans`.
