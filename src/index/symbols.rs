@@ -950,21 +950,49 @@ fn memchr_count(bytes: &[u8]) -> usize {
 /// Find Usages ask about the same file once per name, and parsing a big
 /// file takes milliseconds.
 pub fn extract_shared(lang: Lang, text: &str) -> std::sync::Arc<Vec<Symbol>> {
-    use std::sync::{Arc, Mutex};
-    type Recent = Vec<(Lang, u64, usize, Arc<Vec<Symbol>>)>;
-    static RECENT: Mutex<Recent> = Mutex::new(Vec::new());
-    let hash = super::store::text_hash(text);
-    let same = |e: &(Lang, u64, usize, Arc<Vec<Symbol>>)| e.0 == lang && e.1 == hash && e.2 == text.len();
-    if let Some(hit) = RECENT.lock().ok().and_then(|recent| recent.iter().find(|e| same(e)).map(|e| e.3.clone())) {
-        return hit;
-    }
-    let symbols = Arc::new(extract(lang, text));
-    if let Ok(mut recent) = RECENT.lock() {
-        recent.retain(|e| !same(e));
-        recent.insert(0, (lang, hash, text.len(), symbols.clone()));
+    let key = (lang, super::store::text_hash(text), text.len());
+    let hit = shared().lock().ok().and_then(|mut recent| {
+        let at = recent.iter().position(|(k, _)| *k == key)?;
+        recent[..=at].rotate_right(1);
+        Some(recent[0].1.clone())
+    });
+    hit.unwrap_or_else(|| {
+        let symbols = std::sync::Arc::new(extract(lang, text));
+        share(key, symbols.clone());
+        symbols
+    })
+}
+
+type SharedKey = (Lang, u64, usize);
+
+fn shared() -> &'static std::sync::Mutex<Vec<(SharedKey, std::sync::Arc<Vec<Symbol>>)>> {
+    static SHARED: std::sync::Mutex<Vec<(SharedKey, std::sync::Arc<Vec<Symbol>>)>> = std::sync::Mutex::new(Vec::new());
+    &SHARED
+}
+
+/// Keeps `symbols` for [`extract_shared`], the latest asked for first.
+fn share(key: SharedKey, symbols: std::sync::Arc<Vec<Symbol>>) {
+    if let Ok(mut recent) = shared().lock() {
+        recent.retain(|(k, _)| *k != key);
+        recent.insert(0, (key, symbols));
         recent.truncate(8);
     }
-    symbols
+}
+
+/// `text` with `.x` put in at `end`, to ask what the expression ending there
+/// is as a member's receiver. It declares what `text` does, so
+/// [`extract_shared`] doesn't parse the whole copy again.
+pub fn probe(lang: Lang, text: &str, end: usize) -> String {
+    let probe = format!("{}.x{}", &text[..end], &text[end..]);
+    let mut symbols = extract_shared(lang, text);
+    // What is declared further along the same line moves over.
+    let (line, col) = super::nav::position(text, end);
+    let moved = |s: &Symbol| s.line == line && s.col >= col;
+    if symbols.iter().any(&moved) {
+        std::sync::Arc::make_mut(&mut symbols).iter_mut().filter(|s| moved(s)).for_each(|s| s.col += 2);
+    }
+    share((lang, super::store::text_hash(&probe), probe.len()), symbols);
+    probe
 }
 
 /// What a file declares: its symbols, and its classes without a name.
@@ -1912,6 +1940,16 @@ pub fn selector(node: Node, text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_probe_declares_what_its_text_does() {
+        let text = "class A {\n    val é = list(); val b = 1\n    fun f() {}\n}\n";
+        let end = text.find("list()").unwrap() + "list()".len();
+        let probe = probe(Lang::Kotlin, text, end);
+        assert!(probe.contains("list().x; val b"));
+        let at = |symbols: &[Symbol]| symbols.iter().map(|s| (s.name.clone(), s.line, s.col, s.end_line)).collect::<Vec<_>>();
+        assert_eq!(at(&extract_shared(Lang::Kotlin, &probe)), at(&extract(Lang::Kotlin, &probe)));
+    }
 
     #[test]
     fn a_delegating_class_keeps_its_body() {

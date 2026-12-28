@@ -1626,7 +1626,7 @@ impl<'a> Infer<'a> {
         if depth > 4 {
             return None;
         }
-        let probe = format!("{}.x{}", &text[..end], &text[end..]);
+        let probe = symbols::probe(Lang::Kotlin, text, end);
         nav::receiver_type(self.index, Lang::Kotlin, &probe, end + 1, depth + 1)
     }
 }

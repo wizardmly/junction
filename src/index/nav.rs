@@ -234,8 +234,16 @@ pub(super) fn definitions_until(index: &ProjectIndex, path: &str, lang: Lang, te
         let value = lang == Lang::Kotlin && text[..code_before(text, range.start)].ends_with('.') && qualifier(text, range.start).is_none();
         value.then(|| super::kotlin_types::receiver_type(index, text, range.start)).flatten().map(|ty| super::kotlin_types::class_name(&ty))
     };
-    let mut receivers: Vec<String> = match on_left.or_else(|| receiver_type(index, lang, text, range.start, 0)).or_else(unnamed) {
+    // `import a.b.Name` is a path of packages and classes, never a value:
+    // no type to work out.
+    let imported = jvm.then(|| import_qualifier(text, range.start)).flatten();
+    let typed = || match imported {
+        Some(qualifier) => qualifier.rsplit('.').next().filter(|class| class.starts_with(char::is_uppercase)).map(str::to_owned),
+        None => on_left.or_else(|| receiver_type(index, lang, text, range.start, 0)).or_else(unnamed),
+    };
+    let mut receivers: Vec<String> = match typed() {
         Some(receiver) => with_supers(index, receiver),
+        None if imported.is_some() => Vec::new(),
         None => match qualifier(text, range.start) {
             // `this.x`, `super.x`, `self.x`; `this` in `x.apply { … }` is `x`.
             Some((q, at)) if q.chars().all(is_word_char) && range.start - at <= q.len() + 3 => match (q == "this" && lang == Lang::Kotlin).then(|| super::implicit_receivers::at(index, lang, text, at).into_iter().next()).flatten().filter(|r| !r.class) {
@@ -1011,7 +1019,7 @@ fn loop_element_type(index: &ProjectIndex, lang: Lang, text: &str, at: usize, na
         return None;
     }
     // As the receiver of a member after it: `xs.x`.
-    let probe = format!("{}.x{}", &text[..end], &text[end..]);
+    let probe = super::symbols::probe(lang, text, end);
     element_type(index, lang, &probe, end + 1, depth)
 }
 
@@ -1609,6 +1617,16 @@ fn aliased_import(index: &ProjectIndex, text: &str, word: &str, start: usize) ->
         .filter(|(path, _, s)| (s.kind.is_type() || s.container.is_none()) && s.kind != SymbolKind::Constructor && in_jvm_package(path, &package))
         .map(|(path, entry, s)| symbol_target(path, entry.lang, s))
         .collect()
+}
+
+/// What comes before the word at `start` on an `import` or `package` line:
+/// "a.b" for `Name` in `import a.b.Name`.
+fn import_qualifier(text: &str, start: usize) -> Option<&str> {
+    let line = &text[text[..start].rfind('\n').map_or(0, |i| i + 1)..start];
+    let line = line.trim_start();
+    let rest = line.strip_prefix("import").or_else(|| line.strip_prefix("package"))?.strip_prefix([' ', '\t'])?.trim_start();
+    let rest = rest.strip_prefix("static ").unwrap_or(rest).trim_start();
+    rest.chars().all(|c| is_word_char(c) || c == '.').then(|| rest.trim_end_matches('.'))
 }
 
 /// The package of a JVM `import a.b.Name` whose last segment is the word
@@ -2766,6 +2784,19 @@ fn combine<T: PartialEq>(q: &[T], lower: &[T], starts: &[bool]) -> Option<i32> {
     };
     let prefix = if lower.starts_with(q) { PREFIX } else { 0 };
     Some(score + prefix - (lower.len() as i32 - q.len() as i32).max(0) / 4)
+}
+
+#[cfg(test)]
+#[test]
+fn what_an_import_line_puts_before_a_name() {
+    let before = |line: &'static str, word: &str| import_qualifier(line, line.rfind(word).unwrap());
+    assert_eq!(before("import a.b.Outer.Inner", "Inner"), Some("a.b.Outer"));
+    assert_eq!(before("    import static a.B.run;", "run"), Some("a.B"));
+    assert_eq!(before("package a.b", "b"), Some("a"));
+    assert_eq!(before("import androidx", "androidx"), Some(""));
+    assert_eq!(before("importer.run", "run"), None);
+    assert_eq!(before("import a.B as C", "C"), None);
+    assert_eq!(before("val x = a.b", "b"), None);
 }
 
 #[cfg(test)]
