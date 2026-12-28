@@ -195,6 +195,7 @@ impl Workspace {
                 self.show_find_window(window, cx);
                 cx.notify();
             }
+            FileEditorEvent::ReplaceEverywhere { first } => self.replace_everywhere(first.clone(), window, cx),
             FileEditorEvent::Rename { text, offset, dialog } => {
                 let Some(path) = self.editor().map(|e| e.read(cx).path().to_owned()) else { return };
                 self.rename_symbol(path, text.clone(), *offset, *dialog, window, cx);
@@ -733,6 +734,50 @@ impl Workspace {
                             .ok();
                     };
                     crate::ui::rename_dialog::open(target, move |request, window, cx| on_ok(request, window, cx), on_preview, window, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Every use of a deprecated declaration rewritten as its `ReplaceWith`
+    /// says, in one refactoring that Ctrl+Z undoes, as Android Studio does.
+    fn replace_everywhere(&mut self, first: Box<crate::index::replace_with::Replace>, window: &mut Window, cx: &mut Context<Self>) {
+        let model = self.model.read(cx);
+        let Some(root) = model.project_root().map(|r| r.to_path_buf()) else { return };
+        let files = crate::infra::project_files::DiskFiles { root, repository: model.project_repository().cloned() };
+        self.save_all_editors(cx);
+        let index = self.code_index.read(cx).index.clone();
+        let found = cx.background_spawn(async move {
+            let index = index.read().ok()?;
+            let writing = crate::index::replace_with::files_writing(&index, &first.name);
+            let changed = crate::index::replace_with::replace_everywhere(&index, &writing, &first);
+            // Each file as one rewrite of all of it.
+            let edits = changed.into_iter().filter_map(|(path, new)| {
+                let old = writing.iter().find(|(p, _)| *p == path)?.1.len();
+                Some((path, 0..old, new))
+            });
+            Some((first, edits.collect::<Vec<_>>()))
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Some((first, edits)) = found.await.filter(|(_, edits)| !edits.is_empty()) else { return };
+            this.update_in(cx, |this, window, cx| {
+                use crate::usecase::rename_symbol::{rename_with, Also};
+                let name = first.name.clone();
+                let also = Also { old: name.clone(), new: name.clone(), occurrences: Vec::new(), file: None, edits };
+                match rename_with(&files, &[], &name, &name, &first.declared.0, false, &[also]) {
+                    Err(message) => window.push_notification(Notification::error(message).title("Replace Usages"), cx),
+                    Ok(renamed) => {
+                        this.files_changed(renamed.changed.clone(), window, cx);
+                        if let Some(editor) = this.editor().cloned().filter(|e| renamed.changed.iter().any(|p| p == e.read(cx).path())) {
+                            editor.update(cx, |e, cx| e.expect_undo_rename(cx));
+                            let path = editor.read(cx).path().to_owned();
+                            let label = first.everywhere_title();
+                            this.renamed_in_place = Some(RenamedInPlace { path, before: None, after: None, label, files, renamed });
+                            this.undone_rename = None;
+                        }
+                    }
                 }
             })
             .ok();

@@ -12,7 +12,7 @@ use super::deprecated_uses::{declaration, kotlin_target, string_value};
 use super::extract_method::children;
 use super::kotlin_signature::{arguments, closing, find_top, split};
 use super::lang::Lang;
-use super::nav::is_word_char;
+use super::nav::{is_word_char, position};
 use super::store::{FileEntry, ProjectIndex};
 use super::symbols::{self, Symbol, SymbolKind};
 
@@ -25,6 +25,18 @@ pub struct Replace {
     /// The annotation's `imports`.
     pub imports: Vec<String>,
     pub caret: usize,
+    /// The deprecated declaration: its file, line and column.
+    pub declared: (String, u32, u32),
+    /// Its name.
+    pub name: String,
+    /// How IntelliJ names it: `old(Int)`.
+    pub signature: String,
+}
+
+impl Replace {
+    pub fn everywhere_title(&self) -> String {
+        format!("Replace usages of '{}' in whole project", self.signature)
+    }
 }
 
 /// A parameter of a declaration.
@@ -101,11 +113,137 @@ pub fn replace_with(index: &ProjectIndex, path: &str, text: &str, caret: usize) 
     let rewritten = rewrite(index, &used, text, &parameters, &pattern, entry, symbol)?;
     let range = used.node.byte_range();
     let caret = range.start + rewritten.1;
-    Some(Replace { title: format!("Replace with '{pattern}'"), range, text: rewritten.0, imports, caret })
+    let signature = signature(node, &source, symbol, &used);
+    let (declared, name) = ((file, symbol.line, symbol.col), symbol.name.clone());
+    Some(Replace { title: format!("Replace with '{pattern}'"), range, text: rewritten.0, imports, caret, declared, name, signature })
+}
+
+/// The declaration as IntelliJ's "in whole project" action renders it: a
+/// function's name and parameter types, a property's name and type.
+fn signature(node: Node, source: &str, symbol: &Symbol, used: &Use) -> String {
+    let name = &symbol.name;
+    if symbol.kind.is_type() || used.ty {
+        return name.clone();
+    }
+    let receiver = symbol.supers.iter().find_map(|s| s.strip_prefix(symbols::EXTENDS)).map(|class| format!("{class}.")).unwrap_or_default();
+    if used.call.is_some() {
+        let types: Vec<String> = parameters(node, source).unwrap_or_default().into_iter().map(|p| if p.vararg { format!("vararg {}", p.ty) } else { p.ty }).collect();
+        return format!("{receiver}{name}({})", types.join(", "));
+    }
+    let ty = children(node).into_iter().find(|c| c.kind() == "variable_declaration").and_then(|v| v.named_child(1)).map(|t| format!(": {}", &source[t.byte_range()]));
+    format!("{receiver}{name}{}", ty.unwrap_or_default())
+}
+
+/// The project's Kotlin files that write `word`, with their texts.
+pub fn files_writing(index: &ProjectIndex, word: &str) -> Vec<(String, String)> {
+    let mut command = crate::git::git_process();
+    command.args(["grep", "-l", "-w", "-I", "-F", "--untracked", "--exclude-standard", "-e", word, "--", "*.kt", "*.kts"]);
+    let listed = command.current_dir(&index.root).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    listed.lines().filter_map(|path| Some((path.to_owned(), std::fs::read_to_string(index.root.join(path)).ok()?))).collect()
+}
+
+/// Every use in `files` of what `first` replaces, rewritten (IntelliJ's
+/// "Replace usages of … in whole project"): the new text of each file that
+/// changes. An import of it that nothing needs any more goes.
+pub fn replace_everywhere(index: &ProjectIndex, files: &[(String, String)], first: &Replace) -> Vec<(String, String)> {
+    let (declaring, line, col) = &first.declared;
+    let name = first.name.as_str();
+    // The names a file imports it by.
+    let imported_as = index.read_text(declaring).and_then(|source| {
+        let package = crate::domain::imports::header(&source).package;
+        let entry = index.file(declaring)?;
+        let symbol = entry.symbols.iter().find(|s| (s.line, s.col) == (*line, *col))?;
+        let names = [(!package.is_empty()).then_some(package.as_str()), symbol.container.as_deref(), Some(name)];
+        Some(names.into_iter().flatten().collect::<Vec<_>>().join("."))
+    });
+    files
+        .iter()
+        .filter_map(|(path, original)| {
+            let here = |text: &str| -> Vec<Replace> {
+                word_starts(text, name)
+                    .filter(|&at| path != declaring || position(text, at) != (*line, *col))
+                    .filter_map(|at| replace_with(index, path, text, at))
+                    .filter(|r| r.declared == first.declared)
+                    .collect()
+            };
+            let mut found = here(original);
+            let mut left = found.len();
+            if left == 0 {
+                return None;
+            }
+            let mut text = original.clone();
+            let mut imports: Vec<String> = Vec::new();
+            // A use inside another's arguments goes first, the outer one
+            // in the next round.
+            while left > 0 && !found.is_empty() {
+                found.sort_by_key(|r| r.range.len());
+                let mut chosen: Vec<Replace> = Vec::new();
+                for r in found {
+                    if chosen.len() < left && chosen.iter().all(|c| r.range.end <= c.range.start || c.range.end <= r.range.start) {
+                        chosen.push(r);
+                    }
+                }
+                chosen.sort_by_key(|r| std::cmp::Reverse(r.range.start));
+                left -= chosen.len();
+                for r in chosen {
+                    text.replace_range(r.range, &r.text);
+                    imports.extend(r.imports);
+                }
+                found = if left > 0 { here(&text) } else { Vec::new() };
+            }
+            add_imports(&mut text, &imports);
+            if let Some(qualified) = &imported_as {
+                remove_unneeded_import(&mut text, qualified, name);
+            }
+            (text != *original).then(|| (path.clone(), text))
+        })
+        .collect()
+}
+
+/// Where `word` starts as a whole word.
+fn word_starts<'a>(text: &'a str, word: &'a str) -> impl Iterator<Item = usize> + 'a {
+    text.match_indices(word).map(|(at, _)| at).filter(move |&at| !text[..at].chars().next_back().is_some_and(is_word_char) && !text[at + word.len()..].starts_with(is_word_char))
+}
+
+fn add_imports(text: &mut String, imports: &[String]) {
+    use crate::domain::imports::{header, implicit_packages, import_edit, is_visible, ImportStyle};
+    for qualified in imports {
+        let h = header(text);
+        let imported: Vec<String> = h.imports.iter().map(|(_, q)| q.clone()).chain(h.wildcards.iter().map(|w| format!("{w}.*"))).collect();
+        if !is_visible(qualified, Some(&h.package), &imported, &implicit_packages(ImportStyle::Kotlin)) {
+            let (at, line) = import_edit(ImportStyle::Kotlin, text, qualified);
+            text.insert_str(at, &line);
+        }
+    }
+}
+
+/// Takes `import qualified` out of `text` when `name` is written nowhere
+/// else in its code.
+fn remove_unneeded_import(text: &mut String, qualified: &str, name: &str) {
+    let written = |line: &str| {
+        let line = line.trim_start();
+        !["import ", "//", "*", "/*"].iter().any(|start| line.starts_with(start)) && word_starts(line, name).next().is_some()
+    };
+    if text.lines().any(written) {
+        return;
+    }
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        if line.trim().strip_prefix("import ").is_some_and(|imported| imported.trim() == qualified) {
+            let end = at + line.len();
+            text.replace_range(at..end, "");
+            return;
+        }
+        at += line.len();
+    }
 }
 
 /// How `name` is used, in a way that can be rewritten.
 fn used<'t>(name: Node<'t>, text: &str) -> Option<Use<'t>> {
+    // An `import` names it without using it.
+    if std::iter::successors(name.parent(), Node::parent).any(|n| matches!(n.kind(), "import_header" | "package_header")) {
+        return None;
+    }
     let parent = name.parent()?;
     let mut used = Use { node: name, receiver: None, safe: false, call: None, written: false, ty: false, reference: false };
     match (name.kind(), parent.kind()) {
@@ -733,6 +871,26 @@ mod tests {
         assert_eq!(of("box.twi|ce(n)"), "box.both(n, n)");
         assert_eq!(of("tot|al(1, n)"), "sum(1, n)");
         assert_eq!(of("val c = Cra|te<Int>()"), "val c = Box()");
+    }
+
+    #[test]
+    fn replaces_every_use_in_the_project() {
+        let old = "package a\n\n@Deprecated(\"\", ReplaceWith(\"fresh(x)\", \"b.fresh\"))\nfun stale(x: Int) = x\n";
+        let first = "package c\n\nimport a.stale\n\nfun one() = stale(stale(1))\n";
+        let second = "package a\n\n// stale(0) stays\nfun two(n: Int) = stale(n) + other.stale(n)\n";
+        let (dir, index) = project(&[("every/Old.kt", old), ("every/First.kt", first), ("every/Second.kt", second), ("every/New.kt", "package b\n\nfun fresh(x: Int) = x\n")]);
+        let found = replace_with(&index, "every/First.kt", first, first.find("stale(stale").unwrap()).unwrap();
+        assert_eq!(found.signature, "stale(Int)");
+        let files = [("every/First.kt".to_owned(), first.to_owned()), ("every/Second.kt".to_owned(), second.to_owned()), ("every/Old.kt".to_owned(), old.to_owned())];
+        let changed = replace_everywhere(&index, &files, &found);
+        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(
+            changed,
+            [
+                ("every/First.kt".to_owned(), "package c\n\nimport b.fresh\n\nfun one() = fresh(fresh(1))\n".to_owned()),
+                ("every/Second.kt".to_owned(), "package a\n\nimport b.fresh\n\n// stale(0) stays\nfun two(n: Int) = fresh(n) + other.stale(n)\n".to_owned()),
+            ]
+        );
     }
 
     #[test]

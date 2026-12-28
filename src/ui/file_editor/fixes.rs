@@ -74,6 +74,8 @@ fn one_line_label(text: &str) -> String {
 #[derive(Clone)]
 pub(super) enum Choice {
     Fix(Fix),
+    /// A deprecated name's `ReplaceWith`, at every use in the project.
+    ReplaceEverywhere(Box<crate::index::replace_with::Replace>),
     /// An expression to introduce a variable or constant for (its text,
     /// one line).
     Expression(String, crate::ui::introduce_dialog::Introduce),
@@ -151,6 +153,7 @@ pub(super) fn choice_label(choice: &Choice, style: crate::domain::imports::Impor
         Choice::InPlace(plan, false) if plan.occurrences > 1 => (None, "Replace this occurrence only".to_owned()),
         Choice::InPlace(plan, _) => (None, format!("Replace all {} occurrences", plan.occurrences)),
         Choice::Catalog(fix, _) => (Some(icons::INTENTION_BULB), fix.title.clone()),
+        Choice::ReplaceEverywhere(r) => (Some(icons::INTENTION_BULB), r.everywhere_title()),
         Choice::LayoutFix(fix) => (Some(icons::INTENTION_BULB), fix.edit.title.clone()),
         Choice::ExtractString(..) => (Some(icons::INTENTION_BULB), "Extract string resource".to_owned()),
         Choice::Unwrap(i) => (None, i.title.clone()),
@@ -245,8 +248,9 @@ impl FileEditor {
                 // A deprecated name's `ReplaceWith`.
                 let replace = self.code_index.as_ref().and_then(|index| crate::index::replace_with::replace_with(&*index.read(cx).index.read().ok()?, &self.path, &text, cursor));
                 if let Some(r) = replace {
-                    let intention = crate::domain::intentions::Intention { title: r.title, range: r.range, replacement: r.text, caret: r.caret };
-                    items.push((intention.range.clone(), Choice::Typed(intention, r.imports)));
+                    let intention = crate::domain::intentions::Intention { title: r.title.clone(), range: r.range.clone(), replacement: r.text.clone(), caret: r.caret };
+                    items.push((intention.range.clone(), Choice::Typed(intention, r.imports.clone())));
+                    items.push((r.range.clone(), Choice::ReplaceEverywhere(Box::new(r))));
                 }
                 for intention in crate::index::intentions::intentions(&text, cursor).into_iter().filter(on) {
                     items.push((intention.range.clone(), Choice::Intention(intention)));
@@ -627,6 +631,7 @@ impl FileEditor {
                 });
             }
             Choice::InPlace(plan, all) => self.introduce_in_place(plan, all, window, cx),
+            Choice::ReplaceEverywhere(first) => cx.emit(super::FileEditorEvent::ReplaceEverywhere { first }),
             Choice::Typed(intention, imports) => {
                 let text = self.text(cx);
                 let (replaced, replacement, shift) = super::with_imports(crate::domain::imports::ImportStyle::Kotlin, &text, intention.range.clone(), &intention.replacement, &imports);
