@@ -524,6 +524,16 @@ fn scan(text: &str, kotlin: bool) -> Vec<Line> {
                         i += 3;
                         continue;
                     }
+                    // A Kotlin name in backticks (`` `kotlin-dsl` ``, a test's
+                    // `` `adds (a+b)` ``) is its text: only the ticks are code.
+                    if kotlin && c == b'`' {
+                        if let Some(end) = rest[1..].find('`') {
+                            line.code[i] = true;
+                            line.code[i + 1 + end] = true;
+                            i += end + 2;
+                            continue;
+                        }
+                    }
                     match c {
                         b'"' => stack.push(State::Str),
                         b'\'' => stack.push(State::Char),
@@ -8567,6 +8577,9 @@ fn comparison(chars: &[(usize, char)], k: usize, is_code: &dyn Fn(usize) -> bool
     if c == '>' && prev == Some('-') || next == Some(c) || prev == Some(c) || prev == Some('.') || c == '<' && next == Some('>') {
         return false;
     }
+    if type_argument_angle(chars, k, is_code) {
+        return false;
+    }
     // The words around it, skipping spaces and a following `=`.
     let mut left = String::new();
     for (j, ch) in chars[..k].iter().rev() {
@@ -8609,6 +8622,48 @@ fn comparison(chars: &[(usize, char)], k: usize, is_code: &dyn Fn(usize) -> bool
         return false;
     }
     number(&left) || number(&right) || lower(&left) && lower(&right) && !right.ends_with('(')
+}
+
+/// Whether the `<` or `>` at `k` bounds type arguments
+/// (`configure<com.example.Extension> {`), not a comparison.
+fn type_argument_angle(chars: &[(usize, char)], k: usize, is_code: &dyn Fn(usize) -> bool) -> bool {
+    if chars[k].1 == '<' {
+        return type_arguments_end(chars, k, is_code).is_some();
+    }
+    (0..k).rev().filter(|&at| chars[at].1 == '<' && is_code(chars[at].0)).any(|at| type_arguments_end(chars, at, is_code) == Some(k))
+}
+
+/// The `>` closing the type arguments the `<` at `open` starts: written
+/// against the name, only types in between, and no operand after it.
+fn type_arguments_end(chars: &[(usize, char)], open: usize, is_code: &dyn Fn(usize) -> bool) -> Option<usize> {
+    let before = chars.get(open.checked_sub(1)?)?.1;
+    if !(before.is_alphanumeric() || before == '_' || before == '`') {
+        return None;
+    }
+    let (mut angles, mut parens) = (0usize, 0usize);
+    for at in open..chars.len() {
+        let (j, c) = chars[at];
+        if !is_code(j) {
+            return None;
+        }
+        match c {
+            '<' => angles += 1,
+            '>' if chars[at - 1].1 == '-' => {}
+            '>' => {
+                angles -= 1;
+                if angles == 0 {
+                    let after = chars[at + 1..].iter().map(|(_, c)| *c).find(|c| *c != ' ');
+                    return (parens == 0 && after.is_none_or(|c| "({.),?:[=>".contains(c))).then_some(at);
+                }
+            }
+            '(' => parens += 1,
+            ')' => parens = parens.checked_sub(1)?,
+            '&' if chars.get(at + 1).is_some_and(|(_, c)| *c == '&') => return None,
+            c if c.is_alphanumeric() || "_.,?*[]&-:@ ".contains(c) => {}
+            _ => return None,
+        }
+    }
+    None
 }
 
 /// The binary operator at `k` that gets spaces around it: assignments,
@@ -8904,6 +8959,15 @@ mod tests {
         assert_eq!(kt("abstract class B<E : Any>():"), "abstract class B<E : Any>() :");
         assert_eq!(kt("run(object:Runnable { })"), "run(object : Runnable { })");
         assert_eq!(kt("class A(\nval x: Int\n): Base() {\n}\nfun f(\na: Int\n) : String {\n}"), "class A(\n    val x: Int\n) : Base() {\n}\n\nfun f(\n    a: Int\n): String {\n}");
+    }
+
+    #[test]
+    fn backticked_names_and_type_arguments_stay() {
+        let text = "plugins {\n    `kotlin-dsl`\n}\n\nfun `adds a+b (twice),ok`() {\n    val `x-y`=1\n    configure<com.example.Extension> {\n    }\n    get<a.b.c>()\n    val small = i<n && j>m\n}\n";
+        assert_eq!(
+            reformat(ImportStyle::Kotlin, text, None),
+            "plugins {\n    `kotlin-dsl`\n}\n\nfun `adds a+b (twice),ok`() {\n    val `x-y` = 1\n    configure<com.example.Extension> {\n    }\n    get<a.b.c>()\n    val small = i < n && j > m\n}\n"
+        );
     }
 
     #[test]
