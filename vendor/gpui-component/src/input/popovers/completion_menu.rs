@@ -227,7 +227,7 @@ impl ListDelegate for ContextMenuDelegate {
         };
 
         self.menu.update(cx, |this, cx| {
-            this.select_item(&item, window, cx);
+            this.select_item(&item, false, window, cx);
         });
     }
 }
@@ -305,7 +305,8 @@ impl CompletionMenu {
         })
     }
 
-    fn select_item(&mut self, item: &CompletionItem, window: &mut Window, cx: &mut Context<Self>) {
+    /// `rest_of_word`: Junction, picked with Tab.
+    fn select_item(&mut self, item: &CompletionItem, rest_of_word: bool, window: &mut Window, cx: &mut Context<Self>) {
         let item = item.clone();
         let range = self.trigger_start_offset.unwrap_or(self.offset)..self.offset;
 
@@ -315,7 +316,7 @@ impl CompletionMenu {
         // task lets it in first, at the caret from before the pick.
         window.defer(cx, move |window, cx| {
             editor.update(cx, |editor, cx| {
-                editor.insert_completion(&item, range, window, cx);
+                editor.insert_completion_over(&item, range, rest_of_word, window, cx);
             })
             .ok();
         });
@@ -336,7 +337,9 @@ impl CompletionMenu {
         // Junction: an action the menu takes stops here. Propagating it let
         // the Enter that picks an item also confirm the dialog the editor is in.
         if input::Enter::is_primary(&*action) {
-            self.on_action_enter(window, cx);
+            self.on_action_enter(false, window, cx);
+        } else if action.partial_eq(&input::IndentInline) {
+            self.on_action_enter(true, window, cx);
         } else if action.partial_eq(&input::Escape) {
             self.on_action_escape(window, cx);
         } else if action.partial_eq(&input::MoveUp) {
@@ -350,11 +353,11 @@ impl CompletionMenu {
         true
     }
 
-    fn on_action_enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn on_action_enter(&mut self, rest_of_word: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(item) = self.list.read(cx).delegate().selected_item().cloned() else {
             return;
         };
-        self.select_item(&item, window, cx);
+        self.select_item(&item, rest_of_word, window, cx);
     }
 
     fn on_action_escape(&mut self, _: &mut Window, cx: &mut Context<Self>) {

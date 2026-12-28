@@ -256,7 +256,32 @@ impl InputBaseState<EditorMode> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (range, mut new_text) = self.completion_edit(item, fallback_range);
+        self.insert_completion_over(item, fallback_range, false, window, cx);
+    }
+
+    /// Junction: `insert_completion`, and with `rest_of_word` the rest of
+    /// the identifier after the caret goes too (IntelliJ's Tab in a lookup
+    /// replaces where Enter inserts).
+    pub fn insert_completion_over(
+        &mut self,
+        item: &CompletionItem,
+        fallback_range: Range<usize>,
+        rest_of_word: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (mut range, mut new_text) = self.completion_edit(item, fallback_range);
+        let rest = if rest_of_word {
+            self.text
+                .slice(range.end..self.text.len())
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .map(char::len_utf8)
+                .sum::<usize>()
+        } else {
+            0
+        };
+        range.end += rest;
         // Junction: also apply the item's additional edits (an auto-import),
         // which all lie before the completed word, and keep the caret after it.
         let extra: Vec<(Range<usize>, String)> = item
@@ -268,11 +293,21 @@ impl InputBaseState<EditorMode> {
             .collect();
         // Junction: a snippet's `$0` marks where the caret goes (inside the
         // parentheses of a completed call).
-        let caret = if item.insert_text_format == Some(lsp_types::InsertTextFormat::SNIPPET) {
+        let mut caret = if item.insert_text_format == Some(lsp_types::InsertTextFormat::SNIPPET) {
             new_text.find("$0").inspect(|_| new_text = new_text.replacen("$0", "", 1))
         } else {
             None
         };
+        // Junction: a replaced name that a `(` already follows keeps that
+        // one; the caret goes into it.
+        let mut after = self.text.slice(range.end..self.text.len()).chars();
+        if rest > 0 && after.next() == Some('(') {
+            if let Some(name) = new_text.strip_suffix(';').unwrap_or(&new_text).strip_suffix("()") {
+                let past = if caret.is_none() && after.next() == Some(')') { 2 } else { 1 };
+                caret = Some(name.len() + past);
+                new_text = name.to_owned();
+            }
+        }
         self.completion_inserting = true;
         let end = range.start + caret.unwrap_or(new_text.len());
         let utf16 = self.range_to_utf16(&range);

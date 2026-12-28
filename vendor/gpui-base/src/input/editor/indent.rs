@@ -201,6 +201,10 @@ impl<M: InputModeKind> InputBaseState<M> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Junction: an open completion list takes Tab: its selected item.
+        if M::handle_context_menu_action(self, Box::new(IndentInline), window, cx) {
+            return;
+        }
         // First, try to accept inline completion if present
         if M::accept_inline_completion(self, window, cx) {
             return;

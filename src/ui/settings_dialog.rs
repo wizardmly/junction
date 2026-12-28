@@ -986,7 +986,7 @@ impl SettingsView {
     /// (Kotlin, Java), each with a checkbox that turns it on or off; the
     /// selected template of the person's is edited below the list.
     fn live_templates_page(&self, query: &str, cx: &mut Context<Self>) -> impl IntoElement {
-        use crate::domain::live_templates::builtin;
+        use crate::domain::live_templates::builtin_groups;
         let palette = cx.palette().clone();
         let view = cx.entity();
         let selected = self.template.as_ref().map(|(ix, _)| *ix);
@@ -1084,8 +1084,7 @@ impl SettingsView {
                 }
             }
         }
-        let compose = crate::domain::live_templates::compose_templates();
-        for (group, kotlin, templates) in [("AndroidCompose", true, compose), ("Kotlin", true, builtin(true)), ("Java", false, builtin(false))] {
+        for (kotlin, (group, templates)) in builtin_groups(true).map(|g| (true, g)).chain(builtin_groups(false).map(|g| (false, g))) {
             page = page.child(self.section(group, cx));
             for (ix, t) in templates.iter().enumerate() {
                 let on = self.templates.is_enabled(kotlin, &t.name);
@@ -1122,8 +1121,8 @@ impl SettingsView {
         let label = |text: &'static str| div().w(px(110.)).child(text);
         let mut contexts = v_flex().gap_1().child(div().text_color(palette.text_secondary).child("Applicable in:"));
         let groups: [(&'static str, bool, &[(Where, &'static str)]); 2] = [
-            ("Kotlin", true, &[(Where::Statement, "Statement"), (Where::Expression, "Expression"), (Where::Class, "Class"), (Where::TopLevel, "Top-level"), (Where::Object, "Object declaration")]),
-            ("Java", false, &[(Where::Statement, "Statement"), (Where::Expression, "Expression"), (Where::Class, "Declaration")]),
+            ("Kotlin", true, &[(Where::Statement, "Statement"), (Where::Expression, "Expression"), (Where::Class, "Class"), (Where::TopLevel, "Top-level"), (Where::Object, "Object declaration"), (Where::Comment, "Comment")]),
+            ("Java", false, &[(Where::Statement, "Statement"), (Where::Expression, "Expression"), (Where::Class, "Declaration"), (Where::Comment, "Comment")]),
         ];
         for (group, kotlin, places) in groups {
             let ticked = if kotlin { &t.kotlin } else { &t.java };
