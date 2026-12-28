@@ -41,11 +41,15 @@ pub fn complete(style: ImportStyle, text: &str, caret: usize, unit: &str) -> Edi
     if !continues {
         return complete_range(kotlin, text, top, end, unit);
     }
-    let Some(bottom) = statement_end(text, top, end) else {
+    // A new line at the caret, nothing fixed.
+    let new_line_here = || {
         let line = &text[start..end];
         let indent = &line[..line.len() - line.trim_start().len()];
         let ctx = Ctx { text, start, end, indent, unit, comment: String::new(), kotlin };
-        return ctx.new_line_after(line);
+        ctx.new_line_after(line)
+    };
+    let Some(bottom) = statement_end(text, top, end) else {
+        return new_line_here();
     };
     let whole = complete_range(kotlin, text, top, bottom, unit);
     // With nothing to fix IntelliJ's Kotlin handler starts the new line
@@ -55,8 +59,10 @@ pub fn complete(style: ImportStyle, text: &str, caret: usize, unit: &str) -> Edi
         && whole.text.starts_with(head)
         && whole.text.ends_with(tail)
         && whole.text[bottom..whole.text.len() - tail.len()].trim().is_empty();
+    // Not by fixing the caret's line alone: `fun f(` over its parameters
+    // would get a second `)` and body.
     if kotlin && new_line {
-        return complete_range(kotlin, text, start, end, unit);
+        return new_line_here();
     }
     whole
 }
