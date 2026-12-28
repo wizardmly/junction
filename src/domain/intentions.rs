@@ -37,6 +37,8 @@ pub fn intentions(style: ImportStyle, text: &str, caret: usize) -> Vec<Intention
 /// The intentions Settings › Editor › Intentions lists, by language:
 /// IntelliJ's family name (what the settings turn off) and description.
 pub const FAMILIES: &[(&str, &str, &str)] = &[
+    ("Kotlin", "Surround with widget", "Wraps composables in a Box, Row or Column"),
+    ("Kotlin", "Remove wrapper", "Replaces a Box, Row or Column with its content"),
     ("Kotlin", "Convert to block body", "Converts a function's expression body (= …) to a block body with return"),
     ("Kotlin", "Convert to expression body", "Converts a block body with a single return to an expression body"),
     ("Kotlin", "Add braces to statement", "Adds braces to an if, else, for or while statement without them"),

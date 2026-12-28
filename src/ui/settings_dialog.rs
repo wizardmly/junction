@@ -1084,16 +1084,17 @@ impl SettingsView {
                 }
             }
         }
-        for (group, kotlin) in [("Kotlin", true), ("Java", false)] {
+        let compose = crate::domain::live_templates::compose_templates();
+        for (group, kotlin, templates) in [("AndroidCompose", true, compose), ("Kotlin", true, builtin(true)), ("Java", false, builtin(false))] {
             page = page.child(self.section(group, cx));
-            for (ix, t) in builtin(kotlin).iter().enumerate() {
+            for (ix, t) in templates.iter().enumerate() {
                 let on = self.templates.is_enabled(kotlin, &t.name);
                 let (toggle, name) = (view.clone(), t.name.to_string());
                 page = page.child(
                     h_flex()
                         .gap_3()
                         .px_1()
-                        .child(Checkbox::new((if kotlin { "live-template-kotlin" } else { "live-template-java" }, ix)).checked(on).on_change(move |v, _, cx| {
+                        .child(Checkbox::new((SharedString::from(format!("live-template-{group}")), ix)).checked(on).on_change(move |v, _, cx| {
                             let (v, key) = (*v, CustomTemplates::key(kotlin, &name));
                             toggle.update(cx, |this, cx| {
                                 this.templates.disabled.retain(|k| *k != key);

@@ -23,6 +23,9 @@ struct Module {
     flavors: Vec<(String, String)>,
     /// The variant picked in Build Variants; else the default one.
     picked: Option<String>,
+    /// Whether the build file mentions Compose (a build feature, a plugin,
+    /// a dependency or a convention plugin named for it).
+    compose: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -155,6 +158,7 @@ impl ModuleGraph {
             .collect();
         for (i, (dir, file)) in builds.iter().enumerate() {
             let Some(text) = read(file) else { continue };
+            modules[i].compose = text.contains("compose");
             let mut root = dir.as_str();
             while !root.is_empty() && !roots.contains(root) {
                 root = root.rsplit_once('/').map_or("", |(parent, _)| parent);
@@ -273,6 +277,11 @@ impl ModuleGraph {
             .filter(|(_, m)| m.dir.is_empty() || path.strip_prefix(m.dir.as_str()).is_some_and(|rest| rest.starts_with('/')))
             .max_by_key(|(_, m)| m.dir.len())
             .map(|(i, _)| i)
+    }
+
+    /// Whether the module a file is in builds with Compose.
+    pub fn uses_compose(&self, path: &str) -> bool {
+        self.module_of(path).is_some_and(|m| self.modules[m].compose)
     }
 
     /// The source set of a file under `<module>/src/<set>/`.
