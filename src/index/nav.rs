@@ -2,6 +2,7 @@
 //! Language servers answer first when available (see `lsp`); this is the
 //! fallback and the cross-language part no single server knows.
 
+use super::symbols::NodeAt;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
@@ -212,6 +213,11 @@ pub(super) fn definitions_until(index: &ProjectIndex, path: &str, lang: Lang, te
         if !aliased.is_empty() {
             return aliased;
         }
+    }
+
+    // `f(x = 1)`: f's parameter, not another `x`.
+    if lang == Lang::Kotlin && let Some(found) = super::special::named_argument(index, path, text, range.start) {
+        return found;
     }
 
     // 2. Symbols with this name in the languages this one can see.
@@ -2232,7 +2238,7 @@ impl<'a> SameSymbol<'a> {
             let text = index.read_text(&self.declaration)?;
             let at = crate::domain::rename::offset_of(&text, ours.line, ours.col)?;
             let tree = super::symbols::parse(Lang::Kotlin, &text)?;
-            let mut node = tree.root_node().descendant_for_byte_range(at, at);
+            let mut node = tree.root_node().node_at(at, at);
             for _ in 0..4 {
                 let n = node?;
                 if n.kind() == "class_parameter" {
@@ -2275,6 +2281,10 @@ impl<'a> SameSymbol<'a> {
             return None;
         }
         if targets.is_empty() {
+            // The label of a call to something we don't see (a library's).
+            if lang == Lang::Kotlin && is_named_argument(text, offset, self.word.len()) {
+                return Some("a parameter (named argument)".into());
+            }
             // Only a word, in a doc comment.
             return super::doc_references::is_at(lang, text, offset).then(|| "an unresolved name".into());
         }
@@ -3238,6 +3248,36 @@ pub(super) mod tests {
         let mut index = ProjectIndex::load(&dir);
         index.update(&|_, _| {});
         (dir, index)
+    }
+
+    /// `f(x = 1)` names f's parameter: not a same-named property, of another
+    /// class or of a library that isn't indexed.
+    #[test]
+    fn a_named_argument_is_its_callee_s_parameter() {
+        let kt = "class Account(val id: Long)\nclass Email(val id: Long)\nfun show(key: Int) {\n    Account(id = 1)\n    Email(\n        // the second\n        id = 2,\n    )\n    painterResource(id = 3)\n    fun local(id: Int) = id\n    local(id = 4)\n}\n";
+        let (dir, index) = project(&[("a.kt", kt)]);
+        let labels: Vec<usize> = kt.match_indices("id = ").map(|(i, _)| i).collect();
+        let lines = |at: usize| definitions(&index, "a.kt", Lang::Kotlin, kt, at).iter().map(|t| t.line).collect::<Vec<_>>();
+        assert_eq!(labels.iter().map(|&at| lines(at)).collect::<Vec<_>>(), [vec![0], vec![1], vec![], vec![9]]);
+        let mut same = SameSymbol::new(&index, "a.kt", 0, "id").unwrap();
+        let ours: Vec<bool> = labels.iter().map(|&at| same.other_at("a.kt", kt, at).is_none()).collect();
+        assert_eq!(ours, [true, false, false, false]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Two app modules, a `Screen` each: `it` is what the imported one passes.
+    #[test]
+    fn a_lambda_takes_its_type_from_the_imported_function() {
+        let phone = "package phone\nimport model.Episode\nfun Screen(show: (Episode) -> Unit) {}\n";
+        let watch = "package watch\nimport model.Show\nfun Screen(show: (Show) -> Unit) {}\n";
+        let model = "package model\nclass Episode(val uri: String)\nclass Show(val uri: String)\n";
+        for (package, line) in [("phone", 1), ("watch", 2)] {
+            let app = format!("package app\nimport {package}.Screen\nfun app() {{\n    Screen(show = {{ open(it.uri) }})\n}}\n");
+            let (dir, index) = project(&[("phone/Screen.kt", phone), ("watch/Screen.kt", watch), ("model/Model.kt", model), ("app/App.kt", &app)]);
+            let found = definitions(&index, "app/App.kt", Lang::Kotlin, &app, app.find("uri").unwrap());
+            assert_eq!(found.iter().map(|t| t.line).collect::<Vec<_>>(), [line], "{package}");
+            std::fs::remove_dir_all(&dir).ok();
+        }
     }
 
     #[test]

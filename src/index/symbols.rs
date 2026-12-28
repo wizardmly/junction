@@ -334,6 +334,21 @@ fn is_body(kind: &str) -> bool {
     matches!(kind, "compound_statement" | "block" | "function_body" | "statement_block" | "statements" | "lambda_literal")
 }
 
+/// The node at a byte range, as `descendant_for_byte_range`, but never the
+/// keyword token inside an identifier: Kotlin's soft keywords (`data`,
+/// `value`, `open`) name things too, and there the name is the identifier.
+pub trait NodeAt<'t> {
+    fn node_at(&self, start: usize, end: usize) -> Option<Node<'t>>;
+}
+
+impl<'t> NodeAt<'t> for Node<'t> {
+    fn node_at(&self, start: usize, end: usize) -> Option<Node<'t>> {
+        let found = self.descendant_for_byte_range(start, end)?;
+        let name = found.parent().filter(|p| !found.is_named() && p.kind() == "simple_identifier" && p.byte_range() == found.byte_range());
+        Some(name.unwrap_or(found))
+    }
+}
+
 /// Parses `text`. A big file parsed a moment ago (the same text again, or
 /// it with a small edit, as while typing) reuses that tree: the same text
 /// gets it back, an edit is parsed incrementally from it.

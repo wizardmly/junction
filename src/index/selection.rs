@@ -2,6 +2,7 @@
 //! each enclosing syntax node, a block's contents before the block itself;
 //! Shrink Selection goes back through the same steps.
 
+use super::symbols::NodeAt;
 use std::ops::Range;
 
 use super::lang::Lang;
@@ -20,7 +21,7 @@ pub fn extend(lang: Option<Lang>, text: &str, sel: Range<usize>) -> Option<Range
     }
     let grows = |r: &Range<usize>| r.start <= sel.start && sel.end <= r.end && r.len() > sel.len();
     if let Some(tree) = lang.and_then(|lang| symbols::parse(lang, text)) {
-        let mut node = tree.root_node().descendant_for_byte_range(sel.start, sel.end);
+        let mut node = tree.root_node().node_at(sel.start, sel.end);
         while let Some(n) = node {
             let r = n.byte_range();
             // A block's contents (inside the braces, trimmed) come first.
@@ -65,7 +66,7 @@ pub fn move_statement(lang: Option<Lang>, text: &str, sel: Range<usize>, up: boo
     if code >= text.len() || text[code..].starts_with('\n') {
         return crate::domain::line_edit::move_lines(text, sel, up);
     }
-    let at_code = tree.root_node().descendant_for_byte_range(code, code)?;
+    let at_code = tree.root_node().node_at(code, code)?;
     if let Some(moved) = move_in_list(text, at_code, sel.clone(), up) {
         return moved;
     }
@@ -282,7 +283,7 @@ fn move_catch(text: &str, root: tree_sitter::Node, code: usize, sel: Range<usize
     let at = text.len() - rest.trim_start_matches([' ', '\t']).len();
     let word = |w: &str| text[at..].strip_prefix(w).is_some_and(|r| !r.starts_with(|c: char| c.is_alphanumeric() || c == '_' || c == '$'));
     let is_catch = |n: &tree_sitter::Node| matches!(n.kind(), "catch_clause" | "catch_block");
-    let mut node = root.descendant_for_byte_range(at, at)?;
+    let mut node = root.node_at(at, at)?;
     if word("finally") && node.parent().is_some_and(|p| p.kind().starts_with("finally")) {
         return Some(None);
     }
@@ -449,7 +450,7 @@ fn into_or_out_of_block(text: &str, node: tree_sitter::Node, other: Option<tree_
 /// or after it, in the nearest comma-separated list around the caret.
 pub fn move_element(lang: Option<Lang>, text: &str, sel: Range<usize>, left: bool) -> Option<crate::domain::line_edit::Edited> {
     let tree = symbols::parse(lang?, text)?;
-    let mut node = tree.root_node().descendant_for_byte_range(sel.start, sel.end);
+    let mut node = tree.root_node().node_at(sel.start, sel.end);
     while let Some(list) = node {
         node = list.parent();
         let mut cursor = list.walk();

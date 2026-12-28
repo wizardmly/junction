@@ -6,6 +6,7 @@
 //! Whether a type is a functional interface, and what a lambda's `it` is,
 //! come from the declarations the index finds.
 
+use super::symbols::NodeAt;
 use tree_sitter::Node;
 
 use super::catches::Classes;
@@ -15,7 +16,7 @@ use super::symbols;
 use crate::domain::intentions::Intention;
 
 fn innermost<'t>(root: Node<'t>, at: usize) -> Option<Node<'t>> {
-    root.descendant_for_byte_range(at, at)
+    root.node_at(at, at)
 }
 
 fn ancestors(node: Node) -> impl Iterator<Item = Node> {

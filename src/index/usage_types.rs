@@ -6,6 +6,7 @@
 //! (`KotlinBundle` / `UsageViewBundle`); a use none of them fits is
 //! "Unclassified".
 
+use super::symbols::NodeAt;
 use tree_sitter::{Node, Tree};
 
 use super::lang::Lang;
@@ -45,7 +46,7 @@ impl Target {
 /// `declarations` are the byte offsets of the searched symbol's
 /// declarations in this file (a call inside one is a Java Recursion).
 pub fn usage_type(lang: Lang, tree: &Tree, text: &str, at: usize, target: Target, declarations: &[usize]) -> &'static str {
-    let Some(node) = tree.root_node().descendant_for_byte_range(at, at + 1) else { return UNCLASSIFIED };
+    let Some(node) = tree.root_node().node_at(at, at + 1) else { return UNCLASSIFIED };
     // `UsageTypeGroupingRule`: before the languages are asked.
     if node.kind().ends_with("comment") {
         return COMMENT;

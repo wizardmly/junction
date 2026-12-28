@@ -4,6 +4,7 @@
 //! where it says `this`. Where the rewrite could run something twice, or
 //! not at all, none is offered.
 
+use super::symbols::NodeAt;
 use std::ops::Range;
 
 use tree_sitter::Node;
@@ -91,7 +92,7 @@ pub fn replace_with(index: &ProjectIndex, path: &str, text: &str, caret: usize) 
         return None;
     }
     let tree = symbols::parse(Lang::Kotlin, text)?;
-    let name = tree.root_node().descendant_for_byte_range(start, end).filter(|n| n.byte_range() == (start..end))?;
+    let name = tree.root_node().node_at(start, end).filter(|n| n.byte_range() == (start..end))?;
     let used = used(name, text)?;
     let property = used.call.is_none() && !used.ty && !used.reference;
     let (file, entry, symbol) = kotlin_target(index, path, text, &(start..end), property)?;

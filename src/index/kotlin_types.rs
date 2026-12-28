@@ -295,6 +295,25 @@ pub fn it_lambda(index: &ProjectIndex, text: &str, at: usize) -> Option<usize> {
     Infer::new(index, text).lambda_parameter(text, at, "it", 0).map(|(brace, _)| brace)
 }
 
+/// The packages, as folders (`a/b`), where a file with this `text` finds
+/// `name`: its own and those it imports it (or `*`) from.
+fn packages_of(text: &str, name: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in text.lines().map(str::trim) {
+        if let Some(package) = line.strip_prefix("package ") {
+            out.push(package.trim().trim_end_matches(';').replace('.', "/"));
+        } else if let Some(import) = line.strip_prefix("import ") {
+            let import = import.split_whitespace().next().unwrap_or("").trim_end_matches(';');
+            if let Some((package, last)) = import.rsplit_once('.')
+                && (last == name || last == "*")
+            {
+                out.push(package.replace('.', "/"));
+            }
+        }
+    }
+    out
+}
+
 /// Whether each class `ty` names has the type arguments it needs:
 /// `List` alone isn't a type.
 fn is_writable(index: &ProjectIndex, ty: &str) -> bool {
@@ -1203,7 +1222,12 @@ impl<'a> Infer<'a> {
                 found.push((rank, 0, usize::from(ProjectIndex::is_external(path)), path, s));
             }
         }
-        found.sort_by_key(|(rank, distance, far, ..)| (*rank, *distance, *far));
+        // Of two as near, the one this file imports or shares a package
+        // with (each app module has its own `DetailsScreen`), then by path:
+        // the index keeps them in no order.
+        let seen = packages_of(text, name);
+        let unseen = |path: &str| !path.rsplit_once('/').is_some_and(|(folder, _)| seen.iter().any(|p| folder.strip_suffix(p.as_str()).is_some_and(|before| before.is_empty() || before.ends_with('/'))));
+        found.sort_by_cached_key(|&(rank, distance, far, path, s)| (rank, distance, far, unseen(path), path, s.line));
         let mut fallback = None;
         // Those that fit, as far from the receiver as the first that does.
         let mut fitting: Vec<Callee> = Vec::new();

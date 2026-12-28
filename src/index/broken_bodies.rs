@@ -6,6 +6,7 @@
 //! the tree doesn't have of them and doesn't parse on its own is blanked,
 //! no more than the unfinished line where that does.
 
+use super::symbols::NodeAt;
 use std::ops::Range;
 
 use tree_sitter::{Node, Tree};
@@ -127,7 +128,7 @@ impl<'t> Sound<'t> {
 
     /// Whether the body is one of them, or in one.
     fn has(&self, body: &Range<usize>) -> bool {
-        let node = self.at(body.start).and_then(|(n, _)| n.descendant_for_byte_range(body.start, body.end));
+        let node = self.at(body.start).and_then(|(n, _)| n.node_at(body.start, body.end));
         node.is_some_and(|n| n.byte_range() == *body)
     }
 
@@ -143,7 +144,7 @@ impl<'t> Sound<'t> {
 
 fn kept_apart(root: Node, code: &Range<usize>) -> bool {
     [code.start, code.end - 1].into_iter().all(|at| {
-        let mut node = root.descendant_for_byte_range(at, at + 1);
+        let mut node = root.node_at(at, at + 1);
         while let Some(n) = node.filter(|n| n.start_byte() >= code.start && n.id() != root.id()) {
             if n.end_byte() > code.end {
                 return false;
@@ -195,7 +196,7 @@ fn finished(lang: Lang, code: &str, whole: bool) -> Option<Vec<u8>> {
 /// Whether the tree has this body as a node, outside of what it couldn't
 /// parse. What's in the body may have errors.
 fn in_tree(root: Node, body: &Range<usize>) -> bool {
-    let mut node = root.descendant_for_byte_range(body.start, body.end);
+    let mut node = root.node_at(body.start, body.end);
     if !node.is_some_and(|n| n.byte_range() == *body && !n.is_error()) {
         return false;
     }

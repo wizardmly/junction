@@ -4,6 +4,7 @@
 //! MutableStateFlow(0)`). They are blanked out before a file is parsed;
 //! the context parameters are found again here, as parameters.
 
+use super::symbols::NodeAt;
 use std::ops::Range;
 
 use tree_sitter::{Node, Tree};
@@ -142,7 +143,7 @@ pub(super) fn mentioned(text: &str) -> bool {
 pub(super) fn declared<'t>(tree: &'t Tree, text: &str) -> Vec<(ContextParameter, Node<'t>)> {
     let on = |parameter: &ContextParameter| {
         let at = skip_lists(text, parameter.end);
-        let first = tree.root_node().descendant_for_byte_range(at, at + 1)?;
+        let first = tree.root_node().node_at(at, at + 1)?;
         std::iter::successors(Some(first), |n| n.parent()).find(|n| n.start_byte() <= at && (n.kind().ends_with("_declaration") || n.kind() == "secondary_constructor") && n.kind() != "variable_declaration")
     };
     parameters(text).into_iter().filter_map(|p| on(&p).map(|node| (p, node))).collect()

@@ -4,6 +4,7 @@
 //! is in, what to name it after and, in Java, its type when the
 //! expression shows it.
 
+use super::symbols::NodeAt;
 use std::ops::Range;
 
 use tree_sitter::Node;
@@ -107,7 +108,7 @@ pub(super) fn is_expression(lang: Lang, node: Node, text: &str) -> bool {
 
 /// The node spanning exactly `range` that is an expression.
 pub(crate) fn expression_node<'t>(lang: Lang, root: Node<'t>, text: &str, range: Range<usize>) -> Option<Node<'t>> {
-    let mut node = root.descendant_for_byte_range(range.start, range.end)?;
+    let mut node = root.node_at(range.start, range.end)?;
     loop {
         if node.byte_range() == range && is_expression(lang, node, text) {
             return Some(node);
@@ -141,7 +142,7 @@ pub fn expressions_at(lang: Lang, text: &str, selection: Range<usize>) -> Result
     let mut out: Vec<Range<usize>> = Vec::new();
     // The caret right after a name still means it.
     for at in [selection.start, selection.start.saturating_sub(1)] {
-        let Some(mut node) = root.descendant_for_byte_range(at, at) else { continue };
+        let Some(mut node) = root.node_at(at, at) else { continue };
         loop {
             if is_expression(lang, node, text) && !out.contains(&node.byte_range()) {
                 out.push(node.byte_range());
@@ -647,7 +648,7 @@ pub fn local_name_at(text: &str, range: Range<usize>) -> Option<Range<usize>> {
     let tree = symbols::parse(Lang::Java, text)?;
     // The caret at the name's end too.
     [range.start, range.start.saturating_sub(1)].into_iter().find_map(|at| {
-        let n = tree.root_node().descendant_for_byte_range(at, at)?;
+        let n = tree.root_node().node_at(at, at)?;
         let declarator = n.parent().filter(|p| p.kind() == "variable_declarator" && p.child_by_field_name("name") == Some(n))?;
         declarator.parent().filter(|d| d.kind() == "local_variable_declaration")?;
         (range.end <= n.end_byte()).then(|| n.byte_range())
@@ -662,7 +663,7 @@ pub fn field(text: &str, range: Range<usize>) -> Result<(FieldPlan, Vec<String>)
     let root = tree.root_node();
     let local = local_name_at(text, range.clone());
     let node = match &local {
-        Some(name) => root.descendant_for_byte_range(name.start, name.end).ok_or(NO_EXPRESSION)?,
+        Some(name) => root.node_at(name.start, name.end).ok_or(NO_EXPRESSION)?,
         None => expression_node(Lang::Java, root, text, range.clone()).ok_or(NOT_AN_EXPRESSION)?,
     };
     // The class it goes into, and whether it's in static code there.
@@ -760,7 +761,7 @@ pub fn field(text: &str, range: Range<usize>) -> Result<(FieldPlan, Vec<String>)
     }
     uses.sort_by_key(|r| r.start);
     let written = |r: &Range<usize>| {
-        let used = root.descendant_for_byte_range(r.start, r.end);
+        let used = root.node_at(r.start, r.end);
         used.and_then(|n| n.parent().map(|p| (n, p))).is_some_and(|(n, p)| p.kind() == "update_expression" || p.kind() == "assignment_expression" && p.child_by_field_name("left") == Some(n))
     };
     plan.is_final = declarator.child_by_field_name("value").is_some() && !uses.iter().any(written) && in_constructor(declaration);
@@ -953,7 +954,7 @@ fn identifiers<'a>(node: Node, text: &'a str) -> Vec<&'a str> {
 pub fn template_contexts(lang: Lang, text: &str, offset: usize) -> Vec<crate::domain::live_templates::Context> {
     use crate::domain::live_templates::Context;
     let Some(tree) = symbols::parse(lang, text) else { return Vec::new() };
-    let Some(node) = tree.root_node().descendant_for_byte_range(offset, offset) else { return Vec::new() };
+    let Some(node) = tree.root_node().node_at(offset, offset) else { return Vec::new() };
     let line_start = text[..offset].rfind('\n').map_or(0, |i| i + 1);
     let before = text[line_start..offset].trim();
     let statement_start = before.is_empty() || before.ends_with(['{', ';', '}']);
@@ -998,7 +999,7 @@ pub fn template_contexts(lang: Lang, text: &str, offset: usize) -> Vec<crate::do
 pub fn template_scope(lang: Lang, text: &str, offset: usize, classes: super::catches::Classes) -> crate::domain::live_templates::Scope {
     let mut scope = crate::domain::live_templates::Scope::default();
     let Some(tree) = symbols::parse(lang, text) else { return scope };
-    let Some(node) = tree.root_node().descendant_for_byte_range(offset, offset) else { return scope };
+    let Some(node) = tree.root_node().node_at(offset, offset) else { return scope };
     let t = |n: Node| text[n.byte_range()].to_owned();
     fn named<'t>(n: Node<'t>) -> Vec<Node<'t>> {
         let mut c = n.walk();

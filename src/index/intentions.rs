@@ -5,6 +5,7 @@
 //! its calls show its type), and Add
 //! names to call arguments (given the callee's parameters).
 
+use super::symbols::NodeAt;
 use tree_sitter::Node;
 
 use super::extract_method::children;
@@ -13,7 +14,7 @@ use super::symbols;
 use crate::domain::intentions::Intention;
 
 fn innermost<'t>(root: Node<'t>, at: usize) -> Option<Node<'t>> {
-    root.descendant_for_byte_range(at, at)
+    root.node_at(at, at)
 }
 
 fn ancestors(node: Node) -> impl Iterator<Item = Node> {

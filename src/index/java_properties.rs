@@ -1,6 +1,7 @@
 //! The Kotlin uses of a Java getter or setter as a property: `label.text`
 //! for `getText()`, `label.text = …` for `setText(…)`.
 
+use super::symbols::NodeAt;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::Path;
@@ -176,7 +177,7 @@ pub fn rewrites(text: &str, at: &[usize], old: &str, new: &str) -> Vec<(Range<us
             out.push((name, renamed.clone()));
             continue;
         }
-        let Some(node) = tree.root_node().descendant_for_byte_range(at, at + length) else { continue };
+        let Some(node) = tree.root_node().node_at(at, at + length) else { continue };
         // The assignment or increment writing it, the property last in it.
         let target = up(node, &["directly_assignable_expression"]).filter(|t| t.end_byte() == name.end);
         let assignment = target.and_then(|t| t.parent()).filter(|p| p.kind() == "assignment");

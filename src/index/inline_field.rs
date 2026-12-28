@@ -9,6 +9,7 @@
 //! guess, and an initializer naming anything is only inlined in its own
 //! file, where those names mean the same.
 
+use super::symbols::NodeAt;
 use std::ops::Range;
 
 use tree_sitter::Node;
@@ -155,8 +156,8 @@ pub fn field_at(lang: Lang, text: &str, offset: usize) -> Result<(Field, Option<
     }
     let tree = symbols::parse(lang, text).ok_or(NOT_HERE)?;
     let root = tree.root_node();
-    let at = root.descendant_for_byte_range(offset, offset).ok_or(NOT_HERE)?;
-    let at = [Some(at), at.prev_sibling(), root.descendant_for_byte_range(offset.saturating_sub(1), offset.saturating_sub(1))]
+    let at = root.node_at(offset, offset).ok_or(NOT_HERE)?;
+    let at = [Some(at), at.prev_sibling(), root.node_at(offset.saturating_sub(1), offset.saturating_sub(1))]
         .into_iter()
         .flatten()
         .find(|n| name_kinds(lang).contains(&n.kind()))

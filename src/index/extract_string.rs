@@ -5,6 +5,7 @@
 //! Context or Fragment, through the view's context in a View, else
 //! through a `context` the user names).
 
+use super::symbols::NodeAt;
 use std::ops::Range;
 
 use tree_sitter::Node;
@@ -47,7 +48,7 @@ const CONTEXTS: &[&str] = &[
 /// The literal at `offset` that can become a string resource.
 pub fn literal_at(lang: Lang, text: &str, offset: usize, classes: Classes) -> Option<Literal> {
     let tree = symbols::parse(lang, text)?;
-    let mut node = tree.root_node().descendant_for_byte_range(offset, offset)?;
+    let mut node = tree.root_node().node_at(offset, offset)?;
     while node.kind() != "string_literal" {
         node = node.parent()?;
     }

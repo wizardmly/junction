@@ -3,6 +3,7 @@
 //! name's places in the file and the type it is declared with, or for a
 //! Kotlin property or variable without one, its initializer's type.
 
+use super::symbols::NodeAt;
 use std::ops::Range;
 
 use tree_sitter::Node;
@@ -22,7 +23,7 @@ pub fn suggestions(lang: Lang, text: &str, places: &[Range<usize>], classes: Cla
     let root = tree.root_node();
     for place in places {
         let Some(name) = text.get(place.clone()) else { continue };
-        let Some(leaf) = root.descendant_for_byte_range(place.start, place.end) else { continue };
+        let Some(leaf) = root.node_at(place.start, place.end) else { continue };
         let found = match lang {
             Lang::Kotlin => kotlin_declared(leaf, text, place.end, classes),
             _ => java_declared(leaf, text),

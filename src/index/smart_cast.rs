@@ -4,6 +4,7 @@
 //! Only values that can't change in between are cast (Kotlin's "stable
 //! values"): when in doubt, there is no cast.
 
+use super::symbols::NodeAt;
 use std::ops::Range;
 
 use tree_sitter::{Node, Tree};
@@ -431,7 +432,7 @@ impl Flow<'_> {
 
 /// How the local or the property declared at `decl` can change.
 fn stability(tree: &Tree, text: &str, decl: usize) -> Stability {
-    let mut node = tree.root_node().descendant_for_byte_range(decl, decl);
+    let mut node = tree.root_node().node_at(decl, decl);
     while let Some(n) = node {
         let var = || symbols::binding_keyword(n, text) == Some("var");
         match n.kind() {
@@ -490,7 +491,7 @@ fn assignments(root: Node, text: &str, name: &str) -> Vec<usize> {
 
 /// Whether `at` is in a lambda or function opened after `decl`.
 fn in_lambda(tree: &Tree, at: usize, decl: usize) -> bool {
-    let mut node = tree.root_node().descendant_for_byte_range(at, at);
+    let mut node = tree.root_node().node_at(at, at);
     while let Some(n) = node.filter(|n| n.start_byte() > decl) {
         if matches!(n.kind(), "lambda_literal" | "anonymous_function" | "function_declaration") {
             return true;

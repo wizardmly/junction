@@ -5,6 +5,7 @@
 //! `xs.flatMap { it }` → `xs.flatten()`. Titled like its fix, "Convert
 //! 'filter' call to 'filterIsInstance<T>()'".
 
+use super::symbols::NodeAt;
 use tree_sitter::Node;
 
 use super::catches::Classes;
@@ -17,7 +18,7 @@ use crate::domain::intentions::Intention;
 /// `mapNotNull` or `flatMap` with only a lambda.
 pub fn simplify_call(text: &str, caret: usize, classes: Classes) -> Option<Intention> {
     let tree = symbols::parse(Lang::Kotlin, text)?;
-    let mut node = tree.root_node().descendant_for_byte_range(caret, caret)?;
+    let mut node = tree.root_node().node_at(caret, caret)?;
     let (call, name, receiver) = loop {
         if node.kind() == "call_expression"
             && let [callee, _] = named(node)[..]

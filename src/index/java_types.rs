@@ -6,6 +6,7 @@
 //! wildcards or annotations (`Map<String, List<Topic>>`, `Topic[]`). A best
 //! effort: `None` when it can't be told.
 
+use super::symbols::NodeAt;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ops::Range;
@@ -82,7 +83,7 @@ pub(super) fn accessed(index: &ProjectIndex, path: &str, text: &str, start: usiz
 /// extends.
 pub(super) fn around(index: &ProjectIndex, text: &str, at: usize) -> Vec<String> {
     let Some(tree) = symbols::parse(Lang::Java, text) else { return Vec::new() };
-    tree.root_node().descendant_for_byte_range(at, at).map(|node| Infer::new(index, text).around(node)).unwrap_or_default()
+    tree.root_node().node_at(at, at).map(|node| Infer::new(index, text).around(node)).unwrap_or_default()
 }
 
 /// A class body around a place.
@@ -125,7 +126,7 @@ pub fn bodies(text: &str, at: usize) -> Vec<Around> {
     let says_static = |n: Node| children(n).into_iter().any(|c| c.kind() == "modifiers" && str(c).split_whitespace().any(|w| w == "static"));
     let mut out = Vec::new();
     let mut is_static = false;
-    let mut node = tree.root_node().descendant_for_byte_range(at, at);
+    let mut node = tree.root_node().node_at(at, at);
     while let Some(n) = node {
         node = n.parent();
         match n.kind() {
@@ -207,7 +208,7 @@ fn completed(text: &str, start: usize) -> Option<String> {
 
 /// The longest expression that ends at `end`.
 fn ending(root: Node, end: usize) -> Option<Node> {
-    let mut node = root.descendant_for_byte_range(end.checked_sub(1)?, end)?;
+    let mut node = root.node_at(end.checked_sub(1)?, end)?;
     if node.end_byte() != end {
         return None;
     }

@@ -6,6 +6,7 @@
 //! (…) { … }`); and what the expression surrounders need of a selected
 //! expression.
 
+use super::symbols::NodeAt;
 use std::ops::Range;
 
 use tree_sitter::Node;
@@ -79,7 +80,7 @@ pub fn declarations_out(lang: Lang, text: &str, range: Range<usize>, defaults: b
     let tree = symbols::parse(lang, text)?;
     let root = tree.root_node();
     let first = range.start + text[range.clone()].len() - text[range.clone()].trim_start().len();
-    let mut node = root.descendant_for_byte_range(first, first)?;
+    let mut node = root.node_at(first, first)?;
     let container = loop {
         let parent = node.parent()?;
         if matches!((lang, parent.kind()), (Lang::Kotlin, "statements") | (Lang::Java, "block" | "constructor_body")) {
@@ -215,7 +216,7 @@ pub fn surrounds_statements(lang: Lang, text: &str, lines: Range<usize>, script:
     let Some(offset) = text[lines.clone()].find(|c: char| !c.is_whitespace()) else { return false };
     let at = lines.start + offset;
     let Some(tree) = symbols::parse(lang, text) else { return true };
-    let Some(node) = tree.root_node().descendant_for_byte_range(at, at + 1) else { return true };
+    let Some(node) = tree.root_node().node_at(at, at + 1) else { return true };
     let mut current = Some(node);
     while let Some(n) = current {
         match (lang, n.kind()) {
@@ -440,7 +441,7 @@ pub(crate) fn expression_type(lang: Lang, node: Node, text: &str) -> Option<Stri
     if matches!(node.kind(), "simple_identifier" | "identifier") {
         let local = super::locals::resolve(lang, text, node.start_byte())?;
         let tree = symbols::parse(lang, text)?;
-        let mut decl = tree.root_node().descendant_for_byte_range(local.decl, local.decl)?;
+        let mut decl = tree.root_node().node_at(local.decl, local.decl)?;
         while let Some(parent) = decl.parent() {
             match (lang, parent.kind()) {
                 (Lang::Kotlin, "variable_declaration" | "parameter" | "class_parameter") => {

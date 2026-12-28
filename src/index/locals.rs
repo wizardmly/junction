@@ -4,6 +4,7 @@
 //! tree, as IntelliJ does: Ctrl+click on a use goes to its declaration, on
 //! the declaration it lists the uses in its scope.
 
+use super::symbols::NodeAt;
 use tree_sitter::Node;
 
 use super::lang::Lang;
@@ -241,8 +242,14 @@ fn is_member_access(lang: Lang, text: &str, start: usize) -> bool {
     (before.ends_with('.') && !before.ends_with("..")) || before.ends_with("->") && matches!(lang, Lang::C | Lang::Cpp | Lang::ObjC) || before.ends_with("::")
 }
 
+/// The `x` of Kotlin's `x::member`, which the grammar reads as a type: it
+/// can be a parameter or local.
+fn is_reference_receiver(node: Node) -> bool {
+    node.kind() == "type_identifier" && node.parent().is_some_and(|p| p.kind() == "callable_reference") && node.next_sibling().is_some_and(|s| s.kind() == "::")
+}
+
 fn collect<'t>(node: Node<'t>, word: &str, text: &str, out: &mut Vec<Node<'t>>) {
-    if is_ident(node.kind()) {
+    if is_ident(node.kind()) || is_reference_receiver(node) {
         if node.utf8_text(text.as_bytes()).is_ok_and(|t| t == word) {
             out.push(node);
         }
@@ -334,7 +341,7 @@ const ONE_PARAMETER_LAMBDAS: &[&str] = &[
 /// [`ONE_PARAMETER_LAMBDAS`] (IntelliJ knows the function's type; this
 /// knows the usual ones).
 fn implicit_it_lambda<'t>(root: Node<'t>, text: &str, offset: usize) -> Option<Node<'t>> {
-    let mut node = root.descendant_for_byte_range(offset, offset)?;
+    let mut node = root.node_at(offset, offset)?;
     loop {
         if node.kind() == "lambda_literal" && node.start_byte() < offset && offset < node.end_byte() {
             let mut cursor = node.walk();
@@ -510,7 +517,7 @@ pub fn resolve(lang: Lang, text: &str, offset: usize) -> Option<Local> {
     }
     let tree = symbols::parse(lang, text)?;
     let root = tree.root_node();
-    let at = root.descendant_for_byte_range(range.start, range.end)?;
+    let at = root.node_at(range.start, range.end)?;
     if at.kind().ends_with("_comment") {
         // `@param key`, `[key]`: the parameter of what the comment is about.
         let name = super::doc_references::at(lang, text, &[at.byte_range()], range.start)?;
@@ -523,7 +530,7 @@ pub fn resolve(lang: Lang, text: &str, offset: usize) -> Option<Local> {
     // Kotlin's `context(word: T)`: not in the tree.
     let contexts = if lang == Lang::Kotlin && context_parameters::mentioned(text) { context_parameters::declared(&tree, text) } else { Vec::new() };
     let of_context = contexts.iter().find(|(p, _)| p.name == range);
-    if of_context.is_none() && (!is_ident(at.kind()) || is_argument_label(lang, at, text)) {
+    if of_context.is_none() && (!is_ident(at.kind()) && !is_reference_receiver(at) || is_argument_label(lang, at, text)) {
         return None;
     }
     let mut same: Vec<Node> = Vec::new();
@@ -579,6 +586,34 @@ pub fn resolve(lang: Lang, text: &str, offset: usize) -> Option<Local> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `data`, `value`, `open` are keywords only where one can be written.
+    #[test]
+    fn soft_keywords_name_locals() {
+        for word in ["data", "value", "open", "set", "field", "where", "init", "operator"] {
+            for kt in [
+                format!("fun f() {{\n    g().map {{ {word} ->\n        {word}.x\n    }}\n}}\n"),
+                format!("fun f({word}: A) {{\n    g({word}.x)\n    h({word})\n}}\n"),
+                format!("fun f() {{\n    val {word} = 1\n    h({word} + 1)\n}}\n"),
+            ] {
+                for (at, _) in kt.match_indices(word) {
+                    let local = resolve(Lang::Kotlin, &kt, at).unwrap_or_else(|| panic!("{at} {kt}"));
+                    assert_eq!((local.decl, local.on_decl), (kt.find(word).unwrap(), at == kt.find(word).unwrap()), "{kt}");
+                    assert_eq!(local.uses.len() + 1, kt.matches(word).count(), "{kt}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_callable_reference_s_receiver_is_a_local() {
+        let kt = "fun f(viewModel: VM) {\n    Effect(\n        x,\n        viewModel::onOpen,\n    )\n    viewModel.load()\n    g(viewModel::class)\n    h(String::length)\n}\n";
+        for (at, _) in kt.match_indices("viewModel") {
+            let local = resolve(Lang::Kotlin, kt, at).unwrap_or_else(|| panic!("{at}"));
+            assert_eq!((local.decl, local.uses.len()), (kt.find("viewModel").unwrap(), 3), "{at}");
+        }
+        assert!(resolve(Lang::Kotlin, kt, kt.find("String").unwrap()).is_none());
+    }
 
     #[test]
     fn first_after_an_arrow() {

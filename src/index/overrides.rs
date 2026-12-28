@@ -6,6 +6,7 @@
 //! Of several types of a name, the one in the referring file wins, then
 //! one in its directory (its package), then any.
 
+use super::symbols::NodeAt;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
 use std::path::Path;
@@ -193,7 +194,7 @@ pub fn java_methods(index: &ProjectIndex, path: &str, text: &str, word: Range<us
     let mut last = None;
     let mut at = from;
     while let Some(end) = blanked[..at].trim_end().len().checked_sub(1) {
-        let Some(leaf) = tree.root_node().descendant_for_byte_range(end, end + 1) else { break };
+        let Some(leaf) = tree.root_node().node_at(end, end + 1) else { break };
         if leaf.kind().ends_with("comment") {
             at = leaf.start_byte();
             continue;
@@ -204,7 +205,7 @@ pub fn java_methods(index: &ProjectIndex, path: &str, text: &str, word: Range<us
     if !matches!(last, Some("{" | "}" | ";")) {
         return Vec::new();
     }
-    let mut node = tree.root_node().descendant_for_byte_range(from, from);
+    let mut node = tree.root_node().node_at(from, from);
     let body = loop {
         let Some(n) = node else { return Vec::new() };
         match n.kind() {
@@ -296,7 +297,7 @@ pub fn overridables(index: &ProjectIndex, path: &str, text: &str, word: Range<us
     }
     // In a class's or an object's body, not an object literal's or a file.
     let Some(tree) = symbols::parse(Lang::Kotlin, &blanked) else { return Vec::new() };
-    let mut node = tree.root_node().descendant_for_byte_range(from, from);
+    let mut node = tree.root_node().node_at(from, from);
     while let Some(n) = node {
         if matches!(n.kind(), "class_body" | "enum_class_body" | "object_literal") {
             break;

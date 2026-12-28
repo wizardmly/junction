@@ -3,6 +3,7 @@
 //! and the inspections "Deprecated API usage" and "Usage of API marked for
 //! removal" for Java (`DeprecationInspection`, `MarkedForRemovalInspection`).
 
+use super::symbols::NodeAt;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::{Arc, LazyLock};
@@ -206,7 +207,7 @@ impl<'a> Finder<'a> {
     /// Whether the declaration named at `at` is written `override`.
     fn says_override(&mut self, at: usize) -> bool {
         let Some(tree) = self.tree() else { return false };
-        let declaration = std::iter::successors(tree.root_node().descendant_for_byte_range(at, at), |n| n.parent())
+        let declaration = std::iter::successors(tree.root_node().node_at(at, at), |n| n.parent())
             .find(|n| matches!(n.kind(), "function_declaration" | "property_declaration" | "class_parameter"));
         let text = self.text;
         declaration.is_some_and(|d| {
@@ -249,7 +250,7 @@ impl<'a> Finder<'a> {
     fn is_type_parameter(&mut self, at: usize, word: &str) -> bool {
         let Some(tree) = self.tree() else { return false };
         let names = |around: Node| children(around).into_iter().find(|c| c.kind() == "type_parameters").is_some_and(|list| type_parameters(list, self.text).contains(&word));
-        std::iter::successors(tree.root_node().descendant_for_byte_range(at, at), |n| n.parent()).any(names)
+        std::iter::successors(tree.root_node().node_at(at, at), |n| n.parent()).any(names)
     }
 
     /// Whether the name can only be the declaration at `target`, which Go to
@@ -347,7 +348,7 @@ impl<'a> Finder<'a> {
                 _ => words.contains("Suppress") && (of(&[if error { "deprecation_error" } else { "deprecation" }]) || !error && of(&["warnings"])),
             }
         };
-        let mut node = tree.root_node().descendant_for_byte_range(at, at);
+        let mut node = tree.root_node().node_at(at, at);
         while let Some(around) = node {
             let mut annotated: Vec<Node> = Vec::new();
             for child in children(around) {
@@ -453,7 +454,7 @@ fn modifiers(node: Node) -> Option<Node> {
 /// The declaration of `symbol`, and its annotations and modifiers.
 pub(super) fn declaration<'t>(tree: &'t Tree, text: &'t str, symbol: &Symbol) -> Option<(Node<'t>, &'t str)> {
     let at = crate::domain::rename::offset_of(text, symbol.line, symbol.col)?;
-    let mut node = tree.root_node().descendant_for_byte_range(at, at)?;
+    let mut node = tree.root_node().node_at(at, at)?;
     while !(node.kind().ends_with("_declaration") || matches!(node.kind(), "enum_constant" | "enum_entry" | "class_parameter" | "companion_object" | "type_alias")) || node.kind() == "variable_declaration" {
         node = node.parent()?;
     }
