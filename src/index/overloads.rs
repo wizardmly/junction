@@ -219,17 +219,51 @@ pub fn declared_with(index: &ProjectIndex, target: &Target) -> Vec<Target> {
     entry.symbols.iter().filter(same).map(|s| super::nav::symbol_target(&target.path, entry.lang, s)).collect()
 }
 
-/// Whether the file imports `word` by name from somewhere else than where
-/// `target` is declared: a library that isn't on this machine has the one
-/// it means, not the `Text` of another package.
-pub fn imported_from_elsewhere(index: &ProjectIndex, imports: &[(String, String)], word: &str, target: &Target) -> bool {
-    let mut packages = imports.iter().filter(|(name, _)| name == word).filter_map(|(_, q)| q.rsplit_once('.')).map(|(package, _)| package).peekable();
-    if packages.peek().is_none() || target.container.is_some() {
+/// Whether the file at `path` imports `word` by name from somewhere else
+/// than where `target` is declared: a library that isn't on this machine has
+/// the one it means, not the `Text` of another package, nor the `Player`
+/// nested in some class.
+pub fn imported_from_elsewhere(index: &ProjectIndex, imports: &[(String, String)], word: &str, path: &str, target: &Target) -> bool {
+    let mut packages = imports.iter().filter(|(name, _)| name == word).filter_map(|(_, q)| q.rsplit_once('.')).map(|(package, _)| package.trim_end_matches(".Companion")).peekable();
+    if packages.peek().is_none() {
         return false;
     }
-    let Some(text) = index.read_text(&target.path) else { return false };
-    let own = sources::package(&text).unwrap_or_default();
-    packages.all(|p| p != own)
+    // A member shadows an import of its name, as does what this file nests;
+    // another file's nested class is only reached by its own import.
+    if target.container.is_some() {
+        let nested = index.file(&target.path).is_some_and(|e| e.symbols.iter().any(|s| (s.line, s.col) == (target.line, target.col) && s.kind.is_type()));
+        if !nested || target.path == path {
+            return false;
+        }
+    }
+    let Some(declared) = declared_in(index, &target.path, target.container.as_deref()) else { return false };
+    packages.all(|p| p != declared)
+}
+
+/// What an import names the declarations of the file at `path` in
+/// `container` by: `a.b`, or `a.b.Outer`.
+fn declared_in(index: &ProjectIndex, path: &str, container: Option<&str>) -> Option<String> {
+    let text = index.read_text(path)?;
+    let package = sources::package(&text).unwrap_or_default();
+    let holder = container.map(|c| c.replace(':', ".")).unwrap_or_default();
+    let holder = holder.trim_end_matches(".Companion");
+    Some(match (package.is_empty(), holder.is_empty()) {
+        (_, true) => package.to_owned(),
+        (true, false) => holder.to_owned(),
+        (false, false) => format!("{package}.{holder}"),
+    })
+}
+
+/// Whether the file imports `class` from a library the index doesn't have:
+/// what it is asked for is nothing declared here but an extension.
+pub fn of_missing_library(index: &ProjectIndex, imports: &[(String, String)], class: &str) -> bool {
+    let mut named = imports.iter().filter(|(name, _)| name == class).filter_map(|(_, q)| q.rsplit_once('.')).peekable();
+    named.peek().is_some()
+        && named.all(|(package, name)| {
+            let package = package.trim_end_matches(".Companion");
+            // A generated class (a .proto's) isn't a library's.
+            !index.symbols_named(name).any(|(path, entry, s)| !matches!(entry.lang, Lang::Kotlin | Lang::Java) || declared_in(index, path, s.container.as_deref()).is_none_or(|d| d == package))
+        })
 }
 
 /// Whether the declaration has the modifier on the name's line.

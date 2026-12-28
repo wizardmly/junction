@@ -236,6 +236,14 @@ fn push_posting<V: Default>(map: &mut FastMap<String, V>, key: &str, value: impl
     }
 }
 
+/// Adds a posting where [`ProjectIndex::rebuild_maps`] would have it, so
+/// which of two same-named declarations is found first never depends on the
+/// order the files were indexed or saved in.
+fn insert_by_path(list: &mut Vec<(Arc<str>, u32)>, path: &Arc<str>, i: usize) {
+    let at = list.partition_point(|(p, _)| p <= path);
+    list.insert(at, (path.clone(), i as u32));
+}
+
 pub fn stat(path: &Path) -> Option<(u64, u64)> {
     let meta = std::fs::metadata(path).ok()?;
     let mtime = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_millis() as u64;
@@ -561,18 +569,18 @@ impl ProjectIndex {
     fn map(&mut self, path: &str, entry: &FileEntry) {
         let path: Arc<str> = path.into();
         for (i, s) in entry.symbols.iter().enumerate() {
-            push_posting(self.names.shard_mut(&s.name), &s.name, || (char_mask(&s.name), Vec::new()), |v| v.1.push((path.clone(), i as u32)));
+            push_posting(self.names.shard_mut(&s.name), &s.name, || (char_mask(&s.name), Vec::new()), |v| insert_by_path(&mut v.1, &path, i));
             for parent in &s.supers {
-                push_posting(&mut self.subtypes, parent, Vec::new, |v| v.push((path.clone(), i as u32)));
+                push_posting(&mut self.subtypes, parent, Vec::new, |v| insert_by_path(v, &path, i));
             }
         }
         for (i, a) in entry.anonymous.iter().enumerate() {
             for parent in &a.class.supers {
-                push_posting(&mut self.anonymous, parent, Vec::new, |v| v.push((path.clone(), i as u32)));
+                push_posting(&mut self.anonymous, parent, Vec::new, |v| insert_by_path(v, &path, i));
             }
         }
         for (i, b) in entry.bridges.iter().enumerate() {
-            push_posting(&mut self.keys, &b.key, Vec::new, |v| v.push((path.clone(), i as u32)));
+            push_posting(&mut self.keys, &b.key, Vec::new, |v| insert_by_path(v, &path, i));
         }
     }
 
@@ -818,6 +826,25 @@ impl ProjectIndex {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn same_named_symbols_come_by_path_however_they_were_indexed() {
+        let dir = std::env::temp_dir().join(format!("junction-order-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["c", "a", "b"] {
+            std::fs::write(dir.join(format!("{name}.kt")), "fun same() {}\nfun same(x: Int) {}\n").unwrap();
+        }
+        let mut index = super::ProjectIndex::default();
+        index.root = dir.clone();
+        for name in ["c.kt", "a.kt", "b.kt", "a.kt"] {
+            index.refresh_file(name);
+        }
+        let found: Vec<(String, u32)> = index.symbols_named("same").map(|(p, _, s)| (p.to_owned(), s.line)).collect();
+        let expected: Vec<(String, u32)> = ["a.kt", "b.kt", "c.kt"].iter().flat_map(|p| [(p.to_string(), 0), (p.to_string(), 1)]).collect();
+        assert_eq!(found, expected);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     use super::*;
 
     #[test]
