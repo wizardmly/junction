@@ -238,7 +238,8 @@ pub(super) fn definitions_until(index: &ProjectIndex, path: &str, lang: Lang, te
     // no type to work out.
     let imported = jvm.then(|| import_qualifier(text, range.start)).flatten();
     let typed = || match imported {
-        Some(qualifier) => qualifier.rsplit('.').next().filter(|class| class.starts_with(char::is_uppercase)).map(str::to_owned),
+        // A companion's members are indexed as its class's.
+        Some(qualifier) => qualifier.strip_suffix(".Companion").unwrap_or(qualifier).rsplit('.').next().filter(|class| class.starts_with(char::is_uppercase)).map(str::to_owned),
         None => on_left.or_else(|| receiver_type(index, lang, text, range.start, 0)).or_else(unnamed),
     };
     let mut receivers: Vec<String> = match typed() {
@@ -426,9 +427,10 @@ pub(super) fn definitions_until(index: &ProjectIndex, path: &str, lang: Lang, te
                     candidates.retain(|(_, t)| t.container.is_none());
                 }
             } else {
-                // An object's member, or a class in one.
-                let holder = package.rsplit('/').next();
-                candidates.retain(|(_, t)| t.container.as_deref().is_none_or(|c| c.rsplit(['.', ':']).next() == holder));
+                // An object's member, or a class in one; a companion's are
+                // its class's.
+                let holder = package.strip_suffix("/Companion").unwrap_or(&package).rsplit('/').next();
+                candidates.retain(|(_, t)| t.container.as_deref().is_none_or(|c| c.strip_suffix(".Companion").unwrap_or(c).rsplit(['.', ':']).next() == holder));
             }
         } else {
             // A class name elsewhere, as the compiler resolves it: a
@@ -2784,6 +2786,17 @@ fn combine<T: PartialEq>(q: &[T], lower: &[T], starts: &[bool]) -> Option<i32> {
     };
     let prefix = if lower.starts_with(q) { PREFIX } else { 0 };
     Some(score + prefix - (lower.len() as i32 - q.len() as i32).max(0) / 4)
+}
+
+#[cfg(test)]
+#[test]
+fn an_imported_companion_member_is_its_class_s() {
+    let declared = "package a\n\nclass D {\n    companion object {\n        @JvmField\n        val FORMAT: Int = 1\n        fun show() = 1\n    }\n}\n";
+    let user = "package b\n\nimport a.D.Companion.FORMAT\nimport a.D.Companion.show\n";
+    let (dir, index) = tests::project(&[("src/a/D.kt", declared), ("src/b/U.kt", user)]);
+    let lines = |word: &str| definitions(&index, "src/b/U.kt", Lang::Kotlin, user, user.find(word).unwrap()).iter().map(|t| t.line).collect::<Vec<_>>();
+    assert_eq!((lines("FORMAT"), lines("show")), (vec![5], vec![6]));
+    std::fs::remove_dir_all(dir).ok();
 }
 
 #[cfg(test)]
