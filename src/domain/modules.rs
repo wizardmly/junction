@@ -71,6 +71,75 @@ fn accessor_dependencies(text: &str) -> Vec<String> {
     ACCESSOR.captures_iter(text).map(|c| c[1].trim_start_matches('.').replace('.', "/")).collect()
 }
 
+/// A plugin id as compared: `libs.plugins.my.android.library`'s accessor,
+/// `"my.android.library"` and `my-android-library` are one.
+fn plugin_key(id: &str) -> String {
+    id.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
+
+/// The plugins a script or a plugin's class applies: `id("x")`,
+/// `alias(libs.plugins.x)`, `apply(plugin = "x")`, `` `x` ``.
+fn applied_plugins(text: &str) -> Vec<String> {
+    static APPLIED: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?m)(?:\bid\s*\(?|\bapply\s*\(\s*(?:plugin\s*=\s*)?|\bapply\s+plugin\s*:\s*)\s*["']([\w.-]+)["']|(?:\balias\s*\(|\bapply\s*\(\s*(?:plugin\s*=\s*)?)\s*libs\.plugins\.([\w.]+?)(?:\.get\(\)\.pluginId)?\s*\)|^\s*`([\w.-]+)`\s*$"#).unwrap()
+    });
+    APPLIED.captures_iter(text).filter_map(|c| c.iter().skip(1).flatten().next().map(|m| plugin_key(m.as_str()))).collect()
+}
+
+/// What the project's own convention plugins give a module that applies
+/// one: the modules it makes it depend on, and the plugins it applies in
+/// turn, by [`plugin_key`].
+fn convention_plugins(files: &[String], read: &dyn Fn(&str) -> Option<String>) -> HashMap<String, (Vec<String>, Vec<String>)> {
+    // `register("x") { id = …; implementationClass = "XPlugin" }`.
+    static ID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"\bid\s*=\s*(?:["']([\w.-]+)["']|libs\.plugins\.([\w.]+?)\.get\(\))"#).unwrap());
+    static CLASS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"\bimplementationClass\s*=\s*["']([\w.]+)["']"#).unwrap());
+    let mut found = HashMap::new();
+    let mut add = |id: &str, source: &str| {
+        let deps: Vec<String> = module_dependencies(source).into_iter().chain(accessor_dependencies(source)).collect();
+        found.insert(plugin_key(id), (deps, applied_plugins(source)));
+    };
+    for file in files {
+        let (dir, name) = file.rsplit_once('/').unwrap_or(("", file));
+        // A precompiled script plugin: its name is its id.
+        if let Some(id) = name.strip_suffix(".gradle.kts").filter(|id| !matches!(*id, "build" | "settings" | "init") && file.contains("src/main/")) {
+            if let Some(source) = read(file) {
+                let package = source.lines().find_map(|l| l.trim().strip_prefix("package ")).map(|p| format!("{p}.")).unwrap_or_default();
+                add(&format!("{package}{id}"), &source);
+            }
+        } else if matches!(name, "build.gradle" | "build.gradle.kts") {
+            let Some(script) = read(file).filter(|t| t.contains("implementationClass")) else { continue };
+            for class in CLASS.captures_iter(&script) {
+                // The id is in the same block.
+                let at = class.get(0).map_or(0, |m| m.start());
+                let start = script[..at].rfind('{').unwrap_or(0);
+                let end = script[at..].find('}').map_or(script.len(), |e| at + e);
+                let Some(id) = ID.captures(&script[start..end]).and_then(|c| c.get(1).or_else(|| c.get(2))) else { continue };
+                let simple = class[1].rsplit('.').next().unwrap_or(&class[1]);
+                let named = |f: &&String| f.starts_with(dir) && [".kt", ".java"].iter().any(|extension| f.strip_suffix(extension).is_some_and(|f| f == simple || f.ends_with(&format!("/{simple}"))));
+                if let Some(source) = files.iter().find(named).and_then(|f| read(f)) {
+                    add(id.as_str(), &source);
+                }
+            }
+        }
+    }
+    found
+}
+
+/// The modules the plugins a build file applies make it depend on.
+fn plugin_dependencies(script: &str, plugins: &HashMap<String, (Vec<String>, Vec<String>)>) -> Vec<String> {
+    let mut pending = applied_plugins(script);
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    while let Some(id) = pending.pop() {
+        let Some((deps, applied)) = plugins.get(&id) else { continue };
+        if seen.insert(id) {
+            out.extend(deps.iter().cloned());
+            pending.extend(applied.iter().cloned());
+        }
+    }
+    out
+}
+
 /// An Android module's build types (debug and release, and the ones its
 /// build file adds) and product flavors with their dimension; None when
 /// the build file isn't an Android module's.
@@ -156,6 +225,7 @@ impl ModuleGraph {
                 matches!(name, "settings.gradle" | "settings.gradle.kts").then_some(dir)
             })
             .collect();
+        let plugins = convention_plugins(files, read);
         for (i, (dir, file)) in builds.iter().enumerate() {
             let Some(text) = read(file) else { continue };
             modules[i].compose = text.contains("compose");
@@ -167,7 +237,7 @@ impl ModuleGraph {
                 modules[i].build_types = types;
                 modules[i].flavors = flavors;
             }
-            let named = module_dependencies(&text).into_iter().chain(accessor_dependencies(&text));
+            let named = module_dependencies(&text).into_iter().chain(accessor_dependencies(&text)).chain(plugin_dependencies(&text, &plugins));
             let mut deps = Vec::new();
             for name in named {
                 let wanted = loose(&name);
@@ -391,6 +461,25 @@ impl ModuleGraph {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sees_what_a_convention_plugin_adds() {
+        let g = graph(&[
+            ("settings.gradle.kts", ""),
+            ("build-logic/build.gradle.kts", "gradlePlugin { plugins {\n register(\"feature\") {\n  id = libs.plugins.my.android.feature.get().pluginId\n  implementationClass = \"a.FeaturePlugin\"\n }\n register(\"base\") { id = \"my.base\"; implementationClass = \"BasePlugin\" }\n} }\n"),
+            ("build-logic/src/main/kotlin/FeaturePlugin.kt", "apply(plugin = \"my.base\")\ndependencies { \"implementation\"(project(\":core:ui\")) }\n"),
+            ("build-logic/src/main/kotlin/BasePlugin.kt", "dependencies { add(\"implementation\", project(\":core:model\")) }\n"),
+            ("build-logic/src/main/kotlin/my-script.gradle.kts", "dependencies { implementation(project(\":core:data\")) }\n"),
+            ("feature/build.gradle.kts", "plugins {\n    alias(libs.plugins.my.android.feature)\n}\n"),
+            ("app/build.gradle.kts", "plugins {\n    `my-script`\n}\n"),
+            ("core/ui/build.gradle.kts", ""),
+            ("core/model/build.gradle.kts", ""),
+            ("core/data/build.gradle.kts", ""),
+        ]);
+        let sees = |from: &str, to: &str| g.visible(&format!("{from}/src/main/kotlin/A.kt"), &format!("{to}/src/main/kotlin/B.kt"));
+        assert!(sees("feature", "core/ui") && sees("feature", "core/model") && !sees("feature", "core/data"));
+        assert!(sees("app", "core/data") && !sees("app", "core/ui"));
+    }
 
     fn graph(builds: &[(&str, &str)]) -> ModuleGraph {
         let files: Vec<String> = builds.iter().map(|(p, _)| p.to_string()).collect();
