@@ -328,11 +328,8 @@ impl InputBaseState<EditorMode> {
         let link = event.modifiers.secondary() && past_end == 0;
         if link {
             self.handle_hover_definition(offset, window, cx);
-        } else if !self.extras.hover_definition.is_empty() {
-            // Repaint only when the definition underline goes away; the hover
-            // and definition results notify when they arrive.
-            self.extras.hover_definition.clear();
-            cx.notify();
+        } else {
+            self.clear_hover_definition(cx);
         }
         if self.extras.hover_pinned || self.selecting {
             return;
@@ -416,11 +413,19 @@ impl InputBaseState<EditorMode> {
     }
 
     pub fn clear_hover_state(&mut self, cx: &mut Context<Self>) {
+        self.clear_hover_definition(cx);
+        self.close_hover_popup(cx);
+    }
+
+    /// Junction: the Ctrl-hover link goes, and a lookup still on its way.
+    fn clear_hover_definition(&mut self, cx: &mut Context<Self>) {
+        self.extras.lsp._hover_definition_task = Task::ready(Ok(()));
+        // Repaint only when the definition underline goes away; the hover
+        // and definition results notify when they arrive.
         if !self.extras.hover_definition.is_empty() {
             self.extras.hover_definition.clear();
             cx.notify();
         }
-        self.close_hover_popup(cx);
     }
 }
 

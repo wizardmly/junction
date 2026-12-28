@@ -1,6 +1,7 @@
 use anyhow::Result;
 use gpui::{
-    App, Context, HighlightStyle, Hitbox, MouseDownEvent, Task, UnderlineStyle, Window, px,
+    App, Context, HighlightStyle, Hitbox, MouseButton, MouseDownEvent, Task, UnderlineStyle,
+    Window, point, px,
 };
 use ropey::Rope;
 use std::{ops::Range, rc::Rc};
@@ -74,7 +75,7 @@ impl InputBaseState<EditorMode> {
         let task = provider.definitions(&self.text, offset, window, cx);
         let mut symbol_range = self.text.word_range(offset).unwrap_or(offset..offset);
         let editor = cx.entity();
-        self.extras.lsp._hover_task = cx.spawn_in(window, async move |_, cx| {
+        self.extras.lsp._hover_definition_task = cx.spawn_in(window, async move |_, cx| {
             let locations = task.await?;
 
             _ = editor.update(cx, |editor, cx| {
@@ -136,6 +137,10 @@ impl InputBaseState<EditorMode> {
     }
 
     /// Return true if handled.
+    ///
+    /// Junction: Ctrl+click looks the definition up itself, as IntelliJ does:
+    /// it must work when the pointer didn't move after Ctrl went down, and
+    /// before the hover link's lookup has answered.
     pub(crate) fn handle_click_hover_definition(
         &mut self,
         event: &MouseDownEvent,
@@ -143,22 +148,45 @@ impl InputBaseState<EditorMode> {
         window: &mut Window,
         cx: &mut Context<InputBaseState<EditorMode>>,
     ) -> bool {
-        if !event.modifiers.secondary() || event.modifiers.alt {
+        if event.button != MouseButton::Left
+            || !event.modifiers.secondary()
+            || event.modifiers.alt
+        {
             return false;
         }
-
-        if self.extras.hover_definition.is_empty() {
-            return false;
-        };
-        if !self.extras.hover_definition.is_same(offset) {
+        // There is no symbol past a line's end.
+        let half = self
+            .last_layout
+            .as_ref()
+            .map_or(px(0.), |layout| layout.space_width / 2.);
+        if self
+            .resolve_mouse_position(event.position + point(half, px(0.)))
+            .2
+            > 0
+        {
             return false;
         }
-
-        let Some(location) = self.extras.hover_definition.locations.first().cloned() else {
+        let Some(provider) = self.extras.lsp.definition_provider.clone() else {
             return false;
         };
 
-        self.go_to_definition(&location, window, cx);
+        // The caret goes to the click, so Back returns there.
+        self.move_to(offset, None, cx);
+        self.selecting = false;
+        let text = self.text.clone();
+        let response = provider.definitions(&text, offset, window, cx);
+        self.extras.lsp._definition_task = cx.spawn_in(window, async move |editor, cx| {
+            let locations = response.await?;
+            editor.update_in(cx, |editor, window, cx| {
+                if editor.cursor() != offset || editor.text != text {
+                    return;
+                }
+                if let Some(location) = locations.first() {
+                    editor.go_to_definition(location, window, cx);
+                }
+            })?;
+            Ok(())
+        });
 
         true
     }
