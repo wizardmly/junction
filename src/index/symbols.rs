@@ -1434,7 +1434,17 @@ impl Walker<'_> {
         if node.kind() == "impl_item" || (decl && matches!(node.kind(), "struct_specifier" | "union_specifier" | "enum_specifier" | "class_specifier")) {
             return;
         }
-        self.out.push(Symbol { name, kind, line: pos.row as u32, col, end_line: node.end_position().row as u32, container, decl, detail, supers, deprecated: self.is_deprecated(node) });
+        // The grammar puts a Kotlin property's accessors on lines of their
+        // own next to it; they are part of it.
+        let last = match (self.lang, node.kind()) {
+            (Lang::Kotlin, "property_declaration") => std::iter::successors(node.next_named_sibling(), |n| n.next_named_sibling())
+                .take_while(|n| matches!(n.kind(), "getter" | "setter" | "line_comment" | "multiline_comment"))
+                .filter(|n| matches!(n.kind(), "getter" | "setter"))
+                .last()
+                .unwrap_or(node),
+            _ => node,
+        };
+        self.out.push(Symbol { name, kind, line: pos.row as u32, col, end_line: last.end_position().row as u32, container, decl, detail, supers, deprecated: self.is_deprecated(node) });
     }
 
     fn is_deprecated(&self, node: Node) -> bool {
@@ -1960,6 +1970,14 @@ mod tests {
         assert!(blanked.contains("case A.B ->") && blanked.contains("{@code a ...}") && blanked.starts_with("import        java.sql;"), "{blanked}");
         assert!(!parse(Lang::Java, text).unwrap().root_node().has_error());
         assert!(matches!(blank_unread("class A { void f(String... a) {} }"), std::borrow::Cow::Borrowed(_)));
+    }
+
+    /// Accessors on lines of their own are part of their property.
+    #[test]
+    fn kotlin_property_ends_with_its_accessors() {
+        let src = "val List<Int>.empty: Boolean\n    get() = isEmpty()\n\nclass C {\n    var x = 0\n        // why\n        private set\n    var y = 1\n        get() {\n            return field\n        }\n        set(v) {\n            field = v\n        }\n    val z = 2\n}\n";
+        let ends: Vec<(String, u32, u32)> = extract(Lang::Kotlin, src).into_iter().filter(|s| s.kind == SymbolKind::Property).map(|s| (s.name, s.line, s.end_line)).collect();
+        assert_eq!(ends, [("empty".into(), 0, 1), ("x".into(), 4, 6), ("y".into(), 7, 13), ("z".into(), 14, 14)]);
     }
 
     #[test]
