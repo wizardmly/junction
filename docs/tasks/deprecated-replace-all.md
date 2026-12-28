@@ -2,11 +2,11 @@
 id: deprecated-replace-all
 title: "ReplaceWith：整个项目替换和几种写法"
 features: 编辑器
-status: open
-owner:
-branch:
+status: claimed
+owner: Claude（项目线程）/ 替 Megan 干活
+branch: task/deprecated-replace-all
 pr:
-claimed:
+claimed: 2026-12-28
 files: [src/index/replace_with.rs, src/ui/file_editor/fixes.rs]
 ---
 
