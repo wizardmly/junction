@@ -3,6 +3,7 @@
 //! local), what kind it is, and the lines deleting it removes (with a doc
 //! comment right above it).
 
+use super::symbols::NodeAt;
 use std::ops::Range;
 
 use tree_sitter::Node;
@@ -53,7 +54,7 @@ pub fn declaration_at(lang: Lang, text: &str, offset: usize) -> Option<Declarati
         return None;
     }
     let tree = symbols::parse(lang, text)?;
-    let mut node = tree.root_node().descendant_for_byte_range(offset, offset);
+    let mut node = tree.root_node().node_at(offset, offset);
     while let Some(n) = node {
         if let Some((kind, name)) = declaration(lang, n) {
             if !(name.start_byte() <= offset && offset <= name.end_byte()) {

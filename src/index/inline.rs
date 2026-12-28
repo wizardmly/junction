@@ -4,6 +4,7 @@
 //! written after its declaration, without an initializer or unused is
 //! refused with IntelliJ's message.
 
+use super::symbols::NodeAt;
 use tree_sitter::Node;
 
 use super::lang::Lang;
@@ -85,14 +86,14 @@ pub fn inline_variable(lang: Lang, text: &str, offset: usize) -> Result<Edited, 
     let local = locals::resolve(lang, text, offset).filter(|l| !l.type_parameter).ok_or(NOT_HERE)?;
     let tree = symbols::parse(lang, text).ok_or(NOT_HERE)?;
     let root = tree.root_node();
-    let name_node = root.descendant_for_byte_range(local.decl, local.decl).ok_or(NOT_HERE)?;
+    let name_node = root.node_at(local.decl, local.decl).ok_or(NOT_HERE)?;
     let name = name_node.utf8_text(text.as_bytes()).unwrap_or_default().to_owned();
     let (decl, init) = declaration(lang, name_node).ok_or(NOT_HERE)?;
     let init = init.ok_or_else(|| format!("Cannot perform refactoring. Variable {name} has no initializer."))?;
     if local.uses.is_empty() {
         return Err(format!("Variable {name} is never used."));
     }
-    let uses: Vec<Node> = local.uses.iter().filter_map(|&u| root.descendant_for_byte_range(u, u + name.len())).collect();
+    let uses: Vec<Node> = local.uses.iter().filter_map(|&u| root.node_at(u, u + name.len())).collect();
     if uses.iter().any(|u| is_written(lang, *u)) {
         return Err(format!("Cannot perform refactoring. Variable {name} is accessed for writing."));
     }

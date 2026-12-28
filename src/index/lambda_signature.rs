@@ -4,6 +4,7 @@
 //! call the lambda is passed to, for the standard library's collection and
 //! scope functions whose receiver type the index can tell.
 
+use super::symbols::NodeAt;
 use tree_sitter::Node;
 
 use super::catches::Classes;
@@ -14,7 +15,7 @@ use crate::domain::intentions::Intention;
 
 /// The lambda whose braces or parameter list hold the caret (not its body).
 fn lambda_at<'t>(root: Node<'t>, caret: usize) -> Option<Node<'t>> {
-    let mut node = root.descendant_for_byte_range(caret, caret)?;
+    let mut node = root.node_at(caret, caret)?;
     loop {
         if node.kind() == "lambda_literal" {
             let body = named(node).into_iter().find(|c| c.kind() == "statements");

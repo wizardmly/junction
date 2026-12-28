@@ -3,6 +3,7 @@
 //! pattern has matched (JLS 6.3): after `&&`, in the statement that `if`
 //! runs, and after an `if (!(o instanceof String s)) return;`.
 
+use super::symbols::NodeAt;
 use std::ops::Range;
 
 use tree_sitter::Node;
@@ -39,7 +40,7 @@ pub(super) fn written_type(pattern: Node) -> Option<Node> {
 /// `String text`.
 pub(super) fn shown(text: &str, at: usize) -> Option<String> {
     let tree = symbols::parse(Lang::Java, text)?;
-    let pattern = pattern(tree.root_node().descendant_for_byte_range(at, at + 1)?)?;
+    let pattern = pattern(tree.root_node().node_at(at, at + 1)?)?;
     let name = pattern.child_by_field_name("name").or_else(|| pattern.named_child(pattern.named_child_count() as u32 - 1))?;
     let ty = pattern.child_by_field_name("right").or_else(|| children(pattern).into_iter().find(|c| c.is_named() && c.kind() != "modifiers"))?;
     Some(format!("{} {}", &text[ty.byte_range()], &text[name.byte_range()]))

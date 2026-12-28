@@ -4,6 +4,7 @@
 //! the caret is in, else first in the body; a body-less Kotlin class
 //! gets one).
 
+use super::symbols::NodeAt;
 use std::ops::Range;
 
 use tree_sitter::Node;
@@ -93,7 +94,7 @@ fn line_indent(text: &str, at: usize) -> String {
 /// The class around `offset`, for Generate.
 pub fn class_at(lang: Lang, text: &str, offset: usize, unit: &str) -> Result<ClassInfo, String> {
     let tree = symbols::parse(lang, text).ok_or(NOT_A_CLASS)?;
-    let mut node = tree.root_node().descendant_for_byte_range(offset, offset).ok_or(NOT_A_CLASS)?;
+    let mut node = tree.root_node().node_at(offset, offset).ok_or(NOT_A_CLASS)?;
     let class = loop {
         let kind = node.kind();
         let is_class = match lang {

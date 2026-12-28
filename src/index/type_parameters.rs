@@ -3,6 +3,7 @@
 //! seen in what they are declared on. The symbol index doesn't have them;
 //! [`super::locals::resolve`] asks here for a type's name.
 
+use super::symbols::NodeAt;
 use tree_sitter::{Node, Tree};
 
 use super::extract_method::children;
@@ -35,7 +36,7 @@ pub fn visible<'t>(lang: Lang, tree: &Tree, text: &'t str, offset: usize) -> Vec
     let before = text[..offset].trim_end();
     let goes_on = !text[before.len()..offset].contains('\n') && !before.ends_with(['}', ';']) || before.ends_with([':', ',', '(', '<', '=', '{', '[']);
     let place = if goes_on { before.len().saturating_sub(1) } else { offset };
-    let Some(at) = tree.root_node().descendant_for_byte_range(place, place) else { return out };
+    let Some(at) = tree.root_node().node_at(place, place) else { return out };
     scopes(lang, true, at, text, &mut |names, _| {
         for name in names {
             let name = &text[name.byte_range()];
@@ -54,7 +55,7 @@ pub fn visible<'t>(lang: Lang, tree: &Tree, text: &'t str, offset: usize) -> Vec
 /// that what declares it starts on.
 pub(super) fn shown(lang: Lang, text: &str, at: usize) -> Option<(String, u32)> {
     let tree = symbols::parse(lang, text)?;
-    let name = tree.root_node().descendant_for_byte_range(at, at + 1)?;
+    let name = tree.root_node().node_at(at, at + 1)?;
     let parameter = name.parent().filter(|p| p.kind() == "type_parameter")?;
     let owner = parameter.parent()?.parent()?;
     let squeeze = |n: Node| text[n.byte_range()].split_whitespace().collect::<Vec<_>>().join(" ");

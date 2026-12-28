@@ -2,6 +2,7 @@
 //! in, IntelliJ's node for that caller (`Cart.use()`), with where its name
 //! is so its own callers can be looked up.
 
+use super::symbols::NodeAt;
 use super::extract_method::{children, descendants, is_function};
 use super::lang::Lang;
 use super::symbols;
@@ -53,7 +54,7 @@ pub fn caller_at(lang: Lang, text: &str, offset: usize, file_name: &str) -> Opti
         .filter(|n| is_function(lang, *n) && n.start_byte() <= offset && offset < n.end_byte())
         .min_by_key(|n| n.end_byte() - n.start_byte());
     let Some(function) = function else {
-        let leaf = root.descendant_for_byte_range(offset, offset)?;
+        let leaf = root.node_at(offset, offset)?;
         let name = class_of(lang, leaf, text).unwrap_or_else(|| file_name.to_owned());
         return Some(Caller { name, offset, line: leaf.start_position().row as u32, col: leaf.start_position().column as u32 });
     };
@@ -188,7 +189,7 @@ pub fn type_at(lang: Lang, text: &str, offset: usize, is_type: impl Fn(&str) -> 
         return Some(word.to_owned());
     }
     let tree = symbols::parse(lang, text)?;
-    let leaf = tree.root_node().descendant_for_byte_range(offset, offset)?;
+    let leaf = tree.root_node().node_at(offset, offset)?;
     // The caret on a class's own name: that class.
     let own = leaf.parent().filter(|p| matches!(p.kind(), "class_declaration" | "object_declaration" | "interface_declaration" | "enum_declaration" | "record_declaration"));
     match own {

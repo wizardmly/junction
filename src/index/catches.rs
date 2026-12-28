@@ -9,6 +9,7 @@
 //! superclasses), a class name (`Thread.sleep`), a local variable or
 //! parameter, or a field of the class, by their declared type.
 
+use super::symbols::NodeAt;
 use std::ops::Range;
 
 use tree_sitter::Node;
@@ -276,7 +277,7 @@ impl Finder<'_> {
         let ancestors = self.ancestors(&thrown.qualified);
         let takes = |types: &[&str]| types.iter().any(|t| *t == "Exception" || *t == "Throwable" || *t == thrown.name || ancestors.iter().any(|a| a == t));
         let text = |n: Node| &self.own[n.byte_range()];
-        let mut node = tree.root_node().descendant_for_byte_range(offset, offset);
+        let mut node = tree.root_node().node_at(offset, offset);
         while let Some(n) = node {
             match n.kind() {
                 "try_statement" if n.child_by_field_name("body").is_some_and(|b| b.start_byte() <= offset && offset < b.end_byte()) => {

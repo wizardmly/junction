@@ -4,6 +4,7 @@
 //! 'else...'" drops the else branch, and loops and `try` give up their
 //! bodies the same way (a `try` keeps its `finally` code after).
 
+use super::symbols::NodeAt;
 use std::ops::Range;
 
 use tree_sitter::Node;
@@ -89,7 +90,7 @@ pub fn unwrap_options(lang: Lang, text: &str, offset: usize) -> Vec<Unwrapping> 
         return out;
     }
     let Some(tree) = symbols::parse(lang, text) else { return out };
-    let mut node = tree.root_node().descendant_for_byte_range(offset, offset);
+    let mut node = tree.root_node().node_at(offset, offset);
     // The `when` / `switch` branch the caret is in, on the way up.
     let mut branch: Option<Node> = None;
     while let Some(n) = node {

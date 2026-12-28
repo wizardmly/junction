@@ -1,6 +1,7 @@
 //! Android Studio's Compose editor actions (compose-ide-plugin): Alt+Enter ›
 //! Surround with widget and Remove wrapper.
 
+use super::symbols::NodeAt;
 use std::ops::Range;
 
 use tree_sitter::Node;
@@ -40,7 +41,7 @@ pub fn surround_range(text: &str, selection: Range<usize>) -> Option<Range<usize
         return None;
     }
     // The innermost block holding both ends: its statements in between.
-    let mut block = root.descendant_for_byte_range(first, last)?;
+    let mut block = root.node_at(first, last)?;
     while block.kind() != "statements" {
         // (A comment before a block's first statement is outside its
         // `statements`.)
@@ -74,7 +75,7 @@ fn statement_call<'t>(root: Node<'t>, text: &str, offset: usize) -> Option<Node<
     let rest = &text[offset.min(text.len())..];
     let at_break = rest[..rest.len() - rest.trim_start().len()].contains('\n') || rest.is_empty();
     let offset = if at_break { text[..offset.min(text.len())].trim_end().len().checked_sub(1)? } else { offset };
-    let mut node = root.descendant_for_byte_range(offset, offset + 1);
+    let mut node = root.node_at(offset, offset + 1);
     while let Some(n) = node {
         match n.kind() {
             "function_declaration" => return None,
@@ -130,7 +131,7 @@ fn whole_lines(text: &str, range: Range<usize>) -> Range<usize> {
 /// call's name: its content takes its place.
 pub fn remove_wrapper(text: &str, caret: usize) -> Option<Intention> {
     let tree = symbols::parse(Lang::Kotlin, text)?;
-    let name = tree.root_node().descendant_for_byte_range(caret, caret + 1).filter(|n| n.kind() == "simple_identifier")?;
+    let name = tree.root_node().node_at(caret, caret + 1).filter(|n| n.kind() == "simple_identifier")?;
     let word = &text[name.byte_range()];
     let imported = |path: &str| text.lines().any(|l| l.trim().strip_prefix("import ").is_some_and(|i| i.trim() == path));
     if !matches!(word, "Box" | "Row" | "Column") || !(imported(&format!("androidx.compose.foundation.layout.{word}")) || imported("androidx.compose.foundation.layout.*")) {

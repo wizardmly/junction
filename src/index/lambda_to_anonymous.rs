@@ -6,6 +6,7 @@
 //! from the JDK's well-known interfaces or the interface's declaration the
 //! index finds.
 
+use super::symbols::NodeAt;
 use tree_sitter::Node;
 
 use super::catches::Classes;
@@ -133,7 +134,7 @@ fn substitute(ty: &str, names: &[String], arguments: &[String]) -> String {
 /// statement for a void method); `this` / `super` inside stop it.
 pub fn lambda_to_anonymous(text: &str, caret: usize, classes: Classes) -> Option<Intention> {
     let tree = symbols::parse(Lang::Java, text)?;
-    let mut node = tree.root_node().descendant_for_byte_range(caret, caret)?;
+    let mut node = tree.root_node().node_at(caret, caret)?;
     let lambda = loop {
         if node.kind() == "lambda_expression" {
             break node;

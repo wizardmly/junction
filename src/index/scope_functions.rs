@@ -5,6 +5,7 @@
 //! receiver into a parameter needs the receiver type's members, from the
 //! declarations the index finds.
 
+use super::symbols::NodeAt;
 use tree_sitter::Node;
 
 use super::catches::Classes;
@@ -29,7 +30,7 @@ struct ScopeCall<'t> {
 
 /// The scope function call around the caret, on its name.
 fn scope_call<'t>(root: Node<'t>, text: &str, caret: usize, names: &[&str]) -> Option<ScopeCall<'t>> {
-    let mut node = root.descendant_for_byte_range(caret, caret)?;
+    let mut node = root.node_at(caret, caret)?;
     loop {
         if node.kind() == "call_expression" {
             let parts = named(node);

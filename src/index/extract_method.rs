@@ -5,6 +5,7 @@
 //! declared or literal types), the one declared or assigned in it that the
 //! code after it reads (the result), and the jumps it can't take along.
 
+use super::symbols::NodeAt;
 use std::ops::Range;
 
 use tree_sitter::Node;
@@ -357,7 +358,7 @@ fn function_type(lang: Lang, function: Node, text: &str) -> String {
 
 /// The selected statements: whole children of one block.
 fn statements<'t>(lang: Lang, function: Node<'t>, range: &Range<usize>) -> Option<Vec<Node<'t>>> {
-    let mut node = function.descendant_for_byte_range(range.start, range.end)?;
+    let mut node = function.node_at(range.start, range.end)?;
     loop {
         let container = match lang {
             Lang::Kotlin => node.kind() == "statements",
@@ -407,7 +408,7 @@ pub fn plan_with(lang: Lang, text: &str, selection: Range<usize>, infer: &Infere
     }
     let tree = symbols::parse(lang, text).ok_or(NOT_STATEMENTS)?;
     let root = tree.root_node();
-    let mut function = root.descendant_for_byte_range(start, end).ok_or(NO_FUNCTION)?;
+    let mut function = root.node_at(start, end).ok_or(NO_FUNCTION)?;
     while !is_function(lang, function) {
         function = function.parent().ok_or(NO_FUNCTION)?;
     }
@@ -417,7 +418,7 @@ pub fn plan_with(lang: Lang, text: &str, selection: Range<usize>, infer: &Infere
             // A statement's whole expression (an assignment too), its `;`
             // left out, is the statement (IntelliJ's ExtractSelector).
             let whole = root
-                .descendant_for_byte_range(start, end)
+                .node_at(start, end)
                 .and_then(|n| n.parent().filter(|s| s.kind() == "expression_statement" && s.named_child(0) == Some(n) && n.byte_range() == (start..end)));
             match whole {
                 Some(statement) => (statement.byte_range(), false, None),
@@ -742,7 +743,7 @@ pub fn duplicates(lang: Lang, text: &str, plan: &MethodPlan, is_static: bool) ->
     }
     let Some(tree) = symbols::parse(lang, text) else { return Vec::new() };
     let root = tree.root_node();
-    let Some(mut function) = root.descendant_for_byte_range(plan.range.start, plan.range.end) else { return Vec::new() };
+    let Some(mut function) = root.node_at(plan.range.start, plan.range.end) else { return Vec::new() };
     while !is_function(lang, function) {
         let Some(p) = function.parent() else { return Vec::new() };
         function = p;

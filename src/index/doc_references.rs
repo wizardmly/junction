@@ -4,6 +4,7 @@
 //! `@see` and `{@link A#b}`. Go to Declaration, Find Usages, Rename and the
 //! highlighting at the caret take them for uses.
 
+use super::symbols::NodeAt;
 use std::ops::Range;
 
 use tree_sitter::{Node, Tree};
@@ -90,7 +91,7 @@ pub(super) fn documented<'t>(tree: &'t Tree, text: &str, comment: &Range<usize>)
             _ => break,
         };
     }
-    let first = tree.root_node().descendant_for_byte_range(start, start)?;
+    let first = tree.root_node().node_at(start, start)?;
     std::iter::successors(Some(first), |n| n.parent()).take_while(|n| n.start_byte() == start && n.parent().is_some()).filter(|n| is_declaration(n.kind())).last()
 }
 

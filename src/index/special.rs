@@ -3,6 +3,7 @@
 //! supertype), Kotlin's `it` and Swift's `$0` (the lambda), Kotlin's
 //! `field` (the property), and named arguments (the callee's parameter).
 
+use super::symbols::NodeAt;
 use tree_sitter::Node;
 
 use super::lang::Lang;
@@ -86,7 +87,7 @@ pub fn classify(lang: Lang, text: &str, offset: usize) -> Option<Special> {
         return None;
     }
     let tree = symbols::parse(lang, text)?;
-    let at = tree.root_node().descendant_for_byte_range(range.start, range.end)?;
+    let at = tree.root_node().node_at(range.start, range.end)?;
     if implicit {
         if word == "field" {
             let accessor = ancestors(at).find(|n| matches!(n.kind(), "getter" | "setter"))?;
@@ -305,20 +306,7 @@ pub fn targets(index: &ProjectIndex, _root: &std::path::Path, path: &str, lang: 
         }
         Special::NamedArg { callee, name } => {
             let callees = nav::definitions(index, path, lang, text, callee);
-            let mut out = Vec::new();
-            for target in &callees {
-                let source = if target.path == path {
-                    Some(text.to_owned())
-                } else {
-                    index.read_text(&target.path)
-                };
-                let Some(source) = source else { continue };
-                let target_lang = index.file(&target.path).map(|e| e.lang).unwrap_or(lang);
-                if let Some(at) = parameter(target_lang, &source, target.line, target.col, &name) {
-                    let (line, col) = nav::position(&source, at);
-                    out.push(Target { path: target.path.clone(), line, col, name: name.clone(), label: format!("parameter · {}", target_lang.name()), container: Some(target.name.clone()) });
-                }
-            }
+            let out = parameters_named(index, path, lang, text, &callees, &name);
             if out.is_empty() { callees } else { out }
         }
     }
@@ -391,12 +379,62 @@ pub fn named_argument_uses(index: &ProjectIndex, root: &std::path::Path, path: &
     out
 }
 
+/// The parameters called `name` of the declarations `callees`.
+fn parameters_named(index: &ProjectIndex, path: &str, lang: Lang, text: &str, callees: &[Target], name: &str) -> Vec<Target> {
+    let mut out = Vec::new();
+    for target in callees {
+        let source = if target.path == path {
+            Some(text.to_owned())
+        } else {
+            index.read_text(&target.path)
+        };
+        let Some(source) = source else { continue };
+        let target_lang = index.file(&target.path).map(|e| e.lang).unwrap_or(lang);
+        if let Some(at) = parameter(target_lang, &source, target.line, target.col, name) {
+            let (line, col) = nav::position(&source, at);
+            out.push(Target { path: target.path.clone(), line, col, name: name.to_owned(), label: format!("parameter · {}", target_lang.name()), container: Some(target.name.clone()) });
+        }
+    }
+    out
+}
+
+/// What the label of a Kotlin named argument (`x` in `f(x = 1)`) at
+/// `offset` refers to: the callee's parameters of that name, or nothing when
+/// the callee isn't declared where the index sees it (a library that isn't
+/// indexed) — never another declaration that happens to share the name.
+/// None when `offset` isn't such a label, or the parameter can't be told
+/// (the callee is a type alias, or `copy` on a type we don't know).
+pub fn named_argument(index: &ProjectIndex, path: &str, text: &str, offset: usize) -> Option<Vec<Target>> {
+    let (_, range) = nav::name_at(Lang::Kotlin, text, offset)?;
+    // Cheap, before parsing: `(x =` or `, x =`.
+    let after = text[range.end..].trim_start();
+    let before = &text[..nav::code_before(text, range.start)];
+    if !after.starts_with('=') || after.starts_with("==") || !(before.ends_with('(') || before.ends_with(',')) {
+        return None;
+    }
+    let Some(Special::NamedArg { callee, name }) = classify(Lang::Kotlin, text, range.start) else { return None };
+    let (function, _) = nav::name_at(Lang::Kotlin, text, callee)?;
+    if matches!(function.as_str(), "this" | "super") {
+        return None;
+    }
+    // A local function: its own parameters.
+    if let Some(local) = super::locals::resolve(Lang::Kotlin, text, callee).filter(|l| !l.member) {
+        let (line, col) = nav::position(text, local.decl);
+        let at = parameter(Lang::Kotlin, text, line, col, &name)?;
+        let (line, col) = nav::position(text, at);
+        return Some(vec![Target { path: path.to_owned(), line, col, name, label: "parameter · Kotlin".into(), container: Some(function) }]);
+    }
+    let callees = nav::definitions(index, path, Lang::Kotlin, text, callee);
+    let found = parameters_named(index, path, Lang::Kotlin, text, &callees, &name);
+    (!found.is_empty() || callees.is_empty() && function != "copy").then_some(found)
+}
+
 /// Byte offset of the parameter `name` of the declaration named at
 /// (`line`, `col`): a function's, or a class's constructors'.
 pub fn parameter(lang: Lang, text: &str, line: u32, col: u32, name: &str) -> Option<usize> {
     let tree = symbols::parse(lang, text)?;
     let offset = byte_offset(text, line, col)?;
-    let at = tree.root_node().descendant_for_byte_range(offset, offset)?;
+    let at = tree.root_node().node_at(offset, offset)?;
     // The declaration: the nearest ancestor holding parameters.
     for decl in ancestors(at).take(6) {
         if let Some(found) = find_param(decl, text, name, false) {

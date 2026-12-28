@@ -4,6 +4,7 @@
 //! show, innermost first (the selected one when there's a selection),
 //! and the type of one of them.
 
+use super::symbols::NodeAt;
 use std::ops::Range;
 
 use tree_sitter::Node;
@@ -41,7 +42,7 @@ pub fn targets(lang: Lang, text: &str, selection: Range<usize>) -> Vec<Target> {
     // lambda parameter.
     if lang == Lang::Kotlin && selection.is_empty() && out.is_empty() {
         for at in [selection.start, selection.start.saturating_sub(1)] {
-            if let Some(found) = root.descendant_for_byte_range(at, at).and_then(declaration) {
+            if let Some(found) = root.node_at(at, at).and_then(declaration) {
                 out.push(found);
                 break;
             }
@@ -232,7 +233,7 @@ fn kotlin_return_type(declaration: &str, name: &str) -> Option<String> {
 /// parameter; the type left out when it can't be told.
 pub fn kotlin_local_definition(text: &str, decl: usize, classes: Classes, receiver: &dyn Fn(usize, &str) -> Option<String>, function: Function) -> Option<String> {
     let tree = symbols::parse(Lang::Kotlin, text)?;
-    let name = tree.root_node().descendant_for_byte_range(decl, decl).and_then(identifier)?;
+    let name = tree.root_node().node_at(decl, decl).and_then(identifier)?;
     let variable = name.parent().filter(|p| p.kind() == "variable_declaration")?;
     let owner = variable.parent()?;
     let named = &text[name.byte_range()];

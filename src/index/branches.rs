@@ -1,6 +1,7 @@
 //! Kotlin's `if`, `when` and `try` as expressions: what each branch
 //! gives, for the type they have together.
 
+use super::symbols::NodeAt;
 use std::ops::Range;
 
 use tree_sitter::{Node, Tree};
@@ -28,7 +29,7 @@ fn is_branching(node: Node) -> bool {
 /// The branches of the whole expression at `range`; None when it is
 /// something else.
 pub(super) fn of(tree: &Tree, text: &str, range: &Range<usize>) -> Option<Vec<Branch>> {
-    let mut node = tree.root_node().descendant_for_byte_range(range.start, range.end)?;
+    let mut node = tree.root_node().node_at(range.start, range.end)?;
     while !is_branching(node) || node.byte_range() != *range {
         node = node.parent().filter(|n| n.start_byte() >= range.start && n.end_byte() <= range.end)?;
     }
@@ -40,7 +41,7 @@ pub(super) fn of(tree: &Tree, text: &str, range: &Range<usize>) -> Option<Vec<Br
 /// Where the expression starting at `start` ends, past an `else` or a
 /// `catch` on a line of its own.
 pub(super) fn end(tree: &Tree, start: usize) -> Option<usize> {
-    let mut node = tree.root_node().descendant_for_byte_range(start, start + 1)?;
+    let mut node = tree.root_node().node_at(start, start + 1)?;
     let mut found = false;
     loop {
         found |= is_branching(node);
@@ -54,7 +55,7 @@ pub(super) fn end(tree: &Tree, start: usize) -> Option<usize> {
 /// The last statement of the lambda whose braces are at `lambda`, when it
 /// is one of the three.
 pub(super) fn last_of(tree: &Tree, lambda: Range<usize>) -> Option<Range<usize>> {
-    let mut node = tree.root_node().descendant_for_byte_range(lambda.start, lambda.end)?;
+    let mut node = tree.root_node().node_at(lambda.start, lambda.end)?;
     while node.kind() != "lambda_literal" {
         node = node.parent().filter(|n| n.byte_range() == lambda)?;
     }
