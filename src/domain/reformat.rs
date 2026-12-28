@@ -7518,6 +7518,29 @@ fn apply_brackets(stack: &mut Vec<Open>, brackets: &[(usize, char)], skip: usize
 }
 
 /// The line's code with IntelliJ's spacing; strings and comments as written.
+/// Whether `chars[k]` is the first character of a comment on its line.
+fn starts_comment(chars: &[(usize, char)], k: usize, info: &Line) -> bool {
+    let in_comment = |k: usize| info.comment.get(chars[k].0) == Some(&true);
+    k > 0 && in_comment(k) && !in_comment(k - 1)
+}
+
+/// The spaces between code and a comment stay as written (IntelliJ's
+/// `createSpacing(…, Integer.MAX_VALUE, …)`), so aligned trailing comments
+/// stay aligned. Kotlin puts at least one before a `//`.
+fn comment_spacing(out: &mut String, before: &[(usize, char)], first: char, second: Option<char>, kotlin: bool) {
+    let run = before.iter().rev().take_while(|(_, c)| matches!(c, ' ' | '\t')).count();
+    let code = out.trim_end().len();
+    if code == 0 {
+        return;
+    }
+    if run > 0 {
+        out.truncate(code);
+        out.extend(before[before.len() - run..].iter().map(|(_, c)| *c));
+    } else if kotlin && first == '/' && second == Some('/') && code == out.len() {
+        out.push(' ');
+    }
+}
+
 fn normalize(line: &str, info: &Line, lead: usize, flavor: Flavor, closes_header: bool, spaces: &Spaces) -> String {
     let kotlin = flavor == Flavor::Kotlin;
     let chars: Vec<(usize, char)> = line.char_indices().filter(|(i, _)| *i >= lead).collect();
@@ -7537,6 +7560,9 @@ fn normalize(line: &str, info: &Line, lead: usize, flavor: Flavor, closes_header
     while k < chars.len() {
         let (i, c) = chars[k];
         if !is_code(i) {
+            if flavor != Flavor::Groovy && starts_comment(&chars, k, info) {
+                comment_spacing(&mut out, &chars[..k], c, chars.get(k + 1).map(|(_, c)| *c), kotlin);
+            }
             out.push(c);
             k += 1;
             continue;
@@ -8861,7 +8887,7 @@ mod tests {
         assert_eq!(kt("val a=b==c&&d!=e"), "val a = b == c && d != e");
         assert_eq!(kt("x+=1;y-=2"), "x += 1;y -= 2");
         assert_eq!(kt("val f = { a: Int -> a >= 1 && a <= 2 }"), "val f = { a: Int -> a >= 1 && a <= 2 }");
-        assert_eq!(kt("foo(a ,  b)   // keep  this"), "foo(a, b) // keep  this");
+        assert_eq!(kt("foo(a ,  b)   // keep  this"), "foo(a, b)   // keep  this");
         assert_eq!(kt("val m: Map<String,Int> = mapOf(\"a,b\" to 1)"), "val m: Map<String, Int> = mapOf(\"a,b\" to 1)");
         assert_eq!(kt("list.forEach{ println(it) }"), "list.forEach { println(it) }");
         assert_eq!(kt("val ok = a === b || c !== d"), "val ok = a === b || c !== d");
@@ -8878,6 +8904,22 @@ mod tests {
         assert_eq!(kt("abstract class B<E : Any>():"), "abstract class B<E : Any>() :");
         assert_eq!(kt("run(object:Runnable { })"), "run(object : Runnable { })");
         assert_eq!(kt("class A(\nval x: Int\n): Base() {\n}\nfun f(\na: Int\n) : String {\n}"), "class A(\n    val x: Int\n) : Base() {\n}\n\nfun f(\n    a: Int\n): String {\n}");
+    }
+
+    #[test]
+    fn spaces_before_comments_stay() {
+        // After an operator too (IntelliJ's DanglingComments test data).
+        assert_eq!(kt("fun x1() =             // cx1\n    1 +                // cx2\n    2"), "fun x1() =             // cx1\n    1 +                // cx2\n            2");
+        let java = "class A {\n    int a=1;    // one\n    int bbbb = 2;  // two\n    void f() {\n        g( 1 );//x\n        h(a,   /* y */ 2);      /* z */\n    }\n}\n";
+        assert_eq!(
+            reformat(ImportStyle::Java, java, None),
+            "class A {\n    int a = 1;    // one\n    int bbbb = 2;  // two\n\n    void f() {\n        g(1);//x\n        h(a,   /* y */ 2);      /* z */\n    }\n}\n"
+        );
+        let kotlin = "val a=1    // one\nval bbbb = 2//two\nval c = listOf(1)\t// three\n";
+        assert_eq!(
+            reformat(ImportStyle::Kotlin, kotlin, None),
+            "val a = 1    // one\nval bbbb = 2 //two\nval c = listOf(1)\t// three\n"
+        );
     }
 
     #[test]
