@@ -275,6 +275,21 @@ pub trait InputModeKind: sealed::Sealed + Sized + 'static {
         Self::clear_hover_state(state, cx);
     }
 
+    /// Junction: with a completion list open, the character Backspace or an
+    /// arrow is about to take the caret over.
+    fn completion_passes(_state: &InputBaseState<Self>, _forward: bool) -> Option<char> {
+        None
+    }
+
+    /// Junction: filters the list again after the caret went over `passed`.
+    fn refilter_completion(
+        _state: &mut InputBaseState<Self>,
+        _passed: char,
+        _window: &mut Window,
+        _cx: &mut gpui::Context<InputBaseState<Self>>,
+    ) {
+    }
+
     /// Offers freshly typed text to the completion engine.
     fn on_text_typed(
         _state: &mut InputBaseState<Self>,
