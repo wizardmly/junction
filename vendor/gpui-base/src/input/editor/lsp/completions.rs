@@ -337,6 +337,11 @@ impl InputBaseState<EditorMode> {
         self.is_context_menu_open(cx)
     }
 
+    /// Junction: the completion list alone, without the code action menu.
+    pub fn is_completion_list_open(&self) -> bool {
+        self.extras.context_menu_content.completion.open
+    }
+
     pub(crate) fn is_context_menu_open(&self, _cx: &gpui::App) -> bool {
         self.extras.context_menu_content.completion.open
             || self.extras.context_menu_content.code_action.open

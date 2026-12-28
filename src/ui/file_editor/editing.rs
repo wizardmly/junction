@@ -428,6 +428,15 @@ impl FileEditor {
     /// Complete Current Statement (Ctrl+Shift+Enter): `domain::complete_statement`
     /// in Java and Kotlin, Start New Line elsewhere.
     pub(super) fn complete_statement(&mut self, _: &CompleteStatement, window: &mut Window, cx: &mut Context<Self>) {
+        // With the completion list open the selected item goes in first
+        // (IntelliJ's `COMPLETE_STATEMENT_SELECT_CHAR`).
+        if self.state.read(cx).is_completion_list_open() {
+            let enter = gpui_kit::component::input::Enter { secondary: false, shift: false };
+            if self.state.update(cx, |state, cx| state.route_overlay_action(Box::new(enter), window, cx)) {
+                // The list inserts after this key press is handled.
+                return cx.defer_in(window, |this, window, cx| this.complete_current_statement(window, cx));
+            }
+        }
         self.complete_current_statement(window, cx);
     }
 
