@@ -6269,7 +6269,7 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// Only a columnar selection needs the third value; everywhere else a position past
     /// the end of a row means the end of that row, and
     /// [`Self::index_for_mouse_position`] is the call to make.
-    pub(super) fn resolve_mouse_position(&self, position: Point<Pixels>) -> (usize, bool, usize) {
+    pub(crate) fn resolve_mouse_position(&self, position: Point<Pixels>) -> (usize, bool, usize) {
         // If the text is empty, always return 0
         if self.text.len() == 0 {
             return (0, false, 0);
@@ -12381,6 +12381,73 @@ mod tests {
             actual_cursors, expected_cursors,
             "Cursor mismatch:\nExpected: {expected_cursors:?}\nActual:   {actual_cursors:?}"
         );
+    }
+
+    /// Junction: answers every lookup with one definition.
+    struct OneDefinition;
+
+    impl crate::input::DefinitionProvider for OneDefinition {
+        fn definitions(
+            &self,
+            _: &Rope,
+            _: usize,
+            _: &mut Window,
+            _: &mut gpui::App,
+        ) -> gpui::Task<anyhow::Result<Vec<lsp_types::LocationLink>>> {
+            gpui::Task::ready(Ok(vec![lsp_types::LocationLink {
+                origin_selection_range: None,
+                target_uri: "file:///tmp/definition.rs".parse().unwrap(),
+                target_range: Default::default(),
+                target_selection_range: Default::default(),
+            }]))
+        }
+    }
+
+    /// Junction: Ctrl+click needs no hover link first, and a Ctrl-hover's
+    /// lookup survives the hover popup closing for the held modifier.
+    #[gpui::test]
+    fn test_ctrl_click_goes_to_the_definition(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let view = InputView::<EditorMode>::new(cx);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        let shown = Rc::new(Cell::new(0));
+        let count = shown.clone();
+        cx.update(|window, cx| {
+            view.input.update(cx, |state, cx| {
+                state.lsp_mut().definition_provider = Some(Rc::new(OneDefinition));
+                state.lsp_mut().show_document = Some(Rc::new(move |_, _, _| {
+                    count.set(count.get() + 1);
+                    true
+                }));
+                state.focus(window, cx);
+            });
+        });
+        setup_cursors(&mut cx, &view.input, "|abcd efgh");
+        let at = view.input.read_with(&cx, |state, _| {
+            let layout = state.last_layout.as_ref().unwrap();
+            let local = layout.lines[0]
+                .position_for_index(6, layout, false)
+                .unwrap();
+            state.last_bounds.unwrap().origin
+                + point(
+                    layout.line_number_width + local.x + px(0.5),
+                    layout.line_height * 0.5,
+                )
+        });
+        let ctrl = gpui::Modifiers::secondary_key();
+
+        cx.simulate_mouse_down(at, MouseButton::Left, ctrl);
+        cx.simulate_mouse_up(at, MouseButton::Left, ctrl);
+        cx.run_until_parked();
+        assert_eq!(shown.get(), 1);
+        view.input
+            .read_with(&cx, |state, _| assert_eq!(state.cursor(), 6));
+
+        cx.simulate_mouse_move(at, None, ctrl);
+        cx.run_until_parked();
+        view.input.read_with(&cx, |state, _| {
+            assert!(!state.extras.hover_definition.is_empty());
+        });
     }
 
     #[gpui::test]
