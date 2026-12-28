@@ -23,6 +23,10 @@ struct Kept {
     /// of it.
     copy: Box<str>,
     words: OnceCell<Words>,
+    /// Whether it writes a binding class's name at all.
+    names_binding: OnceCell<bool>,
+    /// The view binding each name of the text is declared as.
+    bindings: HashMap<String, Option<String>>,
 }
 
 /// Where each word of a text starts.
@@ -55,7 +59,7 @@ thread_local! {
 pub(super) struct Keeping<'a>(#[allow(dead_code)] super::kotlin_types::Keeping<'a>);
 
 pub(super) fn keep(text: &str) -> Keeping<'_> {
-    KEPT.set(Some(Kept { text: (text.as_ptr(), text.len()), files: HashMap::new(), around: HashMap::new(), brackets: OnceCell::new(), copy: text.into(), words: OnceCell::new() }));
+    KEPT.set(Some(Kept { text: (text.as_ptr(), text.len()), files: HashMap::new(), around: HashMap::new(), brackets: OnceCell::new(), copy: text.into(), words: OnceCell::new(), names_binding: OnceCell::new(), bindings: HashMap::new() }));
     Keeping(super::kotlin_types::keep(text))
 }
 
@@ -77,6 +81,31 @@ pub(super) fn read(path: &str, read: impl FnOnce() -> Option<String>) -> Option<
         }
     });
     text
+}
+
+/// What `find` tells about `text` naming a binding class: asked once while
+/// the text is kept, for every name of it asks.
+pub(super) fn names_binding(text: &str, find: impl FnOnce() -> bool) -> bool {
+    KEPT.with_borrow(|kept| match kept.as_ref().filter(|kept| kept.text == (text.as_ptr(), text.len())) {
+        Some(kept) => *kept.names_binding.get_or_init(find),
+        None => find(),
+    })
+}
+
+/// The view binding `name` is declared as in `text`, which `find` looks
+/// for: once, while the text is kept.
+pub(super) fn binding(text: &str, name: &str, find: impl FnOnce() -> Option<String>) -> Option<String> {
+    let here = |kept: &Kept| kept.text == (text.as_ptr(), text.len());
+    if let Some(known) = KEPT.with_borrow(|kept| kept.as_ref().filter(|kept| here(kept))?.bindings.get(name).cloned()) {
+        return known;
+    }
+    let found = find();
+    KEPT.with_borrow_mut(|kept| {
+        if let Some(kept) = kept.as_mut().filter(|kept| here(kept)) {
+            kept.bindings.insert(name.to_owned(), found.clone());
+        }
+    });
+    found
 }
 
 /// How many trees a [`KeepingTrees`] holds before starting over.

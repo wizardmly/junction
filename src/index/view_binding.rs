@@ -84,6 +84,15 @@ fn declared_binding<'a>(text: &'a str, name: &str) -> Option<&'a str> {
     found.iter().skip(1).flatten().next().map(|m| m.as_str())
 }
 
+/// Whether `text` writes a name like a binding class's, `XxxBinding`:
+/// prose such as "Data Binding" is none.
+fn names_a_binding(text: &str) -> bool {
+    text.match_indices("Binding").any(|(at, word)| {
+        let start = text[..at].char_indices().rev().take_while(|(_, c)| is_word_char(*c)).last().map_or(at, |(i, _)| i);
+        start < at && text[start..].starts_with(char::is_uppercase) && !text[at + word.len()..].starts_with(is_word_char)
+    })
+}
+
 /// The layout `binding` (`Xxx`) is generated from, and its variants.
 fn layouts<'a>(index: &'a ProjectIndex, root: &Path, from: &str, layout: &str) -> Vec<&'a str> {
     resource_files(index, root, from, "layout", layout)
@@ -93,8 +102,8 @@ fn layouts<'a>(index: &'a ProjectIndex, root: &Path, from: &str, layout: &str) -
 /// as one, or an `<include>`'s field of another's.
 fn receiver_layout(index: &ProjectIndex, root: &Path, path: &str, text: &str, range: std::ops::Range<usize>, depth: usize) -> Option<String> {
     let name = &text[range.clone()];
-    if let Some(binding) = declared_binding(text, name) {
-        return Some(layout_of_binding(binding));
+    if let Some(binding) = super::file_facts::binding(text, name, || declared_binding(text, name).map(str::to_owned)) {
+        return Some(layout_of_binding(&binding));
     }
     if depth >= 4 {
         return None;
@@ -132,7 +141,8 @@ fn views(index: &ProjectIndex, root: &Path, path: &str, layout: &str, field: &st
 /// go. `bare` also looks at names without a receiver, as in
 /// `with(binding) { titleText }`: for when nothing else declares them.
 pub fn at(index: &ProjectIndex, path: &str, text: &str, offset: usize, bare: bool) -> Vec<(String, Target)> {
-    if !text.contains("Binding") {
+    // Most files have no binding class: asked for every name, so told fast.
+    if !super::file_facts::names_binding(text, || names_a_binding(text)) {
         return Vec::new();
     }
     let root = index.root.clone();
@@ -190,6 +200,14 @@ pub fn usages(index: &ProjectIndex, root: &Path, name: &str, declarations: &[&st
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prose_names_no_binding_class() {
+        assert!(!names_a_binding("val text = \"Data Binding layout\" // Binding\nfun rebindings() {}\nval keyBinding = 1"));
+        assert!(!names_a_binding("class Bindings(val b: BindingAdapter)"));
+        assert!(names_a_binding("val b: ActivityMainBinding"));
+        assert!(names_a_binding("Data Binding: FragBinding.inflate(inflater)"));
+    }
 
     const LAYOUT: &str = "<LinearLayout>\n  <TextView android:id=\"@+id/title_text\" />\n  <include android:id=\"@+id/bar\" layout=\"@layout/view_bar\" />\n</LinearLayout>\n";
     const BAR: &str = "<FrameLayout>\n  <Button\n      android:id=\"@+id/closeButton\" />\n</FrameLayout>\n";
