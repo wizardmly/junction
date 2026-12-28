@@ -284,6 +284,7 @@ impl Workspace {
                         Some(line) => format!("{prefix}{}:{}", target.name, line + 1),
                         None => format!("{prefix}{}", target.name),
                     },
+                    deprecated: false,
                     detail: b.text.clone(),
                     icon: gpui_kit::component::Icon::new(crate::ui::as_icons::TW_BOOKMARKS),
                     target,
@@ -571,6 +572,7 @@ impl Workspace {
                 crate::ui::find_view::FoundItem {
                     detail: if typed { String::new() } else { m.target.label.split(" · ").next().unwrap_or_default().to_owned() },
                     title: text.unwrap_or_else(|| m.target.name.clone()),
+                    deprecated: m.deprecated,
                     icon: crate::ui::navigate::match_icon(&m),
                     target: m.target,
                 }
@@ -586,6 +588,7 @@ impl Workspace {
             items.push(crate::ui::find_view::FoundItem {
                 detail: format!("→{}", member.from),
                 title: member.text,
+                deprecated: member.m.deprecated,
                 icon: crate::ui::navigate::match_icon(&member.m),
                 target: member.m.target,
             });

@@ -104,6 +104,7 @@ pub fn choose_target(
                     Some(c) => format!("{c}.{name}"),
                     None => name,
                 },
+                deprecated: false,
                 detail: t.label.clone(),
                 icon: common::file_icon(&t.path),
                 target: t,
@@ -163,7 +164,7 @@ pub fn choose_symbol(
     let items: Vec<FoundItem> = targets
         .into_iter()
         .zip(&rows)
-        .map(|(t, r)| FoundItem { title: r.name.clone(), detail: r.package.clone().unwrap_or_default(), icon: r.icon.clone(), target: t })
+        .map(|(t, r)| FoundItem { title: r.name.clone(), deprecated: false, detail: r.package.clone().unwrap_or_default(), icon: r.icon.clone(), target: t })
         .collect();
     let n = items.len();
     // As wide as the rows: the name and package in the editor font, the
@@ -384,7 +385,7 @@ impl Render for ListPicker {
                     .child(common::icon(item.icon.clone()).text_color(palette.text_secondary))
                     .when(visibility_column, |el| el.child(div().w(px(16.)).flex_none().ml(px(-6.)).when_some(visibility(i), |el, v| el.child(common::icon(v)))))
                     // IntelliJ greys inherited members (NOT_USED_ELEMENT_ATTRIBUTES).
-                    .child(div().text_sm().whitespace_nowrap().when(inherited(i), |el| el.text_color(palette.text_secondary)).child(item.title.clone()))
+                    .child(div().text_sm().whitespace_nowrap().when(inherited(i), |el| el.text_color(palette.text_secondary)).when(item.deprecated, |el| el.line_through()).child(item.title.clone()))
                     .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_xs().text_color(palette.text_secondary).child(item.detail.clone()))
                     .when(!location.is_empty(), |el| {
                         el.child(div().flex_shrink(1.).min_w_0().max_w(px(360.)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_xs().text_color(palette.text_secondary).child(location))

@@ -107,6 +107,7 @@ impl FileEditor {
                     .map(|(target, body)| FoundItem {
                         // The declaration's line, as IntelliJ's usage view shows it.
                         title: body.lines().find(|l| !target.name.is_empty() && l.contains(target.name.as_str())).or(body.lines().next()).unwrap_or("").trim().to_owned(),
+                        deprecated: false,
                         detail: format!("{}:{}", target.path, target.line + 1),
                         icon: crate::ui::common::file_icon(&target.path),
                         target: target.clone(),

@@ -63,6 +63,7 @@ impl Workspace {
             .zip(&rows)
             .map(|(t, r)| crate::ui::find_view::FoundItem {
                 title: r.name.clone(),
+                deprecated: false,
                 detail: [r.package.clone().map(|p| format!("({p})")), Some(r.location.clone())].into_iter().flatten().collect::<Vec<_>>().join("  "),
                 icon: r.icon.clone(),
                 target: t.clone(),

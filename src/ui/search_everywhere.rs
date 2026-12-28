@@ -93,7 +93,7 @@ pub enum SeEvent {
 
 #[derive(Clone)]
 enum Kind {
-    Target { title: String, detail: String, right: String, icon: Icon, target: Target },
+    Target { title: String, deprecated: bool, detail: String, right: String, icon: Icon, target: Target },
     Action(usize),
     Text(TextMatch),
     Command(SeTab),
@@ -431,6 +431,7 @@ impl SearchEverywhere {
                     .zip(places)
                     .map(|(m, (package, place))| Kind::Target {
                         title: m.target.name.clone(),
+                        deprecated: m.deprecated,
                         detail: [package, m.target.container.clone()].into_iter().flatten().collect::<Vec<_>>().join("."),
                         right: place,
                         icon: match_icon(&m),
@@ -468,6 +469,7 @@ impl SearchEverywhere {
                         let dir = full.rsplit_once(['/', '\\']).map(|(d, _)| d.to_owned()).unwrap_or_default();
                         Kind::Target {
                             title: file.clone(),
+                            deprecated: false,
                             detail: dir,
                             right: String::new(),
                             icon: common::file_icon(&path),
@@ -487,6 +489,7 @@ impl SearchEverywhere {
                         let file = m.target.path.rsplit(['/', '\\']).next().unwrap_or(&m.target.path).to_owned();
                         Kind::Target {
                             title: m.target.name.clone(),
+                            deprecated: m.deprecated,
                             detail: match &m.target.container {
                                 Some(c) => format!("{c} · {}", m.target.label),
                                 None => m.target.label.clone(),
@@ -637,8 +640,8 @@ impl SearchEverywhere {
                 .rows
                 .iter()
                 .filter_map(|r| match &r.kind {
-                    Kind::Target { title, detail, icon, target, .. } => Some(FoundItem { title: title.clone(), detail: detail.clone(), icon: icon.clone(), target: target.clone() }),
-                    Kind::Text(m) => Some(FoundItem { title: m.text.clone(), detail: format!("{}:{}", m.path, m.line + 1), icon: common::file_icon(&m.path), target: target_of(m) }),
+                    Kind::Target { title, deprecated, detail, icon, target, .. } => Some(FoundItem { title: title.clone(), deprecated: *deprecated, detail: detail.clone(), icon: icon.clone(), target: target.clone() }),
+                    Kind::Text(m) => Some(FoundItem { title: m.text.clone(), deprecated: false, detail: format!("{}:{}", m.path, m.line + 1), icon: common::file_icon(&m.path), target: target_of(m) }),
                     _ => None,
                 })
                 .collect();
@@ -785,9 +788,9 @@ impl Render for SearchEverywhere {
                             let right = |text: String| div().flex_shrink_0().text_xs().text_color(palette.text_secondary).child(text);
                             let group_label = div().w(px(64.)).flex_shrink_0().text_xs().text_right().text_color(palette.text_secondary).child(if first { row.group.label() } else { "" });
                             match &row.kind {
-                                Kind::Target { title, detail, right: r, icon, .. } => base
+                                Kind::Target { title, deprecated, detail, right: r, icon, .. } => base
                                     .child(common::icon(icon.clone()).text_color(palette.text_secondary))
-                                    .child(div().whitespace_nowrap().child(title.clone()))
+                                    .child(div().whitespace_nowrap().when(*deprecated, |el| el.line_through()).child(title.clone()))
                                     .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_xs().text_color(palette.text_secondary).child(detail.clone()))
                                     .child(right(r.clone()))
                                     .when(all, |el| el.child(group_label)),

@@ -51,6 +51,8 @@ struct Node {
     visibility: Option<Icon>,
     /// A member property or field, which Show › Properties / Fields hides.
     property: bool,
+    /// Its name is struck through.
+    deprecated: bool,
     /// The supertype an inherited member comes from (Show › Inherited).
     from: Option<SharedString>,
     /// The lines it spans in the file, from its name's; none for an
@@ -303,7 +305,7 @@ impl StructureView {
             let property = is_property(self.kotlin, m.kind) && m.target.container.is_some();
             let end = ends.get(&(m.target.line, m.target.name.clone())).copied().unwrap_or(m.target.line);
             let span = Some((m.target.line, end.max(m.target.line)));
-            nodes.push(Node { icon: crate::ui::navigate::match_icon(&m), text: text.into(), key: key(&m.target), access, visibility: visibility(access, self.kotlin, self.jvm), property, from: None, span, parent: None, target: m.target, children });
+            nodes.push(Node { icon: crate::ui::navigate::match_icon(&m), text: text.into(), key: key(&m.target), access, visibility: visibility(access, self.kotlin, self.jvm), property, deprecated: m.deprecated, from: None, span, parent: None, target: m.target, children });
         }
         // Show › Inherited: under their type, after its own members.
         for member in inherited {
@@ -315,6 +317,7 @@ impl StructureView {
             nodes.push(Node {
                 icon: crate::ui::navigate::match_icon(&member.m),
                 text: member.text.into(),
+                deprecated: member.m.deprecated,
                 key,
                 access: member.access,
                 visibility: visibility(member.access, member.m.target.path.ends_with(".kt"), true),
@@ -539,6 +542,7 @@ impl StructureView {
                 let selected = self.selected == Some(row);
                 let expandable = self.has_children(row);
                 let collapsed = self.collapsed.contains(&self.row_key(row));
+                let deprecated = row.node.is_some_and(|n| self.nodes[n].deprecated);
                 let (icon, visibility, name, from): (Icon, Option<Icon>, SharedString, Option<SharedString>) = match row.node {
                     Some(n) => (self.nodes[n].icon.clone(), self.nodes[n].visibility.clone(), self.nodes[n].text.clone(), self.nodes[n].from.clone()),
                     None => {
@@ -575,7 +579,7 @@ impl StructureView {
                     .child(icon.xsmall())
                     // IntelliJ's RowIcon: the visibility right after the element's icon.
                     .when_some(visibility, |el, v| el.child(div().ml(px(-4.)).child(v.xsmall())))
-                    .child(div().when(inherited, |el| el.text_color(palette.text_secondary)).child(name))
+                    .child(div().when(inherited, |el| el.text_color(palette.text_secondary)).when(deprecated, |el| el.line_through()).child(name))
                     .children(from.map(|from| div().text_color(palette.text_secondary).child(from)))
                     .on_click(cx.listener(move |this, event: &gpui_kit::ClickEvent, window, cx| {
                         window.focus(&this.focus, cx);

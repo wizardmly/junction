@@ -40,6 +40,8 @@ use crate::ui::navigate::OpenTarget;
 #[derive(Clone)]
 pub struct FoundItem {
     pub title: String,
+    /// A deprecated declaration's title is struck through.
+    pub deprecated: bool,
     pub detail: String,
     pub icon: Icon,
     pub target: Target,
