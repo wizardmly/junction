@@ -19,16 +19,18 @@ use super::presentation::{CompletionText, completion_texts, squash};
 use super::store::{FileEntry, ProjectIndex};
 use super::symbols::{self, Symbol, SymbolKind};
 use super::overloads::{self, Scope};
-use super::{extensions, implicit_receivers, nested_types, sources};
+use super::{extensions, hierarchy, implicit_receivers, nested_types, sources};
 use crate::domain::{imports, java_in_kotlin};
 
-/// A name that means something deprecated.
+/// A name that means something deprecated, or that overrides it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeprecatedUse {
     pub range: Range<usize>,
     pub message: String,
     /// Kotlin's `DeprecationLevel.ERROR`, Java's `forRemoval`.
     pub error: bool,
+    /// The name of a declaration overriding something deprecated.
+    pub overrides: bool,
 }
 
 /// Those of the Kotlin or Java file at `path`, in order. `index` gives the
@@ -48,6 +50,9 @@ pub fn uses<'i, G: std::ops::Deref<Target = ProjectIndex>>(index: impl Fn() -> O
             out.push(found);
         }
     }
+    let index = index()?;
+    out.extend(finder.overridden(&index));
+    out.sort_by_key(|one| one.range.start);
     Some(out)
 }
 
@@ -150,10 +155,94 @@ impl<'a> Finder<'a> {
         if self.lang == Lang::Java && path == self.path && same_outermost(entry, symbol, self.text, range.start) {
             return None;
         }
-        if self.is_quiet(range.start, said.error) {
+        if self.is_quiet(range.start, said.error, false) {
             return None;
         }
-        Some(DeprecatedUse { range, message: said.message, error: said.error })
+        Some(DeprecatedUse { range, message: said.message, error: said.error, overrides: false })
+    }
+
+    /// The declarations that override something deprecated: the Kotlin
+    /// compiler's `OVERRIDE_DEPRECATION`, which an override that is
+    /// deprecated itself doesn't get, and the Java inspections' "Overrides
+    /// deprecated method", which by default leaves out an abstract one of a
+    /// class that isn't deprecated.
+    fn overridden(&mut self, index: &ProjectIndex) -> Vec<DeprecatedUse> {
+        let declared = symbols::declared(self.lang, self.text);
+        let mut out = Vec::new();
+        for symbol in &declared.symbols {
+            let member = matches!(symbol.kind, SymbolKind::Method | SymbolKind::Property) && symbol.container.is_some();
+            if !member || self.lang == Lang::Kotlin && symbol.deprecated {
+                continue;
+            }
+            let property = self.lang == Lang::Kotlin && symbol.kind == SymbolKind::Property;
+            if !self.named_deprecated(index, &symbol.name, property) {
+                continue;
+            }
+            let Some(at) = crate::domain::rename::offset_of(self.text, symbol.line, symbol.col) else { continue };
+            if self.lang == Lang::Kotlin && !self.says_override(at) {
+                continue;
+            }
+            let Some((_, targets)) = hierarchy::super_targets(index, self.path, self.text, &declared, symbol.line) else { continue };
+            let said = targets.iter().find_map(|target| {
+                let entry = index.file(&target.path)?;
+                let above = entry.symbols.iter().find(|s| s.line == target.line && s.col == target.col && s.deprecated)?;
+                self.override_of(index, &target.path, entry, above)
+            });
+            let Some(said) = said else { continue };
+            if !self.is_quiet(at, said.error, true) {
+                out.push(DeprecatedUse { range: at..at + symbol.name.len(), message: said.message, error: said.error, overrides: true });
+            }
+        }
+        out
+    }
+
+    /// Whether something deprecated has the name `word`, or for a property
+    /// the name of a Java getter of it.
+    fn named_deprecated(&self, index: &ProjectIndex, word: &str, property: bool) -> bool {
+        let any = |name: &str| index.symbols_named(name).any(|(_, e, s)| s.deprecated && matches!(e.lang, Lang::Kotlin | Lang::Java));
+        any(word) || property && java_in_kotlin::getters(word).iter().any(|getter| any(getter))
+    }
+
+    /// Whether the declaration named at `at` is written `override`.
+    fn says_override(&mut self, at: usize) -> bool {
+        let Some(tree) = self.tree() else { return false };
+        let declaration = std::iter::successors(tree.root_node().descendant_for_byte_range(at, at), |n| n.parent())
+            .find(|n| matches!(n.kind(), "function_declaration" | "property_declaration" | "class_parameter"));
+        let text = self.text;
+        declaration.is_some_and(|d| {
+            // A parameter's modifiers may stand in it unwrapped.
+            let head = modifiers(d).map_or_else(|| &text[d.start_byte()..at], |m| &text[m.byte_range()]);
+            head.split_whitespace().any(|word| word == "override")
+        })
+    }
+
+    /// What to say at an override of the deprecated `above`.
+    fn override_of(&mut self, index: &ProjectIndex, path: &str, entry: &FileEntry, above: &Symbol) -> Option<Said> {
+        let source = self.source(index, path, entry)?;
+        if self.lang == Lang::Kotlin {
+            let message = "This declaration overrides a deprecated member but is not marked as deprecated itself. Add the '@Deprecated' annotation or suppress the diagnostic.";
+            return Some(Said { message: message.to_owned(), error: false });
+        }
+        let class = above.container.clone()?;
+        let outer = class.rsplit('.').next().unwrap_or(&class);
+        if above.decl && !entry.symbols.iter().any(|s| s.kind.is_type() && s.name == outer && s.deprecated) {
+            return None;
+        }
+        let package = sources::package(&source.text).unwrap_or_default();
+        let class = if package.is_empty() { class } else { format!("{package}.{class}") };
+        let removal = entry.lang == Lang::Java && said_in_java(index, entry.lang, &source, above).is_some_and(|said| said.error);
+        let what = if removal { "method that is deprecated and marked for removal" } else { "deprecated method" };
+        Some(Said { message: format!("Overrides {what} in '{class}'"), error: removal })
+    }
+
+    /// The parsed file at `path`, read once.
+    fn source(&mut self, index: &ProjectIndex, path: &str, entry: &FileEntry) -> Option<Arc<Source>> {
+        if let Some(source) = self.files.get(path) {
+            return source.clone();
+        }
+        let source = index.read_text(path).and_then(|text| Some(Arc::new(Source { tree: symbols::parse(entry.lang, &text)?, text: text.to_string() })));
+        self.files.insert(path.to_owned(), source.clone());
+        source
     }
 
     /// Whether `word` at `at` is a type parameter of what is around it.
@@ -235,14 +324,7 @@ impl<'a> Finder<'a> {
         if let Some(known) = self.declared.get(&key) {
             return known.clone();
         }
-        let source = match self.files.get(path) {
-            Some(source) => source.clone(),
-            None => {
-                let source = index.read_text(path).and_then(|text| Some(Arc::new(Source { tree: symbols::parse(entry.lang, &text)?, text: text.to_string() })));
-                self.files.insert(path.to_owned(), source.clone());
-                source
-            }
-        };
+        let source = self.source(index, path, entry);
         let said = source.and_then(|source| match self.lang {
             Lang::Java => said_in_java(index, entry.lang, &source, symbol),
             _ => said_in_kotlin(entry, &source, symbol, property),
@@ -253,14 +335,15 @@ impl<'a> Finder<'a> {
 
     /// Whether the code at `at` asked not to be told: by an annotation, in
     /// Java also in what is deprecated itself.
-    fn is_quiet(&mut self, at: usize, error: bool) -> bool {
+    fn is_quiet(&mut self, at: usize, error: bool, overriding: bool) -> bool {
         let Some(tree) = self.tree() else { return false };
         let text = self.text;
         let suppresses = |words: &str| {
             let of = |ids: &[&str]| ids.iter().any(|id| words.to_ascii_lowercase().contains(&format!("\"{id}\"")));
             match self.lang {
                 Lang::Java if words.contains("SuppressWarnings") => of(&["all", if error { "removal" } else { "deprecation" }]),
-                Lang::Java => !error && symbols::deprecation(words).is_some(),
+                Lang::Java => !error && !overriding && symbols::deprecation(words).is_some(),
+                _ if overriding => words.contains("Suppress") && of(&["override_deprecation", "warnings"]),
                 _ => words.contains("Suppress") && (of(&[if error { "deprecation_error" } else { "deprecation" }]) || !error && of(&["warnings"])),
             }
         };
@@ -296,7 +379,7 @@ impl<'a> Finder<'a> {
             if name.is_some_and(|name| suppresses(&text[around.start_byte()..name.start_byte()])) {
                 return true;
             }
-            if self.lang == Lang::Java && !error && is_javadoc_deprecated(around, text) {
+            if self.lang == Lang::Java && !error && !overriding && is_javadoc_deprecated(around, text) {
                 return true;
             }
             node = around.parent();
@@ -622,6 +705,18 @@ mod tests {
     const OLD: &str = "package a\n\n@Deprecated(\"Use area()\", ReplaceWith(\"area()\"))\nfun size(width: Int, height: Int = 1): Int = width\n@Deprecated(\"Gone.\", level = DeprecationLevel.ERROR)\nfun gone() = 1\n@Deprecated(message = \"Old \" + \"one\")\nclass Figure(val name: String)\n\
                        class Shape {\n    @Deprecated(\"\")\n    var label: String = \"\"\n    @Deprecated(\"Not said\", level = DeprecationLevel.HIDDEN)\n    fun hidden() {}\n    fun size() = 1\n}\n@Deprecated(\"x\")\nfun String.cut(): String = this\n";
     const JAVA: &str = "package a;\n\npublic class Old {\n    /** @deprecated since long */\n    public String getName() { return \"\"; }\n    @Deprecated(since = \"9\", forRemoval = true)\n    public Old(int i, String s) {}\n    @Deprecated\n    public static int COUNT = 1;\n    @Deprecated(since = \"3\")\n    public static <T> void run(java.util.List<T> list, Old[] old, int... more) {}\n}\n";
+
+    #[test]
+    fn overriding_something_deprecated_is_told() {
+        let base = "package a\n\nabstract class Base {\n    @Deprecated(\"x\")\n    open fun old() {}\n    @Deprecated(\"x\")\n    open val size: Int = 0\n    @Deprecated(\"x\")\n    abstract fun gone()\n    open fun fine() {}\n}\n";
+        let kotlin = "package a\n\nclass Sub : Base() {\n    override fun old() {}\n    override val size: Int = 1\n    @Deprecated(\"x\")\n    override fun gone() {}\n    override fun fine() {}\n}\nclass Quiet : Base() {\n    @Suppress(\"OVERRIDE_DEPRECATION\")\n    override fun old() {}\n    override fun gone() {}\n}\n";
+        let message = "This declaration overrides a deprecated member but is not marked as deprecated itself. Add the '@Deprecated' annotation or suppress the diagnostic.";
+        assert_eq!(said(&[("a/Base.kt", base), ("a/Sub.kt", kotlin)]), [format!("old {message}"), format!("size {message}"), format!("gone {message}")]);
+
+        let old = "package a;\n\npublic abstract class Old {\n    @Deprecated\n    public void old() {}\n    @Deprecated(forRemoval = true)\n    public void gone() {}\n    @Deprecated\n    public abstract void later();\n}\n";
+        let java = "package a;\n\nclass Sub extends Old {\n    @Deprecated\n    public void old() {}\n    public void gone() {}\n    public void later() {}\n}\n@SuppressWarnings(\"deprecation\")\nclass Quiet extends Old {\n    public void old() {}\n    public void later() {}\n}\n";
+        assert_eq!(said(&[("a/Old.java", old), ("a/Sub.java", java)]), ["old Overrides deprecated method in 'a.Old'", "!gone Overrides method that is deprecated and marked for removal in 'a.Old'"]);
+    }
 
     #[test]
     fn kotlin_says_what_its_compiler_says() {

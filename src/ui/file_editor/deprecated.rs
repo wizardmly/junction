@@ -68,7 +68,7 @@ impl FileEditor {
                 end: pos(&text, one.range.end),
                 severity: if one.error { Severity::Error } else { Severity::Warning },
                 message: one.message.clone(),
-                origin: if kotlin && !one.error { Origin::Deprecated } else { Origin::Inspection },
+                origin: if kotlin && !one.error && !one.overrides { Origin::Deprecated } else { Origin::Inspection },
                 fix: None,
             })
             .collect();
@@ -83,7 +83,7 @@ impl FileEditor {
         self.deprecated.drawn = self.strikes(cx);
         // `DEPRECATED_ATTRIBUTES`.
         let struck = self.deprecated.drawn.filter(|_| !self.path.ends_with(".java")).map(|dark| StrikethroughStyle { thickness: px(1.), color: Some(rgb(if dark { 0xbcbec4 } else { 0x404040 }).into()) });
-        let style = |one: &DeprecatedUse| HighlightStyle { strikethrough: struck.filter(|_| !one.error), ..Default::default() };
+        let style = |one: &DeprecatedUse| HighlightStyle { strikethrough: struck.filter(|_| !one.error && !one.overrides), ..Default::default() };
         self.deprecated.found.iter().map(|one| TextDecoration::new(one.range.clone(), style(one))).collect()
     }
 }
