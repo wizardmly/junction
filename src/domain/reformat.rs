@@ -7560,7 +7560,8 @@ fn normalize(line: &str, info: &Line, lead: usize, flavor: Flavor, closes_header
                 // Before Keywords off: `}else`.
                 let word: String = chars[m..].iter().take_while(|(j, ch)| is_code(*j) && ch.is_alphanumeric()).map(|(_, ch)| *ch).collect();
                 let brace_keyword = out.ends_with('}') && !spaces.before_keyword(&word, kotlin);
-                if m < chars.len() && !(following_code && matches!(following, Some(',' | ';' | ')' | ']'))) && !(after_open && following_code) && !(after_comma && following_code) && !keyword_paren && !brace_keyword {
+                let for_part = flavor == Flavor::Java && out.ends_with(';') && matches!(following, Some(';' | ')')) && in_for_header(&out);
+                if m < chars.len() && (for_part || !(following_code && matches!(following, Some(',' | ';' | ')' | ']')))) && !(after_open && following_code) && !(after_comma && following_code) && !keyword_paren && !brace_keyword {
                     push_space(&mut out);
                 }
                 k = m;
@@ -7639,6 +7640,10 @@ fn normalize(line: &str, info: &Line, lead: usize, flavor: Flavor, closes_header
                 ternaries -= 1;
                 let [_, _, before, after] = spaces.ternary;
                 spaced_operator(&mut out, &chars, &mut k, &is_code, ":", before, after);
+                continue;
+            }
+            ':' if flavor == Flavor::Java && out.trim_start().starts_with("assert ") && !out.ends_with(':') && next.is_none_or(|(_, ch)| ch != ':') => {
+                spaced_operator(&mut out, &chars, &mut k, &is_code, ":", true, true);
                 continue;
             }
             '}' => {
@@ -7723,6 +7728,38 @@ fn normalize(line: &str, info: &Line, lead: usize, flavor: Flavor, closes_header
                 continue;
             }
             // `->`: a lambda's, a `when` branch's, a function type's.
+            // Java's `for (;;)` header: a space after its `;`.
+            ';' if flavor == Flavor::Java && next.is_some_and(|(j, ch)| is_code(j) && !matches!(ch, ' ' | '\t' | ';' | ')')) && in_for_header(&out) => {
+                out.push_str("; ");
+            }
+            // Java's shifts (`>>` that closes type arguments stays).
+            '<' | '>' if flavor == Flavor::Java && next_code(1) == Some(c) && (c == '<' || angle_depth(&out) == 0) => {
+                let op = match (c, next_code(2)) {
+                    ('>', Some('>')) if next_code(3) == Some('=') => ">>>=",
+                    ('>', Some('>')) => ">>>",
+                    ('>', Some('=')) => ">>=",
+                    ('>', _) => ">>",
+                    (_, Some('=')) => "<<=",
+                    _ => "<<",
+                };
+                let spaced = !op.ends_with('=') || spaces.around_assignment;
+                spaced_operator(&mut out, &chars, &mut k, &is_code, op, spaced, spaced);
+                continue;
+            }
+            // Java's binary `|`, `&`, `^` (`catch (A | B e)`, `<T extends A & B>`).
+            '|' | '&' | '^' if flavor == Flavor::Java && next_code(1) != Some(c) && next_code(1) != Some('=') && !out.ends_with(c) && out.trim_end().ends_with(|p: char| p.is_alphanumeric() || matches!(p, '_' | ')' | ']' | '"' | '\'' | '>')) => {
+                let op = match c {
+                    '|' => "|",
+                    '&' => "&",
+                    _ => "^",
+                };
+                spaced_operator(&mut out, &chars, &mut k, &is_code, op, true, true);
+                continue;
+            }
+            '^' if flavor == Flavor::Java && next_code(1) == Some('=') => {
+                spaced_operator(&mut out, &chars, &mut k, &is_code, "^=", spaces.around_assignment, spaces.around_assignment);
+                continue;
+            }
             '-' if flavor != Flavor::Groovy && next_code(1) == Some('>') && !out.ends_with('-') => {
                 let (before, after) = arrow_spaces(&out, kotlin, spaces);
                 while out.ends_with(' ') {
@@ -7885,6 +7922,8 @@ fn java_within(line: &str, spaces: &Spaces) -> String {
     let mut open: Vec<(usize, Option<Within>)> = Vec::new();
     let mut after_open: Vec<Option<bool>> = vec![None; chars.len()];
     let mut before_close: Vec<Option<bool>> = vec![None; chars.len()];
+    // A cast's `)`: a space follows (`SPACE_AFTER_TYPE_CAST`).
+    let mut after_cast = vec![false; chars.len()];
     let mut last_closed: Option<Within> = None;
     // Type arguments and parameters: `List< String >`, not `a < b`.
     for (i, &c) in chars.iter().enumerate() {
@@ -7987,6 +8026,8 @@ fn java_within(line: &str, spaces: &Spaces) -> String {
                     let named = simple.rsplit('.').next().is_some_and(|n| n.starts_with(|c: char| c.is_uppercase())) && simple.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | '$'));
                     if !(primitive || named && next.is_some_and(|n| n.is_alphanumeric() || matches!(n, '_' | '(' | '"' | '\'' | '!' | '~'))) {
                         kind = Within::Grouping;
+                    } else {
+                        after_cast[i] = true;
                     }
                 }
                 if empty {
@@ -8017,7 +8058,9 @@ fn java_within(line: &str, spaces: &Spaces) -> String {
     let mut k = 0;
     while k < chars.len() {
         let c = chars[k];
-        if let Some(on) = before_close[k] {
+        // An empty last `for` part keeps its space: `; )`.
+        let empty_part = c == ')' && out.trim_end().ends_with(';');
+        if let Some(on) = before_close[k].filter(|_| !empty_part) {
             while out.ends_with(' ') {
                 out.pop();
             }
@@ -8027,6 +8070,9 @@ fn java_within(line: &str, spaces: &Spaces) -> String {
         }
         out.push(c);
         k += 1;
+        if after_cast[k - 1] && chars.get(k).is_some_and(|c| *c != ' ') {
+            out.push(' ');
+        }
         if let Some(on) = after_open[k - 1] {
             let mut m = k;
             while chars.get(m) == Some(&' ') {
@@ -8061,7 +8107,8 @@ fn paren_kind(before: &str) -> Within {
         // `new ArrayList<>(`, `new Foo<Bar>(`.
         return Within::MethodCall;
     }
-    if word.is_empty() || !before.ends_with(|c: char| c.is_alphanumeric() || c == '_' || c == '$') {
+    // After a keyword (`return (int) x`) it's a cast or grouping, no call's.
+    if word.is_empty() || matches!(word, "return" | "throw" | "case" | "else" | "yield" | "assert" | "do") || !before.ends_with(|c: char| c.is_alphanumeric() || c == '_' || c == '$') {
         return Within::Cast;
     }
     let head = before[..before.len() - word.len()].trim_end();
@@ -8153,7 +8200,7 @@ fn simple_brace(before: &str) -> bool {
 fn unary(chars: &[(usize, char)], k: usize, is_code: &dyn Fn(usize) -> bool, out: &str, kotlin: bool) -> Option<(&'static str, bool)> {
     let c = chars[k].1;
     let next = chars.get(k + 1).filter(|(j, _)| is_code(*j)).map(|(_, ch)| *ch);
-    let before = out.trim_end();
+    let before = without_trailing_comments(out);
     let last = before.chars().last();
     let word = last_word(before);
     let keyword = keyword_before_sign(before, word, kotlin);
@@ -8234,7 +8281,7 @@ fn arithmetic(chars: &[(usize, char)], k: usize, is_code: &dyn Fn(usize) -> bool
     if next == Some('=') || (matches!(c, '+' | '-') && (next == Some(c) || at(-1) == Some(c))) || (c == '-' && next == Some('>')) {
         return false;
     }
-    let before = out.trim_end();
+    let before = without_trailing_comments(out);
     let Some(last) = before.chars().last() else { return false };
     if !(last.is_alphanumeric() || matches!(last, '_' | ')' | ']' | '"' | '\'' | '`')) {
         return false;
@@ -8251,6 +8298,15 @@ fn arithmetic(chars: &[(usize, char)], k: usize, is_code: &dyn Fn(usize) -> bool
     !(last == ')' && sign_after_paren(before))
 }
 
+/// `out` without the block comments it ends with.
+fn without_trailing_comments(out: &str) -> &str {
+    let mut text = out.trim_end();
+    while let Some(at) = text.strip_suffix("*/").and_then(|t| t.rfind("/*")) {
+        text = text[..at].trim_end();
+    }
+    text
+}
+
 /// Whether Java's `?` at `k` is a ternary's, not a wildcard's (`<?>`,
 /// `<? extends T>`, `Map<?, ?>`).
 fn ternary_question(chars: &[(usize, char)], k: usize, is_code: &dyn Fn(usize) -> bool, out: &str) -> bool {
@@ -8261,6 +8317,36 @@ fn ternary_question(chars: &[(usize, char)], k: usize, is_code: &dyn Fn(usize) -
     let after: String = chars[k + 1..].iter().take_while(|(j, _)| is_code(*j)).map(|(_, ch)| *ch).collect();
     let after = after.trim_start();
     !(after.starts_with('>') || after.starts_with(',') || after.starts_with("extends") || after.starts_with("super"))
+}
+
+/// Whether `out` ends inside the parentheses of a `for (…)`.
+fn in_for_header(out: &str) -> bool {
+    let Some(at) = out.rmatch_indices("for").map(|(at, _)| at).find(|&at| {
+        !out[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_') && out[at + 3..].trim_start().starts_with('(')
+    }) else {
+        return false;
+    };
+    out[at..].chars().fold(0i32, |depth, c| match c {
+        '(' => depth + 1,
+        ')' => depth - 1,
+        _ => depth,
+    }) > 0
+}
+
+/// How many type argument lists `out` ends inside: its `<`s not closed yet.
+fn angle_depth(out: &str) -> usize {
+    let mut depth = 0usize;
+    let mut previous = ' ';
+    for c in out.chars() {
+        match c {
+            '<' if previous != '<' => depth += 1,
+            '<' => depth = depth.saturating_sub(1),
+            '>' if previous != '-' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        previous = c;
+    }
+    depth
 }
 
 /// `op` at `k`, the spaces around it as `before` / `after` say; `k`
@@ -8504,7 +8590,7 @@ fn comparison(chars: &[(usize, char)], k: usize, is_code: &dyn Fn(usize) -> bool
 fn operator(chars: &[(usize, char)], k: usize, is_code: &dyn Fn(usize) -> bool) -> Option<&'static str> {
     let at = |n: usize| chars.get(k + n).filter(|(j, _)| is_code(*j)).map(|(_, c)| *c);
     let prev = k.checked_sub(1).and_then(|p| chars.get(p)).filter(|(j, _)| is_code(*j)).map(|(_, c)| *c);
-    const OPS: &[&str] = &["===", "!==", "==", "!=", "+=", "-=", "*=", "/=", "%=", "&&", "||", "="];
+    const OPS: &[&str] = &["===", "!==", "==", "!=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "&&", "||", "="];
     for op in OPS {
         let matches = op.chars().enumerate().all(|(n, c)| at(n) == Some(c));
         if !matches {
@@ -8792,6 +8878,25 @@ mod tests {
         assert_eq!(kt("abstract class B<E : Any>():"), "abstract class B<E : Any>() :");
         assert_eq!(kt("run(object:Runnable { })"), "run(object : Runnable { })");
         assert_eq!(kt("class A(\nval x: Int\n): Base() {\n}\nfun f(\na: Int\n) : String {\n}"), "class A(\n    val x: Int\n) : Base() {\n}\n\nfun f(\n    a: Int\n): String {\n}");
+    }
+
+    #[test]
+    fn java_bitwise_shift_semicolon_cast() {
+        assert_eq!(java("for (int i=0;i<10;i++){}"), "for (int i = 0; i < 10; i++) {}");
+        assert_eq!(java("for(;;){}"), "for (;;) {}");
+        assert_eq!(java("catch (Exception|Error e) {}"), "catch (Exception | Error e) {}");
+        assert_eq!(java("x=a&b|c^d;"), "x = a & b | c ^ d;");
+        assert_eq!(java("x|=a;y&=b;z^=c;"), "x |= a;y &= b;z ^= c;");
+        assert_eq!(java("x=y<<2;z=y>>3;w=y>>>4;y<<=1;y>>=2;y>>>=3;"), "x = y << 2;z = y >> 3;w = y >>> 4;y <<= 1;y >>= 2;y >>>= 3;");
+        assert_eq!(java("List<List<String>> a; Map<K,Set<V>> m=null;"), "List<List<String>> a; Map<K, Set<V>> m = null;");
+        assert_eq!(java("if (a&&b||c) {}"), "if (a && b || c) {}");
+        assert_eq!(java("Object o=(Object)x; int n=(int)-y;"), "Object o = (Object) x; int n = (int) -y;");
+        assert_eq!(java("s = \"a|b;c<<d\"; // e|f"), "s = \"a|b;c<<d\"; // e|f");
+        assert_eq!(java("for (int i=6; ; i++) {} for (Iterator it=a(); it.hasNext(); ) {}"), "for (int i = 6; ; i++) {} for (Iterator it = a(); it.hasNext(); ) {}");
+        assert_eq!(java("return (int)x; throw (Error)e; return (a+b);"), "return (int) x; throw (Error) e; return (a + b);");
+        assert_eq!(java("assert x>0:\"neg\";"), "assert x > 0 : \"neg\";");
+        assert_eq!(java("int n = 5 /* a */+10 /* b */- 1;"), "int n = 5 /* a */ + 10 /* b */ - 1;");
+        assert_eq!(kt("val x = a as Any; fun <T> f(t: T & Any) {}"), "val x = a as Any; fun <T> f(t: T & Any) {}");
     }
 
     #[test]
