@@ -48,8 +48,7 @@ pub fn dependencies(index: &ProjectIndex, files: &[String], read: &dyn Fn(&str) 
         let words: HashSet<&str> = text
             .lines()
             .filter(|l| !(l.trim_start().starts_with("import ") || l.trim_start().starts_with("package ")))
-            .flat_map(|l| l.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$')))
-            .filter(|w| !w.is_empty())
+            .flat_map(|l| imports::mentioned_names(if file.ends_with(".java") { imports::ImportStyle::Java } else { imports::ImportStyle::Kotlin }, l))
             .collect();
         let mut project = BTreeSet::new();
         let mut libraries = BTreeSet::new();

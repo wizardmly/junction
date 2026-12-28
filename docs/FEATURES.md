@@ -689,7 +689,7 @@ Linux 实测（Xvfb，示例 Gradle 项目）：类 `Calc` 改为 `Calculator`�
 | 功能 | 状态 |
 |---|---|
 | Java / Kotlin 文件里 Ctrl+Alt+O（Find Action 里也能找到 “Optimize Imports”），可 Ctrl+Z 一步撤销，光标留在原来的代码上 | ✅ |
-| 删掉文件里没用到的 import、重复的 import、本包的 import、Java 的 `java.lang.*` 单类 import；`*` 导入保留；Kotlin 运算符和委托函数（`getValue`、`setValue`、`plus`、`invoke`、`contains` 等）不写名字也会用到，保留；`import a.B as C` 按别名判断 | ✅ |
+| 删掉文件里没用到的 import、重复的 import、本包的 import、Java 的 `java.lang.*` 单类 import；`*` 导入保留；Kotlin 运算符和委托函数（`getValue`、`setValue`、`plus`、`invoke`、`contains` 等）不写名字也会用到，保留；`import a.B as C` 按别名判断。只在 Kotlin 字符串模板 `"$NAME"` 里用到的、反引号名字（`` `when` ``）的、解构用的 `componentN` 和 Gradle 的 `org.gradle.kotlin.dsl.assign` 也算用到（2026-12-28 修） | ✅ |
 | 按 IntelliJ 默认代码风格排序：Kotlin 为其他、`java.*`、`javax.*`、`kotlin.*`、别名导入，组间不空行；Java 为其他，空行，`javax.*` 与 `java.*`，空行，`import static` | ✅ |
 | 结果用提示显示：“Removed 3 unused imports”、“Rearranged imports”、“Unused imports not found” | ✅ |
 | Project 窗口对目录批量优化（2026-10-21，见第 11 节 Project 窗口右键） | ✅ |
