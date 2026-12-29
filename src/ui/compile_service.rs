@@ -3,7 +3,7 @@
 //! editors, and the status for the status bar. Composition root of the
 //! compile-on-save use case over the Gradle adapter.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Global};
@@ -29,6 +29,9 @@ pub struct CompileService {
     /// Module directories compiling now, and those saved again meanwhile.
     running: HashSet<PathBuf>,
     again: HashSet<PathBuf>,
+    /// The failure without a location last told of, by module directory:
+    /// the same one again says nothing new.
+    failed: HashMap<PathBuf, String>,
     /// What the language servers report, by file (open or not).
     server: Vec<(PathBuf, Vec<Problem>)>,
 }
@@ -112,10 +115,13 @@ impl CompileService {
                 this.running.remove(&module.dir);
                 let failed_quietly = !report.succeeded && report.problems.is_empty();
                 this.store.replace_under(&module.dir, report.problems);
-                if failed_quietly {
-                    let tail: Vec<&str> = report.output.lines().filter(|l| !l.trim().is_empty()).collect();
-                    let tail = tail[tail.len().saturating_sub(12)..].join("\n");
-                    cx.emit(CompileEvent::Failed { module: module.path.clone(), build_root: module.build_root.clone(), output: tail });
+                if !failed_quietly {
+                    this.failed.remove(&module.dir);
+                } else {
+                    let output = crate::domain::build::failure_message(&report.output);
+                    if this.failed.insert(module.dir.clone(), output.clone()).as_ref() != Some(&output) {
+                        cx.emit(CompileEvent::Failed { module: module.path.clone(), build_root: module.build_root.clone(), output });
+                    }
                 }
                 cx.emit(CompileEvent::ProblemsChanged);
                 cx.emit(CompileEvent::Status);
