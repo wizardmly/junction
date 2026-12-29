@@ -24,7 +24,7 @@ pub const MIN_SCOPE_LINES: u32 = 5;
 /// The file's scopes, sorted by line, at most one per line (the outer
 /// one), each at least [`MIN_SCOPE_LINES`] long.
 pub fn scopes(lang: Lang, text: &str) -> Vec<Scope> {
-    let mut out: Vec<Scope> = symbols::extract(lang, text).into_iter().map(|s| Scope { line: s.line, end: s.end_line }).collect();
+    let mut out: Vec<Scope> = symbols::extract_shared(lang, text).iter().map(|s| Scope { line: s.line, end: s.end_line }).collect();
     let extra: &[&str] = match lang {
         Lang::Java => &["lambda_expression", "object_creation_expression"],
         Lang::Kotlin => &["lambda_literal", "anonymous_function", "object_literal", "getter", "setter"],

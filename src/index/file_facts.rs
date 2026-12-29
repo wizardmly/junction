@@ -27,6 +27,17 @@ struct Kept {
     names_binding: OnceCell<bool>,
     /// The view binding each name of the text is declared as.
     bindings: HashMap<String, Option<String>>,
+    hash: OnceCell<u64>,
+    /// Whether the text has each of these in it.
+    has: HashMap<Box<str>, bool>,
+    facts: Vec<Rc<FileFacts>>,
+}
+
+impl Kept {
+    /// Whether `text` is the very text kept, not a copy or a part of it.
+    fn is(&self, text: &str) -> bool {
+        self.text == (text.as_ptr(), text.len())
+    }
 }
 
 /// Where each word of a text starts.
@@ -59,7 +70,7 @@ thread_local! {
 pub(super) struct Keeping<'a>(#[allow(dead_code)] super::kotlin_types::Keeping<'a>);
 
 pub(super) fn keep(text: &str) -> Keeping<'_> {
-    KEPT.set(Some(Kept { text: (text.as_ptr(), text.len()), files: HashMap::new(), around: HashMap::new(), brackets: OnceCell::new(), copy: text.into(), words: OnceCell::new(), names_binding: OnceCell::new(), bindings: HashMap::new() }));
+    KEPT.set(Some(Kept { text: (text.as_ptr(), text.len()), files: HashMap::new(), around: HashMap::new(), brackets: OnceCell::new(), copy: text.into(), words: OnceCell::new(), names_binding: OnceCell::new(), bindings: HashMap::new(), hash: OnceCell::new(), has: HashMap::new(), facts: Vec::new() }));
     Keeping(super::kotlin_types::keep(text))
 }
 
@@ -89,6 +100,30 @@ pub(super) fn names_binding(text: &str, find: impl FnOnce() -> bool) -> bool {
     KEPT.with_borrow(|kept| match kept.as_ref().filter(|kept| kept.text == (text.as_ptr(), text.len())) {
         Some(kept) => *kept.names_binding.get_or_init(find),
         None => find(),
+    })
+}
+
+/// [`super::store::text_hash`] of `text`, worked out once for the kept one.
+pub(super) fn hash(text: &str) -> u64 {
+    KEPT.with_borrow(|kept| match kept.as_ref().filter(|kept| kept.is(text)) {
+        Some(kept) => *kept.hash.get_or_init(|| super::store::text_hash(text)),
+        None => super::store::text_hash(text),
+    })
+}
+
+/// `text.contains(needle)`, looked for once in the kept text: it is asked
+/// for every name, and a big file takes long to go through each time.
+pub(super) fn contains(text: &str, needle: &str) -> bool {
+    KEPT.with_borrow_mut(|kept| match kept.as_mut().filter(|kept| kept.is(text)) {
+        Some(kept) => match kept.has.get(needle) {
+            Some(has) => *has,
+            None => {
+                let has = text.contains(needle);
+                kept.has.insert(needle.into(), has);
+                has
+            }
+        },
+        None => text.contains(needle),
     })
 }
 
@@ -181,7 +216,7 @@ pub(super) fn words(text: &str, name: &str) -> Option<Rc<[usize]>> {
         return None;
     }
     KEPT.with_borrow(|kept| {
-        let kept = kept.as_ref().filter(|kept| *kept.copy == *text)?;
+        let kept = kept.as_ref().filter(|kept| kept.is(text) || *kept.copy == *text)?;
         let words = kept.words.get_or_init(|| Words::of(text));
         Some(words.0.get(name).cloned().unwrap_or_else(|| Rc::from([])))
     })
@@ -262,7 +297,12 @@ pub(super) fn of(lang: Lang, text: &str) -> Rc<FileFacts> {
     thread_local! {
         static LAST: RefCell<Option<Rc<FileFacts>>> = const { RefCell::new(None) };
     }
-    LAST.with(|last| {
+    // The kept text's are had without comparing the two.
+    let kept = KEPT.with_borrow(|kept| kept.as_ref().filter(|kept| kept.is(text))?.facts.iter().find(|facts| facts.lang == lang).cloned());
+    if let Some(facts) = kept {
+        return facts;
+    }
+    let facts = LAST.with(|last| {
         let mut last = last.borrow_mut();
         if let Some(facts) = last.as_ref().filter(|facts| facts.lang == lang && facts.text == text) {
             return facts.clone();
@@ -270,7 +310,13 @@ pub(super) fn of(lang: Lang, text: &str) -> Rc<FileFacts> {
         let facts = Rc::new(FileFacts { lang, text: text.to_owned(), hints: OnceCell::new(), prose: OnceCell::new(), words: OnceCell::new(), header: OnceCell::new(), scopes: OnceCell::new() });
         *last = Some(facts.clone());
         facts
-    })
+    });
+    KEPT.with_borrow_mut(|kept| {
+        if let Some(kept) = kept.as_mut().filter(|kept| kept.is(text)) {
+            kept.facts.push(facts.clone());
+        }
+    });
+    facts
 }
 
 impl FileFacts {
@@ -296,5 +342,28 @@ impl FileFacts {
     /// Whether `word` is somewhere in the text, as a whole word.
     pub fn mentions(&self, word: &str) -> bool {
         self.words.get_or_init(|| self.text.split(|c| !nav::is_word_char(c)).filter(|w| !w.is_empty()).map(Into::into).collect()).contains(word)
+    }
+}
+
+#[cfg(test)]
+mod kept_text_tests {
+    use super::*;
+
+    #[test]
+    fn what_is_asked_of_the_kept_text_is_its_own() {
+        let first = String::from("package a\nfun f() = x is Y\n");
+        {
+            let _keeping = keep(&first);
+            assert!(contains(&first, " is ") && contains(&first, " is "));
+            assert!(!contains(&first[..10], " is "), "a part isn't the text");
+            assert_eq!(hash(&first), super::super::store::text_hash(&first));
+            assert_eq!(of(Lang::Kotlin, &first).header().package, "a");
+            assert!(Rc::ptr_eq(&of(Lang::Kotlin, &first), &of(Lang::Kotlin, &first)));
+        }
+        let second = String::from("package b\nfun g() = 1\n");
+        let _keeping = keep(&second);
+        assert!(!contains(&second, " is "));
+        assert_eq!(hash(&second), super::super::store::text_hash(&second));
+        assert_eq!(of(Lang::Kotlin, &second).header().package, "b");
     }
 }

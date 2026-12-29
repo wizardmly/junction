@@ -928,7 +928,7 @@ pub(super) fn receiver_type(index: &ProjectIndex, lang: Lang, text: &str, start:
 /// (`&&`-joined conditions too), the right of `name is T &&`, or after an
 /// `if (name !is T) return` in the block. The type as written (`FeedState.Success`).
 pub(super) fn smart_cast(text: &str, at: usize, name: &str) -> Option<String> {
-    if !text.contains(" is ") && !text.contains("!is ") || !name.chars().all(is_word_char) {
+    if !super::file_facts::contains(text, " is ") && !super::file_facts::contains(text, "!is ") || !name.chars().all(is_word_char) {
         return None;
     }
     // It is checked, or the subject of a `when`.
@@ -1639,7 +1639,7 @@ pub(super) fn in_jvm_package(path: &str, package: &str) -> bool {
 /// `import a.b.Name as word`: the `Name` of that package.
 fn aliased_import(index: &ProjectIndex, text: &str, word: &str, start: usize) -> Vec<Target> {
     // Most files have no alias at all; `x.word` is a member's name.
-    if !text.contains(" as ") || text[..start].trim_end().ends_with('.') {
+    if !super::file_facts::contains(text, " as ") || text[..start].trim_end().ends_with('.') {
         return Vec::new();
     }
     let facts = super::file_facts::of(Lang::Kotlin, text);
