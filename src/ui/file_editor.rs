@@ -4214,6 +4214,8 @@ impl Render for FileEditor {
             None => self.library_title(cx).unwrap_or_else(|| self.path.clone()),
         };
         let annotated = self.annotation.is_some();
+        // IntelliJ has no Git group for a file outside version control.
+        let versioned = self.repository.is_versioned() && !crate::index::store::ProjectIndex::is_external(&self.path);
         let gutter_click = self.gutter_click.clone();
         let gutter_line = self.gutter_line.clone();
         // The context menu's Run / Debug of the test at the caret.
@@ -4742,8 +4744,8 @@ impl Render for FileEditor {
                                 .separator()
                                 .menu("Open on GitHub / GitLab", Box::new(OpenOnHosting))
                                 .menu("Create Gist…", Box::new(CreateGist));
-                            menu.submenu("Git", git)
-                                .submenu(
+                            let menu = if versioned { menu.submenu("Git", git) } else { menu };
+                            menu.submenu(
                                     "Local History",
                                     NativeMenu::new()
                                         .menu("Show History", Box::new(crate::ui::workspace::ShowLocalHistory))

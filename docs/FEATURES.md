@@ -259,6 +259,7 @@
 | 改过文件后的具名实参补全（2026-12-29） | M7 | ✅（文件有没保存的改动时，调用同文件里的函数照样给出 `name =` 建议。Linux 实测） |
 | 不在 git 里的项目也能改名、查引用（2026-12-29） | M7 | ✅（项目不是 git 仓库或没装 git 时，Rename、Find Usages 等照样能用；中文名文件里的引用不再漏。Linux 实测，Windows 需验证） |
 | 编辑器里的 TODO 高亮（2026-12-29） | M7 | ✅（注释里的 `TODO` / `FIXME` 按 `TODO_DEFAULT_ATTRIBUTES` 画成斜体绿色（浅色主题蓝色），多缩进一级的后续注释行算同一项，错误条上打标记，悬停显示内容；顺带修了重叠的高亮颜色谁生效不固定的问题（GPUI 按哈希集合的顺序叠加）。没做：自定义 TODO 模式，TODO 工具窗口不列后续行。Linux Xvfb 实测，Windows / macOS 需真机验证） |
+| 不在版本控制里的项目不列 Git 动作（2026-12-29） | M7 | ✅（编辑器右键菜单没有 Git 子菜单（库文件也没有）；Find Action 里 Git 动作置灰，VCS 弹窗只给 Create Git Repository。Linux Xvfb 实测，Windows / macOS 需真机验证） |
 | Local History 和独立 Diff 窗口按 Esc 关闭（2026-12-29） | M7 | ✅（照 `closeOnEsc`；里面的控件用掉的 Esc 不关窗口。单独开的编辑器窗口不关。Linux Xvfb 实测，Windows / macOS 需真机验证） |
 | 大文件里语义着色提速（2026-12-29） | M8 | ✅（几百 KB 的 Kotlin 文件里打字后着色出现得快一些：316 KB 从 1.8 秒降到 1.0 秒，45 KB 从 53 降到 40 毫秒，着色结果不变。Linux 实测） |
 | 找父类型的几种写法（2026-12-26，Signal-Android 抽查 8000 多处 Go to Super Method） | M7 | ✅（`class X : I by y { … }` 以前整个类体和后面的声明都索引错乱（语法解析把类体当成委托表达式的尾随 lambda）；`class Factory : Job.Factory`、`object Serializer : IntSerializer<…>`（上面还有个 `Serializer`）这类同名父类型不再当成自己跳过；父类带多行构造参数时，后面的 `A.Callback` 限定名能看到，并且优先于本文件的同名类型。抽查找不到的从 593 处降到 165 处，剩下的主要是库里的父类型。Linux 实测） |
