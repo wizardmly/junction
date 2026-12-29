@@ -781,7 +781,22 @@ impl CodeModel for IndexCodeModel<'_> {
             let name = import.rsplit('.').next().unwrap_or(import);
             if completion::match_score(prefix, name).is_some() {
                 let meant = |c: &Candidate| c.import.as_ref() == Some(import) || c.location.as_ref().is_some_and(|l| c.outer.is_some() && import.strip_suffix(name).and_then(|i| i.strip_suffix('.')) == Some(l));
-                out.extend(self.index.symbols_named(name).filter_map(|(path, entry, s)| self.offered(path, entry, s)).filter(meant));
+                out.extend(self.index.symbols_named(name).filter_map(|(path, entry, s)| {
+                    let mut c = self.offered(path, entry, s)?;
+                    if meant(&c) {
+                        return Some(c);
+                    }
+                    // `import a.Theme.ANDROID`: an enum entry, or a member
+                    // of an object, which is typed by its name alone.
+                    let container = s.container.as_ref().filter(|_| !s.kind.is_type())?;
+                    let package = self.package_of(path)?;
+                    let whole = format!("{package}.{}.{name}", container.replace("::", "."));
+                    // (A companion's members have its class as container.)
+                    (*import == whole || import.replace(".Companion.", ".") == whole).then(|| {
+                        c.import = Some(import.clone());
+                        c
+                    })
+                }));
             }
         }
         let folder = |path: &str| path.rfind('/').map_or(0, |i| i + 1);
@@ -1083,7 +1098,8 @@ impl CodeModel for IndexCodeModel<'_> {
                 Some(text) => !self.out_of_reach(&path, text),
                 // One that a function declares in its body, where the parser
                 // didn't tell the index so.
-                None => !matches!(c.scope, Scope::Project | Scope::Library) || texts.is_none_or(|t| t.is_empty()),
+                // An enum's entries have no such text, and no body declares them.
+                None => c.kind == CandidateKind::EnumMember || !matches!(c.scope, Scope::Project | Scope::Library) || texts.is_none_or(|t| t.is_empty()),
             }
         });
     }
@@ -1438,6 +1454,22 @@ mod tests {
         assert_eq!(names(&format!("{repo}fun g(r: Repo) = r.|")), ["id", "load"]);
         assert_eq!(names(&repo.replace("fun load(): Int = id\n", "fun load(r: Repo): Int = r.|\n")), ["cache", "dao", "id", "load", "reload"]);
         assert_eq!(names(&repo.replace("class Nested\n", "class Nested { fun n(r: Repo) = r.| }\n")), ["cache", "dao", "id", "load", "reload"]);
+    }
+
+    #[test]
+    fn a_member_imported_by_name_completes_by_it() {
+        let uses = "package b\n\nimport a.Theme.ANDROID\nimport a.Detector.Companion.METHOD_NAMES\n";
+        let theme = "package a\n\nenum class Theme { ANDROID, DEFAULT }\n\nclass Detector {\n    companion object {\n        val METHOD_NAMES = 1\n    }\n}\n";
+        let (_dir, index) = project(&[("a/Theme.kt", theme), ("b/Use.kt", uses)]);
+        let listed = |typed: &str| {
+            let text = format!("{uses}\nfun f() {{\n    val x = {typed}");
+            let out = complete_code::complete(&IndexCodeModel::new(&index, Lang::Kotlin, "b/Use.kt"), &text, text.len(), false, Some(ImportStyle::Kotlin));
+            out.items.into_iter().map(|c| (c.candidate.name, c.import.is_some())).collect::<Vec<_>>()
+        };
+        assert_eq!(listed("AN"), [("ANDROID".to_owned(), false)]);
+        assert_eq!(listed("METH"), [("METHOD_NAMES".to_owned(), false)]);
+        // Not imported: it needs its enum's name.
+        assert_eq!(listed("DEF"), []);
     }
 
     /// What `|` in the only file of a project lists of the names that start with `v`.
