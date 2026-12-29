@@ -172,9 +172,7 @@ pub fn usages(index: &ProjectIndex, root: &Path, name: &str, declarations: &[&st
     if layouts_of.is_empty() {
         return Vec::new();
     }
-    let mut command = crate::git::git_process();
-    command.args(["grep", "-n", "-w", "-F", "--untracked", "--exclude-standard", "-e", &field, "--", "*.kt", "*.java"]);
-    let output = command.current_dir(root).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    let output = super::word_search::search(root, &[&field], true, super::word_search::Print::Lines, &["kt", "java"]);
     let mut out = Vec::new();
     let mut read: Option<(String, Option<String>)> = None;
     for line in output.lines() {

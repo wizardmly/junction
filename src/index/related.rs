@@ -208,12 +208,10 @@ pub fn of_resource(index: &ProjectIndex, root: &Path, path: &str, text: &str) ->
             return declared.into_iter().map(|(p, lang, s)| symbol_target(p, lang, s)).collect();
         }
     }
-    let mut command = crate::git::git_process();
-    command.args(["grep", "-l", "-w", "-F", "--untracked", "--exclude-standard", "-e"]).arg(format!("R.{kind}.{name}"));
-    if kind == "layout" {
-        command.arg("-e").arg(binding_of_layout(name));
-    }
-    let files = command.args(["--", "*.kt", "*.java"]).current_dir(root).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    let resource = format!("R.{kind}.{name}");
+    let binding = (kind == "layout").then(|| binding_of_layout(name));
+    let words: Vec<&str> = [Some(resource.as_str()), binding.as_deref()].into_iter().flatten().collect();
+    let files = super::word_search::search(root, &words, true, super::word_search::Print::Files, &["kt", "java"]);
     let mut out = Vec::new();
     for file in files.lines() {
         let (Some(entry), Some(source)) = (index.file(file), index.read_text(file)) else { continue };

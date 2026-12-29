@@ -27,6 +27,7 @@ pub mod nav;
 pub mod deprecated_uses;
 pub mod replace_with;
 mod destructuring;
+mod word_search;
 mod kotlin_signature;
 pub mod kotlin_types;
 pub mod extensions;
