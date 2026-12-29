@@ -212,7 +212,7 @@ impl CompletionProvider for IndexCompletion {
             .flatten()
             .map(|site| {
                 let code = self.index.read(cx);
-                (code.go_to(self.path.clone(), text.clone(), site.call.name_at, cx), code.root().map(|r| r.to_path_buf()), site)
+                (code.go_to(self.path.clone(), text.clone(), site.call.name_at, cx), code.reader(), site)
             });
         let index = self.index.read(cx).index.clone();
         let path = self.path.clone();
@@ -222,7 +222,7 @@ impl CompletionProvider for IndexCompletion {
         let postfix = templates_expand && matches!(lang, crate::index::lang::Lang::Kotlin | crate::index::lang::Lang::Java);
         cx.background_spawn(async move {
             let named = match named {
-                Some((targets, root, site)) => named_argument_items(targets.await, root, &site, &text, offset, &rope),
+                Some((targets, reader, site)) => named_argument_items(targets.await, &path, &reader, &site, &text, offset, &rope),
                 None => Vec::new(),
             };
             let postfix = match index.read() {
@@ -439,12 +439,13 @@ fn inserted(name: String, how: Inserted, braces: bool) -> (String, bool) {
 /// The callee's parameters not passed yet, as `name =` items matching the
 /// typed word (IntelliJ lists these first), the type at the right. The
 /// parameters come from each declaration Go to Declaration finds.
-fn named_argument_items(targets: crate::index::service::Nav, root: Option<std::path::PathBuf>, site: &crate::domain::named_arguments::Site, text: &str, offset: usize, rope: &Rope) -> Vec<CompletionItem> {
+fn named_argument_items(targets: crate::index::service::Nav, own: &str, reader: &crate::index::service::FileReader, site: &crate::domain::named_arguments::Site, text: &str, offset: usize, rope: &Rope) -> Vec<CompletionItem> {
     use crate::domain::parameter_info as pi;
-    let (crate::index::service::Nav::Targets(targets), Some(root)) = (targets, root) else { return Vec::new() };
+    let crate::index::service::Nav::Targets(targets) = targets else { return Vec::new() };
     let mut overloads = Vec::new();
     for t in targets {
-        let Ok(source) = std::fs::read_to_string(root.join(&t.path)) else { continue };
+        // The lines are those of the text as the editors have it.
+        let Some(source) = (if t.path == own { Some(text.to_owned()) } else { reader.read(&t.path) }) else { continue };
         let at = crate::index::call_hierarchy::offset_of(&source, t.line, t.col);
         overloads.extend(pi::declaration_parameters(&source, at));
     }
