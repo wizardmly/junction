@@ -452,12 +452,20 @@ pub(super) fn definitions_until(index: &ProjectIndex, path: &str, lang: Lang, te
             }
         }
     }
-    // `Text` that the file imports from a library not on this machine isn't
-    // another package's `Text`.
-    if jvm && qualifier(text, range.start).is_none() {
+    // Alone, a name reaches neither another file's private declarations
+    // nor, where the file imports it, a member of a class the place isn't in.
+    if jvm && !accessed && qualifier(text, range.start).is_none() {
+        candidates.retain(|(_, t)| t.path == path || !super::overloads::private_in_its_file(index, t));
         let imports = &facts.header().imports;
         if imports.iter().any(|(name, _)| *name == word) {
+            // `Text` that the file imports from a library not on this machine
+            // isn't another package's `Text`.
             candidates.retain(|(_, t)| !super::overloads::imported_from_elsewhere(index, imports, &word, path, t));
+            let members = |(score, t): &(i32, Target)| *score < RECEIVER && t.container.is_some();
+            if candidates.iter().any(members) {
+                let scope = super::implicit_receivers::classes(index, lang, text, range.start);
+                candidates.retain(|found| !members(found) || super::overloads::in_scope(index, imports, &word, &scope, &found.1));
+            }
         }
     }
     // `Call.Factory` where `Call` is a library's that isn't on this machine:
@@ -2847,6 +2855,25 @@ fn an_imported_companion_member_is_its_class_s() {
     let lines = |word: &str| definitions(&index, "src/b/U.kt", Lang::Kotlin, user, user.find(word).unwrap()).iter().map(|t| t.line).collect::<Vec<_>>();
     assert_eq!((lines("FORMAT"), lines("show")), (vec![5], vec![6]));
     std::fs::remove_dir_all(dir).ok();
+}
+
+#[cfg(test)]
+#[test]
+fn a_name_alone_reaches_no_member_out_of_scope() {
+    let declared = "package a\n\nenum class Kind { Header, Text }\n\ndata class Blur(val alpha: Float)\n\nclass Test {\n    private fun label() = 1\n}\n\nobject Keys {\n    val Default = 1\n}\n";
+    let user = "package b\n\nimport androidx.compose.material3.Text\nimport androidx.compose.ui.draw.alpha\nimport a.Keys.Default\n\nfun f(blur: a.Blur) {\n    Text(\"x\")\n    alpha = 1f\n    label()\n    println(Default)\n    println(blur.alpha)\n}\n";
+    let (dir, index) = tests::project(&[("src/a/D.kt", declared), ("src/b/U.kt", user)]);
+    let lines = |at: &str| definitions(&index, "src/b/U.kt", Lang::Kotlin, user, user.find(at).unwrap()).iter().map(|t| t.line).collect::<Vec<_>>();
+    assert_eq!((lines("Text(\""), lines("alpha = 1f"), lines("label()")), (vec![], vec![], vec![]));
+    // Imported from there, or said of a value of the class: still found.
+    assert_eq!((lines("Default)"), lines("alpha)")), (vec![11], vec![4]));
+    // In the class itself the member is what the name means.
+    let inside = "package a\n\nimport androidx.compose.material3.Text\n\nclass Own {\n    fun Text() = 1\n    fun f() = Text()\n}\n";
+    let (other, index) = tests::project(&[("src/a/Own.kt", inside)]);
+    let found = definitions(&index, "src/a/Own.kt", Lang::Kotlin, inside, inside.rfind("Text()").unwrap());
+    assert_eq!(found.iter().map(|t| t.line).collect::<Vec<_>>(), [5]);
+    std::fs::remove_dir_all(dir).ok();
+    std::fs::remove_dir_all(other).ok();
 }
 
 #[cfg(test)]
