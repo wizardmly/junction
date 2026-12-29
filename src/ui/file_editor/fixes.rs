@@ -651,10 +651,10 @@ impl FileEditor {
                         let (literal, module) = (literal.clone(), module.clone());
                         editor
                             .update(cx, |this, cx| {
-                                // `getString(R.string.name)`, importing the module's R.
+                                // `getString(R.string.name)` (`stringResource` in Compose), importing the module's R.
                                 let text = this.text(cx);
                                 let (with, select) = crate::index::extract_string::reference(kotlin, literal.receiver, &name);
-                                let imports: Vec<String> = module.namespace.iter().map(|ns| format!("{ns}.R")).collect();
+                                let imports: Vec<String> = module.namespace.iter().map(|ns| format!("{ns}.R")).chain(crate::index::extract_string::imports(literal.receiver).map(str::to_owned)).collect();
                                 let style = if kotlin { crate::domain::imports::ImportStyle::Kotlin } else { crate::domain::imports::ImportStyle::Java };
                                 let (replaced, replacement, shift) = super::with_imports(style, &text, literal.range.clone(), &with, &imports);
                                 let start = literal.range.start + shift;
