@@ -69,6 +69,7 @@ pub struct LocalHistoryWindow {
     /// The rows the search leaves, as indices into `revisions`.
     visible: Vec<usize>,
     _search: gpui_kit::Subscription,
+    focus: gpui_kit::FocusHandle,
 }
 
 /// Opens the history of a file or folder of the project at `root`, with
@@ -83,6 +84,8 @@ pub fn open(root: PathBuf, scope: Scope, select: Option<i64>, model: Entity<Repo
     };
     let opened = gpui_kit::open_window(options, cx, move |window, cx| {
         window.set_window_title(&format!("{} – {APP_NAME}", title_of(&root, &scope)));
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
         cx.new(|cx| {
             let diff = cx.new(DiffView::new);
             diff.update(cx, |view, _| view.set_in_window());
@@ -107,6 +110,7 @@ pub fn open(root: PathBuf, scope: Scope, select: Option<i64>, model: Entity<Repo
                 blocks: Vec::new(),
                 now_block: String::new(),
                 search,
+                focus,
                 visible: Vec::new(),
                 _search,
             };
@@ -394,7 +398,7 @@ impl Render for LocalHistoryWindow {
         } else {
             "Revert the file to the selected version"
         };
-        v_flex()
+        crate::ui::diff_window::close_on_escape(v_flex(), &self.focus)
             .size_full()
             .bg(palette.window)
             .text_color(palette.text)

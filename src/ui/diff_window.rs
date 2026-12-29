@@ -4,6 +4,7 @@
 
 use gpui_kit::component::TitleBar;
 use gpui_kit::{
+    FocusHandle, InteractiveElement as _,
     AnyWindowHandle, App, AppContext as _, Bounds, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, Subscription,
     WeakEntity, Window, WindowBounds, WindowOptions, div, px, size,
 };
@@ -18,6 +19,7 @@ pub struct DiffWindow {
     diff: Entity<DiffView>,
     title: String,
     _subscriptions: Vec<Subscription>,
+    focus: FocusHandle,
 }
 
 /// Opens `source` in a new window; its events reach `workspace` in `home`.
@@ -29,7 +31,9 @@ pub fn open(repository: Repository, source: DiffSource, workspace: WeakEntity<Wo
         app_id: Some("junction".into()),
         ..TitleBar::window_options()
     };
-    let opened = gpui_kit::open_window(options, cx, move |_, cx| {
+    let opened = gpui_kit::open_window(options, cx, move |window, cx| {
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
         cx.new(|cx| {
             let diff = cx.new(DiffView::new);
             diff.update(cx, |view, cx| {
@@ -65,12 +69,23 @@ pub fn open(repository: Repository, source: DiffSource, workspace: WeakEntity<Wo
                     forward(ws3.clone(), cx, Box::new(|ws, _, cx| ws.reload_model(cx)));
                 }),
             ];
-            DiffWindow { diff, title: String::new(), _subscriptions: subscriptions }
+            DiffWindow { diff, focus, title: String::new(), _subscriptions: subscriptions }
         })
     });
     if let Err(error) = opened {
         eprintln!("cannot open the diff window: {error}");
     }
+}
+
+/// The root of a window that IntelliJ closes on Escape (`closeOnEsc`): it
+/// takes the keys until something inside is focused, and an Escape nothing
+/// inside used closes the window.
+pub(crate) fn close_on_escape(root: gpui_kit::Div, focus: &FocusHandle) -> gpui_kit::Div {
+    root.track_focus(focus).on_key_down(|event, window, _| {
+        if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() {
+            window.remove_window();
+        }
+    })
 }
 
 impl Render for DiffWindow {
@@ -81,7 +96,7 @@ impl Render for DiffWindow {
             window.set_window_title(&title);
             self.title = title.clone();
         }
-        gpui_kit::component::v_flex()
+        close_on_escape(gpui_kit::component::v_flex(), &self.focus)
             .size_full()
             .bg(palette.window)
             .text_color(palette.text)
