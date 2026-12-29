@@ -112,6 +112,7 @@ pub mod kotlin_metadata;
 pub mod console_links;
 pub mod extract_method;
 pub mod manifest_merge;
+pub mod manifest_xml;
 pub mod jdk_feed;
 pub mod introduce_parameter;
 pub mod inline_function;

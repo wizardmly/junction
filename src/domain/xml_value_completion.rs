@@ -399,11 +399,35 @@ pub struct NameSite {
     pub space_after: bool,
 }
 
+/// The element the tag starting at `lt` is in: the innermost one open
+/// before it.
+pub fn parent_element(text: &str, lt: usize) -> Option<String> {
+    static TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"<!--(?s:.*?)-->|<(/?)([\w:.-]+)(?:"[^"]*"|'[^']*'|[^>"'])*?(/?)>"#).unwrap());
+    let mut open: Vec<&str> = Vec::new();
+    for c in TAG.captures_iter(&text[..lt]) {
+        let (Some(slash), Some(name), Some(empty)) = (c.get(1), c.get(2), c.get(3)) else { continue };
+        if !slash.as_str().is_empty() {
+            if let Some(k) = open.iter().rposition(|n| *n == name.as_str()) {
+                open.truncate(k);
+            }
+        } else if empty.as_str().is_empty() {
+            open.push(name.as_str());
+        }
+    }
+    open.last().map(|p| (*p).to_owned())
+}
+
+/// The name of the start tag the position `at` is in.
+pub fn tag_of(text: &str, at: usize) -> Option<String> {
+    let head = &text[text[..at].rfind('<')? + 1..at];
+    let name: String = head.chars().take_while(|&c| c.is_alphanumeric() || matches!(c, '_' | ':' | '-' | '.')).collect();
+    (!name.is_empty()).then_some(name)
+}
+
 /// Where the caret at `offset` is when it starts or types an attribute's
 /// name in a start tag (`<TextView andr|`), after blanks.
 pub fn name_site(text: &str, offset: usize) -> Option<NameSite> {
     static ATTR_NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"([\w:.-]+)\s*=\s*(?:"[^"]*"|'[^']*')"#).unwrap());
-    static TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"<!--(?s:.*?)-->|<(/?)([\w:.-]+)(?:"[^"]*"|'[^']*'|[^>"'])*?(/?)>"#).unwrap());
     let before = &text[..offset];
     let typed_len: usize = before.chars().rev().take_while(|&c| c.is_alphanumeric() || matches!(c, '_' | ':' | '-' | '.')).map(char::len_utf8).sum();
     let start = offset - typed_len;
@@ -441,19 +465,7 @@ pub fn name_site(text: &str, offset: usize) -> Option<NameSite> {
     let name_rest = rest.chars().take_while(|&c| c.is_alphanumeric() || matches!(c, '_' | ':' | '-' | '.')).map(char::len_utf8).sum::<usize>();
     let has_value = rest[name_rest..].trim_start_matches([' ', '\t']).starts_with('=');
     let space_after = rest.chars().next().is_some_and(|c| !(c.is_whitespace() || c == '/' || c == '>'));
-    // The element the tag is in: the innermost one open before it.
-    let mut open: Vec<&str> = Vec::new();
-    for c in TAG.captures_iter(&text[..lt]) {
-        let (Some(slash), Some(name), Some(empty)) = (c.get(1), c.get(2), c.get(3)) else { continue };
-        if !slash.as_str().is_empty() {
-            if let Some(k) = open.iter().rposition(|n| *n == name.as_str()) {
-                open.truncate(k);
-            }
-        } else if empty.as_str().is_empty() {
-            open.push(name.as_str());
-        }
-    }
-    let parent = open.last().map(|p| (*p).to_owned());
+    let parent = parent_element(text, lt);
     Some(NameSite { typed: before[start..].to_owned(), start, tag, parent, present, has_value, space_after })
 }
 
@@ -484,7 +496,7 @@ pub fn app_attribute_names(site: &NameSite, chain: &[String], parent_chain: &[St
 
 /// The attributes of `groups`' styleables, each once, as `prefix:name`,
 /// matched by the full or the local name.
-fn named_attributes(site: &NameSite, groups: &[String], styleables: &HashMap<String, Vec<String>>, prefix: &str, offset: usize) -> Vec<(Item, String)> {
+pub(crate) fn named_attributes(site: &NameSite, groups: &[String], styleables: &HashMap<String, Vec<String>>, prefix: &str, offset: usize) -> Vec<(Item, String)> {
     let mut seen: Vec<&str> = Vec::new();
     let mut out = Vec::new();
     for group in groups {
