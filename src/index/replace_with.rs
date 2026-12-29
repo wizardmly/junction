@@ -137,9 +137,7 @@ fn signature(node: Node, source: &str, symbol: &Symbol, used: &Use) -> String {
 
 /// The project's Kotlin files that write `word`, with their texts.
 pub fn files_writing(index: &ProjectIndex, word: &str) -> Vec<(String, String)> {
-    let mut command = crate::git::git_process();
-    command.args(["grep", "-l", "-w", "-I", "-F", "--untracked", "--exclude-standard", "-e", word, "--", "*.kt", "*.kts"]);
-    let listed = command.current_dir(&index.root).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    let listed = super::word_search::search(&index.root, &[word], true, super::word_search::Print::Files, &["kt", "kts"]);
     listed.lines().filter_map(|path| Some((path.to_owned(), std::fs::read_to_string(index.root.join(path)).ok()?))).collect()
 }
 

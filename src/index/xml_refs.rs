@@ -52,8 +52,7 @@ pub fn targets(index: &ProjectIndex, path: &str, text: &str, offset: usize) -> O
 /// `declaration`, alone or as the outer class of another: at its own name.
 /// `open` holds the editors' texts.
 pub fn usages(index: &ProjectIndex, root: &Path, declaration: &str, line: u32, name: &str, open: &HashMap<String, String>) -> Vec<Usage> {
-    let output = crate::git::git_process().args(["grep", "-l", "-F", "--untracked", "--exclude-standard", "-e", name, "--", "*.xml"]).current_dir(root).output();
-    let stdout = output.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    let stdout = super::word_search::search(root, &[name], false, super::word_search::Print::Files, &["xml"]);
     let mut files: Vec<&str> = stdout.lines().filter(|p| !open.contains_key(*p)).chain(open.keys().map(String::as_str)).filter(|p| xml_classes::reads(p)).collect();
     files.sort_unstable();
     let mut packages = HashMap::new();

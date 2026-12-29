@@ -1814,14 +1814,10 @@ pub fn usages_with(index: &ProjectIndex, root: &Path, word: &str, lang: Option<L
         }
     }
 
-    let output = crate::git::git_process()
-        .args(["grep", "-n", "--column", "-w", "-I", "-F", "--untracked", "--exclude-standard", "-e", word])
-        .current_dir(root)
-        .output();
     // Hits per indexed file, in git's order: (0-based line, byte column, line text).
     let mut groups: Vec<(&str, &super::store::FileEntry, Vec<(u32, usize, String)>)> = Vec::new();
-    let stdout = output.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
-    for line in stdout.lines() {
+    let found = super::word_search::search(root, &[word], true, super::word_search::Print::Columns, &[]);
+    for line in found.lines() {
         let mut parts = line.splitn(4, ':');
         let (Some(path), Some(l), Some(c), Some(text)) = (parts.next(), parts.next(), parts.next(), parts.next()) else { continue };
         if open.contains_key(path) {
@@ -2042,13 +2038,9 @@ pub fn kotlin_soft_keyword(line: &str, at: usize, word: &str) -> bool {
 /// Every whole-word occurrence of `word` in the project's indexed files,
 /// each marked as code or in a comment or string: what Rename changes.
 pub fn rename_hits(index: &ProjectIndex, root: &Path, word: &str) -> Vec<crate::domain::rename::Occurrence> {
-    let output = crate::git::git_process()
-        .args(["grep", "-l", "-w", "-I", "-F", "--untracked", "--exclude-standard", "-e", word])
-        .current_dir(root)
-        .output();
-    let stdout = output.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    let found = super::word_search::search(root, &[word], true, super::word_search::Print::Files, &[]);
     let mut out = Vec::new();
-    for path in stdout.lines() {
+    for path in found.lines() {
         let Some(entry) = index.files.get(path) else { continue };
         let Some(text) = index.read_text(path) else { continue };
         out.extend(occurrences_in(path, &text, entry.lang, word));
