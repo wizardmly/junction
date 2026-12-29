@@ -3968,3 +3968,14 @@ pub(super) mod tests {
         assert!(fuzzy_score("repo", "repo").unwrap() > fuzzy_score("repo", "repository_view").unwrap());
     }
 }
+
+#[cfg(test)]
+#[test]
+fn a_call_with_a_data_class_s_arguments_is_its_constructor() {
+    let declared = "package a\n\ndata class Message(val author: String, val content: String, val image: Int? = null)\n";
+    let user = "package a\n\nfun f(me: String) {\n    add(Message(me, \"hi\"))\n}\n\n@Composable\nfun Message(\n    onClick: (String) -> Unit,\n    msg: Message,\n    isMe: Boolean,\n    onVideo: (uri: String, text: String) -> Unit = { _, _ -> },\n) {}\n";
+    let (dir, index) = tests::project(&[("src/a/D.kt", declared), ("src/a/U.kt", user)]);
+    let found = definitions(&index, "src/a/U.kt", Lang::Kotlin, user, user.find("Message(me").unwrap());
+    assert_eq!(found.iter().map(|t| (t.path.as_str(), t.line)).collect::<Vec<_>>(), [("src/a/D.kt", 2)]);
+    std::fs::remove_dir_all(dir).ok();
+}
