@@ -1009,6 +1009,13 @@ impl CodeIndex {
         if ProjectIndex::is_external(&path) {
             return Task::ready(Err("Cannot perform refactoring.\nThe file is read-only.".into()));
         }
+        // An Android resource: its declarations and references together.
+        if let (Some(root), Some((r, _))) = (self.root.clone(), resource_at(&path, &text, offset)) {
+            let declarations = self.resources.read().unwrap().declarations(&r).to_vec();
+            if !declarations.is_empty() {
+                return cx.background_spawn(async move { super::resource_rename::target(&root, &r, &declarations) });
+            }
+        }
         let (Some(root), Some(lang)) = (self.root.clone(), Self::lang_of(&path, &text)) else { return Task::ready(Err(NOT_A_NAME.into())) };
         let Some((word, _)) = nav::name_at(lang, &text, offset) else { return Task::ready(Err(NOT_A_NAME.into())) };
         // A named argument: its parameter, as Go to Declaration finds it.
