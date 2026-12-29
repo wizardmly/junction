@@ -1059,6 +1059,22 @@ impl CodeIndex {
         })
     }
 
+    /// Refactor › Move of files and folders (`moves`: from → to): the files
+    /// that move, and the edits keeping their code's references, as (path
+    /// before the move, old text, new text).
+    pub fn move_refactoring(&self, moves: Vec<(String, String)>, cx: &App) -> Task<(Vec<(String, String)>, Vec<(String, String, String)>)> {
+        let Some(root) = self.root.clone() else { return Task::ready(Default::default()) };
+        let plan = super::move_refactoring::plan(&root, super::store::list_files(&root), &moves);
+        let searches: Vec<_> = plan.searches.iter().map(|s| self.usages(s.path.clone(), s.text.clone(), s.offset, cx)).collect();
+        cx.background_spawn(async move {
+            let mut found = Vec::new();
+            for search in searches {
+                found.push(search.await.1);
+            }
+            (plan.moves.clone(), super::move_refactoring::edits(&root, plan, found))
+        })
+    }
+
     /// Refactor › Rename on a source package's folder.
     pub fn package_target(&self, dir: &str, cx: &App) -> Task<Result<RenameTarget, String>> {
         let Some(root) = self.root.clone() else { return Task::ready(Err("Cannot perform refactoring.".into())) };

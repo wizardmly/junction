@@ -140,6 +140,29 @@ pub fn rename_package(files: &dyn ProjectFiles, occurrences: &[Occurrence], old:
     Ok(renamed)
 }
 
+/// Moves files (`moves`: from → to), writing the refactored texts first
+/// (by the paths before the move).
+pub fn move_files(files: &dyn ProjectFiles, moves: &[(String, String)], edits: Vec<(String, String, String)>) -> Result<Renamed, String> {
+    if let Some((_, to)) = moves.iter().find(|(_, to)| files.exists(to)) {
+        return Err(format!("{to} already exists"));
+    }
+    let mut moved = Renamed::default();
+    for (path, before, after) in &edits {
+        if files.read(path)? != *before {
+            return Err(format!("{path} has changed; move it again"));
+        }
+        files.write(path, after)?;
+        moved.changed.push(path.clone());
+        moved.replaced += 1;
+    }
+    for (from, to) in moves {
+        files.rename(from, to)?;
+        moved.moved.push((from.clone(), to.clone()));
+    }
+    moved.edits = edits;
+    Ok(moved)
+}
+
 /// The view binding class a renamed layout's code names
 /// (`ContentMainBinding`), in the files that import from `databinding`.
 pub fn binding_rename(files: &dyn ProjectFiles, old: &str, new: &str) -> Option<Also> {

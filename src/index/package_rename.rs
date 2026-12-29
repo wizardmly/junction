@@ -12,7 +12,7 @@ use super::service::RenameTarget;
 use super::text_search::{SearchContext, TextQuery};
 use crate::domain::rename::{Occurrence, package_of};
 
-const NAMESPACE: &str = r#"\bnamespace\s*=?\s*["']([\w.]+)["']"#;
+pub(super) const NAMESPACE: &str = r#"\bnamespace\s*=?\s*["']([\w.]+)["']"#;
 
 pub(super) fn target(root: &Path, files: &[String], dir: &str) -> Result<RenameTarget, String> {
     let (source_root, package) = package_of(dir).ok_or("Cannot perform refactoring.\nNot a package.")?;

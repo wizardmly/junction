@@ -70,6 +70,8 @@ pub enum FileAction {
     RefactorRename(String),
     /// Delete after searching for usages of what the files declare.
     SafeDelete(Vec<String>),
+    /// Move code to other packages, keeping its references: (from, to).
+    MoveCode(Vec<(String, String)>),
     /// Analyze › Inspect Code… on the items (path, is folder) of a scope.
     InspectCode { items: Vec<(String, bool)>, scope: String },
     /// Analyze › Analyze Dependencies… on a scope.
@@ -1114,6 +1116,7 @@ fn transfer(target: &ProjectTarget, sources: &[PathBuf], cut: bool, window: &mut
 
 /// Copies (or moves) `sources` into `folder`; one item may get a new name.
 fn transfer_to(target: &ProjectTarget, folder: &Path, sources: &[PathBuf], cut: bool, new_name: Option<&str>, window: &mut Window, cx: &mut App) {
+    let mut code = Vec::new();
     for source in sources {
         let Some(name) = source.file_name() else { continue };
         let name = new_name.map(std::ffi::OsStr::new).unwrap_or(name);
@@ -1131,6 +1134,11 @@ fn transfer_to(target: &ProjectTarget, folder: &Path, sources: &[PathBuf], cut: 
                 let _ = std::fs::rename(source, &dest);
                 continue;
             };
+            // Code changing package is refactored, all of it at once.
+            if changes_package(&from, &to, source.is_dir()) {
+                code.push((from, to));
+                continue;
+            }
             // A tracked file moves with `git mv` (one rename, as after Rename);
             // within its repository only.
             let model = target.model.read(cx);
@@ -1144,11 +1152,54 @@ fn transfer_to(target: &ProjectTarget, folder: &Path, sources: &[PathBuf], cut: 
             if dest.exists() {
                 (target.actions)(FileAction::Moved { from, to }, window, cx);
             }
-        } else {
-            let _ = copy_recursive(source, &dest);
+        } else if copy_recursive(source, &dest).is_ok() {
+            repackage(&target.root, source, &dest);
         }
     }
+    if !code.is_empty() {
+        (target.actions)(FileAction::MoveCode(code), window, cx);
+    }
     (target.actions)(FileAction::FilesChanged, window, cx);
+}
+
+/// Whether moving `from` to `to` (project-relative) changes the package
+/// its code is in.
+fn changes_package(from: &str, to: &str, folder: bool) -> bool {
+    use crate::domain::move_code::folder_package;
+    let package = |path: &str| {
+        let parent = path.rsplit_once('/').map_or("", |(dir, _)| dir);
+        folder_package(if folder { path } else { parent })
+    };
+    matches!((package(from), package(to)), (Some(a), Some(b)) if a != b)
+}
+
+/// A copy's Java and Kotlin files declare the package of where they are
+/// now, and a class copied under a new name takes it (IntelliJ's Copy).
+fn repackage(root: &Path, source: &Path, dest: &Path) {
+    use crate::domain::move_code::{folder_package, set_package};
+    if dest.is_dir() {
+        for entry in std::fs::read_dir(dest).into_iter().flatten().flatten() {
+            repackage(root, &source.join(entry.file_name()), &entry.path());
+        }
+        return;
+    }
+    let Some(extension) = dest.extension().and_then(|e| e.to_str()).filter(|e| matches!(*e, "kt" | "java")) else { return };
+    let package_of = |file: &Path| folder_package(&file.parent()?.strip_prefix(root).ok()?.to_string_lossy().replace('\\', "/"));
+    let (Some(was), Some(is), Ok(mut text)) = (package_of(source), package_of(dest), std::fs::read_to_string(dest)) else { return };
+    let original = text.clone();
+    if was != is && crate::domain::imports::header(&text).package == was {
+        text = set_package(&text, extension == "kt", &is);
+    }
+    let stem = |p: &Path| p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let (old, new) = (stem(source), stem(dest));
+    if old != new && crate::index::file_rename::class_named_after_file(&source.to_string_lossy(), &original).is_some() {
+        if let Ok(word) = regex::Regex::new(&format!(r"\b{}\b", regex::escape(&old))) {
+            text = word.replace_all(&text, regex::NoExpand(&new)).into_owned();
+        }
+    }
+    if text != original {
+        let _ = std::fs::write(dest, text);
+    }
 }
 
 fn copy_recursive(from: &Path, to: &Path) -> std::io::Result<()> {
