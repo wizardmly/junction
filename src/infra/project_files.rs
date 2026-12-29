@@ -6,6 +6,16 @@ use std::path::PathBuf;
 use crate::git::Repository;
 use crate::domain::project_files::ProjectFiles;
 
+/// Removes the folder and those under it that hold no file.
+pub fn remove_empty_folders(folder: &std::path::Path) {
+    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        if entry.file_type().is_ok_and(|t| t.is_dir()) {
+            remove_empty_folders(&entry.path());
+        }
+    }
+    let _ = std::fs::remove_dir(folder);
+}
+
 #[derive(Clone)]
 pub struct DiskFiles {
     pub root: PathBuf,

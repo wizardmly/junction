@@ -631,15 +631,67 @@ impl Workspace {
         crate::ui::local_history_window::put_label(root, window, cx);
     }
 
+    /// Refactor › Move of Java and Kotlin, as Android Studio's: the files
+    /// move and their packages, imports and qualified names follow.
+    fn move_code(&mut self, moves: Vec<(String, String)>, window: &mut Window, cx: &mut Context<Self>) {
+        let model = self.model.read(cx);
+        let Some(root) = model.project_root().map(|r| r.to_path_buf()) else { return };
+        let files = crate::infra::project_files::DiskFiles { root: root.clone(), repository: model.project_repository().cloned() };
+        self.save_all_editors(cx);
+        let task = self.code_index.read(cx).move_refactoring(moves.clone(), cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let (file_moves, edits) = task.await;
+            this.update_in(cx, |this, window, cx| {
+                let (folders, single): (Vec<std::path::PathBuf>, Vec<std::path::PathBuf>) = moves.iter().map(|(from, _)| root.join(from)).partition(|p| p.is_dir());
+                let renamed = match crate::usecase::rename_symbol::move_files(&files, &file_moves, edits) {
+                    Ok(renamed) => renamed,
+                    Err(message) => return window.push_notification(Notification::error(message).title("Move"), cx),
+                };
+                folders.iter().for_each(|f| crate::infra::project_files::remove_empty_folders(f));
+                // The package a file leaves stays, as in Android Studio.
+                for parent in single.iter().filter_map(|f| f.parent()) {
+                    std::fs::create_dir_all(parent).ok();
+                }
+                let store = crate::infra::file_type_store::DiskFileTypes::new();
+                for (from, to) in &renamed.moved {
+                    if let Some(store) = &store {
+                        let abs = |p: &str| root.join(p).to_string_lossy().replace('\\', "/");
+                        crate::usecase::override_file_type::file_moved(store, &abs(from), &abs(to)).ok();
+                    }
+                    this.retarget_tabs(from, to, window, cx);
+                }
+                let changed: Vec<String> = renamed.changed.iter().map(|p| renamed.moved.iter().find(|(from, _)| from == p).map_or_else(|| p.clone(), |(_, to)| to.clone())).collect();
+                this.files_changed(changed.clone(), window, cx);
+                this.code_index.update(cx, |index, cx| index.refresh(cx));
+                this.model.update(cx, |m, cx| m.reload(cx));
+                let name = |p: &str| p.rsplit('/').next().unwrap_or(p).to_owned();
+                let what = match moves.as_slice() {
+                    [(from, _)] => format!("\u{2018}{}\u{2019}", name(from)),
+                    many => format!("{} items", many.len()),
+                };
+                // Ctrl+Z in an editor the move rewrote undoes all of it.
+                if let Some(editor) = this.editor().cloned().filter(|e| changed.iter().any(|p| p == e.read(cx).path())) {
+                    editor.update(cx, |e, cx| e.expect_undo_rename(cx));
+                    let path = editor.read(cx).path().to_owned();
+                    this.renamed_in_place = Some(RenamedInPlace { path, before: None, after: None, label: format!("Moving {what}"), files: files.clone(), renamed: renamed.clone() });
+                    this.undone_rename = None;
+                }
+                this.offer_refactoring_undo(files, renamed, "Move", format!("Moved {what}"), window, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// Refactor › Rename (Shift+F6), as Android Studio's: every open file
     /// saved first, the dialog, then the occurrences renamed on disk and a
     /// class's file renamed along with it, its open tabs following.
     /// "Renamed 'a' to 'b'" with an Undo button: Android Studio undoes a
     /// refactoring with Ctrl+Z; here the notification carries it.
-    fn offer_rename_undo(&mut self, files: crate::infra::project_files::DiskFiles, renamed: crate::usecase::rename_symbol::Renamed, old: &str, new: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn offer_refactoring_undo(&mut self, files: crate::infra::project_files::DiskFiles, renamed: crate::usecase::rename_symbol::Renamed, title: &'static str, message: String, window: &mut Window, cx: &mut Context<Self>) {
         let entity = cx.entity().downgrade();
         let undo = std::rc::Rc::new((files, renamed));
-        let notification = Notification::success(format!("Renamed \u{2018}{old}\u{2019} to \u{2018}{new}\u{2019}")).title("Rename").action(move |_, _, _| {
+        let notification = Notification::success(message).title(title).action(move |_, _, _| {
             let entity = entity.clone();
             let undo = undo.clone();
             Button::new("notify-undo-rename").label("Undo").small().outline().on_click(move |_, window, cx| {
@@ -647,7 +699,7 @@ impl Workspace {
                 let result = crate::usecase::rename_symbol::undo(files, renamed);
                 entity
                     .update(cx, |this, cx| match result {
-                        Err(message) => window.push_notification(Notification::error(message).title("Undo Rename"), cx),
+                        Err(message) => window.push_notification(Notification::error(message).title(format!("Undo {title}")), cx),
                         Ok(()) => {
                             this.renamed_in_place = None;
                             let mut changed = renamed.changed.clone();
@@ -657,7 +709,7 @@ impl Workspace {
                                 changed.push(from.clone());
                             }
                             this.files_rewritten(changed, false, window, cx);
-                            window.push_notification(Notification::info("Rename undone").title("Rename"), cx);
+                            window.push_notification(Notification::info(format!("{title} undone")).title(title), cx);
                         }
                     })
                     .ok();
@@ -889,7 +941,7 @@ impl Workspace {
                         self.renamed_in_place = Some(RenamedInPlace { path, before: None, after: None, label, files: files.clone(), renamed: renamed.clone() });
                         self.undone_rename = None;
                     }
-                    self.offer_rename_undo(files, renamed, &request.old, &request.new, window, cx);
+                    self.offer_refactoring_undo(files, renamed, "Rename", format!("Renamed \u{2018}{}\u{2019} to \u{2018}{}\u{2019}", request.old, request.new), window, cx);
                 }
                 self.focus_editor_after_dialog(window, cx);
             }
@@ -1416,6 +1468,7 @@ impl Workspace {
             }
             FileAction::RefactorRename(path) => self.rename_file_refactoring(path, window, cx),
             FileAction::SafeDelete(paths) => self.safe_delete_files(paths, window, cx),
+            FileAction::MoveCode(moves) => self.move_code(moves, window, cx),
             FileAction::CleanUp { items, clean_up } => self.clean_up_files(&items, clean_up, window, cx),
             FileAction::Annotate(path) => self.annotate(path, None, window, cx),
             FileAction::ShowHistory(path) => self.show_history(path, cx),

@@ -6,6 +6,7 @@
 //! `ui` → `usecase` → `domain` ← `infra`.
 
 pub mod android_view;
+pub mod move_code;
 pub mod clipboard_history;
 pub mod find_word;
 pub mod word_expand;
