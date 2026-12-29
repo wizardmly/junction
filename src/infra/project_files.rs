@@ -21,6 +21,10 @@ impl ProjectFiles for DiskFiles {
         std::fs::write(self.root.join(path), text).map_err(|e| format!("{path}: {e}"))
     }
 
+    fn exists(&self, path: &str) -> bool {
+        self.root.join(path).exists()
+    }
+
     fn rename(&self, from: &str, to: &str) -> Result<(), String> {
         let (source, dest) = (self.root.join(from), self.root.join(to));
         if dest.exists() {

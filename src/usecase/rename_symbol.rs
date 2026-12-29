@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::domain::android_resources::{binding_class, check_file_name, file_resource};
 use crate::domain::rename::{check_name, check_new_name, renamed_file, renames_as_edits, spliced, Occurrence};
 use crate::domain::rename_variables::{declared_with, suggest_name, Variable};
 
@@ -62,6 +63,16 @@ pub fn rename_with(files: &dyn ProjectFiles, occurrences: &[Occurrence], old: &s
     if old == new && also.is_empty() {
         return Ok(Renamed::default());
     }
+    // Files renamed along are checked before anything is written.
+    for other in also {
+        let Some((file, to)) = other.file.as_deref().and_then(|file| renamed_file(file, &other.old, &other.new).map(|to| (file, to))) else { continue };
+        if file_resource(file).is_some() {
+            check_file_name(&other.new)?;
+        }
+        if files.exists(&to) {
+            return Err(format!("{to} already exists"));
+        }
+    }
     let mut by_file: BTreeMap<&str, Vec<(u32, u32, &str, &str)>> = BTreeMap::new();
     if old != new {
         for o in occurrences {
@@ -111,6 +122,26 @@ pub fn rename_with(files: &dyn ProjectFiles, occurrences: &[Occurrence], old: &s
         }
     }
     Ok(result)
+}
+
+/// The view binding class a renamed layout's code names
+/// (`ContentMainBinding`), in the files that import from `databinding`.
+pub fn binding_rename(files: &dyn ProjectFiles, old: &str, new: &str) -> Option<Also> {
+    let (old, new) = (binding_class(old), binding_class(new));
+    let mut edits = Vec::new();
+    for path in files.list().into_iter().filter(|p| p.ends_with(".kt") || p.ends_with(".java")) {
+        let Ok(text) = files.read(&path) else { continue };
+        if !text.contains("databinding.") {
+            continue;
+        }
+        let ident = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+        for (at, _) in text.match_indices(&old) {
+            if !text[..at].ends_with(ident) && !text[at + old.len()..].starts_with(ident) {
+                edits.push((path.clone(), at..at + old.len(), new.clone()));
+            }
+        }
+    }
+    (!edits.is_empty()).then(|| Also { old, new, occurrences: Vec::new(), file: None, edits })
 }
 
 /// A variable a class rename offers to rename along.
@@ -254,6 +285,39 @@ mod tests {
 
     fn at(path: &str, line: u32, col: u32) -> Occurrence {
         Occurrence { path: path.into(), line, col, text: String::new(), code: true, other: None }
+    }
+
+    #[test]
+    fn renames_a_resources_files_and_its_binding_class() {
+        let files = Files::default();
+        files.write("res/layout/main_row.xml", "<a/>").unwrap();
+        files.write("res/layout-land/main_row.xml", "<b/>").unwrap();
+        files.write("res/layout/other.xml", "<c/>").unwrap();
+        let code = "import app.databinding.MainRowBinding\nval a = R.layout.main_row\nfun f(b: MainRowBinding) = MainRowBindingX\n";
+        files.write("A.kt", code).unwrap();
+        files.write("B.kt", "class MainRowBinding\n").unwrap();
+        let also = |new: &str| {
+            let moved = |file: &str| Also { old: "main_row".into(), new: new.into(), occurrences: Vec::new(), file: Some(file.into()), edits: Vec::new() };
+            let mut also = vec![moved("res/layout/main_row.xml"), moved("res/layout-land/main_row.xml")];
+            also.extend(binding_rename(&files, "main_row", new));
+            also
+        };
+        let refs = [at("A.kt", 1, 17)];
+        // A name the build refuses, or one taken: nothing changes.
+        for (new, error) in [("Row", "lowercase"), ("other", "already exists")] {
+            let result = rename_with(&files, &refs, "main_row", new, "res/layout/main_row.xml", false, &also(new));
+            assert!(result.unwrap_err().contains(error));
+            assert_eq!(files.read("A.kt").unwrap(), code);
+        }
+        let renamed = rename_with(&files, &refs, "main_row", "list_item", "res/layout/main_row.xml", false, &also("list_item")).unwrap();
+        assert_eq!(files.read("A.kt").unwrap(), "import app.databinding.ListItemBinding\nval a = R.layout.list_item\nfun f(b: ListItemBinding) = MainRowBindingX\n");
+        assert_eq!(files.read("B.kt").unwrap(), "class MainRowBinding\n");
+        assert_eq!(files.read("res/layout/list_item.xml").unwrap(), "<a/>");
+        assert_eq!(files.read("res/layout-land/list_item.xml").unwrap(), "<b/>");
+        assert_eq!(renamed.file_moves().count(), 2);
+        undo(&files, &renamed).unwrap();
+        assert_eq!(files.read("A.kt").unwrap(), code);
+        assert_eq!(files.read("res/layout/main_row.xml").unwrap(), "<a/>");
     }
 
     #[test]

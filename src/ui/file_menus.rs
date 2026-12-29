@@ -66,6 +66,8 @@ pub enum FileAction {
     SetFileType { path: String, language: Option<String> },
     /// Find Usages of a source file: of its class, as IntelliJ's.
     FindUsages(String),
+    /// Rename of a resource's file or a class's own file, with their references.
+    RefactorRename(String),
     /// Analyze › Inspect Code… on the items (path, is folder) of a scope.
     InspectCode { items: Vec<(String, bool)>, scope: String },
     /// Analyze › Analyze Dependencies… on a scope.
@@ -795,6 +797,14 @@ pub fn new_entry(target: &ProjectTarget, directory: bool, window: &mut Window, c
 }
 
 pub fn rename(target: &ProjectTarget, window: &mut Window, cx: &mut App) {
+    // A resource's file and a class's own file are renamed as the resource
+    // and the class, with their references (Android Studio's refactoring).
+    let refactored = !target.is_dir
+        && (crate::domain::android_resources::file_resource(&target.path).is_some()
+            || std::fs::read_to_string(target.root.join(&target.path)).is_ok_and(|text| crate::index::file_rename::class_named_after_file(&target.path, &text).is_some()));
+    if refactored {
+        return (target.actions)(FileAction::RefactorRename(target.path.clone()), window, cx);
+    }
     let (root, path, actions, model) = (target.root.clone(), target.path.clone(), target.actions.clone(), target.model.clone());
     let title = if target.is_dir { "Rename Directory" } else { "Rename File" };
     prompt_name(title.into(), target.name(), "Refactor", move |name, window, cx| {
