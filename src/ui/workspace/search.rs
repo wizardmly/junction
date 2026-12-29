@@ -152,7 +152,7 @@ impl Workspace {
             });
         };
         let op = |f: fn(&mut Workspace, &mut Window, &mut Context<Workspace>)| -> VcsRun { Rc::new(f) };
-        for (name, shortcut, run) in Self::vcs_operation_list().into_iter().flatten() {
+        for (name, shortcut, run) in self.vcs_operations(cx).into_iter().flatten() {
             // The VCS popup ends with Settings…, which is a File command.
             add(name, shortcut, if name == "Settings…" { "File" } else { "Git" }, run);
         }
@@ -372,7 +372,7 @@ impl Workspace {
         for (name, shortcut, run) in windows {
             add(name, shortcut, "Window", run);
         }
-        let more = super::menu::find_action_entries(&out, weak, self.editor().cloned(), cx);
+        let more = super::menu::find_action_entries(&out, weak, self.editor().cloned(), self.model.read(cx).unversioned(), cx);
         out.extend(more);
         out
     }

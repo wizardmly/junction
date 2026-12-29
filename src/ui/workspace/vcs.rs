@@ -287,8 +287,17 @@ impl Workspace {
         dialogs::stash(self.model.clone(), window, cx);
     }
 
+    /// What can be done now: without version control, only setting it up.
+    pub(super) fn vcs_operations(&self, cx: &gpui_kit::App) -> Vec<Option<(&'static str, &'static str, VcsRun)>> {
+        if !self.model.read(cx).unversioned() {
+            return Self::vcs_operation_list();
+        }
+        let init: VcsRun = Rc::new(|this, _, cx| crate::ui::clone_dialog::init(this.model.clone(), cx));
+        vec![Some(("Create Git Repository…", "", init))]
+    }
+
     /// IntelliJ's VCS Operations quick list, in order; `None` is a separator.
-    pub(super) fn vcs_operation_list() -> Vec<Option<(&'static str, &'static str, VcsRun)>> {
+    fn vcs_operation_list() -> Vec<Option<(&'static str, &'static str, VcsRun)>> {
         let op = |f: fn(&mut Workspace, &mut Window, &mut Context<Workspace>)| -> VcsRun { Rc::new(f) };
         vec![
             Some(("Commit…", "Ctrl+K", op(|this, window, cx| this.on_commit(&CommitChanges, window, cx)))),
@@ -333,12 +342,7 @@ impl Workspace {
     /// IntelliJ's VCS Operations quick list, numbered like the original:
     /// 1–9 run an entry at once, ↑ ↓ and Enter pick one.
     pub(super) fn on_vcs_operations(&mut self, _: &VcsOperations, window: &mut Window, cx: &mut Context<Self>) {
-        let mut items = Self::vcs_operation_list();
-        if self.model.read(cx).unversioned() {
-            let init: VcsRun = Rc::new(|this, _, cx| crate::ui::clone_dialog::init(this.model.clone(), cx));
-            items = vec![Some(("Create Git Repository…", "", init))];
-        }
-        let items = Rc::new(items);
+        let items = Rc::new(self.vcs_operations(cx));
         let runs: Rc<Vec<VcsRun>> = Rc::new(items.iter().flatten().map(|(_, _, run)| run.clone()).collect());
         let selected = Rc::new(std::cell::Cell::new(0usize));
         let workspace = cx.entity();
