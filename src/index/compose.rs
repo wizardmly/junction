@@ -87,7 +87,7 @@ fn statement_call<'t>(root: Node<'t>, text: &str, offset: usize) -> Option<Node<
 }
 
 /// In a `@Composable` function, or a lambda that takes composable content.
-fn composable(node: Node, text: &str) -> bool {
+pub(super) fn composable(node: Node, text: &str) -> bool {
     let mut n = Some(node);
     while let Some(x) = n {
         match x.kind() {

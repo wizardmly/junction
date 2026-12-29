@@ -3,7 +3,7 @@
 //! `KotlinAndroidAddStringResource` offer it: the literal, its text, and
 //! what reads the new string where it was (`getString(R.string.x)` in a
 //! Context or Fragment, through the view's context in a View, else
-//! through a `context` the user names).
+//! through a `context` the user names; `stringResource` in Compose).
 
 use super::symbols::NodeAt;
 use std::ops::Range;
@@ -18,6 +18,8 @@ use super::types::super_names;
 /// Where the literal is, for what reads the string there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Receiver {
+    /// Code that composes: Compose's `stringResource`.
+    Composable,
     /// A Context (Activity, Service, Application…) or Fragment: its own
     /// `getString`.
     Context,
@@ -62,11 +64,57 @@ pub fn literal_at(lang: Lang, text: &str, offset: usize, classes: Classes) -> Op
         return None;
     }
     let value = unescape(&raw[1..raw.len() - 1]);
-    Some(Literal { range: node.byte_range(), value, receiver: receiver(node, text, classes) })
+    let receiver = if lang == Lang::Kotlin && composing(node, text) { Receiver::Composable } else { receiver(node, text, classes) };
+    Some(Literal { range: node.byte_range(), value, receiver })
 }
 
 fn ancestors(node: Node) -> impl Iterator<Item = Node> {
     std::iter::successors(node.parent(), |n| n.parent())
+}
+
+/// Calls whose lambda doesn't compose.
+const NOT_COMPOSING: &[&str] = &[
+    "LaunchedEffect", "DisposableEffect", "SideEffect", "remember", "rememberSaveable", "rememberUpdatedState", "derivedStateOf", "produceState", "snapshotFlow", "launch", "async", "clickable", "combinedClickable",
+    "toggleable", "selectable", "pointerInput", "semantics", "clearAndSetSemantics", "Canvas", "drawBehind", "drawWithContent", "drawWithCache", "graphicsLayer", "onGloballyPositioned", "onSizeChanged",
+];
+
+/// Whether code at `node` composes, so it may call `stringResource`: in a
+/// `@Composable` function or `setContent`, not in a callback or an effect.
+fn composing(node: Node, text: &str) -> bool {
+    !ancestors(node).filter(|n| n.kind() == "lambda_literal").any(|lambda| {
+        let head = text[..lambda.start_byte()].trim_end();
+        match head.strip_suffix('=') {
+            // `onClick = {`: a callback.
+            Some(name) => word_at_end(name).strip_prefix("on").is_some_and(|rest| rest.starts_with(char::is_uppercase)),
+            None => NOT_COMPOSING.contains(&word_at_end(before_arguments(head))),
+        }
+    }) && super::compose::composable(node, text)
+}
+
+/// `head` without the argument list it ends with.
+fn before_arguments(head: &str) -> &str {
+    if !head.ends_with(')') {
+        return head;
+    }
+    let mut depth = 0;
+    for (at, c) in head.char_indices().rev() {
+        match c {
+            ')' => depth += 1,
+            '(' => {
+                depth -= 1;
+                if depth == 0 {
+                    return head[..at].trim_end();
+                }
+            }
+            _ => {}
+        }
+    }
+    head
+}
+
+fn word_at_end(text: &str) -> &str {
+    let text = text.trim_end();
+    &text[text.trim_end_matches(|c: char| c.is_alphanumeric() || c == '_').len()..]
 }
 
 fn has_template(node: Node) -> bool {
@@ -124,11 +172,17 @@ fn receiver(node: Node, text: &str, classes: Classes) -> Receiver {
 pub fn reference(kotlin: bool, receiver: Receiver, name: &str) -> (String, Option<Range<usize>>) {
     let field = format!("R.string.{name}");
     match receiver {
+        Receiver::Composable => (format!("stringResource({field})"), None),
         Receiver::Context => (format!("getString({field})"), None),
         Receiver::View if kotlin => (format!("context.getString({field})"), None),
         Receiver::View => (format!("getContext().getString({field})"), None),
         Receiver::Other => (format!("context.getString({field})"), Some(0.."context".len())),
     }
+}
+
+/// What the replacement needs imported besides the module's `R`.
+pub fn imports(receiver: Receiver) -> Option<&'static str> {
+    (receiver == Receiver::Composable).then_some("androidx.compose.ui.res.stringResource")
 }
 
 #[cfg(test)]
@@ -180,5 +234,19 @@ mod tests {
         assert_eq!(reference(true, Receiver::View, "hi").0, "context.getString(R.string.hi)");
         assert_eq!(reference(false, Receiver::View, "hi").0, "getContext().getString(R.string.hi)");
         assert_eq!(reference(false, Receiver::Other, "hi"), ("context.getString(R.string.hi)".to_owned(), Some(0..7)));
+    }
+
+    #[test]
+    fn composable_code_reads_with_string_resource() {
+        let none = |_: &str| Vec::new();
+        let text = "@Composable\nfun Bar(context: Context, title: String = \"d\") {\n    Text(\"a\")\n    Button(onClick = { toast(\"b\") }) { Text(\"c\") }\n    LaunchedEffect(Unit) { log(\"e\") }\n    Box(Modifier.clickable { log(\"f\") }) { listOf(1).forEach { Text(\"g\") } }\n}\nfun plain() { log(\"h\") }";
+        let receiver = |literal: &str| literal_at(Lang::Kotlin, text, text.find(literal).unwrap() + 1, &none).unwrap().receiver;
+        for literal in ["\"a\"", "\"c\"", "\"d\"", "\"g\""] {
+            assert_eq!(receiver(literal), Receiver::Composable, "{literal}");
+        }
+        for literal in ["\"b\"", "\"e\"", "\"f\"", "\"h\""] {
+            assert_eq!(receiver(literal), Receiver::Other, "{literal}");
+        }
+        assert_eq!(reference(true, Receiver::Composable, "hi"), ("stringResource(R.string.hi)".to_owned(), None));
     }
 }
