@@ -58,11 +58,11 @@ pub fn candidates(overloads: &[Vec<String>], site: &Site) -> Vec<(String, String
     for params in overloads {
         for param in params.iter().skip(site.positional) {
             // Kotlin's `name: Type`, after any modifiers and annotations.
-            let name = param.split_once(':').map_or("", |(head, _)| head.split_whitespace().last().unwrap_or(""));
+            let name = super::parameter_info::unannotated(param).split_once(':').map_or("", |(head, _)| head.split_whitespace().last().unwrap_or(""));
             if name.is_empty() || site.named.iter().any(|n| n == name) || out.iter().any(|(n, _)| n == name) {
                 continue;
             }
-            out.push((name.to_owned(), parameter_type(param).to_owned()));
+            out.push((name.to_owned(), parameter_type(super::parameter_info::unannotated(param)).to_owned()));
         }
     }
     out

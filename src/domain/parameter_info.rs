@@ -243,17 +243,46 @@ pub fn parameters(source: &str, at: usize) -> Option<Vec<String>> {
     Some(
         params
             .into_iter()
-            .map(|p| {
-                let p = p.split_whitespace().collect::<Vec<_>>().join(" ");
-                let mut p = p.as_str();
-                for prefix in ["override ", "private ", "protected ", "internal ", "public ", "val ", "var "] {
-                    p = p.strip_prefix(prefix).unwrap_or(p);
-                }
-                p.to_owned()
-            })
+            .map(|p| without_modifiers(&p.split_whitespace().collect::<Vec<_>>().join(" ")))
             .filter(|p| !p.is_empty())
             .collect(),
     )
+}
+
+/// `@param:Px val size: Int` → `@Px size: Int`: the property's modifiers
+/// and the annotations' use-site targets aren't the parameter's.
+fn without_modifiers(param: &str) -> String {
+    let mut rest = unannotated(param);
+    let mut annotations = param[..param.len() - rest.len()].to_owned();
+    for target in ["param", "field", "property", "get", "set", "setparam"] {
+        annotations = annotations.replace(&format!("@{target}:"), "@");
+    }
+    for prefix in ["override ", "private ", "protected ", "internal ", "public ", "val ", "var "] {
+        rest = rest.strip_prefix(prefix).unwrap_or(rest);
+    }
+    annotations + rest
+}
+
+/// `param` from past the annotations before it.
+pub(super) fn unannotated(mut param: &str) -> &str {
+    while let Some(annotation) = param.strip_prefix('@') {
+        let end = annotation.find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '.' | ':'))).unwrap_or(annotation.len());
+        let mut after = &annotation[end..];
+        if after.starts_with('(') {
+            let mut depth = 0;
+            let close = after.char_indices().find(|(_, c)| {
+                depth += match c {
+                    '(' => 1,
+                    ')' => -1,
+                    _ => 0,
+                };
+                depth == 0
+            });
+            after = close.map_or("", |(i, _)| &after[i + 1..]);
+        }
+        param = after.trim_start();
+    }
+    param
 }
 
 /// The parameter a call's argument goes to: by name, else by position, a
@@ -264,7 +293,7 @@ pub fn current_parameter(params: &[String], call: &Call) -> Option<usize> {
         if let Some((head, _)) = p.split_once("()") {
             return head.rsplit(' ').next().unwrap_or("").to_owned();
         }
-        let p = p.trim_start_matches("vararg ").trim_start_matches("noinline ").trim_start_matches("crossinline ");
+        let p = unannotated(p).trim_start_matches("vararg ").trim_start_matches("noinline ").trim_start_matches("crossinline ");
         p.split([':', ' ']).next().unwrap_or("").to_owned()
     };
     if let Some(named) = &call.named {
@@ -273,13 +302,13 @@ pub fn current_parameter(params: &[String], call: &Call) -> Option<usize> {
     if call.argument < params.len() {
         return Some(call.argument);
     }
-    params.iter().position(|p| p.starts_with("vararg ") || p.contains("..."))
+    params.iter().position(|p| unannotated(p).starts_with("vararg ") || p.contains("..."))
 }
 
 /// A declaration whose parameter count can't take the call's arguments,
 /// grayed out as IntelliJ grays them.
 pub fn fits(params: &[String], call: &Call) -> bool {
-    call.argument < params.len().max(1) || params.iter().any(|p| p.starts_with("vararg ") || p.contains("...") || p.contains("()"))
+    call.argument < params.len().max(1) || params.iter().any(|p| unannotated(p).starts_with("vararg ") || p.contains("...") || p.contains("()"))
 }
 
 /// Past a comment or string starting at `i`, or None when none starts there.
@@ -923,8 +952,9 @@ pub fn best_overload(overloads: &[Vec<String>], args: &[String]) -> Option<usize
 /// arguments: their number (defaults, vararg), Kotlin names, and the types
 /// the literals and variables show.
 pub fn takes_arguments(params: &[String], args: &[String]) -> bool {
-    let vararg = params.iter().any(|p| p.starts_with("vararg ") || p.contains("..."));
-    let required = params.iter().filter(|p| !p.contains(" = ") && !p.starts_with("vararg ") && !p.contains("...")).count();
+    let vararg = |p: &str| unannotated(p).starts_with("vararg ") || p.contains("...");
+    let required = params.iter().filter(|p| !unannotated(p).contains(" = ") && !vararg(p)).count();
+    let vararg = params.iter().any(|p| vararg(p));
     if args.iter().any(|a| named_argument(a).is_some()) {
         return names_fit(params, args);
     }
@@ -1140,4 +1170,17 @@ mod tests {
         assert!(takes_arguments(&pets[0], &[typed("Dog", None)]));
         assert_eq!(typed_type(&dog), Some("Dog"));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn a_property_s_annotations_stay_without_its_modifiers() {
+    let text = "class S(\n    val id: String,\n    @param:DrawableRes val photo: Int?,\n    @Size(max = 3) private var tags: List<String>,\n)\n";
+    let params = parameters(text, 6).unwrap();
+    assert_eq!(params, ["id: String", "@DrawableRes photo: Int?", "@Size(max = 3) tags: List<String>"]);
+    let call = call_at("S(photo = )", 10, true).unwrap();
+    assert_eq!(current_parameter(&params, &call), Some(1));
+    // An annotation's `=` is no default.
+    assert!(!takes_arguments(&params, &["a".to_owned(), "1".to_owned()]));
+    assert_eq!(crate::domain::named_arguments::candidates(&[params], &crate::domain::named_arguments::site("S(", 2).unwrap()).into_iter().map(|c| c.0).collect::<Vec<_>>(), ["id", "photo", "tags"]);
 }

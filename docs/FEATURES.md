@@ -254,6 +254,7 @@
 | 重命名 / 查找引用和跳转对齐（2026-12-29） | M7 | ✅（不再把这些算成同一个符号、重命名时改错：声明那一行里同名的类型（`fun Post(post: Post)`）、另一个重载的调用、库函数的命名参数（`.padding(top = …)` 算进 `OverScanMargin.top`）、另一个应用模块里同名类的成员；命名参数也不再跳到同名的属性或枚举项。在 nowinandroid / compose-samples 上每个声明的查找引用和逐个跳转对照一致。只核对了 Kotlin，Linux 实测，Windows 需真机验证） |
 | 裸名字不跳到够不着的成员（2026-12-29） | M7 | ✅（不带 `x.` 的名字不再跳到别的文件里 `private` 的函数 / 属性；文件按名 import 了库里的同名声明（`Text`、`key`、`alpha`）时，不再跳到项目里某个类的同名成员或枚举项。在 nowinandroid / compose-samples 上 161 处跳错变为不跳。没 import 的同名成员还可能认错。Linux 实测，Windows 需真机验证） |
 | 带 lambda 默认值的同名函数不抢构造调用（2026-12-29） | M7 | ✅（函数参数里有 `= { _, _ -> }` 这样的默认值或带逗号的注释时，按实参挑重载不再失效：数据类构造调用不会跳到同名的 Composable，颜色也对。Linux 实测） |
+| 带注解的构造参数（2026-12-29） | M7 | ✅（`@param:DrawableRes val photo` 这样的参数，参数提示显示为 `@DrawableRes photo`，具名实参补全给出参数名。Linux 实测） |
 | 改代码后语义颜色不再标错（2026-12-29） | M7 | ✅（插入或删掉几行后，同一文件里的调用仍按正确的声明上色，不会停在错误的颜色上。Linux 实测） |
 | 大文件里语义着色提速（2026-12-29） | M8 | ✅（几百 KB 的 Kotlin 文件里打字后着色出现得快一些：316 KB 从 1.8 秒降到 1.0 秒，45 KB 从 53 降到 40 毫秒，着色结果不变。Linux 实测） |
 | 找父类型的几种写法（2026-12-26，Signal-Android 抽查 8000 多处 Go to Super Method） | M7 | ✅（`class X : I by y { … }` 以前整个类体和后面的声明都索引错乱（语法解析把类体当成委托表达式的尾随 lambda）；`class Factory : Job.Factory`、`object Serializer : IntSerializer<…>`（上面还有个 `Serializer`）这类同名父类型不再当成自己跳过；父类带多行构造参数时，后面的 `A.Callback` 限定名能看到，并且优先于本文件的同名类型。抽查找不到的从 593 处降到 165 处，剩下的主要是库里的父类型。Linux 实测） |
