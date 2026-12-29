@@ -2075,6 +2075,8 @@ pub struct SameSymbol<'a> {
     /// which named arguments (`A(x = 1)`, `copy(x = 2)`) name; worked out
     /// on first need.
     constructor_parameter: Option<bool>,
+    /// Where on `line` the declaration's name is.
+    column: Option<u32>,
 }
 
 fn owner_of(container: &Option<String>) -> Option<String> {
@@ -2087,7 +2089,7 @@ impl<'a> SameSymbol<'a> {
         let entry = index.file(declaration)?;
         let ours = entry.symbols.iter().find(|s| s.name == word && s.line == line)?;
         let nameless = entry.anonymous_of(ours).map(|a| (a.class.line, a.class.col, a.class.supers.clone()));
-        Some(SameSymbol { nameless, index, declaration: declaration.to_owned(), line, word: word.to_owned(), is_type: ours.kind.is_type(), is_constructor: ours.kind == SymbolKind::Constructor, owner: owner_of(&ours.container), container: ours.container.clone(), chains: Default::default(), above: Default::default(), packages: Default::default(), constructor_parameter: None })
+        Some(SameSymbol { nameless, index, declaration: declaration.to_owned(), line, word: word.to_owned(), is_type: ours.kind.is_type(), is_constructor: ours.kind == SymbolKind::Constructor, owner: owner_of(&ours.container), container: ours.container.clone(), chains: Default::default(), above: Default::default(), packages: Default::default(), constructor_parameter: None, column: Some(ours.col) })
     }
 
     fn chain(&mut self, ty: &str) -> Vec<String> {
@@ -2131,7 +2133,10 @@ impl<'a> SameSymbol<'a> {
     fn related(&mut self, path: &str, at: (u32, u32), container: &Option<String>) -> bool {
         // Names first, as they are cheap; two classes can share one, so
         // Java and Kotlin ones are then checked by their declarations.
-        self.related_by_name(path, at, container) && self.related_by_declaration(path, at, container) != Some(false)
+        // Two app modules' classes of one name, neither seeing the other,
+        // are two classes.
+        let apart = !self.index.modules.visible(path, &self.declaration) && !self.index.modules.visible(&self.declaration, path);
+        !apart && self.related_by_name(path, at, container) && self.related_by_declaration(path, at, container) != Some(false)
     }
 
     /// None when the two classes can't be found.
@@ -2280,7 +2285,9 @@ impl<'a> SameSymbol<'a> {
             return None;
         }
         let (line, col) = position(text, offset);
-        if path == self.declaration && line == self.line {
+        // The declaration's own name; another on its line is looked at
+        // (`fun Post(post: Post)`: the type isn't the function).
+        if path == self.declaration && line == self.line && self.column.is_none_or(|c| c == col) {
             return None;
         }
         // `f(x = 1)` names f's parameter, not a property `x`.
@@ -2298,6 +2305,20 @@ impl<'a> SameSymbol<'a> {
         let targets = definitions(index, path, lang, text, offset);
         if targets.iter().any(|t| self.is_ours(t)) {
             return None;
+        }
+        // Resolved to another overload beside ours: a call of that one.
+        if let [only] = &targets[..]
+            && !self.is_type
+            && !self.is_constructor
+            && only.path == self.declaration
+            && only.line != self.line
+            && only.container == self.container
+            && index.file(&self.declaration).is_some_and(|e| {
+                let callable = |line: u32| e.symbols.iter().any(|s| s.line == line && s.name == self.word && s.kind.is_callable());
+                callable(only.line) && callable(self.line)
+            })
+        {
+            return Some("another overload".into());
         }
         if targets.is_empty() {
             // The label of a call to something we don't see (a library's).
@@ -3330,6 +3351,31 @@ pub(super) mod tests {
         let (dir, index) = project(&[("app/tv/State.kt", tv), ("app/wear/State.kt", wear), ("app/wear/Screen.kt", screen)]);
         let found = definitions(&index, "app/wear/Screen.kt", Lang::Kotlin, screen, screen.find("episode").unwrap());
         assert_eq!(found.iter().map(|t| t.line).collect::<Vec<_>>(), [5]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// What shares a name or a line with the declaration without being it: a
+    /// type beside the function, another overload, a library call's argument,
+    /// the other app module's class.
+    #[test]
+    fn a_rename_leaves_what_only_looks_like_the_declaration() {
+        let ui = "package a\nclass Post\nfun Post(post: Post) = Unit\nfun Int.pad() = pad(1)\nfun Int.pad(by: Int) = by\nclass Margin(val top: Int)\nobject Defaults {\n    val padding = Margin(0)\n}\nfun show(m: M) {\n    m.padding(top = 2)\n    Margin(top = 3)\n}\n";
+        let app = "package b\nclass State(val value: Int)\nfun use(s: State) = s.value\n";
+        let other = "package b\nclass State(val value: Int)\nfun read(s: State) = s.value\n";
+        let (dir, index) = project(&[("a/Ui.kt", ui), ("phone/build.gradle.kts", ""), ("watch/build.gradle.kts", ""), ("phone/src/main/kotlin/b/State.kt", app), ("watch/src/main/kotlin/b/State.kt", other)]);
+        let ours = |declaration: &str, line: u32, word: &str, path: &str, text: &str| {
+            let mut same = SameSymbol::new(&index, declaration, line, word).unwrap();
+            text.match_indices(word).map(|(at, _)| same.other_at(path, text, at).is_none()).collect::<Vec<_>>()
+        };
+        // `fun Post`, not the type beside it.
+        assert_eq!(ours("a/Ui.kt", 2, "Post", "a/Ui.kt", ui), [false, true, false]);
+        // `pad()`: its declaration, not the call of `pad(by)` or that one.
+        assert_eq!(ours("a/Ui.kt", 3, "pad", "a/Ui.kt", ui)[..3], [true, false, false]);
+        // `top = 2` is a library `padding`'s, not `Margin`'s.
+        assert_eq!(ours("a/Ui.kt", 5, "top", "a/Ui.kt", ui), [true, false, true]);
+        let state = "phone/src/main/kotlin/b/State.kt";
+        assert_eq!(ours(state, 1, "value", "watch/src/main/kotlin/b/State.kt", other), [false, false]);
+        assert_eq!(ours(state, 1, "value", state, app), [true, true]);
         std::fs::remove_dir_all(&dir).ok();
     }
 
