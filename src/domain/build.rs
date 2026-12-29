@@ -95,6 +95,15 @@ pub fn failure_summary(output: &str) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
+/// What a failed build said, without what changes from run to run: its
+/// "What went wrong", else its last lines.
+pub fn failure_message(output: &str) -> String {
+    failure_summary(output).unwrap_or_else(|| {
+        let lines: Vec<&str> = output.lines().filter(|l| !l.trim().is_empty() && !l.starts_with("BUILD FAILED in ")).collect();
+        lines[lines.len().saturating_sub(12)..].join("\n")
+    })
+}
+
 /// The Gradle version a wrapper downloads: `distributionUrl` in
 /// `gradle/wrapper/gradle-wrapper.properties`
 /// (`…/gradle-8.14.3-bin.zip` is 8.14.3).
@@ -133,6 +142,7 @@ mod tests {
             Some("A problem was found with the configuration of task ':app:packageRelease'.\n  - Property 'storeFile' specifies file 'D:\\app\\keystore.jks' which doesn't exist.")
         );
         assert_eq!(super::failure_summary("BUILD SUCCESSFUL"), None);
+        assert_eq!(super::failure_message("> Task :a\n\nboom\n\nBUILD FAILED in 5s\n"), "> Task :a\nboom");
     }
 
     #[test]

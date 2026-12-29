@@ -318,6 +318,11 @@ enum BottomTab {
     Console,
 }
 
+/// The notification ids of a failed compile on save and of a missing
+/// Gradle JDK: a newer one takes the older's place.
+struct CompileFailure;
+struct InvalidGradleJdk;
+
 struct LogTab {
     title: String,
     filter: crate::git::LogFilter,
@@ -813,7 +818,11 @@ impl Workspace {
                     CompileEvent::Failed { module, build_root, output } => {
                         // The root module's path, ":", says nothing: its name.
                         let name = if module == ":" { navigation::gradle_project_name(build_root) } else { module.clone() };
-                        window.push_notification(Notification::error(output.clone()).title(format!("Compilation of {name} failed")), cx)
+                        let title = format!("Compilation of {name} failed");
+                        this.keep_notification(title.clone(), output.clone(), true, false);
+                        // A newer failure takes the older one's place.
+                        window.push_notification(Notification::error(output.clone()).id::<CompileFailure>().title(title), cx);
+                        cx.notify()
                     }
                     CompileEvent::Status | CompileEvent::ProblemsChanged => cx.notify(),
                 }

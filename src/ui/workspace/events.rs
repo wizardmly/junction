@@ -314,18 +314,16 @@ impl Workspace {
                 .autohide(true);
             }
             window.push_notification(notification, cx);
-            // Kept in the Notifications tool window, newest first.
-            this.notifications.insert(0, crate::ui::status_bar::NotificationRecord {
-                title: title.clone(),
-                message: message.clone(),
-                error: *error,
-                warning,
-                time: chrono::Local::now(),
-            });
-            this.notifications.truncate(200);
-            if !this.tools.is_open(ToolWindow::Notifications) {
-                this.unread_notifications += 1;
-            }
+            this.keep_notification(title.clone(), message.clone(), *error, warning);
+        }
+    }
+
+    /// Kept in the Notifications tool window, newest first.
+    pub(super) fn keep_notification(&mut self, title: String, message: String, error: bool, warning: bool) {
+        self.notifications.insert(0, crate::ui::status_bar::NotificationRecord { title, message, error, warning, time: chrono::Local::now() });
+        self.notifications.truncate(200);
+        if !self.tools.is_open(ToolWindow::Notifications) {
+            self.unread_notifications += 1;
         }
     }
 
@@ -599,8 +597,10 @@ impl Workspace {
     /// Open Gradle Settings (Build Tools › Gradle › Gradle JDK).
     pub(super) fn report_gradle_jdk(&mut self, output: &str, window: &mut Window, cx: &mut Context<Self>) {
         let reason = output.lines().map(str::trim).find(|l| crate::domain::jdk::is_missing_jdk(l)).unwrap_or("Gradle could not find a JDK to run on.").trim_start_matches("ERROR: ").to_owned();
+        self.keep_notification("Invalid Gradle JDK configuration found".into(), reason.clone(), true, false);
         let model = self.model.clone();
         let notification = Notification::error(reason)
+            .id::<InvalidGradleJdk>()
             .title("Invalid Gradle JDK configuration found")
             .autohide(false)
             .content(move |_, _, cx| {
