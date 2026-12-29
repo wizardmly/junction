@@ -305,7 +305,8 @@ pub fn targets(index: &ProjectIndex, _root: &std::path::Path, path: &str, lang: 
             here(at, &name, "property")
         }
         Special::NamedArg { callee, name } => {
-            let callees = nav::definitions(index, path, lang, text, callee);
+            let mut callees = nav::definitions(index, path, lang, text, callee);
+            callees.retain(|t| takes_arguments(index, t));
             let out = parameters_named(index, path, lang, text, &callees, &name);
             if out.is_empty() { callees } else { out }
         }
@@ -379,10 +380,18 @@ pub fn named_argument_uses(index: &ProjectIndex, root: &std::path::Path, path: &
     out
 }
 
+/// Whether the declaration can be called with named arguments: a function
+/// or a class, never a property or an enum entry that happens to have the
+/// callee's name.
+fn takes_arguments(index: &ProjectIndex, target: &Target) -> bool {
+    let symbol = index.file(&target.path).and_then(|e| e.symbols.iter().find(|s| (s.line, s.col) == (target.line, target.col)));
+    symbol.is_none_or(|s| s.kind.is_callable() || s.kind.is_type() || s.kind == SymbolKind::TypeAlias)
+}
+
 /// The parameters called `name` of the declarations `callees`.
 fn parameters_named(index: &ProjectIndex, path: &str, lang: Lang, text: &str, callees: &[Target], name: &str) -> Vec<Target> {
     let mut out = Vec::new();
-    for target in callees {
+    for target in callees.iter().filter(|t| takes_arguments(index, t)) {
         let source = if target.path == path {
             Some(text.to_owned())
         } else {
@@ -424,7 +433,8 @@ pub fn named_argument(index: &ProjectIndex, path: &str, text: &str, offset: usiz
         let (line, col) = nav::position(text, at);
         return Some(vec![Target { path: path.to_owned(), line, col, name, label: "parameter · Kotlin".into(), container: Some(function) }]);
     }
-    let callees = nav::definitions(index, path, Lang::Kotlin, text, callee);
+    let mut callees = nav::definitions(index, path, Lang::Kotlin, text, callee);
+    callees.retain(|t| takes_arguments(index, t));
     let found = parameters_named(index, path, Lang::Kotlin, text, &callees, &name);
     (!found.is_empty() || callees.is_empty() && function != "copy").then_some(found)
 }
