@@ -47,6 +47,26 @@ impl FileEditor {
         self.path.ends_with(".xml") && self.path.split('/').rev().nth(1).is_some_and(|folder| folder == "values" || folder.starts_with("values-"))
     }
 
+    pub(super) fn in_manifest(&self) -> bool {
+        self.path.rsplit('/').next() == Some("AndroidManifest.xml")
+    }
+
+    /// What the manifest checks read, to run off the main thread: its
+    /// findings in `text`.
+    fn manifest_check(&self, cx: &App) -> impl Fn(&str) -> Vec<crate::domain::layout_inspections::Finding> + Send + 'static {
+        let sdk = self.layout_sdk(cx);
+        let index = self.code_index.as_ref().filter(|i| i.read(cx).settled()).map(|i| i.read(cx).index.clone());
+        let path = self.path.clone();
+        move |text: &str| {
+            let attrs = sdk.as_deref().map(crate::ui::completion::manifest_attrs);
+            let none = std::collections::HashMap::new();
+            let index = index.as_ref().and_then(|i| i.read().ok());
+            let missing = |class: &str| index.as_ref().is_some_and(|i| !crate::index::xml_refs::resolves(i, &path, class));
+            let main = path.contains("src/main/");
+            crate::domain::manifest_inspections::check(text, attrs.as_ref().map_or(&none, |a| &a.0), &missing, main)
+        }
+    }
+
     /// The SDK platform's `res` folder, once the index knows it.
     fn layout_sdk(&self, cx: &App) -> Option<std::path::PathBuf> {
         self.code_index.as_ref().and_then(|index| index.read(cx).framework.read().ok().and_then(|f| f.as_ref().map(|(dir, _)| dir.clone())))
@@ -59,6 +79,9 @@ impl FileEditor {
         use crate::domain::layout_inspections as li;
         if self.in_values() {
             return li::fixes_at(text, li::check_values(text), offset);
+        }
+        if self.in_manifest() {
+            return li::fixes_at(text, self.manifest_check(cx)(text), offset);
         }
         if !self.in_layout() {
             return Vec::new();
@@ -98,6 +121,21 @@ impl FileEditor {
                 // Shown again even when unchanged: an edit clears the
                 // editor's underlines, and no syntax check redraws them in
                 // XML.
+                this.update(cx, |this, cx| {
+                    this.inspection_problems = problems;
+                    this.show_problems(cx);
+                })
+                .ok();
+            }));
+            return;
+        }
+        if self.in_manifest() {
+            let check = self.manifest_check(cx);
+            self.inspections_task = Some(cx.spawn(async move |this, cx| {
+                if debounce {
+                    cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
+                }
+                let problems = cx.background_spawn(async move { crate::domain::layout_inspections::problems(&text, check(&text)) }).await;
                 this.update(cx, |this, cx| {
                     this.inspection_problems = problems;
                     this.show_problems(cx);

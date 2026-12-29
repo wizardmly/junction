@@ -40,6 +40,12 @@ fn declarations<'a>(index: &'a ProjectIndex, path: &str, written: &str, packages
     found
 }
 
+/// Whether `written`, a class name in the XML file at `path`, means a
+/// class the index has.
+pub fn resolves(index: &ProjectIndex, path: &str, written: &str) -> bool {
+    !declarations(index, path, written, &mut HashMap::new()).is_empty()
+}
+
 /// Go to Declaration on the class name at `offset` of an XML file; none
 /// when there is no class name there.
 pub fn targets(index: &ProjectIndex, path: &str, text: &str, offset: usize) -> Option<Vec<Target>> {

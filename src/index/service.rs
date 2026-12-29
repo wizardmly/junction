@@ -323,6 +323,12 @@ impl CodeIndex {
         self.refresh(cx);
     }
 
+    /// Whether the project is indexed and no refresh is under way, so a
+    /// name it lacks is really missing.
+    pub fn settled(&self) -> bool {
+        !self.updating && self.progress.is_none() && self.index.read().is_ok_and(|i| i.symbol_count() > 0)
+    }
+
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         let Some(root) = self.root.clone() else { return };
         if self.updating {
