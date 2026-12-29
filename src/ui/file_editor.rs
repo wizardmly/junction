@@ -32,6 +32,7 @@ mod test_marks;
 mod caret_usages;
 mod deprecated;
 mod reference_colors;
+mod todo_marks;
 mod usages_in_file;
 pub use usages_in_file::FindUsagesInFile;
 pub(crate) mod goto_error;
@@ -610,6 +611,7 @@ pub struct FileEditor {
     braces: brace_match::BraceHighlight,
     reference_colors: reference_colors::ReferenceColors,
     deprecated: deprecated::DeprecatedUses,
+    todos: todo_marks::TodoMarks,
     stripe_lens: stripe_lens::StripeLens,
     /// Where F2 left the caret with a problem's description showing.
     error_popup_at: Option<gpui_kit::component::input::Position>,
@@ -1242,6 +1244,7 @@ impl FileEditor {
             braces: Default::default(),
             reference_colors: Default::default(),
             deprecated: Default::default(),
+            todos: Default::default(),
             stripe_lens: Default::default(),
             error_popup_at: None,
             error_popup_fix: None,
@@ -4201,6 +4204,7 @@ impl Render for FileEditor {
         self.expire_context_info(cx);
         self.expire_type_info(cx);
         self.follow_reference_colors(cx);
+        self.follow_todos(cx);
         self.completion_quiet.set(self.renaming());
         let java_file = self.path.ends_with(".java");
         let palette = cx.palette().clone();

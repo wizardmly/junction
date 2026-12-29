@@ -66,6 +66,45 @@ fn displayed_line_number(number: usize) -> usize {
 const FOLD_CHEVRON_RIGHT_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>"#;
 const FOLD_CHEVRON_DOWN_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>"#;
 
+/// [`gpui::combine_highlights`] in a set order: where styles overlap, the
+/// later one wins.
+// Junction: GPUI folds the overlapping styles in a hash set's order, so which
+// color won depended on where each stood in the list.
+fn layer_highlights(
+    below: impl IntoIterator<Item = (Range<usize>, HighlightStyle)>,
+    above: impl IntoIterator<Item = (Range<usize>, HighlightStyle)>,
+) -> impl Iterator<Item = (Range<usize>, HighlightStyle)> {
+    let mut endpoints = Vec::new();
+    let mut highlights = Vec::new();
+    for (range, highlight) in below.into_iter().chain(above) {
+        if !range.is_empty() {
+            endpoints.push((range.start, highlights.len(), true));
+            endpoints.push((range.end, highlights.len(), false));
+            highlights.push(highlight);
+        }
+    }
+    endpoints.sort_unstable_by_key(|(position, _, _)| *position);
+    let mut endpoints = endpoints.into_iter().peekable();
+    let mut active = std::collections::BTreeSet::new();
+    let mut at = 0;
+    std::iter::from_fn(move || {
+        while let Some(&(position, id, starts)) = endpoints.peek() {
+            let from = std::mem::replace(&mut at, position);
+            if at > from && !active.is_empty() {
+                let style = active.iter().fold(HighlightStyle::default(), |below, &id: &usize| below.highlight(highlights[id]));
+                return Some((from..at, style));
+            }
+            if starts {
+                active.insert(id);
+            } else {
+                active.remove(&id);
+            }
+            endpoints.next();
+        }
+        None
+    })
+}
+
 fn compose_decorations(
     mut styles: Vec<(Range<usize>, HighlightStyle)>,
     decorations: impl IntoIterator<Item = (Range<usize>, HighlightStyle)>,
@@ -89,7 +128,7 @@ fn compose_decorations(
 
     // Decorations are application-authored overrides and must win over syntax
     // and semantic highlighting when both set the same style property.
-    Some(gpui::combine_highlights(styles, visible_decorations).collect())
+    Some(layer_highlights(styles, visible_decorations).collect())
 }
 
 fn compose_decoration_collections<'a>(
@@ -2522,7 +2561,7 @@ impl<M: InputModeKind> TextElement<M> {
         );
 
         // Compose tree-sitter, semantic, application, then diagnostic styles.
-        styles = gpui::combine_highlights(custom_styles, styles).collect();
+        styles = layer_highlights(custom_styles, styles).collect();
         if !state.masked {
             styles = compose_decoration_collections(
                 styles,
@@ -2534,9 +2573,9 @@ impl<M: InputModeKind> TextElement<M> {
         // Junction: the definition a click would go to is a link over any
         // other color of its name.
         if let Some(hover_style) = M::hover_definition_style(self.state.read(cx), cx) {
-            styles = gpui::combine_highlights(styles, [hover_style]).collect();
+            styles = layer_highlights(styles, [hover_style]).collect();
         }
-        styles = gpui::combine_highlights(diagnostic_styles, styles).collect();
+        styles = layer_highlights(diagnostic_styles, styles).collect();
 
         // Some sources reach outside the flushed groups — a diagnostic
         // straddling the viewport edge, or any range inside a folded region —
@@ -3921,6 +3960,18 @@ fn x_in_folded_row(chips: &[&FoldChip], ix: usize, end: bool) -> Pixels {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_later_highlight_wins_wherever_it_stands() {
+        let color = |hue: f32| HighlightStyle { color: Some(gpui::hsla(hue, 1., 0.5, 1.)), ..Default::default() };
+        // Lines of syntax colors, each under its own later one.
+        let below: Vec<_> = (0..200).map(|i| (i * 10..i * 10 + 10, color(0.1))).collect();
+        let above: Vec<_> = (0..200).map(|i| (i * 10 + 2..i * 10 + 8, color(0.5))).collect();
+        for (range, style) in layer_highlights(below, above) {
+            let over = (2..8).contains(&(range.start % 10));
+            assert_eq!(style.color, color(if over { 0.5 } else { 0.1 }).color, "{range:?}");
+        }
+    }
     use crate::input::{EditorMode, EditorState, FoldRange, RangeDecoration, Redo, Undo};
     use gpui::{
         AppContext as _, Context, EntityInputHandler as _, Render, TestAppContext,
