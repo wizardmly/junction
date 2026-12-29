@@ -799,14 +799,15 @@ impl Workspace {
     fn rename_file_refactoring(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(root) = self.model.read(cx).project_root().map(|r| r.to_path_buf()) else { return };
         self.save_all_editors(cx);
-        if crate::domain::android_resources::file_resource(&path).is_none() {
+        if !root.join(&path).is_dir() && crate::domain::android_resources::file_resource(&path).is_none() {
             let text = std::fs::read_to_string(root.join(&path)).unwrap_or_default();
             if let Some(offset) = crate::index::file_rename::class_named_after_file(&path, &text) {
                 self.rename_symbol(path, text, offset, true, window, cx);
             }
             return;
         }
-        let task = self.code_index.read(cx).resource_file_target(&path, cx);
+        let index = self.code_index.read(cx);
+        let task = if root.join(&path).is_dir() { index.package_target(&path, cx) } else { index.resource_file_target(&path, cx) };
         cx.spawn_in(window, async move |this, cx| {
             let target = task.await;
             this.update_in(cx, |this, window, cx| match target {
@@ -864,7 +865,12 @@ impl Workspace {
 
     /// The Rename dialog's rename, with the variables chosen to go along.
     fn finish_dialog_rename(&mut self, files: crate::infra::project_files::DiskFiles, request: crate::ui::rename_dialog::RenameRequest, kind: &str, also: &[crate::usecase::rename_symbol::Also], window: &mut Window, cx: &mut Context<Self>) {
-        match crate::usecase::rename_symbol::rename_with(&files, &request.occurrences, &request.old, &request.new, &request.declaration, request.rename_file, also) {
+        use crate::usecase::rename_symbol::{rename_package, rename_with};
+        let done = match kind {
+            "package" => rename_package(&files, &request.occurrences, &request.old, &request.new, &request.declaration),
+            _ => rename_with(&files, &request.occurrences, &request.old, &request.new, &request.declaration, request.rename_file, also),
+        };
+        match done {
             Err(message) => window.push_notification(Notification::error(message).title("Rename"), cx),
             Ok(renamed) => {
                 let mut changed = renamed.changed.clone();

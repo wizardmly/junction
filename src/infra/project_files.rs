@@ -30,8 +30,20 @@ impl ProjectFiles for DiskFiles {
         if dest.exists() {
             return Err(format!("{to} already exists"));
         }
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("{to}: {e}"))?;
+        }
         crate::git::ops::rename_path(self.repository.as_ref(), from, &source, &dest);
-        if dest.exists() { Ok(()) } else { Err(format!("Cannot rename {from}")) }
+        if !dest.exists() {
+            return Err(format!("Cannot rename {from}"));
+        }
+        // Folders a move left empty go with it.
+        for folder in source.ancestors().skip(1).take_while(|f| *f != self.root) {
+            if std::fs::remove_dir(folder).is_err() {
+                break;
+            }
+        }
+        Ok(())
     }
 
     fn list(&self) -> Vec<String> {

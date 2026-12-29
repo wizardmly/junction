@@ -27,6 +27,7 @@ pub mod libraries;
 pub mod nav;
 pub mod deprecated_uses;
 pub mod replace_with;
+mod package_rename;
 mod resource_rename;
 mod destructuring;
 mod word_search;

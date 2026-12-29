@@ -846,11 +846,15 @@ pub fn new_entry(target: &ProjectTarget, directory: bool, window: &mut Window, c
 }
 
 pub fn rename(target: &ProjectTarget, window: &mut Window, cx: &mut App) {
-    // A resource's file and a class's own file are renamed as the resource
-    // and the class, with their references (Android Studio's refactoring).
-    let refactored = !target.is_dir
-        && (crate::domain::android_resources::file_resource(&target.path).is_some()
-            || std::fs::read_to_string(target.root.join(&target.path)).is_ok_and(|text| crate::index::file_rename::class_named_after_file(&target.path, &text).is_some()));
+    // A package's folder, a resource's file and a class's own file are
+    // renamed as what they are, with their references (Android Studio's
+    // refactorings).
+    let refactored = if target.is_dir {
+        crate::domain::rename::package_of(&target.path).is_some() && target.files.iter().any(|f| f.ends_with(".kt") || f.ends_with(".java"))
+    } else {
+        crate::domain::android_resources::file_resource(&target.path).is_some()
+            || std::fs::read_to_string(target.root.join(&target.path)).is_ok_and(|text| crate::index::file_rename::class_named_after_file(&target.path, &text).is_some())
+    };
     if refactored {
         return (target.actions)(FileAction::RefactorRename(target.path.clone()), window, cx);
     }
