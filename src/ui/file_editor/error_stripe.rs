@@ -1,7 +1,7 @@
 //! IntelliJ's error stripe: a narrow column right of the editor's scroll
 //! bar with a mark for each line that has an error or warning, for each
 //! highlighted usage of the element at the caret, for each match of the
-//! open Find bar and for each bookmark, at its place in the file; thin marks down its left edge
+//! open Find bar, for each TODO comment and for each bookmark, at its place in the file; thin marks down its left edge
 //! show the lines changed since the last commit. Hovering a mark shows its
 //! line and what is there; clicking a mark (or anywhere) goes to that line.
 
@@ -82,6 +82,11 @@ impl FileEditor {
                 marks.push((line, bookmark));
                 tips.push((line, bookmark, b.mnemonic.map_or("Bookmark".into(), |m| format!("Bookmark {m}"))));
             }
+        }
+        let todo = rgb(if dark { 0x73ad2b } else { 0x54aae3 });
+        for (line, says) in &self.todos.items {
+            marks.push((*line, todo));
+            tips.push((*line, todo, says.clone()));
         }
         let find = self.find.read(cx);
         if find.open {
