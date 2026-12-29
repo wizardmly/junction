@@ -1059,6 +1059,13 @@ impl CodeIndex {
         })
     }
 
+    /// Refactor › Rename on a source package's folder.
+    pub fn package_target(&self, dir: &str, cx: &App) -> Task<Result<RenameTarget, String>> {
+        let Some(root) = self.root.clone() else { return Task::ready(Err("Cannot perform refactoring.".into())) };
+        let dir = dir.to_owned();
+        cx.background_spawn(async move { super::package_rename::target(&root, &super::store::list_files(&root), &dir) })
+    }
+
     /// Refactor › Rename on a resource's file (`res/drawable/ic.png`).
     pub fn resource_file_target(&self, path: &str, cx: &App) -> Task<Result<RenameTarget, String>> {
         let (Some(root), Some((r, _))) = (self.root.clone(), crate::domain::android_resources::file_resource(path)) else { return Task::ready(Err("Cannot perform refactoring.".into())) };

@@ -1111,41 +1111,64 @@ impl ProjectView {
         !(row.library || row.path.starts_with('\u{1}') || crate::index::store::ProjectIndex::is_external(&row.path))
     }
 
+    /// The files and folders a row stands for: its own path, or for the
+    /// Android view's groups a package's folders (the main one first) or a
+    /// resource's copies.
+    fn real_items(&self, row: &Row) -> Vec<(String, bool)> {
+        if !row.path.starts_with('\u{1}') {
+            return if Self::has_actions(row) { vec![(row.path.clone(), row.kind != RowKind::File)] } else { Vec::new() };
+        }
+        fn find<'a>(nodes: &'a [ViewNode], key: &str) -> Option<&'a ViewNode> {
+            nodes.iter().find_map(|n| if n.key == key { Some(n) } else { find(&n.children, key) })
+        }
+        let Some(node) = find(&self.android, &row.path) else { return Vec::new() };
+        let files: Vec<&String> = node.children.iter().filter_map(|c| c.path.as_ref().filter(|_| c.kind == ViewKind::File)).collect();
+        match node.kind {
+            ViewKind::Package => {
+                let mut dirs: Vec<String> = files.iter().filter_map(|f| f.rsplit_once('/').map(|(dir, _)| dir.to_owned())).collect();
+                dirs.sort_by_key(|d| (!d.contains("/src/main/"), d.clone()));
+                dirs.dedup();
+                dirs.into_iter().map(|d| (d, true)).collect()
+            }
+            // A resource with several copies: "ic_launcher.webp (5)".
+            ViewKind::Folder if node.note.is_some() && files.len() == node.children.len() => files.into_iter().map(|f| (f.clone(), false)).collect(),
+            _ => Vec::new(),
+        }
+    }
+
     /// The menu's target: `row`, with the rest of the selection when `row` is in it.
     fn target(&self, row: &Row, cx: &App) -> Option<ProjectTarget> {
-        if !Self::has_actions(row) {
-            return None;
-        }
+        let own = self.real_items(row);
+        let (path, is_dir) = own.first()?.clone();
         let (model, actions, root) = (self.model.clone()?, self.actions.clone()?, self.root(cx)?);
-        let is_dir = row.kind != RowKind::File;
-        let mut items: Vec<Row> = if self.selection.contains(&row.path) {
-            self.selected_rows().into_iter().filter(Self::has_actions).collect()
+        let mut items: Vec<(String, bool)> = if self.selection.contains(&row.path) {
+            self.selected_rows().iter().flat_map(|r| self.real_items(r)).collect()
         } else {
             Vec::new()
         };
-        if !items.iter().any(|r| r.path == row.path) {
-            items = vec![row.clone()];
+        if !items.iter().any(|(p, _)| *p == path) {
+            items = own;
         }
         // An item inside a selected folder goes with the folder.
-        let dirs: Vec<String> = items.iter().filter(|r| r.kind != RowKind::File).map(|r| r.path.clone()).collect();
+        let dirs: Vec<String> = items.iter().filter(|(_, dir)| *dir).map(|(p, _)| p.clone()).collect();
         let inside = |path: &str| dirs.iter().any(|d| d != path && (d.is_empty() || path.starts_with(&format!("{d}/"))));
-        items.retain(|r| r.path == row.path || !inside(&r.path));
+        items.retain(|(p, _)| *p == path || !inside(p));
         let mut files: Vec<String> = Vec::new();
-        for item in &items {
-            let prefix = format!("{}/", item.path);
-            match item.kind {
-                RowKind::Root => files.extend(self.files.iter().cloned()),
-                RowKind::Dir => files.extend(self.files.iter().filter(|f| f.starts_with(&prefix)).cloned()),
-                RowKind::File if items.len() > 1 => files.push(item.path.clone()),
-                _ => {}
+        for (item, dir) in &items {
+            let prefix = format!("{item}/");
+            if item.is_empty() {
+                files.extend(self.files.iter().cloned());
+            } else if *dir {
+                files.extend(self.files.iter().filter(|f| f.starts_with(&prefix)).cloned());
+            } else if items.len() > 1 {
+                files.push(item.clone());
             }
         }
         if items.len() > 1 {
             files.sort();
             files.dedup();
         }
-        let items = items.iter().map(|r| (r.path.clone(), r.kind != RowKind::File)).collect();
-        Some(ProjectTarget { model, root, path: row.path.clone(), is_dir, files, items, actions, clipboard: self.clipboard.clone() })
+        Some(ProjectTarget { model, root, path, is_dir, files, items, actions, clipboard: self.clipboard.clone() })
     }
 
     /// New › File / Directory in the selected folder (the root when nothing is selected).

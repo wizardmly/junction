@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use crate::domain::android_resources::{binding_class, check_file_name, file_resource};
-use crate::domain::rename::{check_name, check_new_name, renamed_file, renames_as_edits, spliced, Occurrence};
+use crate::domain::rename::{check_name, check_new_name, package_moves, renamed_file, renames_as_edits, spliced, Occurrence};
 use crate::domain::rename_variables::{declared_with, suggest_name, Variable};
 
 pub use crate::domain::project_files::ProjectFiles;
@@ -122,6 +122,22 @@ pub fn rename_with(files: &dyn ProjectFiles, occurrences: &[Occurrence], old: &s
         }
     }
     Ok(result)
+}
+
+/// Renames a package: its name in the files (`occurrences` of the last
+/// segment) and then the folders of every source root holding it.
+pub fn rename_package(files: &dyn ProjectFiles, occurrences: &[Occurrence], old: &str, new: &str, dir: &str) -> Result<Renamed, String> {
+    check_name("java", new)?;
+    let moves = package_moves(&files.list(), dir, new);
+    if let Some((_, to)) = moves.iter().find(|(_, to)| files.exists(to)) {
+        return Err(format!("{to} already exists"));
+    }
+    let mut renamed = rename_with(files, occurrences, old, new, dir, false, &[])?;
+    for (from, to) in moves {
+        files.rename(&from, &to)?;
+        renamed.moved.push((from, to));
+    }
+    Ok(renamed)
 }
 
 /// The view binding class a renamed layout's code names

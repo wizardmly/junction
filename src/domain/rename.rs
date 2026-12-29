@@ -163,6 +163,43 @@ pub fn renames_as_edits(text: &str, kotlin: bool, renames: &[(u32, u32, &str, &s
         .collect()
 }
 
+/// A source folder's package: `app/src/main/java/a/b` → the source root
+/// `app/src/main/java` and `a.b`. None for the root itself or other folders.
+pub fn package_of(dir: &str) -> Option<(&str, String)> {
+    let mut at = 0;
+    while let Some(found) = dir[at..].find("src/") {
+        let start = at + found;
+        at = start + 4;
+        if start != 0 && !dir[..start].ends_with('/') {
+            continue;
+        }
+        let Some((set, rest)) = dir[at..].split_once('/') else { return None };
+        let Some((language, package)) = rest.split_once('/') else { continue };
+        if matches!(language, "java" | "kotlin") && !package.is_empty() {
+            let root = &dir[..at + set.len() + 1 + language.len()];
+            return Some((root, package.replace('/', ".")));
+        }
+    }
+    None
+}
+
+/// The files that move when the package of `dir` gets the last segment
+/// `new`, in every source root holding it: (from, to).
+pub fn package_moves(files: &[String], dir: &str, new: &str) -> Vec<(String, String)> {
+    let Some((_, package)) = package_of(dir) else { return Vec::new() };
+    let old = package.replace('.', "/");
+    let renamed = old.rsplit_once('/').map_or_else(|| new.to_owned(), |(parent, _)| format!("{parent}/{new}"));
+    files
+        .iter()
+        .filter_map(|file| {
+            let (folder, _) = file.rsplit_once('/')?;
+            let (root, inside) = package_of(folder)?;
+            let rest = file[root.len() + 1..].strip_prefix(&old)?.strip_prefix('/')?;
+            (inside == package || inside.starts_with(&format!("{package}."))).then(|| (file.clone(), format!("{root}/{renamed}/{rest}")))
+        })
+        .collect()
+}
+
 /// The file a rename renames too: `Foo.kt` / `Foo.java` declaring `Foo`
 /// becomes `Bar.kt`, and `drawable/ic.png` follows its resource.
 pub fn renamed_file(path: &str, old: &str, new: &str) -> Option<String> {
@@ -194,6 +231,18 @@ pub fn summary(occurrences: &[&Occurrence]) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_packages_files_move_in_every_source_root() {
+        assert_eq!(super::package_of("app/src/main/java/a/b"), Some(("app/src/main/java", "a.b".to_owned())));
+        assert_eq!(super::package_of("src/test/kotlin/a"), Some(("src/test/kotlin", "a".to_owned())));
+        assert_eq!(super::package_of("app/src/main/java"), None);
+        assert_eq!(super::package_of("app/src/main/res/layout"), None);
+        let files = ["app/src/main/java/a/b/X.kt", "app/src/main/java/a/b/c/Y.kt", "app/src/test/java/a/b/XTest.kt", "app/src/main/java/a/bc/Z.kt", "app/src/main/res/a/b/n.xml"].map(String::from);
+        let moves = super::package_moves(&files, "app/src/main/java/a/b", "d");
+        let to: Vec<&str> = moves.iter().map(|(_, to)| to.as_str()).collect();
+        assert_eq!(to, ["app/src/main/java/a/d/X.kt", "app/src/main/java/a/d/c/Y.kt", "app/src/test/java/a/d/XTest.kt"]);
+    }
+
     fn apply(text: &str, positions: &[(u32, u32)], old: &str, new: &str) -> (String, usize) {
         let renames: Vec<_> = positions.iter().map(|&(line, col)| (line, col, old, new)).collect();
         apply_all(text, true, &renames)
