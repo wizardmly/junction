@@ -522,6 +522,7 @@ pub(super) fn find_action_entries(
     existing: &[crate::ui::search_everywhere::ActionEntry],
     entity: gpui_kit::WeakEntity<Workspace>,
     editor: Option<Entity<crate::ui::file_editor::FileEditor>>,
+    unversioned: bool,
     cx: &App,
 ) -> Vec<crate::ui::search_everywhere::ActionEntry> {
     type Run = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -600,7 +601,13 @@ pub(super) fn find_action_entries(
     for entry in crate::ui::keymap::ENTRIES {
         let Ok(action) = cx.build_action(entry.action, None) else { continue };
         let keys = crate::ui::keymap::first_shortcut(entry.action, cx).flatten().unwrap_or_default();
-        let run: Run = if entry.action.starts_with("workspace::") {
+        // Without version control IntelliJ greys what needs it; the VCS
+        // popup still offers to set it up.
+        let no_vcs = unversioned && entry.group == crate::ui::keymap::GIT && entry.action != "workspace::VcsOperations";
+        let run: Run = if no_vcs {
+            disabled.push((entry.search_name(), "Git".to_owned(), keys));
+            continue;
+        } else if entry.action.starts_with("workspace::") {
             dispatch(action)
         } else if entry.action.starts_with("commit_view::") || entry.action.starts_with("git_log::") {
             continue;
