@@ -1511,6 +1511,10 @@ impl FileEditor {
             if matches!(event, crate::index::service::IndexEvent::Changed) {
                 this.update_hierarchy(false, cx);
                 this.update_previews(false, cx);
+                // Its classes are checked against the index.
+                if this.in_manifest() {
+                    this.update_inspections(false, cx);
+                }
             }
             this.reference_colors_changed(event, cx);
         }));

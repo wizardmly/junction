@@ -51,7 +51,7 @@ pub enum Then {
 
 /// A tag (its `/`, name, attributes and `/` of an empty one), skipping
 /// comments, CDATA, declarations and processing instructions.
-static TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"<!--(?s:.*?)-->|<!\[CDATA\[(?s:.*?)\]\]>|<[?!][^>]*>|<(/?)([\w:.-]+)((?:"[^"]*"|'[^']*'|[^>"'])*?)(/?)>"#).unwrap());
+pub(crate) static TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"<!--(?s:.*?)-->|<!\[CDATA\[(?s:.*?)\]\]>|<[?!][^>]*>|<(/?)([\w:.-]+)((?:"[^"]*"|'[^']*'|[^>"'])*?)(/?)>"#).unwrap());
 static ATTR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"([\w:.-]+)\s*=\s*(?:"[^"]*"|'[^']*')"#).unwrap());
 
 /// The layout's findings. `known` is the SDK's attributes (local names);
@@ -231,7 +231,7 @@ pub fn check_values(text: &str) -> Vec<Finding> {
 
 /// An element's attributes: each name, the name's range and the whole
 /// attribute's.
-fn attributes<'t>(attrs: regex::Match<'t>) -> Vec<(&'t str, Range<usize>, Range<usize>)> {
+pub(crate) fn attributes<'t>(attrs: regex::Match<'t>) -> Vec<(&'t str, Range<usize>, Range<usize>)> {
     ATTR.captures_iter(attrs.as_str())
         .map(|a| {
             let (whole, name) = (a.get(0).unwrap(), a.get(1).unwrap());
@@ -291,7 +291,7 @@ fn suppress(text: &str, issue: &str, tag_end: usize, present: &[(&str, Range<usi
 /// IntelliJ's `RemoveAttributeIntentionFix`: the attribute goes, with the
 /// space before it (its whole line when it has one to itself); the caret
 /// goes to the next attribute.
-fn remove_attribute(text: &str, attr: &str, whole: Range<usize>, next: Option<usize>) -> QuickFix {
+pub(crate) fn remove_attribute(text: &str, attr: &str, whole: Range<usize>, next: Option<usize>) -> QuickFix {
     let line_start = text[..whole.start].rfind('\n').map_or(0, |i| i + 1);
     let rest = &text[whole.end..];
     let line_end = whole.end + rest.find('\n').unwrap_or(rest.len());

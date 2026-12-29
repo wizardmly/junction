@@ -111,6 +111,7 @@ pub mod keymap;
 pub mod kotlin_metadata;
 pub mod console_links;
 pub mod extract_method;
+pub mod manifest_inspections;
 pub mod manifest_merge;
 pub mod manifest_xml;
 pub mod jdk_feed;
