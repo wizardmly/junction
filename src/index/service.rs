@@ -172,6 +172,23 @@ impl CodeIndex {
         .detach();
     }
 
+    /// Brings the index to an open file's text before a query that the edit
+    /// itself starts, which would otherwise read declarations where they
+    /// were before it.
+    pub fn follow_text(&self, path: String, text: impl FnOnce() -> String + Send + 'static, cx: &mut Context<Self>) -> Task<()> {
+        let index = self.index.clone();
+        cx.spawn(async move |this, cx| {
+            let changed = cx.background_spawn({
+                let path = path.clone();
+                async move { sync_editor_text(&index, &path, &text()) }
+            })
+            .await;
+            if changed {
+                this.update(cx, |_, cx| cx.emit(IndexEvent::Edited(path))).ok();
+            }
+        })
+    }
+
     /// Reads what the servers published again when it changed: their
     /// errors and warnings in the project's files, columns counted on the
     /// text on disk.

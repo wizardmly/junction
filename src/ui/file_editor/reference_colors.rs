@@ -79,9 +79,17 @@ impl FileEditor {
             return;
         }
         let path = self.path.clone();
+        // Not another revision's text: the index is of the file as it is.
+        let live = self.revision.is_none() && !self.read_only();
+        let colors = &mut self.reference_colors;
         colors.task = Some(cx.spawn(async move |this, cx| {
             if typing {
                 cx.background_executor().timer(DELAY).await;
+            }
+            if live {
+                let (of, edited) = (path.clone(), text.clone());
+                let Ok(synced) = this.update(cx, |_, cx| index.update(cx, |index, cx| index.follow_text(of, move || edited.to_string(), cx))) else { return };
+                synced.await;
             }
             let (of, colored, wanted) = (path.clone(), text.clone(), while_wanted.clone());
             let Ok(found) = this.update(cx, |_, cx| index.read(cx).reference_colors(of, move || colored.to_string(), wanted, cx)) else { return };
