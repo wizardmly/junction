@@ -240,6 +240,35 @@ pub fn imported_from_elsewhere(index: &ProjectIndex, imports: &[(String, String)
     packages.all(|p| p != declared)
 }
 
+/// Whether a member `target` can be named `word` alone where the classes of
+/// `scope` are around: it is one of theirs, the file imports it, or it is a
+/// class (whose visibility its imports and package tell).
+pub fn in_scope(index: &ProjectIndex, imports: &[(String, String)], word: &str, scope: &[String], target: &Target) -> bool {
+    let Some(container) = target.container.as_deref() else { return true };
+    let container = container.strip_suffix(".Companion").unwrap_or(container);
+    let holder = container.rsplit(['.', ':']).next().unwrap_or(container);
+    // (A constructor is named as its class is.)
+    if holder == word || scope.iter().any(|class| class.rsplit('.').next() == Some(holder)) {
+        return true;
+    }
+    if index.file(&target.path).is_some_and(|e| e.symbols.iter().any(|s| (s.line, s.col) == (target.line, target.col) && s.kind.is_type())) {
+        return true;
+    }
+    let Some(declared) = declared_in(index, &target.path, Some(container)) else { return true };
+    imports.iter().filter(|(name, _)| name == word).filter_map(|(_, q)| q.rsplit_once('.')).any(|(package, _)| package.trim_end_matches(".Companion") == declared)
+}
+
+/// Whether the declaration, or a class around it, is `private`: no other
+/// file names it alone.
+pub fn private_in_its_file(index: &ProjectIndex, target: &Target) -> bool {
+    let Some(entry) = index.file(&target.path).filter(|e| matches!(e.lang, Lang::Java | Lang::Kotlin)) else { return false };
+    let Some(text) = index.read_text(&target.path) else { return false };
+    let lines: Vec<&str> = text.lines().collect();
+    let private = |line: u32, name: &str| lines.get(line as usize).is_some_and(|l| super::nav::declared_private(l, name));
+    private(target.line, &target.name)
+        || entry.symbols.iter().any(|s| s.kind.is_type() && s.line < target.line && target.line <= s.end_line && private(s.line, &s.name))
+}
+
 /// What an import names the declarations of the file at `path` in
 /// `container` by: `a.b`, or `a.b.Outer`.
 fn declared_in(index: &ProjectIndex, path: &str, container: Option<&str>) -> Option<String> {
