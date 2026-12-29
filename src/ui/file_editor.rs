@@ -748,7 +748,7 @@ impl HoverProvider for IndexProvider {
     fn hover(&self, text: &Rope, offset: usize, _: &mut Window, cx: &mut gpui_kit::App) -> gpui_kit::Task<anyhow::Result<Option<lsp_types::Hover>>> {
         // An XML attribute's name: its documentation from `attrs.xml`.
         if self.path.ends_with(".xml") {
-            if let Some(value) = crate::ui::completion::xml_attribute_doc(&self.index, &text.to_string(), offset, cx) {
+            if let Some(value) = crate::ui::completion::xml_attribute_doc(&self.index, &self.path, &text.to_string(), offset, cx) {
                 return gpui_kit::Task::ready(Ok(Some(lsp_types::Hover { contents: lsp_types::HoverContents::Markup(lsp_types::MarkupContent { kind: lsp_types::MarkupKind::Markdown, value }), range: None })));
             }
         }

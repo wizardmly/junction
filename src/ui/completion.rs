@@ -743,17 +743,24 @@ pub(crate) type FrameworkAttrs = std::sync::Arc<(std::collections::HashMap<Strin
 /// The SDK's `attrs.xml` read once per platform: the `android:`
 /// attributes' formats and values.
 pub(crate) fn framework_attrs(res_dir: &std::path::Path) -> FrameworkAttrs {
+    sdk_attrs(res_dir.join("values/attrs.xml"))
+}
+
+/// The same of `attrs_manifest.xml`, whose attributes are the manifest's.
+pub(crate) fn manifest_attrs(res_dir: &std::path::Path) -> FrameworkAttrs {
+    sdk_attrs(res_dir.join("values/attrs_manifest.xml"))
+}
+
+fn sdk_attrs(file: std::path::PathBuf) -> FrameworkAttrs {
     use std::sync::{Arc, Mutex};
-    type Attrs = FrameworkAttrs;
-    static READ: Mutex<Option<(std::path::PathBuf, Attrs)>> = Mutex::new(None);
+    static READ: Mutex<Vec<(std::path::PathBuf, FrameworkAttrs)>> = Mutex::new(Vec::new());
     let mut read = READ.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((dir, attrs)) = read.as_ref().filter(|(dir, _)| dir == res_dir) {
-        let _ = dir;
+    if let Some((_, attrs)) = read.iter().find(|(f, _)| *f == file) {
         return attrs.clone();
     }
-    let text = std::fs::read_to_string(res_dir.join("values/attrs.xml")).unwrap_or_default();
-    let attrs: Attrs = Arc::new((crate::domain::xml_value_completion::parse_attrs(&text), crate::domain::xml_value_completion::parse_styleables(&text)));
-    *read = Some((res_dir.to_path_buf(), attrs.clone()));
+    let text = std::fs::read_to_string(&file).unwrap_or_default();
+    let attrs: FrameworkAttrs = Arc::new((crate::domain::xml_value_completion::parse_attrs(&text), crate::domain::xml_value_completion::parse_styleables(&text)));
+    read.push((file, attrs.clone()));
     attrs
 }
 
@@ -761,13 +768,14 @@ pub(crate) fn framework_attrs(res_dir: &std::path::Path) -> FrameworkAttrs {
 /// (`android:layout_width`, `app:barWidth`), from the SDK's or the
 /// project's `attrs.xml`, as Android Studio's
 /// `AndroidXmlDocumentationProvider` shows it.
-pub fn xml_attribute_doc(index: &Entity<CodeIndex>, text: &str, offset: usize, cx: &App) -> Option<String> {
+pub fn xml_attribute_doc(index: &Entity<CodeIndex>, path: &str, text: &str, offset: usize, cx: &App) -> Option<String> {
     use crate::domain::xml_value_completion as xv;
     let (name, _) = xv::attribute_name_at(text, offset)?;
     let code = index.read(cx);
     if let Some(local) = name.strip_prefix("android:") {
         let framework = code.framework.read().ok().and_then(|f| f.clone())?;
-        return framework_attrs(&framework.0).0.get(local).map(|info| xv::attribute_doc(&name, info));
+        let attrs = if path.ends_with("AndroidManifest.xml") { manifest_attrs(&framework.0) } else { framework_attrs(&framework.0) };
+        return attrs.0.get(local).map(|info| xv::attribute_doc(&name, info));
     }
     let (prefix, local) = name.split_once(':')?;
     if Some(prefix) != xv::res_auto_prefix(text).as_deref() {
@@ -865,8 +873,14 @@ fn xml_value_completions(index: &Entity<CodeIndex>, path: &str, text: &str, offs
     use crate::domain::android_resources::ResourceRef;
     use crate::domain::xml_value_completion as xv;
     let code = index.read(cx);
+    let manifest = path.rsplit('/').next() == Some("AndroidManifest.xml");
+    if manifest {
+        if let Some(items) = crate::ui::manifest_completion::completions(&code, path, text, offset, rope) {
+            return items;
+        }
+    }
     let framework = code.framework.read().ok().and_then(|f| f.clone());
-    let attrs = framework.as_ref().map(|(dir, _)| framework_attrs(dir));
+    let attrs = framework.as_ref().map(|(dir, _)| if manifest { manifest_attrs(dir) } else { framework_attrs(dir) });
     let Some(site) = xv::value_site(text, offset) else {
         // A layout's tag and attribute names (AS's `AndroidDomExtender`).
         let in_layout = path.split('/').rev().nth(1).is_some_and(|folder| folder == "layout" || folder.starts_with("layout-"));
