@@ -76,6 +76,23 @@ pub fn file_resource(path: &str) -> Option<(ResourceRef, String)> {
     Some((ResourceRef::new(kind, stem), folder.to_owned()))
 }
 
+/// A file resource's name, as the build takes it: `a-z`, `0-9` and `_`,
+/// starting with a letter.
+pub fn check_file_name(name: &str) -> Result<(), String> {
+    let valid = name.starts_with(|c: char| c.is_ascii_lowercase()) && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+    valid.then_some(()).ok_or_else(|| format!("'{name}': file-based resource names must contain only lowercase a-z, 0-9, or underscore"))
+}
+
+/// The class view binding generates for a layout: `content_main` →
+/// `ContentMainBinding`.
+pub fn binding_class(layout: &str) -> String {
+    let words = layout.split('_').map(|word| {
+        let mut chars = word.chars();
+        chars.next().map(|first| first.to_ascii_uppercase().to_string() + chars.as_str()).unwrap_or_default()
+    });
+    words.collect::<String>() + "Binding"
+}
+
 /// `res/values-zh/strings.xml` → `values-zh`.
 pub fn values_folder(path: &str) -> Option<String> {
     let mut parts = path.rsplit('/');

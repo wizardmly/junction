@@ -4,6 +4,9 @@
 pub trait ProjectFiles {
     fn read(&self, path: &str) -> Result<String, String>;
     fn write(&self, path: &str, text: &str) -> Result<(), String>;
+    fn exists(&self, path: &str) -> bool {
+        self.read(path).is_ok()
+    }
     /// Renames a file; fails when the new one exists.
     fn rename(&self, from: &str, to: &str) -> Result<(), String>;
     /// The project's files (not ignored ones).

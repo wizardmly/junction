@@ -163,15 +163,17 @@ pub fn renames_as_edits(text: &str, kotlin: bool, renames: &[(u32, u32, &str, &s
         .collect()
 }
 
-/// The file a class rename renames too: `Foo.kt` / `Foo.java` declaring
-/// `Foo` becomes `Bar.kt`.
+/// The file a rename renames too: `Foo.kt` / `Foo.java` declaring `Foo`
+/// becomes `Bar.kt`, and `drawable/ic.png` follows its resource.
 pub fn renamed_file(path: &str, old: &str, new: &str) -> Option<String> {
     let (dir, file) = match path.rsplit_once('/') {
         Some((d, f)) => (Some(d), f),
         None => (None, path),
     };
-    let (stem, ext) = file.rsplit_once('.')?;
-    if stem != old || !matches!(ext, "kt" | "java") {
+    // A file resource is named up to the first dot (`ic.9.png`).
+    let resource = crate::domain::android_resources::file_resource(path).is_some();
+    let (stem, ext) = if resource { file.split_once('.')? } else { file.rsplit_once('.')? };
+    if stem != old || !(resource || matches!(ext, "kt" | "java")) {
         return None;
     }
     Some(match dir {

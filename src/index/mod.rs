@@ -17,6 +17,7 @@ pub mod bridge;
 mod broken_bodies;
 pub mod java_syntax;
 mod file_facts;
+pub mod file_rename;
 pub mod java_reference_colors;
 pub mod kotlin_reference_colors;
 mod kotlin_smart_casts;

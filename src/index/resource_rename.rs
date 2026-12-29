@@ -1,7 +1,8 @@
-//! Refactor › Rename on an Android resource a values file declares
-//! (`R.string.title`, `@color/accent`, or the declaration itself): every
-//! folder's declaration and every reference, as Android Studio renames
-//! them. Renaming only the code would leave it naming nothing.
+//! Refactor › Rename on an Android resource (`R.string.title`,
+//! `@drawable/ic`, a values declaration or the resource's file): every
+//! folder's declaration, its files and every reference, as Android Studio
+//! renames them. Renaming only one side would leave the other naming
+//! nothing.
 
 use std::path::Path;
 
@@ -10,13 +11,12 @@ use regex::Regex;
 use super::nav::position;
 use super::service::RenameTarget;
 use super::text_search::{SearchContext, TextQuery};
-use crate::domain::android_resources::{Declaration, ResourceRef, usage_pattern, values_folder};
+use crate::domain::android_resources::{Declaration, ResourceRef, file_resource, usage_pattern, values_folder};
 use crate::domain::rename::Occurrence;
 
 /// The `R` classes renamed here. Styles, attributes and ids are written
-/// other ways too (`Theme.App`, `binding.titleText`), and a drawable or
-/// layout is a file.
-const KINDS: [&str; 8] = ["string", "color", "dimen", "bool", "integer", "fraction", "array", "plurals"];
+/// other ways too (`Theme.App`, `binding.titleText`).
+const KINDS: [&str; 19] = ["string", "color", "dimen", "bool", "integer", "fraction", "array", "plurals", "drawable", "mipmap", "layout", "menu", "raw", "xml", "anim", "animator", "font", "navigation", "transition"];
 
 pub(super) fn target(root: &Path, r: &ResourceRef, declarations: &[Declaration]) -> Result<RenameTarget, String> {
     let unsupported = || format!("Cannot perform refactoring.\nRenaming {} resources isn't supported yet.", r.kind);
@@ -29,7 +29,8 @@ pub(super) fn target(root: &Path, r: &ResourceRef, declarations: &[Declaration])
         let line_text = text.lines().nth(line as usize).unwrap_or_default().trim().to_owned();
         Occurrence { path: path.to_owned(), line, col, text: line_text, code: true, other: None }
     };
-    for d in declarations {
+    // A file is renamed with the references; it has no name to edit.
+    for d in declarations.iter().filter(|d| file_resource(&d.path).is_none()) {
         let text = values_folder(&d.path).and_then(|_| std::fs::read_to_string(root.join(&*d.path)).ok()).ok_or_else(unsupported)?;
         // The declaration's column counts characters.
         let start: usize = text.split_inclusive('\n').take(d.line as usize).map(str::len).sum();
@@ -95,6 +96,13 @@ mod tests {
         assert!(target(&dir, &ResourceRef::new("style", "title"), &declarations).is_err());
         write("app/src/main/res/values/dotted.xml", "<resources>\n    <string name=\"a.b\">T</string>\n</resources>\n");
         assert!(target(&dir, &ResourceRef::new("string", "a.b"), &[declared("app/src/main/res/values/dotted.xml", "a.b", 1, 18)]).is_err());
+        // A file resource: its references; the files aren't edited.
+        write("app/src/main/res/layout/b.xml", "<ImageView android:src=\"@drawable/ic\" tools:x=\"@drawable/ic_two\" />\n");
+        write("app/src/main/java/B.kt", "val icon = R.drawable.ic\n");
+        let file = Declaration { resource: ResourceRef::new("drawable", "ic"), path: "app/src/main/res/drawable/ic.xml".into(), folder: "drawable".into(), line: 0, col: 0, value: None };
+        let found = target(&dir, &ResourceRef::new("drawable", "ic"), &[file]).unwrap();
+        let at: Vec<(&str, u32)> = found.occurrences.iter().map(|o| (o.path.rsplit("main/").next().unwrap(), o.col)).collect();
+        assert_eq!(at, [("java/B.kt", 22), ("res/layout/b.xml", 34)]);
         std::fs::remove_dir_all(dir).ok();
     }
 }

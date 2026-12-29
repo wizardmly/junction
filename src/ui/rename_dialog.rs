@@ -93,7 +93,7 @@ impl RenameView {
 
     fn request(&self, cx: &App) -> Result<RenameRequest, String> {
         let new = self.new_name(cx);
-        check_new_name(self.extension(), &new)?;
+        self.check(&new)?;
         Ok(RenameRequest {
             old: self.target.name.clone(),
             new,
@@ -124,6 +124,19 @@ impl RenameView {
         self.renames_variables() && !crate::index::goto_test::is_test_path(&self.target.declaration)
     }
 
+    fn check(&self, new: &str) -> Result<(), String> {
+        check_new_name(self.extension(), new)?;
+        if self.renames_files() {
+            crate::domain::android_resources::check_file_name(new)?;
+        }
+        Ok(())
+    }
+
+    /// A resource that is a file (`drawable/ic.png`).
+    fn renames_files(&self) -> bool {
+        self.target.kind.ends_with(" resource") && crate::domain::android_resources::file_resource(&self.target.declaration).is_some()
+    }
+
     /// The declaring file, when renaming a type would rename it too.
     fn file_name(&self) -> Option<String> {
         if !matches!(self.target.kind.as_str(), "class" | "interface" | "enum" | "struct" | "protocol" | "trait") {
@@ -138,7 +151,7 @@ impl Render for RenameView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = cx.palette().clone();
         let new = self.new_name(cx);
-        let error = (new != self.target.name).then(|| check_new_name(self.extension(), &new).err()).flatten();
+        let error = (new != self.target.name).then(|| self.check(&new).err()).flatten();
         let has_text = self.target.occurrences.iter().any(|o| !o.code);
         let mut list = v_flex().id("rename-occurrences").max_h(px(240.)).min_h(px(60.)).overflow_y_scroll().p_1().border_1().border_color(palette.border).rounded_md();
         for (ix, o) in self.target.occurrences.iter().enumerate() {

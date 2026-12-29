@@ -1000,6 +1000,25 @@ impl CodeIndex {
     /// uses in its scope, or the symbol's whole-word occurrences across the
     /// project, as Android Studio's Rename dialog lists them. Files are
     /// read from disk: save them first.
+    /// Refactor › Rename on a resource's file (`res/drawable/ic.png`).
+    pub fn resource_file_target(&self, path: &str, cx: &App) -> Task<Result<RenameTarget, String>> {
+        let (Some(root), Some((r, _))) = (self.root.clone(), crate::domain::android_resources::file_resource(path)) else { return Task::ready(Err("Cannot perform refactoring.".into())) };
+        let declarations = self.resources.read().unwrap().declarations(&r).to_vec();
+        let path = path.to_owned();
+        cx.background_spawn(async move {
+            let mut target = super::resource_rename::target(&root, &r, &declarations)?;
+            target.declaration = path;
+            Ok(target)
+        })
+    }
+
+    /// The files that are the resource `kind` `name`, one per folder.
+    pub fn resource_files(&self, kind: &str, name: &str) -> Vec<String> {
+        let r = crate::domain::android_resources::ResourceRef::new(kind, name);
+        let table = self.resources.read().unwrap();
+        table.declarations(&r).iter().filter(|d| crate::domain::android_resources::file_resource(&d.path).is_some()).map(|d| d.path.to_string()).collect()
+    }
+
     pub fn rename_target(&self, path: String, text: String, offset: usize, cx: &App) -> Task<Result<RenameTarget, String>> {
         const NOT_A_NAME: &str = "Cannot perform refactoring.\nCaret should be positioned at the name of element to be refactored.";
         // A class's name in XML renames the class.

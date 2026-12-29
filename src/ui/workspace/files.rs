@@ -695,46 +695,74 @@ impl Workspace {
                             }
                         }
                     }
-                    let workspace = cx.entity().downgrade();
-                    let model = this.model.clone();
-                    let kind = target.kind.clone();
-                    let undo_kind = target.kind.clone();
-                    let apply = Rc::new(move |request: crate::ui::rename_dialog::RenameRequest, window: &mut Window, cx: &mut App| {
-                        let model = model.read(cx);
-                        let Some(root) = model.project_root().map(|r| r.to_path_buf()) else { return };
-                        let files = crate::infra::project_files::DiskFiles { root, repository: model.project_repository().cloned() };
-                        let undo_kind = undo_kind.clone();
-                        workspace
-                            .update(cx, |this, cx| {
-                                let automatic = Automatic { kind: undo_kind.clone(), variables: request.rename_variables, inheritors: request.rename_inheritors, tests: request.rename_tests, declaration: request.declaration.clone() };
-                                let (occurrences, old, new) = (request.occurrences.clone(), request.old.clone(), request.new.clone());
-                                this.with_automatic_renames(automatic, &files.clone(), occurrences, old, new, move |this, also, window, cx| this.finish_dialog_rename(files, request, &undo_kind, &also, window, cx), window, cx);
-                            })
-                            .ok();
-                    });
-                    let on_ok = apply.clone();
-                    let preview_workspace = cx.entity().downgrade();
-                    let on_preview = move |request: crate::ui::rename_dialog::RenameRequest, window: &mut Window, cx: &mut App| {
-                        let header = format!("Rename {kind} '{}' to '{}' — {}", request.old, request.new, crate::domain::rename::summary(&request.occurrences.iter().collect::<Vec<_>>()));
-                        let apply = apply.clone();
-                        let crate::ui::rename_dialog::RenameRequest { old, new, declaration, occurrences, rename_file, rename_variables, rename_inheritors, rename_tests } = request;
-                        let word = old.clone();
-                        let workspace = preview_workspace.clone();
-                        let run = Rc::new(move |occurrences: Vec<crate::domain::rename::Occurrence>, window: &mut Window, cx: &mut App| {
-                            // Edits made while previewing reach the disk first (stale
-                            // positions are skipped).
-                            workspace.update(cx, |this, cx| this.save_all_editors(cx)).ok();
-                            apply(crate::ui::rename_dialog::RenameRequest { old: old.clone(), new: new.clone(), declaration: declaration.clone(), occurrences, rename_file, rename_variables, rename_inheritors, rename_tests }, window, cx);
-                        });
-                        preview_workspace
-                            .update(cx, |this, cx| {
-                                this.find.update(cx, |find, cx| find.show_refactoring(word, header, occurrences, run, cx));
-                                this.show_find_window(window, cx);
-                            })
-                            .ok();
-                    };
-                    crate::ui::rename_dialog::open(target, move |request, window, cx| on_ok(request, window, cx), on_preview, window, cx);
+                    this.show_rename_dialog(target, window, cx);
                 }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The Rename dialog for `target`, and the rename it confirms.
+    fn show_rename_dialog(&mut self, target: crate::index::service::RenameTarget, window: &mut Window, cx: &mut Context<Self>) {
+        let workspace = cx.entity().downgrade();
+        let model = self.model.clone();
+        let kind = target.kind.clone();
+        let undo_kind = target.kind.clone();
+        let apply = Rc::new(move |request: crate::ui::rename_dialog::RenameRequest, window: &mut Window, cx: &mut App| {
+            let model = model.read(cx);
+            let Some(root) = model.project_root().map(|r| r.to_path_buf()) else { return };
+            let files = crate::infra::project_files::DiskFiles { root, repository: model.project_repository().cloned() };
+            let undo_kind = undo_kind.clone();
+            workspace
+                .update(cx, |this, cx| {
+                    let automatic = Automatic { kind: undo_kind.clone(), variables: request.rename_variables, inheritors: request.rename_inheritors, tests: request.rename_tests, declaration: request.declaration.clone() };
+                    let (occurrences, old, new) = (request.occurrences.clone(), request.old.clone(), request.new.clone());
+                    this.with_automatic_renames(automatic, &files.clone(), occurrences, old, new, move |this, also, window, cx| this.finish_dialog_rename(files, request, &undo_kind, &also, window, cx), window, cx);
+                })
+                .ok();
+        });
+        let on_ok = apply.clone();
+        let preview_workspace = cx.entity().downgrade();
+        let on_preview = move |request: crate::ui::rename_dialog::RenameRequest, window: &mut Window, cx: &mut App| {
+            let header = format!("Rename {kind} '{}' to '{}' — {}", request.old, request.new, crate::domain::rename::summary(&request.occurrences.iter().collect::<Vec<_>>()));
+            let apply = apply.clone();
+            let crate::ui::rename_dialog::RenameRequest { old, new, declaration, occurrences, rename_file, rename_variables, rename_inheritors, rename_tests } = request;
+            let word = old.clone();
+            let workspace = preview_workspace.clone();
+            let run = Rc::new(move |occurrences: Vec<crate::domain::rename::Occurrence>, window: &mut Window, cx: &mut App| {
+                // Edits made while previewing reach the disk first (stale
+                // positions are skipped).
+                workspace.update(cx, |this, cx| this.save_all_editors(cx)).ok();
+                apply(crate::ui::rename_dialog::RenameRequest { old: old.clone(), new: new.clone(), declaration: declaration.clone(), occurrences, rename_file, rename_variables, rename_inheritors, rename_tests }, window, cx);
+            });
+            preview_workspace
+                .update(cx, |this, cx| {
+                    this.find.update(cx, |find, cx| find.show_refactoring(word, header, occurrences, run, cx));
+                    this.show_find_window(window, cx);
+                })
+                .ok();
+        };
+        crate::ui::rename_dialog::open(target, move |request, window, cx| on_ok(request, window, cx), on_preview, window, cx);
+    }
+
+    /// Rename of a file in the Project view that is a resource or a class.
+    fn rename_file_refactoring(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.model.read(cx).project_root().map(|r| r.to_path_buf()) else { return };
+        self.save_all_editors(cx);
+        if crate::domain::android_resources::file_resource(&path).is_none() {
+            let text = std::fs::read_to_string(root.join(&path)).unwrap_or_default();
+            if let Some(offset) = crate::index::file_rename::class_named_after_file(&path, &text) {
+                self.rename_symbol(path, text, offset, true, window, cx);
+            }
+            return;
+        }
+        let task = self.code_index.read(cx).resource_file_target(&path, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let target = task.await;
+            this.update_in(cx, |this, window, cx| match target {
+                Err(message) => window.push_notification(Notification::info(message).title("Rename"), cx),
+                Ok(target) => this.show_rename_dialog(target, window, cx),
             })
             .ok();
         })
@@ -797,7 +825,7 @@ impl Workspace {
                     changed.push(to.clone());
                 }
                 self.files_changed(changed.clone(), window, cx);
-                if renamed.replaced > 0 || renamed.file.is_some() {
+                if renamed.replaced > 0 || renamed.file_moves().next().is_some() {
                     // Ctrl+Z in the (reloaded) editor undoes it all too.
                     if let Some(editor) = self.editor().cloned().filter(|e| changed.iter().any(|p| p == e.read(cx).path())) {
                         editor.update(cx, |e, cx| e.expect_undo_rename(cx));
@@ -832,6 +860,23 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         use crate::ui::rename_variables_dialog::{INHERITORS, TESTS, VARIABLES};
+        // A resource's files are renamed with it, and a layout's view
+        // binding class.
+        if let Some(kind) = automatic.kind.strip_suffix(" resource") {
+            use crate::usecase::rename_symbol::{binding_rename, Also};
+            let resource_files = self.code_index.read(cx).resource_files(kind, &old);
+            let mut paths = resource_files;
+            // The file being renamed, should the resources not be read yet.
+            if crate::domain::android_resources::file_resource(&automatic.declaration).is_some() && !paths.contains(&automatic.declaration) {
+                paths.push(automatic.declaration.clone());
+            }
+            let mut also: Vec<Also> = paths.into_iter().map(|file| Also { old: old.clone(), new: new.clone(), occurrences: Vec::new(), file: Some(file), edits: Vec::new() }).collect();
+            if kind == "layout" && old != new {
+                also.extend(binding_rename(files, &old, &new));
+            }
+            run(self, also, window, cx);
+            return;
+        }
         // A Java accessor's uses as a Kotlin property are rewritten; and a
         // Kotlin property's rename is its Java getter's and setter's.
         if matches!(automatic.kind.as_str(), "method" | "property") && automatic.declaration.ends_with(".java") && old != new {
@@ -1314,6 +1359,7 @@ impl Workspace {
                     None => window.push_notification(Notification::info(format!("No class {stem} declared in the file")).title("Find Usages"), cx),
                 }
             }
+            FileAction::RefactorRename(path) => self.rename_file_refactoring(path, window, cx),
             FileAction::CleanUp { items, clean_up } => self.clean_up_files(&items, clean_up, window, cx),
             FileAction::Annotate(path) => self.annotate(path, None, window, cx),
             FileAction::ShowHistory(path) => self.show_history(path, cx),
