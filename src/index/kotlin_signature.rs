@@ -161,29 +161,91 @@ pub(super) fn arguments(text: &str, range: Range<usize>) -> Vec<(Option<String>,
     out
 }
 
-/// `a, b: Map<K, V>` at its top-level commas; the arrows of function types
-/// close nothing.
+/// `a, b: Map<K, V> = mapOf()` at its top-level commas: not those in
+/// brackets, strings, comments or a default's lambda. The arrows of function
+/// types close nothing.
 pub(super) fn split(list: &str) -> Vec<&str> {
+    let bytes = list.as_bytes();
     let mut out = Vec::new();
-    let (mut depth, mut from, mut before) = (0, 0, ' ');
-    for (i, c) in list.char_indices() {
+    // The brackets open here.
+    let mut open: Vec<u8> = Vec::new();
+    // Past a default's `=`, where a spaced `<` compares.
+    let mut value = false;
+    let (mut from, mut i) = (0, 0);
+    while i < bytes.len() {
+        let c = bytes[i];
+        let before = if i > 0 { bytes[i - 1] } else { b' ' };
         match c {
-            '<' | '(' | '[' => depth += 1,
-            '>' if before == '-' => {}
-            '>' | ')' | ']' => depth -= 1,
-            ',' if depth == 0 => {
-                out.push(list[from..i].trim());
-                from = i + 1;
+            b'/' if matches!(bytes.get(i + 1), Some(b'/' | b'*')) => {
+                i = comment_end(list, i);
+                continue;
+            }
+            b'"' | b'\'' => {
+                i = quote_end(list, i);
+                continue;
+            }
+            b'(' | b'[' | b'{' => open.push(c),
+            b')' | b']' | b'}' => {
+                let of = match c {
+                    b')' => b'(',
+                    b']' => b'[',
+                    _ => b'{',
+                };
+                if let Some(at) = open.iter().rposition(|o| *o == of) {
+                    open.truncate(at);
+                }
+            }
+            b'<' if !value || before.is_ascii_alphanumeric() && bytes.get(i + 1).is_some_and(|n| n.is_ascii_uppercase() || *n == b'*') => open.push(c),
+            b'>' if before != b'-' && open.last() == Some(&b'<') => {
+                open.pop();
+            }
+            b'=' if open.is_empty() => value = true,
+            b',' if open.is_empty() => {
+                out.push(uncommented(&list[from..i]));
+                (from, value) = (i + 1, false);
             }
             _ => {}
         }
-        before = c;
+        i += 1;
     }
-    let last = list[from..].trim();
+    let last = uncommented(&list[from..]);
     if !last.is_empty() {
         out.push(last);
     }
     out
+}
+
+/// `part` trimmed, without the comments before it.
+fn uncommented(mut part: &str) -> &str {
+    loop {
+        part = part.trim();
+        if !part.starts_with("//") && !part.starts_with("/*") {
+            return part;
+        }
+        part = &part[comment_end(part, 0)..];
+    }
+}
+
+/// Past the comment starting at `at`.
+fn comment_end(text: &str, at: usize) -> usize {
+    if text[at..].starts_with("//") {
+        text[at..].find('\n').map_or(text.len(), |n| at + n)
+    } else {
+        text[at + 2..].find("*/").map_or(text.len(), |n| at + n + 4)
+    }
+}
+
+/// Past the string or character literal starting at `at`.
+fn quote_end(text: &str, at: usize) -> usize {
+    if text[at..].starts_with("\"\"\"") {
+        return text[at + 3..].find("\"\"\"").map_or(text.len(), |n| at + n + 6);
+    }
+    let bytes = text.as_bytes();
+    let mut i = at + 1;
+    while i < bytes.len() && bytes[i] != bytes[at] && bytes[i] != b'\n' {
+        i += if bytes[i] == b'\\' { 2 } else { 1 };
+    }
+    (i + 1).min(text.len())
 }
 
 /// `Map<String, Topic>?` → (`Map`, [`String`, `Topic`]): the class's simple
@@ -705,4 +767,12 @@ mod tests {
         assert_eq!(&text[..expression_end(text, 0)], "a\n    .b { x }");
         assert_eq!(closing("(a, \")\", ')', (b)) + c", 0), Some(17));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn a_list_splits_past_defaults_and_comments() {
+    assert_eq!(split("a: Map<K, V> = mapOf<K, V>(), // one, two\n b: (Int, Int) -> Unit = { _, _ -> }, c: String = \"x, y\", d: Boolean = 1 < 2, e: Char = ',', // end"), ["a: Map<K, V> = mapOf<K, V>()", "b: (Int, Int) -> Unit = { _, _ -> }", "c: String = \"x, y\"", "d: Boolean = 1 < 2", "e: Char = ','"]);
+    assert_eq!(split("/* é, */ x: Int = a<b(c), y: Int"), ["x: Int = a<b(c)", "y: Int"]);
+    assert_eq!(split(""), Vec::<&str>::new());
 }
