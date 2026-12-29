@@ -988,9 +988,9 @@ impl FileEditor {
         let external = crate::index::store::ProjectIndex::is_external(&path);
         // (A project without version control has nothing to compare with.)
         let (base, unversioned) = if revision.is_none() && !external && image.is_none() && repository.is_versioned() {
-            match repository.run(["show", &format!("HEAD:{own}")]) {
-                Ok(base) => (base, false),
-                Err(_) => (String::new(), repository.run(["ls-files", "--error-unmatch", "--", &own]).is_err()),
+            match crate::git::ops::head_text(&repository, &own) {
+                Some(base) => (base, false),
+                None => (String::new(), repository.run(["ls-files", "--error-unmatch", "--", &own]).is_err()),
             }
         } else {
             (content.clone(), !repository.is_versioned())
@@ -3280,11 +3280,12 @@ impl FileEditor {
         let (repository, path) = (self.repository.clone(), self.own.clone());
         let task = cx.background_spawn(async move {
             let disk = std::fs::read(repository.root().join(&path)).ok().map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
-            let base = repository.run(["show", &format!("HEAD:{path}")]).ok();
-            (disk, base)
+            let base = crate::git::ops::head_text(&repository, &path);
+            let unversioned = base.is_none() && repository.run(["ls-files", "--error-unmatch", "--", &path]).is_err();
+            (disk, base, unversioned)
         });
         cx.spawn_in(window, async move |this, cx| {
-            let (disk, base) = task.await;
+            let (disk, base, unversioned) = task.await;
             this.update_in(cx, |this, window, cx| {
                 if this.is_dirty(cx) {
                     return;
@@ -3294,7 +3295,7 @@ impl FileEditor {
                     return;
                 };
                 this.take_from_disk(disk, true, window, cx);
-                this.unversioned = base.is_none();
+                this.unversioned = unversioned;
                 this.base = base.unwrap_or_default().into();
                 this.update_markers(cx);
                 cx.notify();

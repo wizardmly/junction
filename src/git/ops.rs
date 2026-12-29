@@ -371,6 +371,23 @@ pub fn pull(repository: &Repository, args: &[String]) -> Result<String> {
     Ok(format!("{}\u{1f}{}", updated_summary(repository, before, after, &incoming), updated_ranges(before, after, &incoming)))
 }
 
+/// The committed text a file's changes are shown against: `HEAD`'s, under
+/// its old name when the index has it renamed (as after a Rename or Move).
+/// `None` for a file `HEAD` doesn't have.
+pub fn head_text(repository: &Repository, path: &str) -> Option<String> {
+    if let Ok(text) = repository.run(["show", &format!("HEAD:{path}")]) {
+        return Some(text);
+    }
+    let renames = repository.run(["diff", "--cached", "--name-status", "-z", "--find-renames", "--diff-filter=R", "HEAD"]).ok()?;
+    let mut fields = renames.split('\0');
+    while let (Some(_), Some(old), Some(new)) = (fields.next(), fields.next(), fields.next()) {
+        if new == path {
+            return repository.run(["show", &format!("HEAD:{old}")]).ok();
+        }
+    }
+    None
+}
+
 /// Renames a file or folder: tracked paths move with `git mv` so the rename
 /// shows as one change, anything else (or a failed `git mv`) is renamed on
 /// disk. `path` is `from` relative to the repository root.
@@ -425,6 +442,19 @@ mod tests {
         git(&dir, &["add", "."]);
         git(&dir, &["commit", "-qm", "first"]);
         dir
+    }
+
+    #[test]
+    fn a_renamed_files_head_text_is_under_its_old_name() {
+        let dir = temp_repo("head-text");
+        let repository = Repository::discover(&dir, GitConsole::default()).unwrap();
+        rename_path(Some(&repository), "a.txt", &dir.join("a.txt"), &dir.join("b.txt"));
+        std::fs::write(dir.join("b.txt"), "1\n2\n").unwrap();
+        assert_eq!(head_text(&repository, "b.txt").as_deref(), Some("1\n"));
+        std::fs::write(dir.join("c.txt"), "3\n").unwrap();
+        git(&dir, &["add", "c.txt"]);
+        assert_eq!(head_text(&repository, "c.txt"), None);
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]
