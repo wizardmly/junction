@@ -3,7 +3,7 @@
 //! bridges first, then the language server, then the built-in index.
 
 use std::future::Future;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
@@ -1000,6 +1000,65 @@ impl CodeIndex {
     /// uses in its scope, or the symbol's whole-word occurrences across the
     /// project, as Android Studio's Rename dialog lists them. Files are
     /// read from disk: save them first.
+    /// Safe Delete of files and folders: the uses, outside them, of their
+    /// files' top-level declarations and of the resources no file left
+    /// behind declares.
+    pub fn delete_usages(&self, paths: Vec<String>, cx: &App) -> Task<Vec<Usage>> {
+        use crate::domain::android_resources::{binding_class, file_resource, usage_pattern};
+        let Some(root) = self.root.clone() else { return Task::ready(Vec::new()) };
+        let files: Vec<String> = paths
+            .iter()
+            .flat_map(|p| {
+                if !root.join(p).is_dir() {
+                    return vec![p.clone()];
+                }
+                let inside = format!("{p}/");
+                super::store::list_files(&root).into_iter().filter(|f| f.starts_with(&inside)).collect()
+            })
+            .collect();
+        let gone: HashSet<String> = files.iter().cloned().collect();
+        let (mut declared, mut resources, mut searched) = (Vec::new(), Vec::new(), HashSet::new());
+        for path in &files {
+            if let Some((r, _)) = file_resource(path) {
+                // Another folder's file keeps the resource.
+                let kept = self.resources.read().unwrap().declarations(&r).iter().any(|d| !gone.contains(&*d.path));
+                if !kept && searched.insert(r.clone()) {
+                    let mut pattern = usage_pattern(&r);
+                    if &*r.kind == "layout" {
+                        pattern = format!(r"{pattern}|\b{}\b", binding_class(&r.name));
+                    }
+                    let root = root.clone();
+                    resources.push(cx.background_spawn(async move { resource_usages(&root, &r, Vec::new(), pattern).1 }));
+                }
+                continue;
+            }
+            let lang = match path.rsplit('.').next() {
+                Some("kt") => Lang::Kotlin,
+                Some("java") => Lang::Java,
+                _ => continue,
+            };
+            let Ok(text) = std::fs::read_to_string(root.join(path)) else { continue };
+            for symbol in super::symbols::extract(lang, &text).into_iter().filter(|s| s.container.is_none()) {
+                if let Some(offset) = crate::domain::rename::offset_of(&text, symbol.line, symbol.col) {
+                    declared.push(self.usages(path.clone(), text.clone(), offset, cx));
+                }
+            }
+        }
+        cx.background_spawn(async move {
+            let mut found = Vec::new();
+            for task in declared {
+                found.extend(task.await.1);
+            }
+            for task in resources {
+                found.extend(task.await);
+            }
+            found.retain(|u| !gone.contains(&u.path));
+            found.sort_by(|a, b| (&a.path, a.line, a.col).cmp(&(&b.path, b.line, b.col)));
+            found.dedup_by(|a, b| (&a.path, a.line) == (&b.path, b.line));
+            found
+        })
+    }
+
     /// Refactor › Rename on a resource's file (`res/drawable/ic.png`).
     pub fn resource_file_target(&self, path: &str, cx: &App) -> Task<Result<RenameTarget, String>> {
         let (Some(root), Some((r, _))) = (self.root.clone(), crate::domain::android_resources::file_resource(path)) else { return Task::ready(Err("Cannot perform refactoring.".into())) };

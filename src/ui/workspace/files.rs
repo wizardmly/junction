@@ -746,6 +746,55 @@ impl Workspace {
         crate::ui::rename_dialog::open(target, move |request, window, cx| on_ok(request, window, cx), on_preview, window, cx);
     }
 
+    /// Delete with "Safe delete": the files go when nothing else uses what
+    /// they declare; else IntelliJ's "Usages Detected".
+    fn safe_delete_files(&mut self, paths: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.model.read(cx).project_root().map(|r| r.to_path_buf()) else { return };
+        self.save_all_editors(cx);
+        let task = self.code_index.read(cx).delete_usages(paths.clone(), cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let usages = task.await;
+            this.update_in(cx, |this, window, cx| {
+                if usages.is_empty() {
+                    crate::ui::file_menus::remove(&root, &paths);
+                    return this.file_action(crate::ui::file_menus::FileAction::FilesChanged, window, cx);
+                }
+                let weak = cx.entity().downgrade();
+                let actions: crate::ui::file_menus::FileActions = Rc::new(move |action, window, cx| {
+                    weak.update(cx, |this, cx| this.file_action(action, window, cx)).ok();
+                });
+                let name = match paths.as_slice() {
+                    [one] => format!("\u{2018}{}\u{2019}", one.rsplit('/').next().unwrap_or(one)),
+                    many => format!("the {} selected files", many.len()),
+                };
+                let message = format!("{} of {name} found in other files", if usages.len() == 1 { "1 usage".to_owned() } else { format!("{} usages", usages.len()) });
+                let details = usages.iter().map(|u| format!("{}:{}  {}", u.path.rsplit('/').next().unwrap_or(&u.path), u.line + 1, u.text)).collect();
+                let delete: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new(move |window, cx| crate::ui::file_menus::delete_now(&root, &paths, &actions, window, cx));
+                let workspace = cx.entity().downgrade();
+                let anyway = delete.clone();
+                let view: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new(move |window, cx| {
+                    let occurrences = usages.iter().map(|u| crate::domain::rename::Occurrence { path: u.path.clone(), line: u.line, col: u.col, text: u.text.clone(), code: true, other: None }).collect::<Vec<_>>();
+                    let header = format!("Safe Delete {name} \u{2014} {}", crate::domain::rename::summary(&occurrences.iter().collect::<Vec<_>>()));
+                    let delete = delete.clone();
+                    // The find view is being updated while it runs this.
+                    let run = Rc::new(move |_, window: &mut Window, cx: &mut App| {
+                        let delete = delete.clone();
+                        window.defer(cx, move |window, cx| delete(window, cx));
+                    });
+                    workspace
+                        .update(cx, |this, cx| {
+                            this.find.update(cx, |find, cx| find.show_refactoring(String::new(), header, occurrences, run, cx));
+                            this.show_find_window(window, cx);
+                        })
+                        .ok();
+                });
+                crate::ui::dialogs::choose("Usages Detected", message, details, "Cancel", vec![("Delete Anyway", anyway), ("View Usages", view)], window, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// Rename of a file in the Project view that is a resource or a class.
     fn rename_file_refactoring(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(root) = self.model.read(cx).project_root().map(|r| r.to_path_buf()) else { return };
@@ -1360,6 +1409,7 @@ impl Workspace {
                 }
             }
             FileAction::RefactorRename(path) => self.rename_file_refactoring(path, window, cx),
+            FileAction::SafeDelete(paths) => self.safe_delete_files(paths, window, cx),
             FileAction::CleanUp { items, clean_up } => self.clean_up_files(&items, clean_up, window, cx),
             FileAction::Annotate(path) => self.annotate(path, None, window, cx),
             FileAction::ShowHistory(path) => self.show_history(path, cx),

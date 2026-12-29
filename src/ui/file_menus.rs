@@ -68,6 +68,8 @@ pub enum FileAction {
     FindUsages(String),
     /// Rename of a resource's file or a class's own file, with their references.
     RefactorRename(String),
+    /// Delete after searching for usages of what the files declare.
+    SafeDelete(Vec<String>),
     /// Analyze › Inspect Code… on the items (path, is folder) of a scope.
     InspectCode { items: Vec<(String, bool)>, scope: String },
     /// Analyze › Analyze Dependencies… on a scope.
@@ -408,17 +410,64 @@ pub fn delete_files(root: PathBuf, paths: Vec<String>, actions: FileActions, win
         many => format!("Delete {} files?", many.len()),
     };
     let window_handle = window.window_handle();
-    dialogs::confirm("Delete", message, "Delete", move |cx| {
-        for path in &paths {
-            let full = root.join(path);
-            let _ = if full.is_dir() { std::fs::remove_dir_all(&full) } else { std::fs::remove_file(&full) };
-        }
-        let actions = actions.clone();
-        // The dialog's OK runs while its window is being updated; refresh once that's done.
-        cx.defer(move |cx| {
-            window_handle.update(cx, |_, window, cx| actions(FileAction::FilesChanged, window, cx)).ok();
+    // What may be used elsewhere: folders, code and resources.
+    let searchable = paths.iter().any(|p| root.join(p).is_dir() || p.ends_with(".kt") || p.ends_with(".java") || crate::domain::android_resources::file_resource(p).is_some());
+    if !searchable {
+        return dialogs::confirm("Delete", message, "Delete", move |cx| {
+            let (root, paths, actions) = (root.clone(), paths.clone(), actions.clone());
+            // The dialog's OK runs while its window is being updated; go on once that's done.
+            cx.defer(move |cx| {
+                window_handle.update(cx, |_, window, cx| delete_now(&root, &paths, &actions, window, cx)).ok();
+            });
+        }, window, cx);
+    }
+    // IntelliJ's Delete dialog: "Safe delete (with usage search)", remembered.
+    let safe = Rc::new(std::cell::Cell::new(crate::settings::Settings::get(cx).diff.safe_delete_when_delete));
+    window.open_dialog(cx, move |dialog, _, _| {
+        let (toggle, chosen) = (safe.clone(), safe.clone());
+        let (root, paths, actions) = (root.clone(), paths.clone(), actions.clone());
+        let checkbox = gpui_kit::component::checkbox::Checkbox::new("safe-delete").label("Safe delete (with usage search)").checked(safe.get()).on_click(move |checked: &bool, window, _| {
+            toggle.set(*checked);
+            window.refresh();
         });
-    }, window, cx);
+        dialog
+            .title("Delete")
+            .w(px(420.))
+            .child(gpui_kit::component::v_flex().gap_3().child(gpui_kit::div().text_sm().child(message.clone())).child(checkbox))
+            .footer(dialogs::footer("Delete"))
+            .on_ok(move |_, _, cx| {
+                let search = chosen.get();
+                if crate::settings::Settings::get(cx).diff.safe_delete_when_delete != search {
+                    crate::settings::Settings::update(cx, |s| s.diff.safe_delete_when_delete = search);
+                }
+                let (root, paths, actions) = (root.clone(), paths.clone(), actions.clone());
+                cx.defer(move |cx| {
+                    window_handle
+                        .update(cx, |_, window, cx| {
+                            if search {
+                                actions(FileAction::SafeDelete(paths), window, cx)
+                            } else {
+                                delete_now(&root, &paths, &actions, window, cx)
+                            }
+                        })
+                        .ok();
+                });
+                true
+            })
+    });
+}
+
+pub fn delete_now(root: &Path, paths: &[String], actions: &FileActions, window: &mut Window, cx: &mut App) {
+    remove(root, paths);
+    actions(FileAction::FilesChanged, window, cx);
+}
+
+/// Removes files and folders from the disk.
+pub fn remove(root: &Path, paths: &[String]) {
+    for path in paths {
+        let full = root.join(path);
+        let _ = if full.is_dir() { std::fs::remove_dir_all(&full) } else { std::fs::remove_file(&full) };
+    }
 }
 
 /// A one-field dialog (New File, New Directory, Rename).
