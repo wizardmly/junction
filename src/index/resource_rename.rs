@@ -14,9 +14,10 @@ use super::text_search::{SearchContext, TextQuery};
 use crate::domain::android_resources::{Declaration, ResourceRef, file_resource, usage_pattern, values_folder};
 use crate::domain::rename::Occurrence;
 
-/// The `R` classes renamed here. Styles, attributes and ids are written
-/// other ways too (`Theme.App`, `binding.titleText`).
-const KINDS: [&str; 19] = ["string", "color", "dimen", "bool", "integer", "fraction", "array", "plurals", "drawable", "mipmap", "layout", "menu", "raw", "xml", "anim", "animator", "font", "navigation", "transition"];
+/// The `R` classes renamed here. Styles and attributes are written other
+/// ways too (`Theme.App`). An id's view binding fields (`binding.titleText`)
+/// are renamed along by the caller.
+const KINDS: [&str; 20] = ["string", "color", "dimen", "bool", "integer", "fraction", "array", "plurals", "drawable", "mipmap", "layout", "menu", "raw", "xml", "anim", "animator", "font", "navigation", "transition", "id"];
 
 pub(super) fn target(root: &Path, r: &ResourceRef, declarations: &[Declaration]) -> Result<RenameTarget, String> {
     let unsupported = || format!("Cannot perform refactoring.\nRenaming {} resources isn't supported yet.", r.kind);
@@ -40,7 +41,11 @@ pub(super) fn target(root: &Path, r: &ResourceRef, declarations: &[Declaration])
         let at = at.ok_or_else(|| format!("Cannot perform refactoring.\nRenaming '{}', written with '.' or '-', isn't supported yet.", r.name))?;
         occurrences.push(occurrence(&d.path, &text, at));
     }
-    let pattern = usage_pattern(r);
+    let mut pattern = usage_pattern(r);
+    if &*r.kind == "id" {
+        // A ConstraintLayout group lists ids by name.
+        pattern = format!(r#"{pattern}|constraint_referenced_ids\s*=\s*"[^"]*\b{}\b"#, regex::escape(&r.name));
+    }
     let query = TextQuery { text: pattern.clone(), case_sensitive: true, whole_words: false, regex: true, mask: None, context: SearchContext::Anywhere };
     let re = Regex::new(&pattern).map_err(|e| e.to_string())?;
     let files = super::store::list_files(root);
@@ -63,7 +68,8 @@ pub(super) fn target(root: &Path, r: &ResourceRef, declarations: &[Declaration])
     }
     occurrences.sort_by(|a, b| (&a.path, a.line, a.col).cmp(&(&b.path, b.line, b.col)));
     occurrences.dedup_by(|a, b| (&a.path, a.line, a.col) == (&b.path, b.line, b.col));
-    let declaration = declarations.first().map(|d| d.path.to_string()).unwrap_or_default();
+    // An id is declared in layouts, which aren't named after it.
+    let declaration = declarations.first().filter(|_| &*r.kind != "id").map(|d| d.path.to_string()).unwrap_or_default();
     Ok(RenameTarget { name: r.name.to_string(), kind: format!("{} resource", r.kind), declaration, occurrences })
 }
 
@@ -96,6 +102,13 @@ mod tests {
         assert!(target(&dir, &ResourceRef::new("style", "title"), &declarations).is_err());
         write("app/src/main/res/values/dotted.xml", "<resources>\n    <string name=\"a.b\">T</string>\n</resources>\n");
         assert!(target(&dir, &ResourceRef::new("string", "a.b"), &[declared("app/src/main/res/values/dotted.xml", "a.b", 1, 18)]).is_err());
+        // An id: its `@+id` declarations, references and code.
+        write("app/src/main/res/layout/c.xml", "<a android:id=\"@+id/go_on\" />\n<b android:labelFor=\"@id/go_on\" app:constraint_referenced_ids=\"back, go_on\" />\n");
+        write("app/src/main/java/C.kt", "val v = findViewById<View>(R.id.go_on)\n");
+        let found = target(&dir, &ResourceRef::new("id", "go_on"), &[declared("app/src/main/res/layout/c.xml", "go_on", 0, 20)]).unwrap();
+        let at: Vec<(&str, u32, u32)> = found.occurrences.iter().map(|o| (o.path.rsplit("main/").next().unwrap(), o.line, o.col)).collect();
+        assert_eq!(at, [("java/C.kt", 0, 32), ("res/layout/c.xml", 0, 20), ("res/layout/c.xml", 1, 25), ("res/layout/c.xml", 1, 69)]);
+        assert_eq!(found.declaration, "");
         // A file resource: its references; the files aren't edited.
         write("app/src/main/res/layout/b.xml", "<ImageView android:src=\"@drawable/ic\" tools:x=\"@drawable/ic_two\" />\n");
         write("app/src/main/java/B.kt", "val icon = R.drawable.ic\n");

@@ -21,7 +21,8 @@ struct Id {
 }
 
 /// The binding's field for the id `name`: `title_text` is `titleText`.
-fn field_name(name: &str) -> String {
+/// The binding's field for the view with the id `name`.
+pub fn field_name(name: &str) -> String {
     let mut out = String::new();
     for (i, part) in name.split('_').filter(|p| !p.is_empty()).enumerate() {
         let mut chars = part.chars();

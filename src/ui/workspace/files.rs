@@ -971,6 +971,12 @@ impl Workspace {
         // binding class.
         if let Some(kind) = automatic.kind.strip_suffix(" resource") {
             use crate::usecase::rename_symbol::{binding_rename, Also};
+            // An id has no file of its own; its view binding fields follow.
+            if kind == "id" {
+                let (old, new, occurrences) = self.code_index.read(cx).binding_field_rename(&old, &new);
+                run(self, vec![Also { old, new, occurrences, file: None, edits: Vec::new() }], window, cx);
+                return;
+            }
             let resource_files = self.code_index.read(cx).resource_files(kind, &old);
             let mut paths = resource_files;
             // The file being renamed, should the resources not be read yet.

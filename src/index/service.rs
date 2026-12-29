@@ -791,11 +791,7 @@ impl CodeIndex {
             return self.usages_reporting(path, text, offset, progress, cx);
         }
         // `binding.titleText` is the view's id.
-        let view = matches!(Self::lang_of(&path, &text), Some(super::lang::Lang::Java | super::lang::Lang::Kotlin))
-            .then(|| self.index.read().ok().and_then(|i| super::view_binding::at(&i, &path, &text, offset, false).into_iter().find(|(id, _)| !id.is_empty())))
-            .flatten()
-            .map(|(id, _)| crate::domain::android_resources::ResourceRef::new("id", &id));
-        if let Some(r) = view.or_else(|| resource_at(&path, &text, offset).map(|(r, _)| r)) {
+        if let Some(r) = self.view_at(&path, &text, offset).or_else(|| resource_at(&path, &text, offset).map(|(r, _)| r)) {
             let declarations = self.resources.read().unwrap().declarations(&r).to_vec();
             if !declarations.is_empty() {
                 let pattern = crate::domain::android_resources::usage_pattern(&r);
@@ -1101,6 +1097,27 @@ impl CodeIndex {
         table.declarations(&r).iter().filter(|d| crate::domain::android_resources::file_resource(&d.path).is_some()).map(|d| d.path.to_string()).collect()
     }
 
+    /// The id of the view a binding field at `offset` names.
+    fn view_at(&self, path: &str, text: &str, offset: usize) -> Option<crate::domain::android_resources::ResourceRef> {
+        if !matches!(Self::lang_of(path, text), Some(super::lang::Lang::Java | super::lang::Lang::Kotlin)) {
+            return None;
+        }
+        let index = self.index.read().ok()?;
+        let (id, _) = super::view_binding::at(&index, path, text, offset, false).into_iter().find(|(id, _)| !id.is_empty())?;
+        Some(crate::domain::android_resources::ResourceRef::new("id", &id))
+    }
+
+    /// A renamed id's view binding fields: (their old name, the new one,
+    /// where the code writes them).
+    pub fn binding_field_rename(&self, old: &str, new: &str) -> (String, String, Vec<Occurrence>) {
+        let fields = (super::view_binding::field_name(old), super::view_binding::field_name(new));
+        let (Some(root), Ok(index)) = (self.root.as_deref(), self.index.read()) else { return (fields.0, fields.1, Vec::new()) };
+        let declarations = self.resources.read().unwrap().declarations(&crate::domain::android_resources::ResourceRef::new("id", old)).to_vec();
+        let layouts: Vec<&str> = declarations.iter().map(|d| &*d.path).collect();
+        let occurrences = super::view_binding::usages(&index, root, old, &layouts).into_iter().map(|(path, line, col, text)| Occurrence { path, line, col, text, code: true, other: None }).collect();
+        (fields.0, fields.1, occurrences)
+    }
+
     pub fn rename_target(&self, path: String, text: String, offset: usize, cx: &App) -> Task<Result<RenameTarget, String>> {
         const NOT_A_NAME: &str = "Cannot perform refactoring.\nCaret should be positioned at the name of element to be refactored.";
         // A class's name in XML renames the class.
@@ -1110,8 +1127,9 @@ impl CodeIndex {
         if ProjectIndex::is_external(&path) {
             return Task::ready(Err("Cannot perform refactoring.\nThe file is read-only.".into()));
         }
-        // An Android resource: its declarations and references together.
-        if let (Some(root), Some((r, _))) = (self.root.clone(), resource_at(&path, &text, offset)) {
+        // An Android resource: its declarations and references together;
+        // `binding.titleText` is the view's id.
+        if let (Some(root), Some(r)) = (self.root.clone(), self.view_at(&path, &text, offset).or_else(|| resource_at(&path, &text, offset).map(|(r, _)| r))) {
             let declarations = self.resources.read().unwrap().declarations(&r).to_vec();
             if !declarations.is_empty() {
                 return cx.background_spawn(async move { super::resource_rename::target(&root, &r, &declarations) });
