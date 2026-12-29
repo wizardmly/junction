@@ -289,6 +289,14 @@ pub fn visible_in(lang: Lang, tree: &tree_sitter::Tree, text: &str, offset: usiz
     for scope in scopes {
         collect_all(scope, &mut idents);
     }
+    // A class's constructor is in no scope walked so far.
+    let at = if lang == Lang::Kotlin { tree.root_node().node_at(offset.saturating_sub(1), offset) } else { None };
+    for class in std::iter::successors(at, |n| n.parent()).filter(|n| n.kind() == "class_declaration") {
+        let mut cursor = class.walk();
+        if let Some(constructor) = class.named_children(&mut cursor).find(|c| c.kind() == "primary_constructor") {
+            collect_all(constructor, &mut idents);
+        }
+    }
     // (scope size, local): smaller scopes are nearer.
     let mut found: Vec<(usize, Visible)> = Vec::new();
     for ident in idents {
@@ -301,7 +309,13 @@ pub fn visible_in(lang: Lang, tree: &tree_sitter::Tree, text: &str, offset: usiz
         if is_pattern && !pattern_variables::seen_in(binding).iter().any(|r| r.start <= offset && offset <= r.end) {
             continue;
         }
-        if !is_pattern && !(scope.start_byte() <= offset && offset <= scope.end_byte()) || matches!(scope.kind(), "class_declaration" | "class_body") {
+        if !is_pattern && !(scope.start_byte() <= offset && offset <= scope.end_byte()) {
+            continue;
+        }
+        // A class's members are its symbols, not locals, but for the
+        // constructor's plain parameters where the class is initialized.
+        let initializing = |at| binding.kind() == "class_parameter" && symbols::binding_keyword(binding, text).is_none() && width_at(&(ident, binding, scope), at, text).is_some();
+        if matches!(scope.kind(), "class_declaration" | "class_body") && !at.is_some_and(initializing) {
             continue;
         }
         if ident.start_byte() > offset && !binds_whole_scope(binding.kind()) {
@@ -789,5 +803,29 @@ mod tests {
         assert_eq!(at(Lang::Python, py, "a", 1), Some((0, false, vec![1])));
         assert_eq!(at(Lang::Python, py, "c", 1), Some((1, false, vec![2, 4])));
         assert_eq!(at(Lang::Python, py, "x", 1), Some((2, false, vec![3])));
+    }
+}
+
+#[cfg(test)]
+mod initializer_tests {
+    use super::*;
+
+    /// The names completion offers as locals at `|`.
+    fn at(text: &str) -> Vec<String> {
+        let offset = text.find('|').unwrap();
+        let mut names: Vec<String> = visible(Lang::Kotlin, &text.replacen('|', "", 1), offset).into_iter().map(|v| v.name).collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn a_constructor_parameter_shows_in_initializers_only() {
+        let class = |body: &str| format!("class A(store: Store, val kept: Int, n: Int = 1) : Base(n) {{\n{body}\n}}\n");
+        for body in ["val a = st|", "val a = st|.load()", "init {\n    st|\n}", "val a = run { st| }", "val o = object : B { fun f() = st| }"] {
+            assert!(at(&class(body)).contains(&"store".to_owned()) && !at(&class(body)).contains(&"kept".to_owned()), "{body}: {:?}", at(&class(body)));
+        }
+        for body in ["fun f() = st|", "fun f() {\n    st|\n}", "val a: Int\n    get() = st|", "class Inner { val a = st| }", "companion object { val a = st| }"] {
+            assert!(!at(&class(body)).contains(&"store".to_owned()), "{body}");
+        }
     }
 }
