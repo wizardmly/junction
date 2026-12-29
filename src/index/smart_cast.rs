@@ -82,7 +82,7 @@ pub(super) fn told(tree: &Tree, text: &str, range: Range<usize>) -> Option<Cast>
 /// Whether `text` checks anything for null, or for a type.
 pub(super) fn has_checks(text: &str) -> bool {
     const SIGNS: &[&str] = &["null", " is ", "!is ", " as ", " as? ", "?:", "!!", "?.", "isNullOr", "NotNull", "when ("];
-    SIGNS.iter().any(|s| text.contains(s))
+    SIGNS.iter().any(|s| super::file_facts::contains(text, s))
 }
 
 /// Whether the property declared at `decl` of its class always gives the

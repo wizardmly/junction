@@ -965,7 +965,7 @@ fn memchr_count(bytes: &[u8]) -> usize {
 /// Find Usages ask about the same file once per name, and parsing a big
 /// file takes milliseconds.
 pub fn extract_shared(lang: Lang, text: &str) -> std::sync::Arc<Vec<Symbol>> {
-    let key = (lang, super::store::text_hash(text), text.len());
+    let key = (lang, super::file_facts::hash(text), text.len());
     let hit = shared().lock().ok().and_then(|mut recent| {
         let at = recent.iter().position(|(k, _)| *k == key)?;
         recent[..=at].rotate_right(1);

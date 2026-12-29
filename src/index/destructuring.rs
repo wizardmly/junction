@@ -9,14 +9,14 @@ use super::kotlin_signature::{closing, expression_end, parts, split};
 use super::kotlin_types::{DEPTH, class_name, element, full_type, known, substitute};
 use super::nav::{self, Brace, brace_kind, cached_regex, is_word_char, unmatched_before};
 use super::store::ProjectIndex;
-use super::{data_class, nested_types};
+use super::{data_class, file_facts, nested_types};
 
 /// The type of the destructured variable `name` in scope at `at`, with its
 /// type arguments: `Some(None)` when it is one but its type can't be told
 /// (nothing else of that name is meant), `None` when it isn't one.
 pub(super) fn variable_type(index: &ProjectIndex, text: &str, at: usize, name: &str, depth: usize) -> Option<Option<String>> {
     // Most files destructure nothing: no need to look around.
-    let destructures = ["for ((", "for((", "val (", "var (", "{ (", ") ->"].iter().any(|d| text.contains(d));
+    let destructures = ["for ((", "for((", "val (", "var (", "{ (", ") ->"].iter().any(|d| file_facts::contains(text, d));
     if !destructures || name.is_empty() || name == "it" || depth > DEPTH {
         return None;
     }
@@ -54,7 +54,7 @@ fn binding(text: &str, at: usize, name: &str) -> Option<(usize, Component, Destr
         None => 0,
     };
     let mut found = lambda.and_then(Result::ok);
-    if text.contains("for ((") || text.contains("for((") {
+    if file_facts::contains(text, "for ((") || file_facts::contains(text, "for((") {
         let re = cached_regex(r"\bfor\s*\(\s*\(([^()]*)\)\s*in\s+")?;
         for c in re.captures_iter(&text[..at]) {
             let whole = c.get(0)?;
@@ -66,7 +66,7 @@ fn binding(text: &str, at: usize, name: &str) -> Option<(usize, Component, Destr
             }
         }
     }
-    if text.contains("val (") || text.contains("var (") {
+    if file_facts::contains(text, "val (") || file_facts::contains(text, "var (") {
         let re = cached_regex(r"\b(?:val|var)\s*\(([^()]*)\)\s*=\s*")?;
         for c in re.captures_iter(&text[..at]) {
             let whole = c.get(0)?;

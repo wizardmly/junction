@@ -584,7 +584,7 @@ impl<'a> Infer<'a> {
     fn cast(&self, text: &str, end: usize, segment: &Segment, ty: Option<String>, depth: usize) -> Option<String> {
         let name = segment.name.as_str();
         let end = segment.at + name.len().min(end - segment.at);
-        let checked = || [" is ", " !is ", " as ", " as? "].iter().any(|op| text.contains(&format!("{name}{op}"))) || text.contains(" is ") && text.contains(&format!("{name}) {{"));
+        let checked = || [" is ", " !is ", " as ", " as? "].iter().any(|op| super::file_facts::contains(text, &format!("{name}{op}"))) || super::file_facts::contains(text, " is ") && super::file_facts::contains(text, &format!("{name}) {{"));
         if self.uncast == Some(end) || !ty.as_deref().is_some_and(|t| t.ends_with('?')) && !checked() || !smart_cast::has_checks(text) {
             return ty;
         }
