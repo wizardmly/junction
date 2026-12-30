@@ -36,6 +36,17 @@ fn decapitalize(name: &str) -> String {
     chars.iter().enumerate().map(|(i, c)| if i < lower { c.to_lowercase().next().unwrap_or(*c) } else { *c }).collect()
 }
 
+/// The name a variable takes from what made its value: `getUser` → `user`,
+/// `Box` → `box`; `t` where that leaves no name.
+pub fn of_callee(name: &str) -> String {
+    let name = decapitalize(cut_accessor_prefix(name));
+    if name.is_empty() || KOTLIN_KEYWORDS.contains(&name.as_str()) {
+        "t".to_owned()
+    } else {
+        name
+    }
+}
+
 /// `getCamelNames`: the name and each tail starting at an upper-case
 /// letter that follows a lower-case one, decapitalized when the name
 /// starts lower-case.

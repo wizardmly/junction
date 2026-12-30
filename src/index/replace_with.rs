@@ -1,8 +1,10 @@
 //! Kotlin's `@Deprecated(…, ReplaceWith("…"))`: a use of what is deprecated
 //! rewritten as the annotation says (`DeprecatedSymbolUsageFix`). The
 //! arguments go where the pattern names the parameters and the receiver
-//! where it says `this`. Where the rewrite could run something twice, or
-//! not at all, none is offered.
+//! where it says `this`. What the rewrite would run twice, or not at all,
+//! is first put in a local variable, and `a?.old()` that can't become
+//! `a?.new()` goes into `a?.let { … }` (`CodeInliner`). Where neither can
+//! be done, no rewrite is offered.
 
 use super::symbols::NodeAt;
 use std::ops::Range;
@@ -65,6 +67,8 @@ struct Value {
     atomic: bool,
     /// The arguments a `vararg` takes, `*` before those spread.
     items: Vec<String>,
+    /// Where the use writes it: the order it is evaluated in.
+    at: usize,
 }
 
 /// How a name is used.
@@ -111,12 +115,59 @@ pub fn replace_with(index: &ProjectIndex, path: &str, text: &str, caret: usize) 
     if !used.ty && pattern.split(|c: char| !is_word_char(c)).any(|word| generics.contains(&word)) {
         return None;
     }
-    let rewritten = rewrite(index, &used, text, &parameters, &pattern, entry, symbol)?;
-    let range = used.node.byte_range();
-    let caret = range.start + rewritten.1;
+    let Rewritten { text: mut new, caret, before } = rewrite(index, &used, text, &parameters, &pattern, entry, symbol)?;
+    let mut range = used.node.byte_range();
+    let mut caret = range.start + caret;
+    // What runs first goes on lines of its own before the statement.
+    if !before.is_empty() {
+        let statement = statement_start(used.node, text)?;
+        let line = text[..statement].rfind('\n').map_or(0, |i| i + 1);
+        let indent = &text[line..statement];
+        let mut lines: String = before.iter().map(|statement| format!("{statement}\n{indent}")).collect();
+        caret += lines.len() - (range.start - statement);
+        caret += range.start - statement;
+        lines.push_str(&text[statement..range.start]);
+        new.insert_str(0, &lines);
+        range.start = statement;
+    }
     let signature = signature(node, &source, symbol, &used);
     let (declared, name) = ((file, symbol.line, symbol.col), symbol.name.clone());
-    Some(Replace { title: format!("Replace with '{pattern}'"), range, text: rewritten.0, imports, caret, declared, name, signature })
+    Some(Replace { title: format!("Replace with '{pattern}'"), range, text: new, imports, caret, declared, name, signature })
+}
+
+/// Where the statement that evaluates `node` first of all starts: lines can
+/// go before it and nothing changes its order. It has to be in a block and
+/// start its own line.
+fn statement_start(node: Node, text: &str) -> Option<usize> {
+    let mut at = node;
+    let statement = loop {
+        let parent = at.parent()?;
+        if parent.kind() == "statements" {
+            break at;
+        }
+        let first = parent.start_byte() == at.start_byte();
+        let value = match parent.kind() {
+            // `val x = …`, `return …`, `x = …`.
+            "property_declaration" => all(parent).iter().position(|c| c.kind() == "=").is_some_and(|equals| all(parent).get(equals + 1) == Some(&at)),
+            "jump_expression" => true,
+            "assignment" => parent.named_child(0).is_some_and(|left| left != at && left.kind() == "directly_assignable_expression" && left.named_child_count() == 1) && all(parent).iter().any(|c| c.kind() == "="),
+            // The first argument of a call of a plain name.
+            "value_argument" => parent.parent().is_some_and(|list| {
+                list.named_child(0) == Some(parent) && list.parent().is_some_and(|suffix| suffix.kind() == "call_suffix" && suffix.parent().and_then(|call| call.child(0)).is_some_and(|callee| callee.kind() == "simple_identifier"))
+            }),
+            _ => false,
+        };
+        at = match parent.kind() {
+            _ if first || value => parent,
+            // On the way from a first argument to its call.
+            "value_arguments" | "call_suffix" => parent,
+            "call_expression" if at.kind() == "call_suffix" => parent,
+            _ => return None,
+        };
+    };
+    let start = statement.start_byte();
+    let line = text[..start].rfind('\n').map_or(0, |i| i + 1);
+    text[line..start].trim().is_empty().then_some(start)
 }
 
 /// The declaration as IntelliJ's "in whole project" action renders it: a
@@ -409,7 +460,7 @@ fn values(call: Node, text: &str, parameters: &[Parameter]) -> Option<Vec<Value>
                     let ix = if named { parameters.iter().position(|p| p.name == text[parts[0].byte_range()].trim_matches('`'))? } else { next };
                     let parameter = parameters.get(ix)?;
                     let written = &text[value.byte_range()];
-                    let value = Value { text: written.to_owned(), defaulted: false, trailing: false, named, pure: pure(value), atomic: atomic(value), items: vec![written.to_owned()] };
+                    let value = Value { text: written.to_owned(), defaulted: false, trailing: false, named, pure: pure(value), atomic: atomic(value), items: vec![written.to_owned()], at: value.start_byte() };
                     match &mut given[ix] {
                         Some(before) if parameter.vararg => {
                             before.text = format!("{}, {}", before.text, value.text);
@@ -428,7 +479,7 @@ fn values(call: Node, text: &str, parameters: &[Parameter]) -> Option<Vec<Value>
                     return None;
                 }
                 let written = &text[part.byte_range()];
-                *slot = Some(Value { text: written.to_owned(), defaulted: false, trailing: true, named: false, pure: true, atomic: true, items: Vec::new() });
+                *slot = Some(Value { text: written.to_owned(), defaulted: false, trailing: true, named: false, pure: true, atomic: true, items: Vec::new(), at: part.start_byte() });
             }
             // Explicit type arguments would be lost.
             "type_arguments" => return None,
@@ -447,9 +498,9 @@ fn values(call: Node, text: &str, parameters: &[Parameter]) -> Option<Vec<Value>
                     return None;
                 }
                 let (pure, atomic) = value_of(&text)?;
-                Value { text, defaulted: true, trailing: false, named: false, pure, atomic, items: Vec::new() }
+                Value { text, defaulted: true, trailing: false, named: false, pure, atomic, items: Vec::new(), at: 0 }
             }
-            (None, None) if parameter.vararg => Value { text: String::new(), defaulted: true, trailing: false, named: false, pure: true, atomic: true, items: Vec::new() },
+            (None, None) if parameter.vararg => Value { text: String::new(), defaulted: true, trailing: false, named: false, pure: true, atomic: true, items: Vec::new(), at: 0 },
             _ => return None,
         };
         out.push(value);
@@ -667,8 +718,67 @@ impl Fill<'_> {
     }
 }
 
-/// The filled in pattern, and where its name is in it.
-fn rewrite(index: &ProjectIndex, used: &Use, text: &str, parameters: &[Parameter], pattern: &str, entry: &FileEntry, symbol: &Symbol) -> Option<(String, usize)> {
+/// The names a new local variable mustn't take: those written on their own
+/// in the function around the use, and in the pattern.
+struct Taken(Vec<String>);
+
+impl Taken {
+    fn around(node: Node, text: &str, pattern: &str, parameters: &[Parameter]) -> Taken {
+        let scope = std::iter::successors(Some(node), |n| n.parent()).filter(|n| n.kind() == "function_declaration").last();
+        let scope = scope.unwrap_or_else(|| std::iter::successors(Some(node), |n| n.parent()).last().unwrap_or(node));
+        // The pattern's parameters are filled in, so free to be used.
+        let mut names: Vec<String> = pattern.split(|c: char| !is_word_char(c)).filter(|word| !parameters.iter().any(|p| p.name == *word)).map(str::to_owned).collect();
+        let mut stack = vec![scope];
+        while let Some(node) = stack.pop() {
+            // Not a member, a function called, nor the name of a named
+            // argument.
+            let label = node.parent().is_some_and(|p| p.kind() == "value_argument" && p.child(0) == Some(node) && p.child_count() > 2);
+            let other = node.parent().is_some_and(|p| p.kind() == "navigation_suffix" || p.kind() == "call_expression" && p.child(0) == Some(node));
+            if node.kind() == "simple_identifier" && !label && !other {
+                names.push(text[node.byte_range()].to_owned());
+            }
+            stack.extend(children(node));
+        }
+        Taken(names)
+    }
+
+    /// `name`, numbered when it is taken, and taken from now on.
+    fn free(&mut self, name: &str) -> String {
+        let mut free = name.to_owned();
+        let mut number = 0;
+        while self.0.contains(&free) {
+            number += 1;
+            free = format!("{name}{number}");
+        }
+        self.0.push(free.clone());
+        free
+    }
+}
+
+/// The name for the value of `node`: what made it, else `t`.
+fn value_name(node: Node, text: &str) -> String {
+    let named = |n: Node| match n.kind() {
+        "simple_identifier" => Some(text[n.byte_range()].to_owned()),
+        "navigation_expression" => n.named_child(1).map(|suffix| text[suffix.byte_range()].trim_start_matches(['?', '.', ' ', '\n']).to_owned()),
+        _ => None,
+    };
+    let name = match node.kind() {
+        "call_expression" => node.child(0).and_then(named),
+        _ => named(node),
+    };
+    crate::domain::name_suggestions::of_callee(name.as_deref().unwrap_or("t"))
+}
+
+/// The filled in pattern.
+struct Rewritten {
+    text: String,
+    /// Where its name is.
+    caret: usize,
+    /// The statements that go before the use's.
+    before: Vec<String>,
+}
+
+fn rewrite(index: &ProjectIndex, used: &Use, text: &str, parameters: &[Parameter], pattern: &str, entry: &FileEntry, symbol: &Symbol) -> Option<Rewritten> {
     let source = format!("val x = {pattern}\n");
     let tree = symbols::parse(Lang::Kotlin, &source)?;
     if tree.root_node().has_error() {
@@ -700,7 +810,7 @@ fn rewrite(index: &ProjectIndex, used: &Use, text: &str, parameters: &[Parameter
             }
             None => rest.to_owned(),
         };
-        return Some((format!("{pattern}{rest}"), 0));
+        return Some(Rewritten { text: format!("{pattern}{rest}"), caret: 0, before: Vec::new() });
     }
     // `::old`: the new name, when the pattern only passes on to it.
     if used.reference {
@@ -709,7 +819,7 @@ fn rewrite(index: &ProjectIndex, used: &Use, text: &str, parameters: &[Parameter
             "call_expression" if root.child(1).is_some_and(|c| &source[c.byte_range()] == "()") => root.child(0).filter(|c| c.kind() == "simple_identifier")?,
             _ => return None,
         };
-        return Some((source[name.byte_range()].to_owned(), 0));
+        return Some(Rewritten { text: source[name.byte_range()].to_owned(), caret: 0, before: Vec::new() });
     }
     if used.written && !matches!(root.kind(), "simple_identifier" | "navigation_expression") {
         return None;
@@ -745,19 +855,61 @@ fn rewrite(index: &ProjectIndex, used: &Use, text: &str, parameters: &[Parameter
         }
         stack.extend(children(node));
     }
-    if fill.values.iter().zip(&counts).any(|(value, count)| !value.pure && *count != 1) {
-        return None;
-    }
-    if let Some(receiver) = used.receiver {
-        let uses = this + fill.on_receiver.len();
-        // Run twice, or not at all; and `a?.old()` can only become `a?.new()`.
-        if uses != 1 && !pure(receiver) || used.safe && (this > 0 || fill.on_receiver != [head.start_byte()]) {
-            return None;
-        }
-    } else if bare_this {
+    if used.receiver.is_none() && bare_this {
         // Which receiver is meant isn't told by `this`.
         return None;
     }
+    // `a?.old()` that isn't simply `a?.new()`.
+    let safe_let = used.safe && (this > 0 || fill.on_receiver != [head.start_byte()]);
+    if safe_let && used.written {
+        return None;
+    }
+    let mut taken = Taken::around(used.node, text, &source, parameters);
+    let mut before: Vec<String> = Vec::new();
+    // What `a?.let { … }` calls the receiver, when not `it`.
+    let mut lambda_name = None;
+    let receiver_name;
+    if let Some(node) = used.receiver {
+        let uses = this + fill.on_receiver.len();
+        let written = &text[node.byte_range()];
+        if safe_let {
+            let it = |s: &str| word_starts(s, "it").next().is_some();
+            let name = if it(&source) || it(written) || fill.values.iter().any(|v| it(&v.text)) { taken.free(&value_name(node, text)) } else { "it".to_owned() };
+            lambda_name = Some(name.clone());
+            receiver_name = name;
+            fill.receiver = Some(&receiver_name);
+            fill.dot = ".";
+        } else if uses != 1 && !pure(node) {
+            // Run once, as before the rewrite.
+            if uses == 0 {
+                before.push(written.to_owned());
+            } else {
+                receiver_name = taken.free(&value_name(node, text));
+                before.push(format!("val {receiver_name} = {written}"));
+                fill.receiver = Some(&receiver_name);
+            }
+        }
+    }
+    // The same for the arguments, in the order the use evaluates them.
+    let mut arguments: Vec<(usize, String)> = Vec::new();
+    for ((value, count), parameter) in fill.values.iter_mut().zip(&counts).zip(parameters) {
+        if value.pure || *count == 1 {
+            continue;
+        }
+        // Behind `?.` they only run when there is a receiver.
+        if value.defaulted || parameter.vararg || used.safe {
+            return None;
+        }
+        if *count == 0 {
+            arguments.push((value.at, value.text.clone()));
+        } else {
+            let name = taken.free(&parameter.name);
+            arguments.push((value.at, format!("val {name} = {}", value.text)));
+            (value.text, value.pure, value.atomic) = (name, true, true);
+        }
+    }
+    arguments.sort_by_key(|(at, _)| *at);
+    before.extend(arguments.into_iter().map(|(_, statement)| statement));
     // The call whose arguments are the new function's.
     let call = (root.kind() == "call_expression").then_some(root);
     fill.outer = call.map(|c| c.id());
@@ -765,8 +917,14 @@ fn rewrite(index: &ProjectIndex, used: &Use, text: &str, parameters: &[Parameter
     let mut filled = fill.render(root);
     // The pattern's own comment.
     filled.push_str(source[root.end_byte()..].trim_end());
-    let at = receiver.filter(|_| fill.on_receiver.contains(&head.start_byte())).map_or(0, |r| r.len() + dot.len());
-    Some((filled, at))
+    let mut caret = fill.receiver.filter(|_| fill.on_receiver.contains(&head.start_byte())).map_or(0, |r| r.len() + fill.dot.len());
+    if let (Some(name), Some(receiver)) = (lambda_name, receiver) {
+        let parameter = if name == "it" { String::new() } else { format!("{name} -> ") };
+        let open = format!("{receiver}?.let {{ {parameter}");
+        caret += open.len();
+        filled = format!("{open}{filled} }}");
+    }
+    Some(Rewritten { text: filled, caret, before })
 }
 
 /// Where the `>` of the `<` that `text` starts with is.
@@ -842,20 +1000,24 @@ mod tests {
     use super::*;
     use crate::index::nav::tests::project;
 
-    const OLD: &str = "package a\n\nclass Box {\n    fun size(a: Int = 0, b: Int = 0) = 0\n    @Deprecated(\"\", ReplaceWith(\"size(b, a)\"))\n    fun measure(a: Int = 0, b: Int = 0) = 0\n\n    fun get(): Int = 0\n    @Deprecated(\"\", ReplaceWith(\"wrap(get())\"))\n    fun wrapped() = 0\n    fun wrap(x: Int) = x\n\n    @Deprecated(\"\", ReplaceWith(\"both(x, x)\"))\n    fun twice(x: Int) = 0\n    fun both(x: Int, y: Int) = 0\n}\n\n@Deprecated(\"\", ReplaceWith(\"sum(*values)\", \"a.math.sum\"))\nfun total(vararg values: Int) = 0\n\n@Deprecated(\"\", ReplaceWith(\"Box\"))\nclass Crate<T>\n";
+    const OLD: &str = "package a\n\nclass Box {\n    var next: Box? = null\n    fun size(a: Int = 0, b: Int = 0) = 0\n    @Deprecated(\"\", ReplaceWith(\"size(b, a)\"))\n    fun measure(a: Int = 0, b: Int = 0) = 0\n\n    fun get(): Int = 0\n    @Deprecated(\"\", ReplaceWith(\"wrap(get())\"))\n    fun wrapped() = 0\n    fun wrap(x: Int) = x\n\n    @Deprecated(\"\", ReplaceWith(\"both(x, x)\"))\n    fun twice(x: Int) = 0\n    fun both(x: Int, y: Int) = 0\n}\n\n@Deprecated(\"\", ReplaceWith(\"sum(*values)\", \"a.math.sum\"))\nfun total(vararg values: Int) = 0\n\nfun make() = Box()\n\n@Deprecated(\"\", ReplaceWith(\"Box\"))\nclass Crate<T>\n";
 
     /// The line `line` with the caret at `|`, after the fix.
     fn fixed(line: &str) -> Option<String> {
         let caret = line.find('|').unwrap();
         let body = format!("package a\n\nfun use(box: Box, other: Box?, n: Int) {{\n    {}\n}}\n", line.replace('|', ""));
         let at = body.find("    ").unwrap() + 4 + caret;
-        let (dir, index) = project(&[("repl/Old.kt", OLD), ("repl/Use.kt", &body)]);
-        let found = replace_with(&index, "repl/Use.kt", &body, at);
+        // A directory per line: the tests run side by side.
+        let folder = format!("repl{}", line.bytes().fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(b.into())));
+        let (old, using) = (format!("{folder}/Old.kt"), format!("{folder}/Use.kt"));
+        let (dir, index) = project(&[(&old, OLD), (&using, &body)]);
+        let found = replace_with(&index, &using, &body, at);
         std::fs::remove_dir_all(&dir).ok();
         let found = found?;
         let mut out = body.clone();
         out.replace_range(found.range, &found.text);
-        Some(out.lines().nth(3).unwrap().trim().to_owned())
+        let lines: Vec<&str> = out.lines().skip(3).map(str::trim).take_while(|line| *line != "}").collect();
+        Some(lines.join("; "))
     }
 
     #[test]
@@ -893,10 +1055,31 @@ mod tests {
     }
 
     #[test]
+    fn puts_what_would_run_twice_in_a_variable() {
+        let of = |line: &str| fixed(line).unwrap_or_default();
+        assert_eq!(of("box.twi|ce(box.get())"), "val x = box.get(); box.both(x, x)");
+        assert_eq!(of("make().wrap|ped()"), "val make = make(); make.wrap(make.get())");
+        assert_eq!(of("val x = box.twi|ce(box.get())"), "val x1 = box.get(); val x = box.both(x1, x1)");
+        assert_eq!(of("println(box.twi|ce(box.get()))"), "val x = box.get(); println(box.both(x, x))");
+        assert_eq!(of("return box.twi|ce(box.get()).toString()"), "val x = box.get(); return box.both(x, x).toString()");
+    }
+
+    #[test]
+    fn wraps_a_safe_call_in_let() {
+        let of = |line: &str| fixed(line).unwrap_or_default();
+        assert_eq!(of("other?.wrap|ped()"), "other?.let { it.wrap(it.get()) }");
+        // `it` is taken where the receiver reads it.
+        assert_eq!(of("box.also { it.next?.wrap|ped() }"), "box.also { it.next?.let { next -> next.wrap(next.get()) } }");
+        // The argument only runs when there is a receiver.
+        assert_eq!(fixed("other?.twi|ce(box.get())"), None);
+    }
+
+    #[test]
     fn leaves_what_would_run_twice_or_is_not_deprecated() {
-        // The argument, or the receiver, would be evaluated twice.
-        assert_eq!(fixed("box.twi|ce(box.get())"), None);
-        assert_eq!(fixed("make().wrap|ped()"), None);
+        // Nothing can go before it without changing what runs first.
+        assert_eq!(fixed("n + box.twi|ce(box.get())"), None);
+        assert_eq!(fixed("if (n > 0) box.twi|ce(box.get())"), None);
+        assert_eq!(fixed("run(); box.twi|ce(box.get())"), None);
         assert_eq!(fixed("box.si|ze()"), None);
     }
 }
