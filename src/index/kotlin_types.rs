@@ -1003,11 +1003,29 @@ impl<'a> Infer<'a> {
                 None => class,
             });
         }
+        // `getTopics()` where `getTopics` is a use case or a lambda the
+        // file declares: what calling it gives.
+        if segment.is_call()
+            && let Some(Some(ty)) = self.declared(text, at, name, depth + 1)
+            && let Some(ty) = self.invoked(text, segment, &ty, depth)
+        {
+            return Some(ty);
+        }
         let callee = self.callee(text, segment, None, depth);
         if callee.is_none() && name.starts_with(char::is_uppercase) && segment.is_call() {
             return Some(name.to_owned());
         }
         self.returned(callee?, text, segment, depth)
+    }
+
+    /// What `value(…)` gives for a `value` of type `ty`: a function type's
+    /// result, else what `ty`'s `invoke` returns.
+    fn invoked(&self, text: &str, segment: &Segment, ty: &str, depth: usize) -> Option<String> {
+        if let Some(function) = signature::function_type(ty) {
+            return known(Some(&function.returns.as_str()));
+        }
+        let invoke = Segment { name: "invoke".to_owned(), at: segment.at, args: segment.args.clone(), lambda: segment.lambda.clone(), type_args: segment.type_args.clone(), receiver: segment.receiver };
+        self.returned(self.callee(text, &invoke, Some(ty), depth)?, text, &invoke, depth)
     }
 
     fn is_type(&self, name: &str) -> bool {
@@ -1545,7 +1563,17 @@ impl<'a> Infer<'a> {
                 given.and_then(|(_, r)| self.expression(text, r, depth + 1))
             };
             match name {
-                "combine" => return Slot::Type(collection(slot)),
+                "combine" => {
+                    // `combine(other) { mine, theirs -> }` in a flow's
+                    // extension is `this.combine(other)`: an argument short.
+                    if let Some(body) = segment.lambda.as_ref().filter(|_| matches!(passed, Passed::Trailing))
+                        && arguments(text, segment.args.clone().unwrap_or_default()).len() + 1 == destructuring::parameters(&text[body.start..]).len()
+                        && let Some(own) = self.implicit(text, segment.at, depth).iter().filter(|r| parts(&r.ty).0.ends_with("Flow")).find_map(|r| element(&r.ty))
+                    {
+                        return Slot::Type(slot.checked_sub(1).map_or(Some(own), collection));
+                    }
+                    return Slot::Type(collection(slot));
+                }
                 // The lazy lists' DSL.
                 "items" | "itemsIndexed" => {
                     if let Some(ty) = items() {
@@ -2131,6 +2159,25 @@ fun <T> choose(from: List<T>, onPick: (T) -> Unit, title: () -> String) {}
         assert_eq!(local("topics.forEach { Column { it| } }").as_deref(), Some("Topic"), "a content lambda has no `it`");
         assert_eq!(local("combine(repository.user, repository.getTopics()) { user, all -> all| }").as_deref(), Some("List<Topic>"));
         assert_eq!(local("something { it| }"), None);
+        // A flow's own `combine`, without `this.`.
+        let own = |body: &str| typed(&format!("private fun Flow<Entity>.f(topics: Flow<Topic>) =\n    {body}\n"));
+        assert_eq!(own("combine(topics) { mine, theirs -> mine| }").as_deref(), Some("Entity"));
+        assert_eq!(own("combine(topics) { mine, theirs -> theirs| }").as_deref(), Some("Topic"));
+        assert_eq!(own("combine(topics, repository.user) { mine, user -> mine| }").as_deref(), Some("Topic"), "the top-level one");
+    }
+
+    #[test]
+    fn a_called_value_gives_what_its_invoke_returns() {
+        let case = "class Load(private val id: Int) {\n    operator fun invoke(sort: Int = 0): List<Cell> = TODO()\n}\nclass Cell\n";
+        let of = |code: &str| {
+            let text = code.replacen('|', "", 1);
+            let (_dir, index) = nav::tests::project(&[("Case.kt", case), ("Use.kt", &text)]);
+            full_type(&index, &text, code.find('|').unwrap(), 0)
+        };
+        assert_eq!(of("class Screen(load: Load) {\n    val cells = load()|\n}\n").as_deref(), Some("List<Cell>"));
+        assert_eq!(of("class Screen(private val load: Load) {\n    fun cells() = load(1)|\n}\n").as_deref(), Some("List<Cell>"));
+        assert_eq!(of("fun f() {\n    val load = Load(1)\n    load()|\n}\n").as_deref(), Some("List<Cell>"));
+        assert_eq!(of("fun f(make: (Int) -> Cell) {\n    make(1)|\n}\n").as_deref(), Some("Cell"));
     }
 
     #[test]
