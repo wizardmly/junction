@@ -6,6 +6,7 @@
 
 mod breakpoints;
 mod coverage;
+mod disk_conflict;
 pub(crate) mod editing;
 mod fixes;
 pub(crate) use fixes::apply_text_edits;
@@ -3288,6 +3289,9 @@ impl FileEditor {
             let (disk, base, unversioned) = task.await;
             this.update_in(cx, |this, window, cx| {
                 if this.is_dirty(cx) {
+                    if this.disk_conflict(cx).is_some() {
+                        this.ask_about_disk(cx);
+                    }
                     return;
                 }
                 let Some(disk) = disk else {
@@ -3662,6 +3666,9 @@ impl FileEditor {
         // stale buffer over a file changed outside meanwhile.
         if text == self.saved {
             return;
+        }
+        if self.disk_conflict(cx).is_some() {
+            return self.ask_about_disk(cx);
         }
         match std::fs::write(self.repository.root().join(&self.own), &text) {
             Ok(()) => {
