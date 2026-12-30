@@ -772,7 +772,8 @@ impl Workspace {
             workspace
                 .update(cx, |this, cx| {
                     let text = std::fs::read_to_string(files.root.join(&request.declaration)).unwrap_or_default();
-                    let conflicts = this.rename_conflicts(&request, &text, cx);
+                    let mut conflicts = this.rename_conflicts(&request, &text, cx);
+                    conflicts.extend(this.code_index.read(cx).resource_conflicts(&kind, &request.old, &request.new));
                     let run: Rc<dyn Fn(&mut Window, &mut App)> = {
                         let workspace = cx.entity().downgrade();
                         Rc::new(move |window, cx| {

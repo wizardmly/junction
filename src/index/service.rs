@@ -1098,6 +1098,15 @@ impl CodeIndex {
     }
 
     /// The id of the view a binding field at `offset` names.
+    /// The "Problems Detected" of renaming a resource of the rename target's
+    /// `kind` ("string resource") to a name the project has already.
+    pub fn resource_conflicts(&self, kind: &str, old: &str, new: &str) -> Vec<String> {
+        let Some(kind) = kind.strip_suffix(" resource") else { return Vec::new() };
+        let Ok(resources) = self.resources.read() else { return Vec::new() };
+        let declared = |name: &str| resources.declarations(&crate::domain::android_resources::ResourceRef::new(kind, name)).iter().filter(|d| !ProjectIndex::is_external(&d.path));
+        super::resource_rename::conflicts(kind, new, declared(old), declared(new))
+    }
+
     fn view_at(&self, path: &str, text: &str, offset: usize) -> Option<crate::domain::android_resources::ResourceRef> {
         if !matches!(Self::lang_of(path, text), Some(super::lang::Lang::Java | super::lang::Lang::Kotlin)) {
             return None;
