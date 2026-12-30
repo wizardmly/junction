@@ -28,6 +28,8 @@ pub enum FileAction {
     /// The file's local changes.
     ShowDiff(String),
     OpenFile(String),
+    /// Open with the caret at a 0-based line and column.
+    OpenAt { path: String, line: u32, col: u32 },
     /// Open in Right Split.
     OpenInSplit(String),
     Annotate(String),
@@ -661,11 +663,7 @@ fn run_tests_items(menu: PopupMenu, target: &ProjectTarget, cx: &App) -> PopupMe
 pub fn project_menu(menu: PopupMenu, target: ProjectTarget, window: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
     let is_dir = target.is_dir;
     let t = target.clone();
-    let menu = menu.submenu("New", window, cx, move |m, _, _| {
-        let (file, dir) = (t.clone(), t.clone());
-        m.item(entry("File", "").icon(Icon::new(icons::FILE_TEXT)).on_click(move |_, window, cx| new_entry(&file, false, window, cx)))
-            .item(entry("Directory", "").icon(Icon::new(icons::FOLDER)).on_click(move |_, window, cx| new_entry(&dir, true, window, cx)))
-    });
+    let menu = menu.submenu("New", window, cx, move |m, _, _| new_menu(m, &t));
     let has_clipboard = target.clipboard.borrow().is_some();
     let (t_cut, t_copy, t_paste) = (target.clone(), target.clone(), target.clone());
     let t = target.clone();
@@ -820,6 +818,42 @@ pub fn bookmarks_submenu(menu: PopupMenu, file: String, window: &mut Window, cx:
         ))
         .item(entry("Show All Bookmarks", "Shift+F11").on_click(|_, window, cx| window.dispatch_action(Box::new(crate::ui::workspace::ShowBookmarks), cx)))
     })
+}
+
+/// The New menu of `target`'s folder: the templates it offers, File and
+/// Directory.
+pub fn new_menu(mut menu: PopupMenu, target: &ProjectTarget) -> PopupMenu {
+    use crate::domain::new_file::NewKind;
+    let folder = target.folder();
+    let relative = folder.strip_prefix(&target.root).map(|p| p.to_string_lossy().replace('\\', "/")).unwrap_or_default();
+    let offered = crate::domain::new_file::offered(&relative);
+    for &kind in &offered {
+        let icon = match kind {
+            NewKind::Kotlin => crate::ui::as_icons::KOTLIN,
+            NewKind::Java => crate::ui::as_icons::CLASS,
+            _ => crate::ui::as_icons::FILE_XML,
+        };
+        let target = target.clone();
+        menu = menu.item(entry(kind.label(), "").icon(Icon::new(icon)).on_click(move |_, window, cx| new_from_template(&target, kind, window, cx)));
+    }
+    let (file, dir) = (target.clone(), target.clone());
+    menu.when(!offered.is_empty(), |m| m.separator())
+        .item(entry("File", "").icon(Icon::new(icons::FILE_TEXT)).on_click(move |_, window, cx| new_entry(&file, false, window, cx)))
+        .item(entry("Directory", "").icon(Icon::new(icons::FOLDER)).on_click(move |_, window, cx| new_entry(&dir, true, window, cx)))
+}
+
+fn new_from_template(target: &ProjectTarget, kind: crate::domain::new_file::NewKind, window: &mut Window, cx: &mut App) {
+    let folder = target.folder();
+    let (root, actions) = (target.root.clone(), target.actions.clone());
+    let relative = folder.strip_prefix(&root).map(|p| p.to_string_lossy().replace('\\', "/")).unwrap_or_default();
+    crate::ui::new_file_dialog::open(kind, folder, relative, move |path, caret, window, cx| {
+        actions(FileAction::FilesChanged, window, cx);
+        let Ok(relative) = path.strip_prefix(&root) else { return };
+        let path = relative.to_string_lossy().replace('\\', "/");
+        let text = std::fs::read_to_string(root.join(&path)).unwrap_or_default();
+        let (line, col) = crate::index::nav::position(&text, caret);
+        actions(FileAction::OpenAt { path, line, col }, window, cx);
+    }, window, cx);
 }
 
 pub fn new_entry(target: &ProjectTarget, directory: bool, window: &mut Window, cx: &mut App) {

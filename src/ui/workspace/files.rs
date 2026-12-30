@@ -1527,6 +1527,7 @@ impl Workspace {
                 self.open_diff(DiffSource::WorkingTree { path, unversioned }, cx)
             }
             FileAction::OpenFile(path) => self.open_file(path, None, window, cx),
+            FileAction::OpenAt { path, line, col } => self.open_at(path, line, col, window, cx),
             FileAction::OpenInSplit(path) => self.open_in_split(path, window, cx),
             FileAction::ShowLocalHistory(path) => self.show_local_history_of(path, window, cx),
             FileAction::PutLocalHistoryLabel => self.put_local_history_label(window, cx),
