@@ -636,10 +636,29 @@ impl Workspace {
     /// Refactor › Move of Java and Kotlin, as Android Studio's: the files
     /// move and their packages, imports and qualified names follow.
     fn move_code(&mut self, moves: Vec<(String, String)>, window: &mut Window, cx: &mut Context<Self>) {
+        let conflicts = self.code_index.read(cx).move_clashes(&moves);
+        if conflicts.is_empty() {
+            return self.carry_out_move(moves, window, cx);
+        }
+        let this = cx.entity().downgrade();
+        let run = Rc::new(move |window: &mut Window, cx: &mut App| {
+            this.update(cx, |this, cx| this.carry_out_move(moves.clone(), window, cx)).ok();
+        });
+        problems_detected(conflicts, run, window, cx);
+    }
+
+    fn carry_out_move(&mut self, moves: Vec<(String, String)>, window: &mut Window, cx: &mut Context<Self>) {
         let model = self.model.read(cx);
         let Some(root) = model.project_root().map(|r| r.to_path_buf()) else { return };
         let files = crate::infra::project_files::DiskFiles { root: root.clone(), repository: model.project_repository().cloned() };
         self.save_all_editors(cx);
+        // A file in a place a move takes was to be overwritten.
+        for (from, to) in &moves {
+            let (from, to) = (root.join(from), root.join(to));
+            if from.is_file() && to.is_file() {
+                std::fs::remove_file(to).ok();
+            }
+        }
         let task = self.code_index.read(cx).move_refactoring(moves.clone(), cx);
         cx.spawn_in(window, async move |this, cx| {
             let (file_moves, edits) = task.await;

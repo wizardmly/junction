@@ -1071,6 +1071,12 @@ impl CodeIndex {
         })
     }
 
+    /// What [`Self::move_refactoring`]'s `moves` would collide with.
+    pub fn move_clashes(&self, moves: &[(String, String)]) -> Vec<String> {
+        let Some(root) = &self.root else { return Vec::new() };
+        self.index.read().map(|index| super::move_clashes::clashes(&index, root, moves)).unwrap_or_default()
+    }
+
     /// Refactor › Rename on a source package's folder.
     pub fn package_target(&self, dir: &str, cx: &App) -> Task<Result<RenameTarget, String>> {
         let Some(root) = self.root.clone() else { return Task::ready(Err("Cannot perform refactoring.".into())) };

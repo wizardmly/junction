@@ -1190,8 +1190,10 @@ fn carry_out(target: &ProjectTarget, transfers: &[file_conflicts::Transfer], cut
             if let (Some(store), Some(path), Ok(text)) = (crate::infra::local_history_store::DiskHistory::for_project(&target.root), relative(dest), std::fs::read_to_string(dest)) {
                 let _ = crate::usecase::local_history::record(&store, &path, &text, crate::domain::local_history::Kind::Before, "Before overwriting");
             }
-            // A move needs the place free (`git mv`, the refactoring).
-            if cut && std::fs::remove_file(dest).is_err() {
+            // A move needs the place free (`git mv`); a refactoring frees
+            // it itself, once its conflicts are accepted.
+            let refactored = cut && relative(source).zip(relative(dest)).is_some_and(|(from, to)| changes_package(&from, &to, false));
+            if cut && !refactored && std::fs::remove_file(dest).is_err() {
                 continue;
             }
         }
