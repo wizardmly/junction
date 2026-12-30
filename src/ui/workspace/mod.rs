@@ -395,6 +395,9 @@ pub struct Workspace {
     recent_places: history::RecentPlaces,
     /// A member being renamed in the editor: its uses in other files.
     pending_rename: Option<files::PendingRename>,
+    /// The symbol being renamed in the editor at this path, and whether its
+    /// file is renamed with it.
+    in_place_target: Option<(String, crate::index::service::RenameTarget, bool)>,
     /// The last rename in the editor that reached other files, for Undo.
     renamed_in_place: Option<files::RenamedInPlace>,
     /// That rename once undone: what Redo in its file does again.
@@ -993,6 +996,7 @@ impl Workspace {
             recently_changed: history::RecentPaths::default(),
             recent_places: history::RecentPlaces::default(),
             pending_rename: None,
+            in_place_target: None,
             renamed_in_place: None,
             undone_rename: None,
             line_texts: std::collections::HashMap::new(),

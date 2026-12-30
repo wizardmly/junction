@@ -26,6 +26,7 @@ pub mod store;
 pub mod libraries;
 pub mod nav;
 pub mod deprecated_uses;
+pub mod rename_conflicts;
 pub mod replace_with;
 mod move_refactoring;
 mod package_rename;
