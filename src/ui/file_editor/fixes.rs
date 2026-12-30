@@ -101,6 +101,10 @@ pub(super) enum Choice {
     ImportMember(String),
     /// Create function / variable / property from the unresolved name.
     CreateFromUsage(Box<crate::index::create_function::FromUsage>),
+    /// Create class / interface / object…: the places to choose from.
+    CreateType(crate::index::create_class::NewType),
+    /// One of them, by its label.
+    CreatePlace(String, Box<crate::index::create_function::FromUsage>),
     /// An intention: its edit.
     Intention(crate::domain::intentions::Intention),
     /// Extract string resource on a Kotlin / Java literal, in the module
@@ -152,6 +156,8 @@ pub(super) fn choice_label(choice: &Choice, style: crate::domain::imports::Impor
         Choice::ImportFunction(title, _) => (Some(icons::INTENTION_BULB), title.clone()),
         Choice::ImportMember(qualified) => (Some(icons::FUNCTION), qualified.trim_start_matches("static ").to_owned()),
         Choice::CreateFromUsage(create) => (Some(icons::INTENTION_BULB), create.title.clone()),
+        Choice::CreateType(new) => (Some(icons::INTENTION_BULB), new.title.clone()),
+        Choice::CreatePlace(label, _) => (Some(icons::CLASS), label.clone()),
         Choice::Intention(i) | Choice::Typed(i, _) => (Some(icons::INTENTION_BULB), i.title.clone()),
         Choice::InPlace(plan, false) if plan.occurrences > 1 => (None, "Replace this occurrence only".to_owned()),
         Choice::InPlace(plan, _) => (None, format!("Replace all {} occurrences", plan.occurrences)),
@@ -353,13 +359,14 @@ impl FileEditor {
         let Ok(index) = index.read() else { return Vec::new() };
         let mut found = crate::index::create_function::candidates(&index, &self.path, text, cursor);
         found.extend(crate::index::create_variable::candidates(&index, &self.path, text, cursor));
-        found.into_iter().map(|create| (cursor..cursor, Choice::CreateFromUsage(Box::new(create)))).collect()
+        let types = crate::index::create_class::candidates(&index, &self.path, text, cursor);
+        found.into_iter().map(|create| Choice::CreateFromUsage(Box::new(create))).chain(types.into_iter().map(Choice::CreateType)).map(|choice| (cursor..cursor, choice)).collect()
     }
 
     /// Writes the new declaration and selects what is left to fill in.
     fn create_from_usage(&mut self, create: crate::index::create_function::FromUsage, window: &mut Window, cx: &mut Context<Self>) {
         let style = crate::domain::imports::ImportStyle::Kotlin;
-        if create.path == self.path {
+        if create.path == self.path && !create.new_file {
             let text = self.text(cx);
             let (range, replacement, shift) = super::with_imports(style, &text, create.range.clone(), &create.replacement, &create.imports);
             let start = create.range.start + shift;
@@ -377,7 +384,14 @@ impl FileEditor {
         window.defer(cx, move |window, cx| {
             super::documents::save_all_documents_now(cx);
             let full = root.join(&create.path);
-            let written = std::fs::read_to_string(&full).and_then(|old| {
+            let old = if !create.new_file {
+                std::fs::read_to_string(&full)
+            } else if full.exists() {
+                Err(std::io::ErrorKind::AlreadyExists.into())
+            } else {
+                Ok(String::new())
+            };
+            let written = old.and_then(|old| {
                 let placed = create.placed_in(&old).ok_or_else(|| std::io::Error::other("the class is no longer there"))?;
                 let (range, replacement, shift) = super::with_imports(style, &old, placed.range.clone(), &placed.replacement, &placed.imports);
                 let mut new = old;
@@ -672,7 +686,15 @@ impl FileEditor {
                 self.context_actions = Some(ContextActions { items, title: Some(title), selected: 0, at: popup.at, caret: None });
                 window.focus(&self.context_focus, cx);
             }
-            Choice::CreateFromUsage(create) => self.create_from_usage(*create, window, cx),
+            Choice::CreateFromUsage(create) | Choice::CreatePlace(_, create) => self.create_from_usage(*create, window, cx),
+            Choice::CreateType(mut new) if new.places.len() == 1 => self.create_from_usage(new.places.remove(0).1, window, cx),
+            Choice::CreateType(new) => {
+                // IntelliJ's "Choose class container", where the popup was.
+                let items = new.places.into_iter().map(|(label, create)| (range.clone(), Choice::CreatePlace(label, Box::new(create)))).collect();
+                self.context_actions = Some(ContextActions { items, title: Some("Choose class container"), selected: 0, at: popup.at, caret: None });
+                window.focus(&self.context_focus, cx);
+                cx.notify();
+            }
             Choice::Override(implement) => self.override_methods(implement, window, cx),
             Choice::Test => self.create_test(window, cx),
             Choice::Server(action) => self.apply_server_action(action, false, window, cx),
