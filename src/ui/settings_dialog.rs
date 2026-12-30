@@ -55,6 +55,7 @@ enum Page {
     LiveTemplates,
     Intentions,
     Commit,
+    Confirmation,
     Mappings,
     Git,
     GitHub,
@@ -91,7 +92,7 @@ const TREE: &[(&str, Option<Page>, &[Page])] = &[
             Page::Intentions,
         ],
     ),
-    ("Version Control", None, &[Page::Commit, Page::Mappings, Page::Git, Page::GitHub, Page::GitLab]),
+    ("Version Control", None, &[Page::Commit, Page::Confirmation, Page::Mappings, Page::Git, Page::GitHub, Page::GitLab]),
     ("Build, Execution, Deployment", None, &[Page::Gradle, Page::Compiler]),
     ("Languages & Frameworks", Some(Page::Languages), &[Page::AndroidSdk]),
 ];
@@ -118,6 +119,7 @@ impl Page {
             Page::LiveTemplates => "Live Templates",
             Page::Intentions => "Intentions",
             Page::Commit => "Commit",
+            Page::Confirmation => "Confirmation",
             Page::Mappings => "Directory Mappings",
             Page::Git => "Git",
             Page::GitHub => "GitHub",
@@ -196,6 +198,7 @@ impl Page {
                 "Clean up commit message",
                 "Warn about files larger than",
             ],
+            Page::Confirmation => &["Confirmation", "When files are created", "Ask", "Add silently", "Do not add", "Add to Git"],
             Page::Mappings => &["Directory", "Root", "Mappings", "VCS"],
             Page::Git => &[
                 "Path to Git executable",
@@ -589,6 +592,7 @@ fn copy_options(from: &Settings, to: &mut Settings) {
     to.compact = from.compact;
     to.reopen_projects = from.reopen_projects;
     to.confirm_exit = from.confirm_exit;
+    to.add_new_files = from.add_new_files;
     to.sync_on_activation = from.sync_on_activation;
     to.sync_in_background = from.sync_in_background;
     to.staging_area = from.staging_area;
@@ -751,6 +755,7 @@ impl Render for SettingsView {
                 Page::EditorTabs => self.editor_tabs(&query, cx).into_any_element(),
                 Page::CodeStyle => self.code_style_page(&query, cx).into_any_element(),
                 Page::Commit => self.commit_page(&query, cx).into_any_element(),
+                Page::Confirmation => self.confirmation_page(&query, cx).into_any_element(),
                 Page::Mappings => match &self.mappings {
                     Some(view) => view.clone().into_any_element(),
                     None => div().text_sm().text_color(palette.text_secondary).child("Open a project to map its directories").into_any_element(),
@@ -2397,6 +2402,25 @@ impl SettingsView {
                     .child(div().w(px(60.)).child(Input::new(&self.large_file).small().disabled(d.large_file_mb == 0)))
                     .child("MB"),
             )
+    }
+
+    fn confirmation_page(&self, query: &str, cx: &mut Context<Self>) -> impl IntoElement {
+        use crate::settings::AddNewFiles;
+        const OPTIONS: [AddNewFiles; 3] = [AddNewFiles::Ask, AddNewFiles::Add, AddNewFiles::Never];
+        let selected = OPTIONS.iter().position(|o| *o == self.draft.add_new_files);
+        let entity = cx.entity();
+        v_flex().gap_2().child(self.row(
+            "When files are created:",
+            query,
+            RadioGroup::horizontal("settings-add-new-files")
+                .children(["Ask", "Add silently", "Do not add"])
+                .selected_index(selected)
+                .on_change(move |ix, _, cx| {
+                    let option = OPTIONS[(*ix).min(2)];
+                    entity.update(cx, |this, cx| this.set(|s| s.add_new_files = option, cx))
+                }),
+            cx,
+        ))
     }
 
     fn git_page(&self, query: &str, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {

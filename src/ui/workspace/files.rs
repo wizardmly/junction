@@ -1641,6 +1641,7 @@ impl Workspace {
                 });
                 self.files_changed_on_disk(files, window, cx);
             }
+            FileAction::Created(paths) => crate::ui::add_to_git::offer(self.model.clone(), paths, window, cx),
             FileAction::FilesChanged => {
                 self.code_index.update(cx, |index, cx| index.refresh(cx));
                 self.model.update(cx, |m, cx| m.reload(cx));

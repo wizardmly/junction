@@ -12,8 +12,18 @@ pub enum UpdateMethod {
     Rebase,
 }
 
+/// What happens to a file the IDE creates in a repository.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AddNewFiles {
+    Ask,
+    Add,
+    Never,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
+    /// Version Control › Confirmation › "When files are created".
+    pub add_new_files: AddNewFiles,
     pub dark: bool,
     /// Editor › Code Style.
     pub code_style: crate::domain::code_style::CodeStyle,
@@ -664,6 +674,7 @@ impl Default for Settings {
             compact: false,
             reopen_projects: true,
             confirm_exit: true,
+            add_new_files: AddNewFiles::Ask,
             sync_on_activation: true,
             sync_in_background: true,
             tool_windows: String::new(),
@@ -853,6 +864,13 @@ impl Settings {
                 "compact_mode" => settings.compact = flag,
                 "reopen_projects" => settings.reopen_projects = flag,
                 "confirm_exit" => settings.confirm_exit = flag,
+                "add_new_files" => {
+                    settings.add_new_files = match value {
+                        "add" => AddNewFiles::Add,
+                        "never" => AddNewFiles::Never,
+                        _ => AddNewFiles::Ask,
+                    }
+                }
                 "sync_on_activation" => settings.sync_on_activation = flag,
                 "sync_in_background" => settings.sync_in_background = flag,
                 "tool_windows" => settings.tool_windows = value.to_owned(),
@@ -1119,6 +1137,12 @@ impl Settings {
             "theme_dark={}\ncompact_mode={}\nreopen_projects={}\nconfirm_exit={}\nsync_on_activation={}\nsync_in_background={}\ntool_windows={}\ntool_window_sizes={l},{r},{b}\ncommit_group_by_module={}\ncommit_group_by_root={}\n",
             self.dark, self.compact, self.reopen_projects, self.confirm_exit, self.sync_on_activation, self.sync_in_background, self.tool_windows, self.commit_group_by_module, self.commit_group_by_repository
         ));
+        let add_new_files = match self.add_new_files {
+            AddNewFiles::Ask => "ask",
+            AddNewFiles::Add => "add",
+            AddNewFiles::Never => "never",
+        };
+        text.push_str(&format!("add_new_files={add_new_files}\n"));
         for (lang, command) in &self.language_servers {
             text.push_str(&format!("lsp_{lang}={command}\n"));
         }
