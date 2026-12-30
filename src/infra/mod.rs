@@ -9,6 +9,7 @@ pub mod adb_databases;
 pub mod adb_background_tasks;
 pub mod adb_network;
 pub mod sdk_repository;
+pub mod remove_resources;
 pub mod excluded_store;
 pub mod file_type_store;
 pub mod apk_file;

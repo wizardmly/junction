@@ -109,6 +109,7 @@ actions!(
         MakeProject,
         GenerateSignedApk,
         AnalyzeApk,
+        RemoveUnusedResources,
         OpenSdkManager,
         ProjectStructure,
         RunApp,
@@ -142,6 +143,7 @@ actions!(
 );
 
 mod tabs;
+mod unused_resources;
 use crate::domain::navigation_history as history;
 mod background_sync;
 mod chrome;
@@ -1257,6 +1259,7 @@ impl Render for Workspace {
                 crate::ui::project_structure_dialog::open(root, modules, window, cx);
             }))
             .on_action(cx.listener(|this, _: &AnalyzeApk, window, cx| this.analyze_apk(window, cx)))
+            .on_action(cx.listener(|this, _: &RemoveUnusedResources, window, cx| this.remove_unused_resources(window, cx)))
             .on_action(cx.listener(|this, _: &OpenSdkManager, window, cx| crate::ui::settings_dialog::open_page(Some(this.model.clone()), "Android SDK", window, cx)))
             .on_action(cx.listener(|this, _: &GenerateSignedApk, window, cx| {
                 let modules = crate::ui::signed_apk_dialog::application_modules(crate::ui::sync_service::SyncService::global(cx).read(cx).builds());

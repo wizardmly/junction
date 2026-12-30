@@ -339,6 +339,8 @@ pub(super) fn main_menu(
             .item(code("Inline…", "editing::Inline", Box::new(editing::Inline), cx))
             .separator()
             .item(code("Safe Delete…", "editing::SafeDelete", Box::new(editing::SafeDelete), cx))
+            .separator()
+            .menu("Remove Unused Resources…", Box::new(RemoveUnusedResources))
     });
     // Android Studio's Build and Run menus.
     let f = focus.clone();
@@ -583,6 +585,7 @@ pub(super) fn find_action_entries(
         ("Download Sources", "Build", Box::new(DownloadAllSources)),
         ("Generate Signed Bundle / APK…", "Build", Box::new(GenerateSignedApk)),
         ("Analyze APK…", "Build", Box::new(AnalyzeApk)),
+        ("Remove Unused Resources…", "Refactor", Box::new(RemoveUnusedResources)),
         ("Apply Changes and Restart Activity", "Run", Box::new(ApplyChanges)),
         ("Apply Code Changes", "Run", Box::new(ApplyCodeChanges)),
         ("Edit Configurations…", "Run", Box::new(EditConfigurations)),
