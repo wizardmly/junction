@@ -22,6 +22,7 @@ use crate::git::StatusKind;
 use crate::model::RepoModel;
 use crate::theme::ActivePalette as _;
 use crate::ui::dialogs;
+use crate::ui::file_conflicts;
 
 /// What a menu asks the workspace to do.
 pub enum FileAction {
@@ -1157,24 +1158,46 @@ fn transfer(target: &ProjectTarget, sources: &[PathBuf], cut: bool, window: &mut
 }
 
 /// Copies (or moves) `sources` into `folder`; one item may get a new name.
+/// Asks before a file that is there is overwritten.
 fn transfer_to(target: &ProjectTarget, folder: &Path, sources: &[PathBuf], cut: bool, new_name: Option<&str>, window: &mut Window, cx: &mut App) {
-    let mut code = Vec::new();
-    let mut copied = Vec::new();
+    let (mut transfers, mut merged) = (Vec::new(), Vec::new());
     for source in sources {
         let Some(name) = source.file_name() else { continue };
         let name = new_name.map(std::ffi::OsStr::new).unwrap_or(name);
         let mut dest = folder.join(name);
         if dest == *source && !cut {
-            dest = folder.join(format!("{}_copy", name.to_string_lossy()));
+            dest = file_conflicts::copy_name(source);
         }
-        // Never over an existing file or folder.
-        if dest == *source || dest.starts_with(source) || dest.exists() {
+        if dest == *source || dest.starts_with(source) {
             continue;
         }
+        file_conflicts::plan(source, &dest, &mut transfers, &mut merged);
+    }
+    // Unsaved text is on disk before a file is replaced or moved.
+    crate::ui::file_editor::documents::save_all_documents_now(cx);
+    let target = target.clone();
+    file_conflicts::resolve(if cut { "Move" } else { "Copy" }, transfers, move |transfers, window, cx| carry_out(&target, &transfers, cut, &merged, window, cx), window, cx);
+}
+
+/// What [`transfer_to`] planned and was allowed to do.
+fn carry_out(target: &ProjectTarget, transfers: &[file_conflicts::Transfer], cut: bool, merged: &[PathBuf], window: &mut Window, cx: &mut App) {
+    let relative = |p: &Path| p.strip_prefix(&target.root).ok().map(|r| r.to_string_lossy().replace('\\', "/"));
+    let mut code = Vec::new();
+    let mut copied = Vec::new();
+    for file_conflicts::Transfer { source, dest, overwrite } in transfers {
+        if *overwrite {
+            // The file that goes is kept in Local History.
+            if let (Some(store), Some(path), Ok(text)) = (crate::infra::local_history_store::DiskHistory::for_project(&target.root), relative(dest), std::fs::read_to_string(dest)) {
+                let _ = crate::usecase::local_history::record(&store, &path, &text, crate::domain::local_history::Kind::Before, "Before overwriting");
+            }
+            // A move needs the place free (`git mv`, the refactoring).
+            if cut && std::fs::remove_file(dest).is_err() {
+                continue;
+            }
+        }
         if cut {
-            let relative = |p: &Path| p.strip_prefix(&target.root).ok().map(|r| r.to_string_lossy().replace('\\', "/"));
-            let (Some(from), Some(to)) = (relative(source), relative(&dest)) else {
-                let _ = std::fs::rename(source, &dest);
+            let (Some(from), Some(to)) = (relative(source), relative(dest)) else {
+                let _ = std::fs::rename(source, dest);
                 continue;
             };
             // Code changing package is refactored, all of it at once.
@@ -1186,21 +1209,23 @@ fn transfer_to(target: &ProjectTarget, folder: &Path, sources: &[PathBuf], cut: 
             // within its repository only.
             let model = target.model.read(cx);
             match (model.route(&from), model.route(&to)) {
-                (Some((repo, own)), Some((to_repo, _))) if repo.root() == to_repo.root() => crate::git::ops::rename_path(Some(&repo), &own, source, &dest),
+                (Some((repo, own)), Some((to_repo, _))) if repo.root() == to_repo.root() => crate::git::ops::rename_path(Some(&repo), &own, source, dest),
                 _ => {
-                    let _ = std::fs::rename(source, &dest);
+                    let _ = std::fs::rename(source, dest);
                 }
             }
             // Open tabs follow the moved file.
             if dest.exists() {
                 (target.actions)(FileAction::Moved { from, to }, window, cx);
             }
-        } else if copy_recursive(source, &dest).is_ok() {
-            repackage(&target.root, source, &dest);
-            if let Ok(relative) = dest.strip_prefix(&target.root) {
-                copied.push(relative.to_string_lossy().replace('\\', "/"));
-            }
+        } else if copy_recursive(source, dest).is_ok() {
+            repackage(&target.root, source, dest);
+            copied.extend(relative(dest));
         }
+    }
+    // A folder that went into another is gone once it's empty.
+    if cut && code.is_empty() {
+        merged.iter().for_each(|f| crate::infra::project_files::remove_empty_folders(f));
     }
     if !code.is_empty() {
         (target.actions)(FileAction::MoveCode(code), window, cx);

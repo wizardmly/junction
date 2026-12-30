@@ -1428,6 +1428,14 @@ impl Workspace {
                 path.strip_prefix(from).filter(|rest| rest.starts_with('/')).map(|rest| format!("{to}{rest}"))
             }
         };
+        // A tab of a file the move overwrote goes.
+        let replaced: Vec<usize> = (0..self.editors.len()).filter(|&i| {
+            let e = self.editors[i].view.read(cx);
+            from != to && e.revision().is_none() && e.path() == to
+        }).collect();
+        if !replaced.is_empty() {
+            self.close_tabs(replaced, cx);
+        }
         let groups = std::iter::once(&mut self.editors).chain(self.split.as_mut().map(|s| &mut s.editors));
         let mut retargeted = Vec::new();
         for (g, editors) in groups.enumerate() {
