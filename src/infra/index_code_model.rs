@@ -94,7 +94,11 @@ impl<'a> IndexCodeModel<'a> {
     /// none when it is only a class's name.
     fn value_types(&self, text: &str, start: usize, receivers: &[String], type_access: bool) -> Vec<String> {
         let types = match receivers.first() {
-            Some(ty) if type_access => extensions::object_types(self.index, ty),
+            Some(ty) if type_access => {
+                let header = crate::domain::imports::header(text);
+                let ctx = CodeContext { package: Some(header.package).filter(|p| !p.is_empty()), imports: header.imports.into_iter().map(|(_, q)| q).chain(header.wildcards.into_iter().map(|w| format!("{w}.*"))).collect(), ..CodeContext::default() };
+                extensions::object_types_where(self.index, ty, &|found| self.of_scope(&ctx, ty.split('.').next().unwrap_or(ty), found))
+            }
             _ => extensions::value_types(self.index, text, start, receivers),
         };
         types.iter().map(|ty| presentation::short_type(ty)).collect()
@@ -382,6 +386,8 @@ impl<'a> IndexCodeModel<'a> {
         }
         let imported = |package: &str, name: &str| ctx.imports.iter().any(|i| i.strip_suffix(name).and_then(|i| i.strip_suffix('.')) == Some(package));
         let tiers: [&dyn Fn(&str) -> bool; 4] = [&|p| imported(p, class), &|p| ctx.package.as_deref() == Some(p), &|p| imported(p, "*"), &|p| p == "java.lang"];
+        // Kotlin imports `kotlin.*` before `java.lang.*`.
+        let tiers = &tiers[..if self.lang == Lang::Java { 4 } else { 3 }];
         for tier in tiers {
             let seen: Vec<bool> = found.iter().map(|(path, _, _)| self.package_of(path).is_some_and(|p| tier(&p))).collect();
             if seen.contains(&true) {
@@ -658,7 +664,8 @@ impl CodeModel for IndexCodeModel<'_> {
             // A smart cast's `Outer.Inner`: that class only, not others of its name.
             let simple = ty.rsplit('.').next().unwrap_or(ty);
             let mut classes: Vec<_> = self.index.symbols_named(simple).filter(|(_, entry, s)| s.kind.is_type() && nav::names_type(s, ty) && family.contains(&entry.lang)).collect();
-            if self.lang == Lang::Java && depth == 0 {
+            // `Modifier` of the file's import, not the JDK's too.
+            if self.jvm() && depth == 0 {
                 self.of_scope(ctx, ty.split('.').next().unwrap_or(ty), &mut classes);
             }
             match self.lang {
@@ -1643,6 +1650,39 @@ mod tests {
         let out = complete_code::complete(&model, text, at, false, Some(ImportStyle::Kotlin));
         assert_eq!(names(&out)[..2], ["count", "show"]);
         assert!(out.items.iter().all(|c| c.import.is_none()));
+    }
+
+    #[test]
+    fn members_after_a_class_literal_an_alias_and_a_shared_name() {
+        let (_dir, index) = project(&[
+            ("ui/Modifier.kt", "package ui\n\ninterface Modifier {\n    /**\n     * The companion object `Modifier` is the empty one.\n     */\n    fun then(other: Modifier): Modifier\n    companion object : Modifier {\n        override fun then(other: Modifier) = other\n    }\n}\n\nfun Modifier.testTag(tag: String) = this\n"),
+            ("reflect/Modifier.java", "package java.lang.reflect;\n\npublic class Modifier {\n    public static boolean isPublic(int mod) { return true; }\n}\n"),
+            ("kotlin/KClass.kt", "package kotlin.reflect\n\ninterface KClass<T> {\n    val simpleName: String?\n}\n\nval <T> KClass<T>.java: Class<T> get() = TODO()\n"),
+            ("a/Bar.kt", "package a\n\nobject Bar {\n    val xyz = 1\n}\n\nclass Repo {\n    val items = 0\n    companion object {\n        fun create() = Repo()\n    }\n}\n"),
+        ]);
+        let model = IndexCodeModel::new(&index, Lang::Kotlin, "Main.kt");
+        let complete = |text: &str| {
+            let at = text.find('|').unwrap();
+            let out = complete_code::complete(&model, &text.replacen('|', "", 1), at, false, Some(ImportStyle::Kotlin));
+            out.items.into_iter().map(|c| c.candidate.name).collect::<Vec<_>>()
+        };
+        let has = |names: &[String], name: &str| names.iter().any(|n| n == name);
+        for text in ["class Foo\nfun f() {\n    Foo::class.|\n}\n", "class Foo\nfun f() {\n    val k = Foo::class\n    k.|\n}\n", "fun f(foo: a.Repo) {\n    foo::class.|\n}\n"] {
+            let got = complete(text);
+            assert!(has(&got, "java") && has(&got, "simpleName"), "{text}: {got:?}");
+        }
+        let got = complete("import a.Bar as Baz\n\nfun f() {\n    Baz.|\n}\n");
+        assert!(has(&got, "xyz"), "{got:?}");
+        // The alias of a class is its name: the companion's members, and a
+        // value's.
+        let got = complete("import a.Repo as Store\n\nfun f() {\n    Store.|\n}\n");
+        assert!(has(&got, "create") && !has(&got, "items"), "{got:?}");
+        let got = complete("import a.Repo as Store\n\nfun f(store: Store) {\n    store.|\n}\n");
+        assert!(has(&got, "items"), "{got:?}");
+        let got = complete("import ui.Modifier\n\nfun f() {\n    Modifier.|\n}\n");
+        assert!(has(&got, "testTag") && has(&got, "then") && !has(&got, "isPublic"), "{got:?}");
+        let got = complete("import java.lang.reflect.Modifier\n\nfun f() {\n    Modifier.|\n}\n");
+        assert!(has(&got, "isPublic") && !has(&got, "then"), "{got:?}");
     }
 
     #[test]

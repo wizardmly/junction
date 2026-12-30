@@ -555,6 +555,15 @@ impl<'a> Infer<'a> {
         let ty = match tail(text, end)?.0 {
             Tail::Text => Some("String".to_owned()),
             Tail::Literal(ty) => Some(ty.to_owned()),
+            // `Topic::class`, `topic::class`.
+            Tail::ClassLiteral(owner) => {
+                let name = text[..owner].trim_end();
+                let name = &name[name.rfind(|c: char| !is_word_char(c)).map_or(0, |i| i + 1)..];
+                let class = self.class_ending(text, owner).or_else(|| self.full(text, owner, depth + 1).map(|t| class_name(&t)));
+                // A class the index has not, by its name.
+                let class = class.or_else(|| name.starts_with(char::is_uppercase).then(|| name.to_owned()));
+                Some(class.map_or_else(|| "KClass<?>".to_owned(), |c| format!("KClass<{c}>")))
+            }
             Tail::Paren(range) => self.expression(text, range, depth + 1),
             Tail::Index(base) => {
                 let ty = self.full(text, base, depth + 1)?;
