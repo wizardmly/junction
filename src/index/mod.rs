@@ -3,6 +3,7 @@
 //! Objective-C).
 
 pub mod anonymous;
+pub mod create_function;
 pub mod move_clashes;
 pub mod sam;
 pub mod related;
