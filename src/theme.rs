@@ -258,8 +258,17 @@ pub fn apply(dark: bool, cx: &mut App) {
         theme.list_active = p.selection;
         theme.list_active_border = p.selection;
         theme.list_hover = p.hover;
+        // IntelliJ's default button (and checked box): white on blue, no
+        // lighter under the mouse.
+        let (pressed, on_accent) = (hex(0x2f67d8), hex(0xffffff));
         theme.primary = p.accent;
+        theme.primary_hover = p.accent;
+        theme.primary_active = pressed;
+        theme.primary_foreground = on_accent;
         theme.button_primary = p.accent;
+        theme.button_primary_hover = p.accent;
+        theme.button_primary_active = pressed;
+        theme.button_primary_foreground = on_accent;
         theme.ring = p.accent;
         // Translucent: TextView paints the selection over its glyphs.
         theme.selection = if p.dark { hex_alpha(0x2f65ca, 0.55) } else { hex_alpha(0x2e8bff, 0.4) };
