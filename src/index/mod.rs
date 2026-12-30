@@ -30,6 +30,7 @@ pub mod deprecated_uses;
 pub mod rename_conflicts;
 pub mod replace_with;
 mod move_refactoring;
+pub use move_refactoring::namespaces as module_namespaces;
 mod package_rename;
 mod resource_rename;
 mod destructuring;

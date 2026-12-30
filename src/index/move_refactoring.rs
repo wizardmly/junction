@@ -80,7 +80,7 @@ fn mentions(text: &str, name: &str) -> bool {
 }
 
 /// Each module's (folder, namespace).
-fn namespaces(root: &Path, files: &[String]) -> Vec<(String, String)> {
+pub fn namespaces(root: &Path, files: &[String]) -> Vec<(String, String)> {
     let Ok(namespace) = Regex::new(NAMESPACE) else { return Vec::new() };
     files
         .iter()

@@ -182,6 +182,10 @@ impl CompletionProvider for IndexCompletion {
         if let Some(items) = catalog_completions(&self.index.read(cx).catalogs.read().unwrap(), &self.path, &text, offset, rope) {
             return Task::ready(Ok(CompletionResponse::Array(items)));
         }
+        // `R.string.`: the project's resources.
+        if let Some(items) = CodeIndex::lang_of(&self.path, &text).and_then(|lang| super::resource_completion::completions(self.index.read(cx), lang, &self.path, &text, offset, rope)) {
+            return Task::ready(Ok(CompletionResponse::Array(items)));
+        }
         if crate::index::groovy_scripts::is_groovy_script(&self.path) {
             return Task::ready(Ok(CompletionResponse::Array(groovy_completions(&self.index.read(cx).index.read().unwrap(), &text, offset, rope))));
         }
