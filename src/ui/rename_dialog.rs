@@ -23,6 +23,7 @@ use crate::theme::ActivePalette as _;
 use crate::ui::{common, dialogs};
 
 /// What the dialog's Refactor asks for.
+#[derive(Clone)]
 pub struct RenameRequest {
     pub old: String,
     pub new: String,

@@ -202,7 +202,9 @@ impl Workspace {
             }
             FileEditorEvent::RenamedInPlace { old, new, before } => {
                 let path = view.read(cx).path().to_owned();
-                self.rename_elsewhere(&path, old, new, before, window, cx);
+                if !self.in_place_conflicts(&view, &path, old, new, before, window, cx) {
+                    self.rename_elsewhere(&path, old, new, before, window, cx);
+                }
             }
             FileEditorEvent::UndoRename => {
                 let path = view.read(cx).path().to_owned();
@@ -740,9 +742,10 @@ impl Workspace {
                             // (`RenameKotlinClassifierProcessor`, Java's class rename).
                             let rename_file = is_class(&target.kind) && crate::domain::rename::renamed_file(&target.declaration, &target.name, "_").is_some();
                             let elsewhere = !others.is_empty() || rename_file;
-                            if editor.update(cx, |e, cx| e.rename_in_place(&target.name, &places, elsewhere, cx)) {
+                            if editor.update(cx, |e, cx| e.rename_in_place(&target.name, &places, cx)) {
                                 // The other files' uses wait for the new name.
                                 this.pending_rename = elsewhere.then(|| PendingRename { path: path.clone(), old: target.name.clone(), kind: target.kind.clone(), declaration: target.declaration.clone(), occurrences: others, rename_file });
+                                this.in_place_target = Some((path.clone(), target, rename_file));
                                 return;
                             }
                         }
@@ -755,25 +758,93 @@ impl Workspace {
         .detach();
     }
 
-    /// The Rename dialog for `target`, and the rename it confirms.
-    fn show_rename_dialog(&mut self, target: crate::index::service::RenameTarget, window: &mut Window, cx: &mut Context<Self>) {
+    /// What carries out a rename of a `kind` the Rename dialog (or its
+    /// preview) asks for: after "Problems Detected", when the new name
+    /// collides.
+    fn rename_apply(&self, kind: String, cx: &Context<Self>) -> Rc<dyn Fn(crate::ui::rename_dialog::RenameRequest, &mut Window, &mut App)> {
         let workspace = cx.entity().downgrade();
         let model = self.model.clone();
-        let kind = target.kind.clone();
-        let undo_kind = target.kind.clone();
-        let apply = Rc::new(move |request: crate::ui::rename_dialog::RenameRequest, window: &mut Window, cx: &mut App| {
+        Rc::new(move |request, window, cx| {
             let model = model.read(cx);
             let Some(root) = model.project_root().map(|r| r.to_path_buf()) else { return };
             let files = crate::infra::project_files::DiskFiles { root, repository: model.project_repository().cloned() };
-            let undo_kind = undo_kind.clone();
+            let kind = kind.clone();
             workspace
                 .update(cx, |this, cx| {
-                    let automatic = Automatic { kind: undo_kind.clone(), variables: request.rename_variables, inheritors: request.rename_inheritors, tests: request.rename_tests, declaration: request.declaration.clone() };
-                    let (occurrences, old, new) = (request.occurrences.clone(), request.old.clone(), request.new.clone());
-                    this.with_automatic_renames(automatic, &files.clone(), occurrences, old, new, move |this, also, window, cx| this.finish_dialog_rename(files, request, &undo_kind, &also, window, cx), window, cx);
+                    let text = std::fs::read_to_string(files.root.join(&request.declaration)).unwrap_or_default();
+                    let conflicts = this.rename_conflicts(&request, &text, cx);
+                    let run: Rc<dyn Fn(&mut Window, &mut App)> = {
+                        let workspace = cx.entity().downgrade();
+                        Rc::new(move |window, cx| {
+                            workspace.update(cx, |this, cx| this.carry_out_rename(&kind, files.clone(), request.clone(), window, cx)).ok();
+                        })
+                    };
+                    if conflicts.is_empty() {
+                        window.defer(cx, move |window, cx| run(window, cx));
+                    } else {
+                        problems_detected(conflicts, run, window, cx);
+                    }
+                })
+                .ok();
+        })
+    }
+
+    fn carry_out_rename(&mut self, kind: &str, files: crate::infra::project_files::DiskFiles, request: crate::ui::rename_dialog::RenameRequest, window: &mut Window, cx: &mut Context<Self>) {
+        let automatic = Automatic { kind: kind.to_owned(), variables: request.rename_variables, inheritors: request.rename_inheritors, tests: request.rename_tests, declaration: request.declaration.clone() };
+        let (occurrences, old, new) = (request.occurrences.clone(), request.old.clone(), request.new.clone());
+        let kind = kind.to_owned();
+        self.with_automatic_renames(automatic, &files.clone(), occurrences, old, new, move |this, also, window, cx| this.finish_dialog_rename(files, request, &kind, &also, window, cx), window, cx);
+    }
+
+    fn rename_conflicts(&self, request: &crate::ui::rename_dialog::RenameRequest, text: &str, cx: &App) -> Vec<String> {
+        let index = self.code_index.read(cx);
+        let (Some(root), Ok(store)) = (index.root(), index.index.read()) else { return Vec::new() };
+        crate::index::rename_conflicts::conflicts(&store, root, &request.declaration, text, &request.occurrences, &request.old, &request.new)
+    }
+
+    /// A rename in the editor to a name that collides is taken back, and
+    /// done only on "Continue". False when nothing collides.
+    #[allow(clippy::too_many_arguments)]
+    fn in_place_conflicts(&mut self, editor: &Entity<crate::ui::file_editor::FileEditor>, path: &str, old: &str, new: &str, before: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some((_, target, rename_file)) = self.in_place_target.take().filter(|(p, t, _)| p == path && t.name == old) else { return false };
+        let options = &crate::settings::Settings::get(cx).diff;
+        let (rename_variables, rename_inheritors, rename_tests) = (options.rename_variables, options.rename_inheritors, options.rename_tests);
+        let request = crate::ui::rename_dialog::RenameRequest { old: target.name, new: new.to_owned(), declaration: target.declaration, occurrences: target.occurrences, rename_file, rename_variables, rename_inheritors, rename_tests };
+        // The declaring file as it was before the new name was typed.
+        let text = if request.declaration == path {
+            before.to_owned()
+        } else {
+            let Some(root) = self.model.read(cx).project_root().map(|r| r.to_path_buf()) else { return false };
+            std::fs::read_to_string(root.join(&request.declaration)).unwrap_or_default()
+        };
+        let conflicts = self.rename_conflicts(&request, &text, cx);
+        if conflicts.is_empty() {
+            return false;
+        }
+        self.pending_rename = None;
+        editor.update(cx, |e, cx| e.set_text_back(before, window, cx));
+        let kind = target.kind;
+        let workspace = cx.entity().downgrade();
+        let run: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new(move |window, cx| {
+            workspace
+                .update(cx, |this, cx| {
+                    // The old name reaches the disk first.
+                    this.save_all_editors(cx);
+                    let model = this.model.read(cx);
+                    let Some(root) = model.project_root().map(|r| r.to_path_buf()) else { return };
+                    let files = crate::infra::project_files::DiskFiles { root, repository: model.project_repository().cloned() };
+                    this.carry_out_rename(&kind, files, request.clone(), window, cx);
                 })
                 .ok();
         });
+        problems_detected(conflicts, run, window, cx);
+        true
+    }
+
+    /// The Rename dialog for `target`, and the rename it confirms.
+    fn show_rename_dialog(&mut self, target: crate::index::service::RenameTarget, window: &mut Window, cx: &mut Context<Self>) {
+        let kind = target.kind.clone();
+        let apply = self.rename_apply(target.kind.clone(), cx);
         let on_ok = apply.clone();
         let preview_workspace = cx.entity().downgrade();
         let on_preview = move |request: crate::ui::rename_dialog::RenameRequest, window: &mut Window, cx: &mut App| {
@@ -1986,4 +2057,12 @@ mod tests {
         let swift = RenameTarget { occurrences: vec![at("a/Topic.swift", 2)], ..target("class", "a/Topic.swift") };
         assert!(in_place_occurrences(&swift, "a/Topic.swift", "").is_none());
     }
+}
+
+/// IntelliJ's "Problems Detected": the collisions, then Continue or Cancel.
+fn problems_detected(conflicts: Vec<String>, run: Rc<dyn Fn(&mut Window, &mut App)>, window: &mut Window, cx: &mut App) {
+    // After the dialog being confirmed has closed.
+    window.defer(cx, move |window, cx| {
+        crate::ui::dialogs::choose("Problems Detected", "The following problems were found:", conflicts, "Cancel", vec![("Continue", run)], window, cx);
+    });
 }

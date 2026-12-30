@@ -8,7 +8,8 @@
 //! caret leaving the name) finishes; an invalid name is put back with
 //! IntelliJ's "Inserted identifier is not valid"; Escape puts the old name
 //! back (`InplaceRefactoring.revertState`); Shift+F6 again opens the Rename
-//! dialog for more options. Under the name, the names IntelliJ suggests
+//! dialog for more options. A name that collides with another is put back,
+//! and renamed to only on "Continue" in "Problems Detected". Under the name, the names IntelliJ suggests
 //! (`MyLookupExpression`, `KotlinNameSuggestionProvider`) to pick with Up /
 //! Down or a click.
 
@@ -21,8 +22,6 @@ use crate::domain::live_templates::Session;
 pub(super) struct RenameInPlace {
     original: String,
     name: String,
-    /// Uses in other files wait for the new name (`RenamedInPlace`).
-    others: bool,
     /// Undo's steps before it, and where the caret was: one Undo takes all
     /// of the rename back.
     undo_depth: usize,
@@ -52,8 +51,7 @@ impl FileEditor {
     /// Starts renaming `name` in place at `occurrences` (0-based line,
     /// UTF-16 column). False when they no longer find the name in the text
     /// (it changed meanwhile): the dialog renames then.
-    /// `others`: the name has uses in other files, renamed when this ends.
-    pub(crate) fn rename_in_place(&mut self, name: &str, occurrences: &[(u32, u32)], others: bool, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn rename_in_place(&mut self, name: &str, occurrences: &[(u32, u32)], cx: &mut Context<Self>) -> bool {
         if self.read_only() || occurrences.is_empty() {
             return false;
         }
@@ -82,7 +80,7 @@ impl FileEditor {
         let undo_depth = self.state.read(cx).undo_depth();
         self.state.update(cx, |state, cx| state.set_selected_range_with_caret(first.clone(), cursor.clamp(first.start, first.end), cx));
         self.start_template_with_lookup(Session { stops: vec![ranges], current: 0, end: first.end }, vec![names], cx);
-        self.renaming = Some(RenameInPlace { original: text, name: name.to_owned(), others, undo_depth, caret: cursor });
+        self.renaming = Some(RenameInPlace { original: text, name: name.to_owned(), undo_depth, caret: cursor });
         true
     }
 
@@ -103,9 +101,13 @@ impl FileEditor {
     pub(super) fn revert_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(rename) = self.renaming.take() else { return };
         self.template = None;
+        self.set_text_back(&rename.original, window, cx);
+    }
+
+    /// The text back to `target`, in one edit of what differs.
+    pub(crate) fn set_text_back(&mut self, target: &str, window: &mut Window, cx: &mut Context<Self>) {
         let current = self.text(cx);
         let cursor = self.state.read(cx).cursor();
-        let target = rename.original;
         let prefix = current.bytes().zip(target.bytes()).take_while(|(a, b)| a == b).count();
         let mut prefix = prefix;
         while !current.is_char_boundary(prefix) || !target.is_char_boundary(prefix) {
@@ -157,7 +159,7 @@ impl FileEditor {
     /// The rename here is done with `typed`: the other files' uses follow.
     fn finish_rename(&mut self, typed: String, cx: &mut Context<Self>) {
         let Some(rename) = self.renaming.take() else { return };
-        if rename.others && rename.name != typed {
+        if rename.name != typed {
             cx.emit(super::FileEditorEvent::RenamedInPlace { old: rename.name, new: typed, before: rename.original });
         }
     }
