@@ -15,6 +15,7 @@ pub mod preserve_case;
 pub mod copy_reference;
 pub mod usages_in_file;
 pub mod android_resources;
+pub mod unused_resources;
 pub mod layout_inspections;
 pub mod xml_value_completion;
 pub mod modules;

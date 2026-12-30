@@ -739,7 +739,7 @@ impl Workspace {
         window.push_notification(notification, cx);
     }
 
-    fn save_all_editors(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn save_all_editors(&mut self, cx: &mut Context<Self>) {
         let editors: Vec<_> = self.editors.iter().chain(self.split.iter().flat_map(|s| s.editors.iter())).map(|t| t.view.clone()).collect();
         for editor in editors {
             editor.update(cx, |e, cx| e.save_now(cx));
