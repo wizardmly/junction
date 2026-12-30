@@ -14,6 +14,7 @@ pub mod commit_view;
 pub mod compile_service;
 pub mod completion;
 pub mod manifest_completion;
+mod resource_completion;
 pub mod common;
 pub mod console_view;
 pub mod dialogs;

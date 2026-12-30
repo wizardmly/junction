@@ -96,6 +96,7 @@ pub mod code_style;
 pub mod xml_reformat;
 pub mod rename;
 pub mod rename_variables;
+pub mod resource_completion;
 pub mod retrace;
 pub mod run;
 pub mod signing;
