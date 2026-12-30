@@ -593,7 +593,7 @@ impl<'a> Infer<'a> {
     fn cast(&self, text: &str, end: usize, segment: &Segment, ty: Option<String>, depth: usize) -> Option<String> {
         let name = segment.name.as_str();
         let end = segment.at + name.len().min(end - segment.at);
-        let checked = || [" is ", " !is ", " as ", " as? "].iter().any(|op| super::file_facts::contains(text, &format!("{name}{op}"))) || super::file_facts::contains(text, " is ") && super::file_facts::contains(text, &format!("{name}) {{"));
+        let checked = || [" is ", " !is ", " as ", " as? "].iter().any(|op| super::file_facts::contains(text, &format!("{name}{op}"))) || super::file_facts::contains(text, " is ") && [format!("{name}) {{"), format!("when (val {name} = ")].iter().any(|subject| super::file_facts::contains(text, subject));
         if self.uncast == Some(end) || !ty.as_deref().is_some_and(|t| t.ends_with('?')) && !checked() || !smart_cast::has_checks(text) {
             return ty;
         }
@@ -601,6 +601,7 @@ impl<'a> Infer<'a> {
         let cast = smart_cast::at(&tree, text, start..end, &|end| self.is_stable(text, end, depth).unwrap_or(false));
         // By the text, for code that doesn't parse yet.
         let class = cast.ty.or_else(|| nav::smart_cast(text, segment.at, name).filter(|_| segment.receiver.is_none())).map(|ty| self.scoped(text, start, &ty));
+        let class = class.map(|class| ty.as_deref().and_then(|from| self.with_arguments(&class, from)).unwrap_or(class));
         let ty = match (class, ty) {
             // It says less than the declaration: `is Any`.
             (Some(cast), Some(ty)) if class_name(&cast) == "Any" || nav::with_supers(self.index, class_name(&ty)).iter().any(|s| nav::owned_by(Some(s), &class_name(&cast))) => Some(ty),
@@ -661,7 +662,10 @@ impl<'a> Infer<'a> {
         }
         for (cast, nullable) in [(" as? ", "?"), (" as ", "")] {
             if let Some(at) = find_top(text, &range, cast) {
-                return type_text(&text[at + cast.len()..range.end]).map(|(t, _)| format!("{}{nullable}", self.scoped(text, at, &t)));
+                let written = self.scoped(text, at, &type_text(&text[at + cast.len()..range.end])?.0);
+                let from = (!written.contains('<')).then(|| self.expression(text, range.start..at, depth + 1)).flatten();
+                let ty = from.and_then(|from| self.with_arguments(&written, &from)).unwrap_or(written);
+                return Some(format!("{ty}{nullable}"));
             }
         }
         if let Some(at) = find_top(text, &range, " to ") {
@@ -1026,6 +1030,32 @@ impl<'a> Infer<'a> {
         }
         let invoke = Segment { name: "invoke".to_owned(), at: segment.at, args: segment.args.clone(), lambda: segment.lambda.clone(), type_args: segment.type_args.clone(), receiver: segment.receiver };
         self.returned(self.callee(text, &invoke, Some(ty), depth)?, text, &invoke, depth)
+    }
+
+    /// `as Result.Success` or `is Result.Success` on a `Result<Post>` is a
+    /// `Result.Success<Post>`: Kotlin infers the arguments not written.
+    fn with_arguments(&self, class: &str, from: &str) -> Option<String> {
+        let (class, nullable) = class.strip_suffix('?').map_or((class, ""), |class| (class, "?"));
+        let (from, given) = parts(from.trim_end_matches('?'));
+        if class.contains('<') || given.is_empty() {
+            return None;
+        }
+        let (path, _, symbol) = nested_types::declared(self.index, class).into_iter().find(|(_, entry, _)| entry.lang == Lang::Kotlin)?;
+        let source = self.read(path)?;
+        let params = signature::class_type_params(&source, crate::domain::rename::offset_of(&source, symbol.line, symbol.col)?);
+        if params.is_empty() {
+            return None;
+        }
+        let simple = |ty: &str| ty.rsplit('.').next().unwrap_or(ty).to_owned();
+        let declared = format!("{class}<{}>", params.join(", "));
+        let above = extensions::above(self.index, &declared).into_iter().skip(1).find(|ty| simple(parts(ty).0) == simple(from))?;
+        let mut bound = vec!["?"; params.len()];
+        for (want, has) in parts(&above).1.into_iter().zip(given) {
+            if let Some(at) = params.iter().position(|p| p == want) {
+                bound[at] = has;
+            }
+        }
+        bound.iter().any(|b| *b != "?").then(|| format!("{class}<{}>{nullable}", bound.join(", ")))
     }
 
     fn is_type(&self, name: &str) -> bool {
@@ -2178,6 +2208,23 @@ fun <T> choose(from: List<T>, onPick: (T) -> Unit, title: () -> String) {}
         assert_eq!(of("class Screen(private val load: Load) {\n    fun cells() = load(1)|\n}\n").as_deref(), Some("List<Cell>"));
         assert_eq!(of("fun f() {\n    val load = Load(1)\n    load()|\n}\n").as_deref(), Some("List<Cell>"));
         assert_eq!(of("fun f(make: (Int) -> Cell) {\n    make(1)|\n}\n").as_deref(), Some("Cell"));
+    }
+
+    #[test]
+    fn a_cast_or_check_without_arguments_keeps_them() {
+        let decl = "sealed interface Outcome<out R> {\n    data class Done<T>(val data: T) : Outcome<T>\n    data class Pair<K, V>(val key: K, val value: V) : Outcome<V>\n}\nclass Post\nfun load(): Outcome<Post> = TODO()\n";
+        let of = |code: &str| {
+            let text = code.replacen('|', "", 1);
+            let (_dir, index) = nav::tests::project(&[("Outcome.kt", decl), ("Use.kt", &text)]);
+            full_type(&index, &text, code.find('|').unwrap(), 0)
+        };
+        assert_eq!(of("fun f() {\n    (load() as Outcome.Done).data|\n}\n").as_deref(), Some("Post"));
+        assert_eq!(of("fun f() {\n    (load() as? Outcome.Done)?.data|\n}\n").as_deref(), Some("Post?"));
+        assert_eq!(of("fun f() {\n    val r = load()\n    if (r is Outcome.Done) {\n        r.data|\n    }\n}\n").as_deref(), Some("Post"));
+        assert_eq!(of("fun f() {\n    when (val r = load()) {\n        is Outcome.Done -> r.data|\n        else -> 1\n    }\n}\n").as_deref(), Some("Post"));
+        // Only what the supertype tells.
+        assert_eq!(of("fun f() {\n    (load() as Outcome.Pair).value|\n}\n").as_deref(), Some("Post"));
+        assert_eq!(of("fun f() {\n    (load() as Outcome.Pair).key|\n}\n"), None);
     }
 
     #[test]
