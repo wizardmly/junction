@@ -67,6 +67,10 @@ fn name_at<'t>(root: Node<'t>, text: &str, offset: usize) -> Option<Name<'t>> {
 fn used_as<'t>(text: &str, at: &Name<'t>) -> Option<Use<'t>> {
     let node = at.node;
     let parent = node.parent()?;
+    // `State::Success` names what is there.
+    if text[..at.range.start].trim_end().ends_with("::") {
+        return None;
+    }
     if node.kind() == "type_identifier" {
         // Declarations name types too.
         if parent.kind() != "user_type" {
@@ -105,7 +109,7 @@ fn used_as<'t>(text: &str, at: &Name<'t>) -> Option<Use<'t>> {
             (on.starts_with(char::is_uppercase) && on.chars().all(|c| c.is_alphanumeric() || c == '_')).then(|| Use::EnumConstant(on.to_owned()))
         }
         "value_argument" if node.next_sibling().is_some_and(|s| s.kind() == "=") => None,
-        "variable_declaration" | "parameter" | "function_declaration" | "class_parameter" | "identifier" | "import_alias" | "lambda_parameters" | "enum_entry" | "label" => None,
+        "variable_declaration" | "parameter" | "function_declaration" | "class_parameter" | "identifier" | "import_alias" | "lambda_parameters" | "enum_entry" | "label" | "catch_block" => None,
         _ => (!constant).then_some(Use::Object),
     }
 }
@@ -113,7 +117,7 @@ fn used_as<'t>(text: &str, at: &Name<'t>) -> Option<Use<'t>> {
 /// Whether the file at `path` sees something called `name`.
 fn resolves(index: &ProjectIndex, path: &str, text: &str, at: &Name) -> bool {
     let name = at.name.as_str();
-    if symbols::extract(Lang::Kotlin, text).iter().any(|s| s.name == name) || super::locals::visible(Lang::Kotlin, text, at.range.start).iter().any(|v| v.name == name) {
+    if core::is_from_proto(index, name) || symbols::extract(Lang::Kotlin, text).iter().any(|s| s.name == name) || super::locals::visible(Lang::Kotlin, text, at.range.start).iter().any(|v| v.name == name) {
         return true;
     }
     let header = imports::header(text);

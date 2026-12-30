@@ -286,6 +286,9 @@ pub(super) fn resolves(index: &ProjectIndex, path: &str, text: &str, name: &str,
     if header.imports.iter().any(|(n, _)| n == name) {
         return true;
     }
+    if !receivers_known(index, text, start) || !lambdas_known(index, text, node) || is_from_proto(index, name) {
+        return true;
+    }
     let types = super::implicit_receivers::classes(index, Lang::Kotlin, text, start);
     let types: Vec<&str> = types.iter().map(|t| t.rsplit('.').next().unwrap_or(t)).collect();
     let in_lambda = std::iter::successors(Some(node), |n| n.parent()).any(|n| n.kind() == "lambda_literal");
@@ -533,7 +536,8 @@ fn found(index: &ProjectIndex, path: &str, text: &str, offset: usize) -> Option<
             }
             (None, false)
         }
-        Some(Receiver::Class(ty)) => (Some(ty), true),
+        Some(Receiver::Class(ty)) if receivers_known(index, text, call.start) => (Some(ty), true),
+        Some(Receiver::Class(_)) => return None,
         Some(Receiver::Value(ty)) => (Some(ty), false),
     };
     if let Some(ty) = &receiver
@@ -601,6 +605,14 @@ pub(super) enum Receiver {
     Value(String),
 }
 
+/// Whether the type inferred for `on` can be trusted: it starts from a
+/// local, or nothing unknown could be giving its first name.
+fn starts_known(index: &ProjectIndex, text: &str, start: usize, on: Node) -> bool {
+    let written = &text[on.byte_range()];
+    let root = written.split(|c: char| !c.is_alphanumeric() && c != '_').next().unwrap_or_default();
+    super::locals::visible(Lang::Kotlin, text, start).iter().any(|v| v.name == root) || receivers_known(index, text, start)
+}
+
 /// What `on`, before the name at `start`, is; None when its type isn't
 /// known.
 pub(super) fn receiver(index: &ProjectIndex, text: &str, start: usize, on: Node) -> Option<Receiver> {
@@ -614,30 +626,144 @@ pub(super) fn receiver(index: &ProjectIndex, text: &str, start: usize, on: Node)
     if a_class && index.symbols_named(written.rsplit('.').next()?).any(|(_, _, s)| s.kind.is_type()) {
         return Some(Receiver::Class(written.to_owned()));
     }
+    if !starts_known(index, text, start, on) {
+        return None;
+    }
     let mut ty = kotlin_types::receiver_type(index, text, start)?;
     if text[on.end_byte()..start].trim_start().starts_with("?.") {
         ty = ty.trim_end_matches('?').to_owned();
     }
-    kotlin_types::is_complete(&ty).then_some(Receiver::Value(ty))
+    let guessed = written.contains(['.', '(']) && BUILT_IN.contains(&ty.trim_end_matches('?'));
+    (kotlin_types::is_complete(&ty) && !guessed).then_some(Receiver::Value(ty))
 }
 
-/// Whether the type `ty`, or one above it, already has a member or a
-/// visible extension called `name`.
+/// Classes every program has, indexed or not.
+const BUILT_IN: &[&str] = &["Any", "Boolean", "Byte", "Char", "Double", "Float", "Int", "Long", "Short", "String", "Unit"];
+
+/// Whether the index has the class `text` means by `class`, not one of
+/// the same name: the project's, or a library's that is imported or needs
+/// no import.
+fn is_the_class(index: &ProjectIndex, text: &str, class: &str) -> bool {
+    if BUILT_IN.contains(&class) {
+        return true;
+    }
+    let header = imports::header(text);
+    let imported = header.imports.iter().find(|(n, _)| n == class).map(|(_, q)| q.as_str());
+    index.symbols_named(class).filter(|(_, _, s)| s.kind.is_type()).any(|(file, _, s)| {
+        match imported {
+            Some(q) => read(index, file).is_some_and(|source| {
+                let pkg = imports::header(&source).package;
+                let container = s.container.as_deref().map_or_else(String::new, |c| format!("{c}."));
+                q == format!("{pkg}.{container}{class}") || q.ends_with(&format!(".{class}")) && !ProjectIndex::is_external(file)
+            }),
+            None => {
+                !ProjectIndex::is_external(file)
+                    || read(index, file).is_some_and(|source| {
+                        let pkg = imports::header(&source).package;
+                        pkg == header.package || pkg == "kotlin" || pkg.starts_with("kotlin.") || pkg == "java.lang" || header.wildcards.contains(&pkg)
+                    })
+            }
+        }
+    })
+}
+
+/// Whether the index has the class and all those above it: without one of
+/// them (no SDK, a generated class) what it has isn't known.
+fn all_declared(index: &ProjectIndex, text: &str, class: &str) -> bool {
+    is_the_class(index, text, class)
+        && super::special::super_chain(index, &[class.to_owned()]).iter().all(|c| BUILT_IN.contains(&c.as_str()) || index.symbols_named(c).any(|(_, _, s)| s.kind.is_type()))
+}
+
+/// Whether what `this` may be at `at` is known, so that a plain name no
+/// member of it matches is really missing.
+pub(super) fn receivers_known(index: &ProjectIndex, text: &str, at: usize) -> bool {
+    let all = |ty: &str| {
+        let class = kotlin_types::class_name(ty);
+        all_declared(index, text, class.rsplit('.').next().unwrap_or(&class))
+    };
+    super::implicit_receivers::known(index, Lang::Kotlin, text, at) && super::implicit_receivers::at(index, Lang::Kotlin, text, at).iter().all(|r| all(&r.ty))
+}
+
+/// Whether each lambda around `node` is passed to something whose
+/// declaration is at hand: `x.copy { }` or `rule.measure { }` on an
+/// unknown `x` may put anything in scope.
+fn lambdas_known(index: &ProjectIndex, text: &str, node: Node) -> bool {
+    std::iter::successors(Some(node), |n| n.parent()).filter(|n| n.kind() == "lambda_literal").all(|lambda| {
+        let Some(call) = std::iter::successors(lambda.parent(), |n| n.parent()).take(4).find(|n| n.kind() == "call_expression") else { return true };
+        let Some(callee) = call.child(0) else { return true };
+        match callee.kind() {
+            // `object : X { }` parses as a call of the literal.
+            "object_literal" => true,
+            // An imported function without its declaration (`Canvas`).
+            "simple_identifier" => {
+                let name = &text[callee.byte_range()];
+                imports::header(text).imports.iter().find(|(n, _)| n == name).is_none_or(|(_, q)| {
+                    index.symbols_named(name).any(|(file, ..)| read(index, file).is_some_and(|source| *q == format!("{}.{name}", imports::header(&source).package)))
+                })
+            }
+            "navigation_expression" => {
+                let (Some(on), Some(suffix)) = (callee.child(0), child(callee, "navigation_suffix")) else { return false };
+                let Some(name) = child(suffix, "simple_identifier") else { return false };
+                if &text[name.byte_range()] == "copy" {
+                    return false;
+                }
+                // A class or object named, or a value of a known type.
+                text[on.byte_range()].starts_with(char::is_uppercase)
+                    || kotlin_types::receiver_type(index, text, name.start_byte()).is_some_and(|ty| {
+                        let class = kotlin_types::class_name(&ty);
+                        all_declared(index, text, class.rsplit('.').next().unwrap_or(&class))
+                    })
+            }
+            _ => true,
+        }
+    })
+}
+
+/// Whether the build makes `name` from one of the project's `.proto`
+/// files: a message, an enum, or the Kotlin DSL of a message.
+pub(super) fn is_from_proto(index: &ProjectIndex, name: &str) -> bool {
+    let mut chars = name.chars();
+    let capitalized: String = chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default();
+    let message = capitalized.strip_suffix("Kt").unwrap_or(&capitalized);
+    index.all_files.iter().filter(|f| f.ends_with(".proto")).filter_map(|f| read(index, f)).any(|source| {
+        source.lines().any(|l| {
+            let mut words = l.split_whitespace();
+            matches!(words.next(), Some("message" | "enum")) && words.next().is_some_and(|w| w.trim_end_matches('{') == message)
+        })
+    })
+}
+
+/// Members the compiler makes, which have no declaration.
+fn is_generated_member(name: &str) -> bool {
+    matches!(name, "copy" | "entries" | "name" | "ordinal" | "values" | "valueOf" | "toString" | "hashCode" | "equals" | "javaClass") || name.starts_with("component")
+}
+
+/// Whether `name` may already be a member or an extension of the type
+/// `ty`: it has one, a subtype has one (the value may be smart cast), an
+/// import brings it, or the type isn't fully known.
 pub(super) fn member_taken(index: &ProjectIndex, path: &str, text: &str, name: &str, ty: &str, by_name: bool) -> bool {
     let class = kotlin_types::class_name(ty);
     let class = class.rsplit('.').next().unwrap_or_default().to_owned();
+    let header = imports::header(text);
+    if is_generated_member(name) || header.imports.iter().any(|(n, _)| n == name) || !all_declared(index, text, &class) || is_from_proto(index, &class) {
+        return true;
+    }
     let chain: Vec<String> = std::iter::once(class.clone()).chain(super::special::super_chain(index, std::slice::from_ref(&class))).chain(["Any".to_owned()]).collect();
     index.symbols_named(name).any(|(file, _, s)| {
         let owner = s.container.as_deref().and_then(|c| c.rsplit(['.', ':']).next());
-        match owner {
-            Some(owner) => chain.iter().any(|t| t == owner) || by_name && owner == "Companion",
-            None => s.supers.iter().any(|x| x.strip_prefix(symbols::EXTENDS).is_some_and(|x| chain.iter().any(|t| t == x))) && (file == path || read(index, file).is_some_and(|source| {
-                let pkg = imports::header(&source).package;
-                let header = imports::header(text);
-                let imported: Vec<String> = header.imports.iter().map(|(_, q)| q.clone()).chain(header.wildcards.iter().map(|w| format!("{w}.*"))).collect();
-                imports::is_callable_visible(&format!("{pkg}.{name}"), Some(&header.package), &imported, &imports::implicit_packages(ImportStyle::Kotlin))
-            })),
+        // An extension, a member one too; `T.name` fits any type.
+        if let Some(extended) = s.supers.iter().find_map(|x| x.strip_prefix(symbols::EXTENDS)) {
+            let fits = extended.len() <= 2 || chain.iter().any(|t| t == extended);
+            return fits
+                && (owner.is_some()
+                    || file == path
+                    || read(index, file).is_some_and(|source| {
+                        let pkg = imports::header(&source).package;
+                        let imported: Vec<String> = header.imports.iter().map(|(_, q)| q.clone()).chain(header.wildcards.iter().map(|w| format!("{w}.*"))).collect();
+                        imports::is_callable_visible(&format!("{pkg}.{name}"), Some(&header.package), &imported, &imports::implicit_packages(ImportStyle::Kotlin))
+                    }));
         }
+        owner.is_some_and(|owner| chain.iter().any(|t| t == owner) || by_name && owner == "Companion" || index.symbols_named(owner).any(|(_, _, o)| o.kind.is_type() && o.supers.contains(&class)))
     })
 }
 

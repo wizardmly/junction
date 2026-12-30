@@ -42,6 +42,10 @@ fn usage<'t>(root: Node<'t>, text: &str, offset: usize) -> Option<Usage<'t>> {
     }
     let node = root.descendant_for_byte_range(start, end).filter(|n| matches!(n.kind(), "simple_identifier" | "interpolated_identifier") && n.byte_range() == (start..end))?;
     let parent = node.parent()?;
+    // `a using b`: the middle of an infix expression is a function.
+    if parent.kind() == "infix_expression" && parent.child(0) != Some(node) && parent.child(2) != Some(node) {
+        return None;
+    }
     let mut usage = Usage { name: name.to_owned(), start, value: node, on: None, assignment: None };
     let target = |assigned: Node<'t>| assigned.parent().filter(|a| a.kind() == "assignment" && a.child(1).is_some_and(|op| op.kind() == "="));
     match parent.kind() {
@@ -71,7 +75,7 @@ fn usage<'t>(root: Node<'t>, text: &str, offset: usize) -> Option<Usage<'t>> {
         }
         "value_argument" if node.next_sibling().is_some_and(|s| s.kind() == "=") => return None,
         // Declarations, imports, labels, `::name`.
-        "variable_declaration" | "parameter" | "function_declaration" | "class_parameter" | "identifier" | "import_alias" | "lambda_parameters" | "enum_entry" | "label" | "callable_reference" | "user_type" => return None,
+        "variable_declaration" | "parameter" | "function_declaration" | "class_parameter" | "identifier" | "import_alias" | "lambda_parameters" | "enum_entry" | "label" | "callable_reference" | "user_type" | "catch_block" => return None,
         _ => {}
     }
     if text[..start].trim_end().ends_with("::") {
@@ -156,7 +160,9 @@ fn found(index: &ProjectIndex, path: &str, text: &str, offset: usize) -> Option<
             }
             (None, false)
         }
-        Some(Receiver::Class(ty)) => (Some(ty), true),
+        // The name may be inherited from a class that isn't known.
+        Some(Receiver::Class(ty)) if core::receivers_known(index, text, usage.start) => (Some(ty), true),
+        Some(Receiver::Class(_)) => return None,
         Some(Receiver::Value(ty)) => (Some(ty), false),
     };
     if let Some(ty) = &receiver
@@ -452,6 +458,24 @@ mod tests {
         ] {
             assert_eq!(run(&[other], main).0, Vec::<String>::new(), "{main}");
         }
+    }
+
+    #[test]
+    fn guesses_nothing_without_the_declarations() {
+        let proto = ("prefs.proto", "message UserPreferences {\n}\n");
+        for main in [
+            // A lambda of an imported function the index doesn't have.
+            "import a.b.Canvas\n\nfun test() {\n    Canvas { radi|us }\n}\n",
+            // A receiver whose class isn't known.
+            "import org.gradle.api.Project\n\nfun Project.test() {\n    exten|sions\n}\n",
+            // Infix functions and catch parameters aren't variables.
+            "fun test() {\n    1 unt|il 2\n}\n",
+            "fun test() {\n    try {} catch (er|ror: Exception) {}\n}\n",
+        ] {
+            assert_eq!(run(&[proto], main).0, Vec::<String>::new(), "{main}");
+        }
+        // What the build generates from the `.proto`.
+        assert_eq!(run(&[proto], "fun test() {\n    userPre|ferences\n}\n").0, Vec::<String>::new());
     }
 
     #[test]
