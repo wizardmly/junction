@@ -99,9 +99,8 @@ pub(super) enum Choice {
     ImportFunction(String, Vec<String>),
     /// One function of the "Imports" chooser.
     ImportMember(String),
-    /// Create function / member function / extension function from the
-    /// unresolved call.
-    CreateFunction(Box<crate::index::create_function::CreateFunction>),
+    /// Create function / variable / property from the unresolved name.
+    CreateFromUsage(Box<crate::index::create_function::FromUsage>),
     /// An intention: its edit.
     Intention(crate::domain::intentions::Intention),
     /// Extract string resource on a Kotlin / Java literal, in the module
@@ -152,7 +151,7 @@ pub(super) fn choice_label(choice: &Choice, style: crate::domain::imports::Impor
         Choice::Import(qualified) => (Some(icons::CLASS), qualified.clone()),
         Choice::ImportFunction(title, _) => (Some(icons::INTENTION_BULB), title.clone()),
         Choice::ImportMember(qualified) => (Some(icons::FUNCTION), qualified.trim_start_matches("static ").to_owned()),
-        Choice::CreateFunction(create) => (Some(icons::INTENTION_BULB), create.title.clone()),
+        Choice::CreateFromUsage(create) => (Some(icons::INTENTION_BULB), create.title.clone()),
         Choice::Intention(i) | Choice::Typed(i, _) => (Some(icons::INTENTION_BULB), i.title.clone()),
         Choice::InPlace(plan, false) if plan.occurrences > 1 => (None, "Replace this occurrence only".to_owned()),
         Choice::InPlace(plan, _) => (None, format!("Replace all {} occurrences", plan.occurrences)),
@@ -209,7 +208,7 @@ impl FileEditor {
         // Import class on a name the file doesn't see, then the intentions.
         if let (Some((lang, style)), Some(_)) = (self.jvm_style(), &self.code_index) {
             items.extend(self.import_choices(&text, cursor, cx));
-            items.extend(self.create_function_choices(&text, cursor, cx));
+            items.extend(self.create_choices(&text, cursor, cx));
             // Extract string resource, in an Android module.
             if let Some(module) = android_module(&self.absolute_path()) {
                 let classes = |n: &str| self.class_texts(n, false, cx);
@@ -345,24 +344,26 @@ impl FileEditor {
         items
     }
 
-    /// Create function from the call at `cursor` nothing resolves (Kotlin).
-    pub(super) fn create_function_choices(&self, text: &str, cursor: usize, cx: &gpui_kit::App) -> Vec<(std::ops::Range<usize>, Choice)> {
+    /// Create function, variable or property from the name at `cursor`
+    /// nothing resolves (Kotlin).
+    pub(super) fn create_choices(&self, text: &str, cursor: usize, cx: &gpui_kit::App) -> Vec<(std::ops::Range<usize>, Choice)> {
         let kotlin = self.jvm_style().is_some_and(|(_, style)| style == crate::domain::imports::ImportStyle::Kotlin);
         let Some(index) = self.code_index.as_ref().filter(|_| kotlin) else { return Vec::new() };
         let index = index.read(cx).index.clone();
         let Ok(index) = index.read() else { return Vec::new() };
-        let found = crate::index::create_function::candidates(&index, &self.path, text, cursor);
-        found.into_iter().map(|create| (cursor..cursor, Choice::CreateFunction(Box::new(create)))).collect()
+        let mut found = crate::index::create_function::candidates(&index, &self.path, text, cursor);
+        found.extend(crate::index::create_variable::candidates(&index, &self.path, text, cursor));
+        found.into_iter().map(|create| (cursor..cursor, Choice::CreateFromUsage(Box::new(create)))).collect()
     }
 
-    /// Writes the new function and selects its `TODO`.
-    fn create_function(&mut self, create: crate::index::create_function::CreateFunction, window: &mut Window, cx: &mut Context<Self>) {
+    /// Writes the new declaration and selects what is left to fill in.
+    fn create_from_usage(&mut self, create: crate::index::create_function::FromUsage, window: &mut Window, cx: &mut Context<Self>) {
         let style = crate::domain::imports::ImportStyle::Kotlin;
         if create.path == self.path {
             let text = self.text(cx);
             let (range, replacement, shift) = super::with_imports(style, &text, create.range.clone(), &create.replacement, &create.imports);
             let start = create.range.start + shift;
-            let body = start + create.body.start..start + create.body.end;
+            let body = start + create.selection.start..start + create.selection.end;
             self.state.update(cx, |state, cx| {
                 state.edit_range(range, &replacement, window, cx);
                 state.set_selected_range(body, cx);
@@ -370,7 +371,7 @@ impl FileEditor {
             return;
         }
         // Another file: its unsaved edits saved first, so they stay; then
-        // written and opened at the function.
+        // written and opened at the declaration.
         let Some(root) = self.code_index.as_ref().and_then(|i| i.read(cx).root().map(std::path::Path::to_path_buf)) else { return };
         let editor = cx.entity();
         window.defer(cx, move |window, cx| {
@@ -381,7 +382,7 @@ impl FileEditor {
                 let (range, replacement, shift) = super::with_imports(style, &old, placed.range.clone(), &placed.replacement, &placed.imports);
                 let mut new = old;
                 new.replace_range(range, &replacement);
-                std::fs::write(&full, &new).map(|()| Pos::of(&new, placed.range.start + shift + placed.body.start))
+                std::fs::write(&full, &new).map(|()| Pos::of(&new, placed.range.start + shift + placed.selection.start))
             });
             editor.update(cx, |_, cx| match written {
                 Ok(at) => {
@@ -671,7 +672,7 @@ impl FileEditor {
                 self.context_actions = Some(ContextActions { items, title: Some(title), selected: 0, at: popup.at, caret: None });
                 window.focus(&self.context_focus, cx);
             }
-            Choice::CreateFunction(create) => self.create_function(*create, window, cx),
+            Choice::CreateFromUsage(create) => self.create_from_usage(*create, window, cx),
             Choice::Override(implement) => self.override_methods(implement, window, cx),
             Choice::Test => self.create_test(window, cx),
             Choice::Server(action) => self.apply_server_action(action, false, window, cx),

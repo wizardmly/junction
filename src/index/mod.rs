@@ -4,6 +4,7 @@
 
 pub mod anonymous;
 pub mod create_function;
+pub mod create_variable;
 pub mod move_clashes;
 pub mod sam;
 pub mod related;
