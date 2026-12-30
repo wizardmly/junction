@@ -1132,6 +1132,23 @@ impl ProjectView {
             }
             // A resource with several copies: "ic_launcher.webp (5)".
             ViewKind::Folder if node.note.is_some() && files.len() == node.children.len() => files.into_iter().map(|f| (f.clone(), false)).collect(),
+            // A resource type's folder (or `res`): its folders, the main
+            // source set's first.
+            _ if node.kind == ViewKind::Res || node.kind == ViewKind::Folder && node.note.is_none() && node.key.contains("/res/") => {
+                fn files_of<'a>(node: &'a ViewNode, out: &mut Vec<&'a String>) {
+                    if node.kind == ViewKind::File {
+                        out.extend(&node.path);
+                    }
+                    node.children.iter().for_each(|c| files_of(c, out));
+                }
+                let mut all = Vec::new();
+                files_of(node, &mut all);
+                let up = if node.kind == ViewKind::Res { 2 } else { 1 };
+                let mut dirs: Vec<String> = all.iter().filter_map(|f| f.rsplitn(up + 1, '/').last().map(str::to_owned)).collect();
+                dirs.sort_by_key(|d| (!d.contains("/src/main/"), d.clone()));
+                dirs.dedup();
+                dirs.into_iter().map(|d| (d, true)).collect()
+            }
             _ => Vec::new(),
         }
     }
@@ -1171,15 +1188,11 @@ impl ProjectView {
         Some(ProjectTarget { model, root, path, is_dir, files, items, actions, clipboard: self.clipboard.clone() })
     }
 
-    /// New › File / Directory in the selected folder (the root when nothing is selected).
-    fn new_entry(&mut self, directory: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let row = self
-            .selected_ix()
-            .and_then(|ix| self.rows.get(ix).cloned())
-            .unwrap_or(Row::new(0, String::new(), String::new(), RowKind::Root, false));
-        if let Some(target) = self.target(&row, cx) {
-            crate::ui::file_menus::new_entry(&target, directory, window, cx);
-        }
+    /// Where the toolbar's New creates: the selected row's folder (the root
+    /// when nothing is selected).
+    fn new_target(&self, cx: &App) -> Option<ProjectTarget> {
+        let row = self.selected_ix().and_then(|ix| self.rows.get(ix).cloned()).unwrap_or(Row::new(0, String::new(), String::new(), RowKind::Root, false));
+        self.target(&row, cx)
     }
 
     // ---- Speed search ----------------------------------------------------
@@ -1753,10 +1766,9 @@ impl Render for ProjectView {
                             }),
                     )
                     .child(div().flex_1())
-                    .child(tool_button("project-new", icons::ADD, "New").dropdown_menu(move |menu, _, _| {
-                        let (a, b) = (new_entity.clone(), new_entity.clone());
-                        menu.item(PopupMenuItem::new("File").on_click(move |_, window, cx| a.update(cx, |this, cx| this.new_entry(false, window, cx))))
-                            .item(PopupMenuItem::new("Directory").on_click(move |_, window, cx| b.update(cx, |this, cx| this.new_entry(true, window, cx))))
+                    .child(tool_button("project-new", icons::ADD, "New").dropdown_menu(move |menu, _, cx| match new_entity.read(cx).new_target(cx) {
+                        Some(target) => crate::ui::file_menus::new_menu(menu, &target),
+                        None => menu,
                     }))
                     .child(
                         tool_button("project-locate", icons::LOCATE, "Select Opened File")
