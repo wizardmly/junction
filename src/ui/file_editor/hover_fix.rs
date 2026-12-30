@@ -62,7 +62,7 @@ impl FileEditor {
                 let fix = crate::index::intentions::deprecated_call(text, offset, &classes)?;
                 crate::settings::Settings::get(cx).intention_on(true, &fix.title).then(|| (fix.range.clone(), Choice::Intention(fix)))
             }
-            Origin::Syntax | Origin::Compiler | Origin::Server if is_unresolved(&problem.message) => self.import_choices(text, offset, cx).into_iter().next(),
+            Origin::Syntax | Origin::Compiler | Origin::Server if is_unresolved(&problem.message) => self.import_choices(text, offset, cx).into_iter().chain(self.create_function_choices(text, offset, cx)).next(),
             _ => None,
         }
     }
