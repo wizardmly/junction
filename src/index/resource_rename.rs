@@ -73,6 +73,24 @@ pub(super) fn target(root: &Path, r: &ResourceRef, declarations: &[Declaration])
     Ok(RenameTarget { name: r.name.to_string(), kind: format!("{} resource", r.kind), declaration, occurrences })
 }
 
+/// What renaming a resource of `kind` to `new`, which `taken` declares,
+/// collides with. A layout may use the ids of others, so an id collides only
+/// in a file that declares the old one (`own`) too.
+pub(super) fn conflicts<'a>(kind: &str, new: &str, own: impl Iterator<Item = &'a Declaration>, mut taken: impl Iterator<Item = &'a Declaration>) -> Vec<String> {
+    let found = if kind == "id" {
+        let own: Vec<&str> = own.map(|d| &*d.path).collect();
+        taken.find(|d| own.contains(&&*d.path))
+    } else {
+        taken.next()
+    };
+    let Some(found) = found else { return Vec::new() };
+    let mut what = kind.to_owned();
+    what[..1].make_ascii_uppercase();
+    let file = found.path.rsplit('/').take(2).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("/");
+    let what = if kind == "id" { "Id".to_owned() } else { format!("{what} resource") };
+    vec![format!("{what} '{new}' is already declared in {file}")]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -117,5 +135,16 @@ mod tests {
         let at: Vec<(&str, u32)> = found.occurrences.iter().map(|o| (o.path.rsplit("main/").next().unwrap(), o.col)).collect();
         assert_eq!(at, [("java/B.kt", 22), ("res/layout/b.xml", 34)]);
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn a_name_taken_by_another_resource_conflicts() {
+        let strings = [declared("app/src/main/res/values/strings.xml", "b", 1, 0)];
+        assert_eq!(conflicts("string", "b", std::iter::empty(), strings.iter()), ["String resource 'b' is already declared in values/strings.xml"]);
+        assert!(conflicts("string", "c", std::iter::empty(), std::iter::empty()).is_empty());
+        let (one, two) = (declared("res/layout/a.xml", "x", 1, 0), declared("res/layout/b.xml", "y", 1, 0));
+        // Another layout's id may be taken; the same layout's may not.
+        assert!(conflicts("id", "y", [&one].into_iter(), [&two].into_iter()).is_empty());
+        assert_eq!(conflicts("id", "x", [&one].into_iter(), [&one].into_iter()), ["Id 'x' is already declared in layout/a.xml"]);
     }
 }
