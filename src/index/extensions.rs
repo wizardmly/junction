@@ -118,12 +118,16 @@ fn super_of(index: &ProjectIndex, ty: &str, class: &str) -> Option<String> {
 /// `Type.`: when that is a value too, an object or a class with a companion
 /// object, its types, nearest first; empty for any other class.
 pub fn object_types(index: &ProjectIndex, ty: &str) -> Vec<String> {
+    object_types_where(index, ty, &|_| {})
+}
+
+/// [`object_types`], of the classes of that name that `meant` leaves.
+pub fn object_types_where(index: &ProjectIndex, ty: &str, meant: &dyn Fn(&mut Vec<(&str, &FileEntry, &Symbol)>)) -> Vec<String> {
     let simple = ty.rsplit('.').next().unwrap_or(ty);
     let mut known = false;
-    for (path, entry, s) in index.symbols_named(simple) {
-        if !matches!(entry.lang, Lang::Kotlin | Lang::Java) || !s.kind.is_type() || !nav::names_type(s, ty) {
-            continue;
-        }
+    let mut found: Vec<_> = index.symbols_named(simple).filter(|(_, entry, s)| matches!(entry.lang, Lang::Kotlin | Lang::Java) && s.kind.is_type() && nav::names_type(s, ty)).collect();
+    meant(&mut found);
+    for (path, entry, s) in found {
         known = true;
         if entry.lang == Lang::Java {
             // A library without sources: its class files say so.
@@ -147,7 +151,8 @@ pub fn object_types(index: &ProjectIndex, ty: &str) -> Vec<String> {
         let lines = text.lines().enumerate().skip(s.line as usize).take((s.end_line - s.line) as usize + 1);
         for (line, code) in lines {
             let Some(at) = code.find("companion object") else { continue };
-            if code[..at].contains("//") || nested.iter().any(|n| (n.line..=n.end_line).contains(&(line as u32))) {
+            // Not where a doc comment speaks of it (Compose's `Modifier`).
+            if code[..at].contains("//") || code[..at].trim_start().starts_with(['*', '/']) || nested.iter().any(|n| (n.line..=n.end_line).contains(&(line as u32))) {
                 continue;
             }
             let rest = code[at + "companion object".len()..].trim_start();
@@ -340,7 +345,7 @@ mod tests {
 
     #[test]
     fn an_objects_name_is_a_value() {
-        let modifier = "interface Modifier {\n    interface Element : Modifier {\n        companion object : Other\n    }\n    companion object : Modifier {\n        override fun a() {}\n    }\n}\nobject Util : Base()\nclass Plain\nclass Named {\n    companion object Factory\n}\n";
+        let modifier = "interface Modifier {\n    /**\n     * The companion object `Modifier` is the empty one.\n     */\n    interface Element : Modifier {\n        companion object : Other\n    }\n    companion object : Modifier {\n        override fun a() {}\n    }\n}\nobject Util : Base()\nclass Plain\nclass Named {\n    companion object Factory\n}\n";
         let dir = std::env::temp_dir().join(format!("junction-extensions-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("Modifier.kt"), modifier).unwrap();

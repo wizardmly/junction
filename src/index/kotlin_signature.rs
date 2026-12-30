@@ -574,6 +574,8 @@ pub(super) enum Tail {
     /// `(a ?: b)`: what is between the parentheses.
     Paren(Range<usize>),
     Text,
+    /// `Foo::class`: where `Foo` ends.
+    ClassLiteral(usize),
     /// The type of a number, `true` or `false`.
     Literal(&'static str),
 }
@@ -642,6 +644,12 @@ pub(super) fn tail(text: &str, end: usize) -> Option<(Tail, usize)> {
         return (!segment.is_call()).then_some((Tail::Literal(ty), start));
     }
     let before = &text[..trim(begin)];
+    if word == "class" && !segment.is_call()
+        && let Some(owner) = before.strip_suffix("::")
+    {
+        let owner = trim(owner.len());
+        return Some((Tail::ClassLiteral(owner), chain_start(text, owner)?));
+    }
     // A member reference, a range, a label (`this@Main`).
     if before.ends_with("::") || before.ends_with("..") || before.ends_with('@') {
         return None;

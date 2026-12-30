@@ -711,7 +711,11 @@ pub fn type_qualified(lang: Lang, text: &str, start: usize, receiver: &str) -> b
     if !matches!(lang, Lang::Kotlin | Lang::Java) {
         return false;
     }
-    text[..code_before(text, start)].strip_suffix('.').is_some_and(|before| ends_with_type(before, receiver))
+    text[..code_before(text, start)].strip_suffix('.').is_some_and(|before| {
+        let word = before.trim_end();
+        let word = &word[word.rfind(|c: char| !is_word_char(c)).map_or(0, |i| i + 1)..];
+        ends_with_type(before, receiver) || lang == Lang::Kotlin && unaliased(text, word).as_deref() == Some(receiver)
+    })
 }
 
 /// What the name at `start` is a reference through (`Repo::load`), None
@@ -801,10 +805,34 @@ pub fn member_receivers(index: &ProjectIndex, lang: Lang, text: &str, start: usi
     {
         return Some(with_supers(index, class));
     }
+    // `import a.b.Name as Other`: `Other.` is `Name`'s.
+    if lang == Lang::Kotlin
+        && start - at <= q.len() + 3
+        && !text[..at].trim_end().ends_with('.')
+        && let Some(name) = unaliased(text, &q)
+    {
+        return Some(with_supers(index, name));
+    }
     if let Some(receiver) = receiver_type(index, lang, text, start, 0) {
+        let receiver = if lang == Lang::Kotlin { unaliased(text, &class_name_of(&receiver)).unwrap_or(receiver) } else { receiver };
         return Some(with_supers(index, receiver));
     }
     Some(if q.chars().all(is_word_char) && start - at <= q.len() + 3 { super::special::receivers(index, lang, text, &q, at) } else { Vec::new() })
+}
+
+fn class_name_of(ty: &str) -> String {
+    super::kotlin_types::class_name(ty)
+}
+
+/// The class that `word` is the alias of in this file.
+fn unaliased(text: &str, word: &str) -> Option<String> {
+    if !super::file_facts::contains(text, &format!(" as {word}")) {
+        return None;
+    }
+    let facts = super::file_facts::of(Lang::Kotlin, text);
+    let (_, qualified) = facts.header().imports.iter().find(|(name, _)| name == word)?;
+    let name = qualified.rsplit('.').next()?;
+    (name != word && name.starts_with(char::is_uppercase)).then(|| name.to_owned())
 }
 
 /// The enum a bare `ENTRY.` is an entry of: imported by name or by `*`, or
