@@ -1,4 +1,5 @@
 pub mod accounts_dialog;
+pub mod add_to_git;
 pub mod annotation_gutter;
 pub mod as_icons;
 mod as_icons_gen;

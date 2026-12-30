@@ -28,6 +28,8 @@ pub enum FileAction {
     /// The file's local changes.
     ShowDiff(String),
     OpenFile(String),
+    /// The IDE made these files or folders: Git's "Add File to Git".
+    Created(Vec<String>),
     /// Open with the caret at a 0-based line and column.
     OpenAt { path: String, line: u32, col: u32 },
     /// Open in Right Split.
@@ -852,7 +854,8 @@ fn new_from_template(target: &ProjectTarget, kind: crate::domain::new_file::NewK
         let path = relative.to_string_lossy().replace('\\', "/");
         let text = std::fs::read_to_string(root.join(&path)).unwrap_or_default();
         let (line, col) = crate::index::nav::position(&text, caret);
-        actions(FileAction::OpenAt { path, line, col }, window, cx);
+        actions(FileAction::OpenAt { path: path.clone(), line, col }, window, cx);
+        actions(FileAction::Created(vec![path]), window, cx);
     }, window, cx);
 }
 
@@ -862,6 +865,7 @@ pub fn new_entry(target: &ProjectTarget, directory: bool, window: &mut Window, c
     let title = if directory { "New Directory" } else { "New File" };
     prompt_name(title.into(), String::new(), "OK", move |name, window, cx| {
         let path = folder.join(&name);
+        let new = !directory && !path.exists();
         if directory {
             let _ = std::fs::create_dir_all(&path);
         } else {
@@ -875,7 +879,11 @@ pub fn new_entry(target: &ProjectTarget, directory: bool, window: &mut Window, c
         actions(FileAction::FilesChanged, window, cx);
         if !directory {
             if let Ok(relative) = path.strip_prefix(&root) {
-                actions(FileAction::OpenFile(relative.to_string_lossy().replace('\\', "/")), window, cx);
+                let relative = relative.to_string_lossy().replace('\\', "/");
+                actions(FileAction::OpenFile(relative.clone()), window, cx);
+                if new {
+                    actions(FileAction::Created(vec![relative]), window, cx);
+                }
             }
         }
     }, window, cx);
@@ -1151,6 +1159,7 @@ fn transfer(target: &ProjectTarget, sources: &[PathBuf], cut: bool, window: &mut
 /// Copies (or moves) `sources` into `folder`; one item may get a new name.
 fn transfer_to(target: &ProjectTarget, folder: &Path, sources: &[PathBuf], cut: bool, new_name: Option<&str>, window: &mut Window, cx: &mut App) {
     let mut code = Vec::new();
+    let mut copied = Vec::new();
     for source in sources {
         let Some(name) = source.file_name() else { continue };
         let name = new_name.map(std::ffi::OsStr::new).unwrap_or(name);
@@ -1188,12 +1197,18 @@ fn transfer_to(target: &ProjectTarget, folder: &Path, sources: &[PathBuf], cut: 
             }
         } else if copy_recursive(source, &dest).is_ok() {
             repackage(&target.root, source, &dest);
+            if let Ok(relative) = dest.strip_prefix(&target.root) {
+                copied.push(relative.to_string_lossy().replace('\\', "/"));
+            }
         }
     }
     if !code.is_empty() {
         (target.actions)(FileAction::MoveCode(code), window, cx);
     }
     (target.actions)(FileAction::FilesChanged, window, cx);
+    if !copied.is_empty() {
+        (target.actions)(FileAction::Created(copied), window, cx);
+    }
 }
 
 /// Whether moving `from` to `to` (project-relative) changes the package
