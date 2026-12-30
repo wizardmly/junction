@@ -651,6 +651,9 @@ impl CodeModel for IndexCodeModel<'_> {
         if self.lang == Lang::Kotlin && !type_access {
             out.extend(types.first().and_then(|ty| self.copy_of(ty, ctx.value_types.first().map(String::as_str), Scope::Project)));
         }
+        // The type's name of an `object` is its value: what it inherits is
+        // reached through it too.
+        let mut object_value = false;
         for (depth, ty) in types.iter().enumerate() {
             // A smart cast's `Outer.Inner`: that class only, not others of its name.
             let simple = ty.rsplit('.').next().unwrap_or(ty);
@@ -672,6 +675,8 @@ impl CodeModel for IndexCodeModel<'_> {
                 let type_path = s.container.as_ref().map_or_else(|| s.name.clone(), |c| format!("{c}.{}", s.name));
                 // `object Repo`: its members go through its name too.
                 let object = s.detail.as_deref().is_some_and(|d| d.split_whitespace().any(|w| w == "object"));
+                object_value |= type_access && depth == 0 && kotlin && object;
+                let through_name = type_access && !(object_value && depth > 0);
                 let mut texts = None;
                 let seen = if self.jvm() && scope == Scope::Library && s.container.is_none() { Seen::of(self.index, self.lang, path, &s.name) } else { Seen::All };
                 let to_java = kotlin && self.lang == Lang::Java;
@@ -719,7 +724,7 @@ impl CodeModel for IndexCodeModel<'_> {
                     // sources) it can't be told: offered either way.
                     let offered = !(kotlin || java)
                         || text.is_none() && !m.kind.is_type() && m.kind != SymbolKind::EnumMember
-                        || if type_access {
+                        || if through_name {
                             (java || depth == 0) && (kotlin && object || class_level || m.kind.is_type() || m.kind == SymbolKind::EnumMember)
                         } else {
                             !class_level && !m.kind.is_type() && m.kind != SymbolKind::EnumMember
@@ -1454,6 +1459,29 @@ mod tests {
         assert_eq!(names(&format!("{repo}fun g(r: Repo) = r.|")), ["id", "load"]);
         assert_eq!(names(&repo.replace("fun load(): Int = id\n", "fun load(r: Repo): Int = r.|\n")), ["cache", "dao", "id", "load", "reload"]);
         assert_eq!(names(&repo.replace("class Nested\n", "class Nested { fun n(r: Repo) = r.| }\n")), ["cache", "dao", "id", "load", "reload"]);
+    }
+
+    #[test]
+    fn an_object_and_an_enum_entry_reach_inherited_members() {
+        let screen = "package a\n\nsealed class Screen(val route: String) {\n    object Home : Screen(\"home\")\n    object Player : Screen(\"p\") {\n        fun createRoute(u: String) = u\n    }\n}\n\nenum class Size(val maxWidth: Int) {\n    Small(1),\n    Medium(2);\n\n    companion object {\n        fun pick(): Int = 0\n    }\n}\n";
+        let (_dir, index) = project(&[("a/Screen.kt", screen)]);
+        let listed = |path: &str, text: &str, at: usize| {
+            let model = IndexCodeModel::new(&index, Lang::Kotlin, path);
+            let out = complete_code::complete(&model, text, at, false, Some(ImportStyle::Kotlin));
+            out.items.into_iter().map(|c| c.candidate.name).collect::<Vec<_>>()
+        };
+        let has = |typed: &str, member: &str| {
+            let text = format!("package b\n\nimport a.Screen\nimport a.Size.Medium\n\nval x = {typed}");
+            listed("b/Use.kt", &text, text.len()).iter().any(|n| n == member)
+        };
+        assert!(has("Screen.Home.", "route"));
+        assert!(has("Screen.Player.", "createRoute") && has("Screen.Player.", "route"));
+        // A class's name reaches no instance members.
+        assert!(!has("Screen.", "route"));
+        assert!(has("Medium.", "maxWidth"));
+        let inside = screen.replace("fun pick(): Int = 0", "fun pick(): Int = Small.");
+        let at = inside.find("Small.\n").unwrap() + 6;
+        assert!(listed("a/Screen.kt", &inside, at).iter().any(|n| n == "maxWidth"));
     }
 
     #[test]

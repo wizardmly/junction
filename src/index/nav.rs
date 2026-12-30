@@ -795,10 +795,41 @@ pub fn member_receivers(index: &ProjectIndex, lang: Lang, text: &str, start: usi
     if let Some(types) = java() {
         return Some(types);
     }
+    if lang == Lang::Kotlin
+        && start - at <= q.len() + 3
+        && let Some(class) = enum_of_entry(index, text, at, start, &q)
+    {
+        return Some(with_supers(index, class));
+    }
     if let Some(receiver) = receiver_type(index, lang, text, start, 0) {
         return Some(with_supers(index, receiver));
     }
     Some(if q.chars().all(is_word_char) && start - at <= q.len() + 3 { super::special::receivers(index, lang, text, &q, at) } else { Vec::new() })
+}
+
+/// The enum a bare `ENTRY.` is an entry of: imported by name or by `*`, or
+/// used inside the enum.
+fn enum_of_entry(index: &ProjectIndex, text: &str, at: usize, start: usize, name: &str) -> Option<String> {
+    if !name.starts_with(char::is_uppercase) || text[..at].trim_end().ends_with('.') {
+        return None;
+    }
+    let entries: Vec<&str> = index
+        .symbols_named(name)
+        .filter(|(_, e, s)| s.kind == super::symbols::SymbolKind::EnumMember && e.lang == Lang::Kotlin)
+        .filter_map(|(_, _, s)| s.container.as_deref())
+        .collect();
+    if entries.is_empty() || index.symbols_named(name).any(|(_, _, s)| s.kind.is_type()) {
+        return None;
+    }
+    let header = crate::domain::imports::header(text);
+    let imported = |class: &str| {
+        let outer = |q: &str| q == class || q.ends_with(&format!(".{class}"));
+        header.imports.iter().any(|(n, q)| n == name && q.strip_suffix(name).is_some_and(|p| outer(p.trim_end_matches('.')))) || header.wildcards.iter().any(|w| outer(w))
+    };
+    let (line, _) = position(text, start);
+    let symbols = super::symbols::extract_shared(Lang::Kotlin, text);
+    let within = |class: &str| symbols.iter().any(|s| s.kind == super::symbols::SymbolKind::Enum && s.line <= line && line <= s.end_line && class.rsplit('.').next() == Some(s.name.as_str()));
+    entries.into_iter().find(|class| imported(class) || within(class)).map(str::to_owned)
 }
 
 /// Whether a member declared in `container` belongs to the receiver type
