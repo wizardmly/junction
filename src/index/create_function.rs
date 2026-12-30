@@ -35,6 +35,8 @@ pub struct FromUsage {
     /// The class of another file it goes into, to place it again in the
     /// file's text as it is when applied.
     pub(super) into: Option<IntoClass>,
+    /// `path` is a file to make, with `replacement` as its text.
+    pub new_file: bool,
 }
 
 /// A class of another file, and what is written into it.
@@ -52,6 +54,8 @@ pub(super) enum Declared {
     Function(Signature),
     /// `val count: Int`, and what of it to select.
     Property(String, String),
+    /// An enum class's entry, by name.
+    EnumConstant(String),
 }
 
 impl FromUsage {
@@ -70,7 +74,7 @@ impl Declared {
     fn selected(&self) -> &str {
         match self {
             Declared::Function(_) => cf::BODY,
-            Declared::Property(_, selected) => selected,
+            Declared::Property(_, selected) | Declared::EnumConstant(selected) => selected,
         }
     }
 }
@@ -140,7 +144,7 @@ fn written_type<'t>(node: Node<'t>, after: &str) -> Option<Node<'t>> {
 
 /// The arguments written between a call's parentheses, then a trailing
 /// lambda: the name written, the range and whether it trails.
-fn arguments(call: Node, text: &str) -> Vec<(Option<String>, Range<usize>)> {
+pub(super) fn arguments(call: Node, text: &str) -> Vec<(Option<String>, Range<usize>)> {
     let Some(suffix) = child(call, "call_suffix") else { return Vec::new() };
     let mut out = match child(suffix, "value_arguments") {
         Some(a) if a.end_byte() > a.start_byte() + 1 => signature::arguments(text, a.start_byte() + 1..a.end_byte() - 1),
@@ -390,6 +394,7 @@ pub(super) fn into_class(source: &str, into: &IntoClass) -> Option<(Range<usize>
     let written = match declared {
         Declared::Function(s) => cf::declaration(&cf::Declaration { private: false, receiver: None, name: &s.name, parameters: &s.parameters, returns: s.returns.as_deref() }, &member, &unit),
         Declared::Property(text, _) => text.clone(),
+        Declared::EnumConstant(name) => return body.and_then(|body| enum_constant(source, body, name, &inner, &indent)),
     };
     let block = if wrap { format!("{inner}companion object {{\n{member}{written}\n{inner}}}") } else { format!("{inner}{written}") };
     let Some(body) = body else {
@@ -441,13 +446,45 @@ pub(super) fn into_class(source: &str, into: &IntoClass) -> Option<(Range<usize>
     Some((end..close, format!("{semicolon}{gap}{block}\n{indent}")))
 }
 
+/// `name` after the last entry of an enum class body, as the others are
+/// written.
+fn enum_constant(source: &str, body: Node, name: &str, inner: &str, indent: &str) -> Option<(Range<usize>, String)> {
+    let mut cursor = body.walk();
+    let entries: Vec<Node> = body.children(&mut cursor).filter(|c| c.kind() == "enum_entry").collect();
+    let Some(last) = entries.last() else {
+        let at = body.start_byte() + 1;
+        let close = if source[at..].trim_start().starts_with('}') { format!("\n{indent}") } else { String::new() };
+        return Some((at..at, format!("\n{inner}{name}{close}")));
+    };
+    // Entries with arguments get as many.
+    let arguments = child(*last, "value_arguments").map(|a| signature::arguments(source, a.start_byte() + 1..a.end_byte() - 1).len());
+    let name = match arguments {
+        Some(n) => format!("{name}({})", vec!["TODO()"; n].join(", ")),
+        None => name.to_owned(),
+    };
+    let at = last.end_byte();
+    let each_on_a_line = source[body.start_byte()..last.start_byte()].contains('\n');
+    let own_indent = line_indent(source, last.start_byte());
+    let rest = &source[at..];
+    let comma = rest.trim_start().starts_with(',');
+    Some(match (comma, each_on_a_line) {
+        // A trailing comma stays trailing.
+        (true, _) => {
+            let after = at + rest.find(',')? + 1;
+            (after..after, format!("\n{own_indent}{name},"))
+        }
+        (false, true) => (at..at, format!(",\n{own_indent}{name}")),
+        (false, false) => (at..at, format!(", {name}")),
+    })
+}
+
 pub(super) fn selected(replacement: &str, what: &str) -> Option<Range<usize>> {
     replacement.rfind(what).map(|start| start..start + what.len())
 }
 
 pub(super) fn item(title: String, path: &str, range: Range<usize>, replacement: String, select: &str, imports: Vec<String>) -> Option<FromUsage> {
     let selection = selected(&replacement, select)?;
-    Some(FromUsage { title, path: path.to_owned(), range, replacement, selection, imports, into: None })
+    Some(FromUsage { title, path: path.to_owned(), range, replacement, selection, imports, into: None, new_file: false })
 }
 
 /// The imports `types` need in the file `target`, which is not the
