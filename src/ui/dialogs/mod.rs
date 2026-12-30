@@ -116,11 +116,22 @@ pub fn choose(
             .text_sm()
             .text_color(palette.text_secondary)
             .children(details.iter().map(|line| div().child(line.clone())));
+        // Enter presses the default button.
+        let default = options.last().map(|(_, run)| run.clone());
         dialog
             .title(title.clone())
             .w(px(520.))
             .child(v_flex().gap_2().child(div().text_sm().child(message.clone())).when(!details.is_empty(), |el| el.child(list)))
             .footer(footer)
+            .on_ok(move |_, window, cx| {
+                let Some(run) = default.clone() else { return true };
+                // Close this one before `run`, which may open another.
+                window.defer(cx, move |window, cx| {
+                    window.close_dialog(cx);
+                    run(window, cx)
+                });
+                false
+            })
     });
 }
 
