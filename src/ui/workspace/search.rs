@@ -100,7 +100,7 @@ impl Workspace {
     }
 
     pub(super) fn render_popups(&self, cx: &mut Context<Self>) -> Vec<gpui_kit::AnyElement> {
-        let mut out = Vec::new();
+        let mut out: Vec<gpui_kit::AnyElement> = Vec::new();
         let popup = self.find_popup.as_ref().filter(|_| self.show_find_popup).map(|(p, _)| (p.clone(), p.read(cx).is_pinned()));
         if let Some((popup, pinned)) = popup {
             if !pinned {
@@ -126,7 +126,12 @@ impl Workspace {
             );
             out.push(div().absolute().top(px(96.)).left_0().right_0().flex().justify_center().child(se.clone()).into_any_element());
         }
-        out
+        if out.is_empty() {
+            return out;
+        }
+        // The editor's sticky lines, gutter icons and squiggles are painted
+        // late: the popups have to be later still.
+        vec![gpui_kit::deferred(div().absolute().inset_0().children(out)).with_priority(crate::ui::common::POPUP_LAYER).into_any_element()]
     }
 
     /// Every command Find Action (Ctrl+Shift+A) and the Actions tab know.

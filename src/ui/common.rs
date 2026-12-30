@@ -18,6 +18,11 @@ use crate::theme::Palette;
 
 static COMPACT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// The `deferred` priority of the window's own popups (Find in Files,
+/// Search Everywhere): above what the editor paints late, below dialogs and
+/// menus.
+pub const POPUP_LAYER: usize = 5;
+
 /// Appearance › Compact mode, set from the settings.
 pub fn set_compact(compact: bool) {
     COMPACT.store(compact, std::sync::atomic::Ordering::Relaxed);

@@ -154,7 +154,7 @@ impl History {
                     .children(rows),
             ),
         )
-        .with_priority(1)
+        .with_priority(crate::ui::common::POPUP_LAYER + 1)
     }
 }
 
