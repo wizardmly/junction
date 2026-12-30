@@ -20,47 +20,64 @@ use crate::domain::imports::{self, ImportStyle};
 
 /// One Alt+Enter item and its edit.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CreateFunction {
-    /// `Create function 'load'`, `Create member function 'Repo.load'`.
+pub struct FromUsage {
+    /// `Create function 'load'`, `Create local variable 'count'`.
     pub title: String,
-    /// The file the function goes into, relative to the root.
+    /// The file the declaration goes into, relative to the root.
     pub path: String,
     /// Replaced in that file.
     pub range: Range<usize>,
     pub replacement: String,
-    /// The `TODO(...)` within `replacement`, to select.
-    pub body: Range<usize>,
-    /// Classes the signature names that the file must import.
+    /// What to select within `replacement`.
+    pub selection: Range<usize>,
+    /// Classes the declaration names that the file must import.
     pub imports: Vec<String>,
     /// The class of another file it goes into, to place it again in the
     /// file's text as it is when applied.
-    pub into: Option<IntoClass>,
+    pub(super) into: Option<IntoClass>,
 }
 
-/// A class of another file, and the function written into it.
+/// A class of another file, and what is written into it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct IntoClass {
-    class: String,
-    line: u32,
-    companion: bool,
-    signature: Signature,
+pub(super) struct IntoClass {
+    pub(super) class: String,
+    pub(super) line: u32,
+    pub(super) companion: bool,
+    pub(super) declared: Declared,
 }
 
-impl CreateFunction {
+/// What a class gets.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Declared {
+    Function(Signature),
+    /// `val count: Int`, and what of it to select.
+    Property(String, String),
+}
+
+impl FromUsage {
     /// The item for `source`, the target file's text now: it may have
     /// changed since the list was shown (unsaved edits saved). None when
-    /// the class is no longer there.
-    pub fn placed_in(&self, source: &str) -> Option<CreateFunction> {
-        let into = self.into.as_ref()?;
-        let (range, replacement) = into_class(source, into.line, &into.class, into.companion, &into.signature)?;
-        let body = body_in(&replacement)?;
-        Some(CreateFunction { range, replacement, body, ..self.clone() })
+    /// the class is no longer there; unchanged for the file of the call.
+    pub fn placed_in(&self, source: &str) -> Option<FromUsage> {
+        let Some(into) = self.into.as_ref() else { return Some(self.clone()) };
+        let (range, replacement) = into_class(source, into)?;
+        let selection = selected(&replacement, into.declared.selected())?;
+        Some(FromUsage { range, replacement, selection, ..self.clone() })
+    }
+}
+
+impl Declared {
+    fn selected(&self) -> &str {
+        match self {
+            Declared::Function(_) => cf::BODY,
+            Declared::Property(_, selected) => selected,
+        }
     }
 }
 
 /// The new function's signature, wherever it goes.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Signature {
+pub(super) struct Signature {
     name: String,
     parameters: Vec<(String, String)>,
     returns: Option<String>,
@@ -97,7 +114,7 @@ fn call_at<'t>(root: Node<'t>, text: &str, offset: usize) -> Option<Call<'t>> {
     Some(Call { name: call.name, start: call.start, node, receiver })
 }
 
-fn child<'t>(node: Node<'t>, kind: &str) -> Option<Node<'t>> {
+pub(super) fn child<'t>(node: Node<'t>, kind: &str) -> Option<Node<'t>> {
     let mut cursor = node.walk();
     node.children(&mut cursor).find(|c| c.kind() == kind)
 }
@@ -135,15 +152,15 @@ fn arguments(call: Node, text: &str) -> Vec<(Option<String>, Range<usize>)> {
     out
 }
 
-struct Types<'a> {
-    index: &'a ProjectIndex,
-    text: &'a str,
-    imports: Vec<String>,
+pub(super) struct Types<'a> {
+    pub(super) index: &'a ProjectIndex,
+    pub(super) text: &'a str,
+    pub(super) imports: Vec<String>,
 }
 
 impl Types<'_> {
     /// The type of the expression at `range`, `Any` when it can't be told.
-    fn of(&mut self, range: Range<usize>) -> String {
+    pub(super) fn of(&mut self, range: Range<usize>) -> String {
         let value = &self.text[range.clone()];
         if value == "null" {
             return "Any?".to_owned();
@@ -173,7 +190,7 @@ impl Types<'_> {
 
     /// The type the value of `node` is expected to have; None for a
     /// statement whose value goes unused.
-    fn expected(&mut self, node: Node) -> Option<String> {
+    pub(super) fn expected(&mut self, node: Node) -> Option<String> {
         let text = self.text;
         let parent = node.parent()?;
         let any = || Some("Any".to_owned());
@@ -249,29 +266,32 @@ impl Types<'_> {
     }
 }
 
-fn read(index: &ProjectIndex, file: &str) -> Option<String> {
+pub(super) fn read(index: &ProjectIndex, file: &str) -> Option<String> {
     let full = if ProjectIndex::is_external(file) { PathBuf::from(file) } else { index.root.join(file) };
     std::fs::read_to_string(full).ok()
 }
 
-/// Whether a plain call of `name` in the file at `path` resolves.
-fn resolves(index: &ProjectIndex, path: &str, text: &str, call: &Call) -> bool {
-    let name = call.name.as_str();
+/// Whether the plain `name` at `start` (the node `node`) of the file at
+/// `path` resolves.
+pub(super) fn resolves(index: &ProjectIndex, path: &str, text: &str, name: &str, start: usize, node: Node) -> bool {
     let own = symbols::extract(Lang::Kotlin, text);
-    if own.iter().any(|s| s.name == name) || super::locals::visible(Lang::Kotlin, text, call.start).iter().any(|v| v.name == name) {
+    if own.iter().any(|s| s.name == name) || super::locals::visible(Lang::Kotlin, text, start).iter().any(|v| v.name == name) {
         return true;
     }
     let header = imports::header(text);
     if header.imports.iter().any(|(n, _)| n == name) {
         return true;
     }
-    let types = super::implicit_receivers::classes(index, Lang::Kotlin, text, call.start);
+    let types = super::implicit_receivers::classes(index, Lang::Kotlin, text, start);
     let types: Vec<&str> = types.iter().map(|t| t.rsplit('.').next().unwrap_or(t)).collect();
-    let in_lambda = std::iter::successors(Some(call.node), |n| n.parent()).any(|n| n.kind() == "lambda_literal");
+    let in_lambda = std::iter::successors(Some(node), |n| n.parent()).any(|n| n.kind() == "lambda_literal");
     let imported: Vec<String> = header.imports.iter().map(|(_, q)| q.clone()).chain(header.wildcards.iter().map(|w| format!("{w}.*"))).collect();
     let implicit = imports::implicit_packages(ImportStyle::Kotlin);
     let package = (!header.package.is_empty()).then_some(header.package.as_str());
     index.symbols_named(name).any(|(file, entry, s)| {
+        if s.kind.is_type() {
+            return true;
+        }
         if !matches!(s.kind, SymbolKind::Function | SymbolKind::Method | SymbolKind::Property | SymbolKind::Field) {
             return false;
         }
@@ -292,7 +312,7 @@ fn resolves(index: &ProjectIndex, path: &str, text: &str, call: &Call) -> bool {
 /// The declaration `node` is in that a new function follows: a member of
 /// a class (or anonymous object) body, else a top-level one. Says whether
 /// it is in a class.
-fn enclosing_declaration(node: Node) -> (Node, bool) {
+pub(super) fn enclosing_declaration(node: Node) -> (Node, bool) {
     let mut at = node;
     while let Some(parent) = at.parent() {
         match parent.kind() {
@@ -306,7 +326,7 @@ fn enclosing_declaration(node: Node) -> (Node, bool) {
     (at, false)
 }
 
-fn line_indent(text: &str, at: usize) -> &str {
+pub(super) fn line_indent(text: &str, at: usize) -> &str {
     let start = text[..at].rfind('\n').map_or(0, |i| i + 1);
     let line = &text[start..];
     &line[..line.len() - line.trim_start_matches([' ', '\t']).len()]
@@ -332,9 +352,12 @@ fn after_caller(text: &str, call: &Call, signature: &Signature, receiver: Option
     (at..at, format!("\n\n{indent}{function}"), in_class)
 }
 
-/// The edit writing the function at the end of the body of the class
-/// declared at `line` of `source`, or of its companion object.
-fn into_class(source: &str, line: u32, name: &str, companion: bool, signature: &Signature) -> Option<(Range<usize>, String)> {
+/// The edit writing into the body of the class, or of its companion
+/// object: a function at its end, a property after the last one (else
+/// first).
+pub(super) fn into_class(source: &str, into: &IntoClass) -> Option<(Range<usize>, String)> {
+    let IntoClass { class: name, line, companion, declared } = into;
+    let (line, companion) = (*line, *companion);
     let tree = symbols::parse(Lang::Kotlin, source)?;
     // The one of that name nearest the line it was indexed at.
     let mut stack = vec![tree.root_node()];
@@ -356,7 +379,7 @@ fn into_class(source: &str, line: u32, name: &str, companion: bool, signature: &
     let indent = line_indent(source, class.start_byte()).to_owned();
     let body = child(class, "class_body").or_else(|| child(class, "enum_class_body"));
     let companion_object = body.and_then(|b| child(b, "companion_object"));
-    // Where to write, the indentation there, and what surrounds the function.
+    // Where to write, the indentation there, and what surrounds the declaration.
     let (body, indent, wrap) = match companion_object.filter(|_| companion) {
         Some(c) => (child(c, "class_body"), line_indent(source, c.start_byte()).to_owned(), false),
         None if companion => (body, indent, true),
@@ -364,14 +387,36 @@ fn into_class(source: &str, line: u32, name: &str, companion: bool, signature: &
     };
     let inner = format!("{indent}{unit}");
     let member = if wrap { format!("{inner}{unit}") } else { inner.clone() };
-    let function = cf::declaration(&cf::Declaration { private: false, receiver: None, name: &signature.name, parameters: &signature.parameters, returns: signature.returns.as_deref() }, &member, &unit);
-    let block = if wrap { format!("{inner}companion object {{\n{member}{function}\n{inner}}}") } else { format!("{inner}{function}") };
+    let written = match declared {
+        Declared::Function(s) => cf::declaration(&cf::Declaration { private: false, receiver: None, name: &s.name, parameters: &s.parameters, returns: s.returns.as_deref() }, &member, &unit),
+        Declared::Property(text, _) => text.clone(),
+    };
+    let block = if wrap { format!("{inner}companion object {{\n{member}{written}\n{inner}}}") } else { format!("{inner}{written}") };
     let Some(body) = body else {
         // `class Repo` or `companion object` without a body.
         let owner = companion_object.filter(|_| companion).unwrap_or(class);
         let at = owner.end_byte();
         return Some((at..at, format!(" {{\n{block}\n{indent}}}")));
     };
+    // A property goes with the others.
+    if matches!(declared, Declared::Property(..)) && !wrap && body.kind() == "class_body" {
+        let mut cursor = body.walk();
+        let members: Vec<Node> = body.named_children(&mut cursor).filter(|c| !c.kind().ends_with("comment")).collect();
+        let last = members.iter().rposition(|c| c.kind() == "property_declaration");
+        // Its getter and setter are its siblings.
+        let last = last.map(|i| members[i + 1..].iter().take_while(|c| matches!(c.kind(), "getter" | "setter")).last().copied().unwrap_or(members[i]));
+        if let Some(last) = last {
+            let end = last.end_byte();
+            let rest = source[end..].lines().next().unwrap_or("");
+            let at = if rest.trim_start().starts_with("//") { end + rest.len() } else { end };
+            return Some((at..at, format!("\n{block}")));
+        }
+        if let Some(first) = members.first() {
+            let at = body.start_byte() + 1;
+            let gap = if source[at..first.start_byte()].contains('\n') { "" } else { "\n" };
+            return Some((at..at, format!("\n{block}\n{gap}")));
+        }
+    }
     let close = body.end_byte().checked_sub(1).filter(|c| source[*c..].starts_with('}'))?;
     let end = source[..close].trim_end().len();
     let empty = source[..end].ends_with('{');
@@ -396,21 +441,21 @@ fn into_class(source: &str, line: u32, name: &str, companion: bool, signature: &
     Some((end..close, format!("{semicolon}{gap}{block}\n{indent}")))
 }
 
-fn body_in(replacement: &str) -> Option<Range<usize>> {
-    replacement.find(cf::BODY).map(|start| start..start + cf::BODY.len())
+pub(super) fn selected(replacement: &str, what: &str) -> Option<Range<usize>> {
+    replacement.rfind(what).map(|start| start..start + what.len())
 }
 
-fn item(title: String, path: &str, range: Range<usize>, replacement: String, imports: Vec<String>) -> Option<CreateFunction> {
-    let body = body_in(&replacement)?;
-    Some(CreateFunction { title, path: path.to_owned(), range, replacement, body, imports, into: None })
+pub(super) fn item(title: String, path: &str, range: Range<usize>, replacement: String, select: &str, imports: Vec<String>) -> Option<FromUsage> {
+    let selection = selected(&replacement, select)?;
+    Some(FromUsage { title, path: path.to_owned(), range, replacement, selection, imports, into: None })
 }
 
-/// The imports the signature needs in the file `target`, which is not the
+/// The imports `types` need in the file `target`, which is not the
 /// caller's: the ones the caller has for the names, and the rest by name.
-fn imports_for(index: &ProjectIndex, caller: &str, target: &str, signature: &Signature) -> Vec<String> {
+pub(super) fn imports_for<'a>(index: &ProjectIndex, caller: &str, target: &str, types: impl Iterator<Item = &'a String>) -> Vec<String> {
     let header = imports::header(caller);
     let mut out: Vec<String> = Vec::new();
-    for ty in signature.types() {
+    for ty in types {
         let words = ty.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '.').filter(|w| w.starts_with(char::is_uppercase));
         for word in words {
             if let Some((_, q)) = header.imports.iter().find(|(n, _)| n == word) {
@@ -425,11 +470,11 @@ fn imports_for(index: &ProjectIndex, caller: &str, target: &str, signature: &Sig
 }
 
 /// The items for the call at `offset` of the Kotlin file at `path`.
-pub fn candidates(index: &ProjectIndex, path: &str, text: &str, offset: usize) -> Vec<CreateFunction> {
+pub fn candidates(index: &ProjectIndex, path: &str, text: &str, offset: usize) -> Vec<FromUsage> {
     found(index, path, text, offset).unwrap_or_default()
 }
 
-fn found(index: &ProjectIndex, path: &str, text: &str, offset: usize) -> Option<Vec<CreateFunction>> {
+fn found(index: &ProjectIndex, path: &str, text: &str, offset: usize) -> Option<Vec<FromUsage>> {
     // Cheap: most carets aren't on a call.
     crate::domain::import_function::call_at(text, offset)?;
     let tree = symbols::parse(Lang::Kotlin, text)?;
@@ -438,59 +483,26 @@ fn found(index: &ProjectIndex, path: &str, text: &str, offset: usize) -> Option<
         return None;
     }
 
-    // What the call is on: `this`, a class by name, or a value's type.
-    let mut receiver: Option<String> = None;
-    let mut by_name = false;
-    let mut own_class = false;
-    if let Some(on) = call.receiver {
-        let written = &text[on.byte_range()];
-        let a_class = written.rsplit('.').next().is_some_and(|w| w.starts_with(char::is_uppercase))
-            && written.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.')
-            && !super::locals::visible(Lang::Kotlin, text, call.start).iter().any(|v| v.name == written);
-        if written == "this" {
-            own_class = true;
-        } else if a_class && index.symbols_named(written.rsplit('.').next()?).any(|(_, _, s)| s.kind.is_type()) {
-            by_name = true;
-            receiver = Some(written.to_owned());
-        } else {
-            let mut ty = kotlin_types::receiver_type(index, text, call.start)?;
-            if text[on.end_byte()..call.start].trim_start().starts_with("?.") {
-                ty = ty.trim_end_matches('?').to_owned();
-            }
-            if !kotlin_types::is_complete(&ty) {
-                return None;
-            }
-            receiver = Some(ty);
-        }
-    }
-
+    let on = match call.receiver {
+        Some(on) => Some(receiver(index, text, call.start, on)?),
+        None => None,
+    };
+    let own_class = matches!(on, Some(Receiver::This));
     // It must not resolve.
-    match &receiver {
-        None => {
-            if resolves(index, path, text, &call) {
+    let (receiver, by_name) = match on {
+        None | Some(Receiver::This) => {
+            if resolves(index, path, text, &call.name, call.start, call.node) {
                 return None;
             }
+            (None, false)
         }
-        Some(ty) => {
-            let class = kotlin_types::class_name(ty);
-            let class = class.rsplit('.').next()?.to_owned();
-            let chain: Vec<String> = std::iter::once(class.clone()).chain(super::special::super_chain(index, std::slice::from_ref(&class))).chain(["Any".to_owned()]).collect();
-            let taken = index.symbols_named(&call.name).any(|(file, _, s)| {
-                let owner = s.container.as_deref().and_then(|c| c.rsplit(['.', ':']).next());
-                match owner {
-                    Some(owner) => chain.iter().any(|t| t == owner) || by_name && owner == "Companion",
-                    None => s.supers.iter().any(|x| x.strip_prefix(symbols::EXTENDS).is_some_and(|x| chain.iter().any(|t| t == x))) && (file == path || read(index, file).is_some_and(|source| {
-                        let pkg = imports::header(&source).package;
-                        let header = imports::header(text);
-                        let imported: Vec<String> = header.imports.iter().map(|(_, q)| q.clone()).chain(header.wildcards.iter().map(|w| format!("{w}.*"))).collect();
-                        imports::is_callable_visible(&format!("{pkg}.{}", call.name), Some(&header.package), &imported, &imports::implicit_packages(ImportStyle::Kotlin))
-                    })),
-                }
-            });
-            if taken {
-                return None;
-            }
-        }
+        Some(Receiver::Class(ty)) => (Some(ty), true),
+        Some(Receiver::Value(ty)) => (Some(ty), false),
+    };
+    if let Some(ty) = &receiver
+        && member_taken(index, path, text, &call.name, ty, by_name)
+    {
+        return None;
     }
 
     // The signature.
@@ -508,45 +520,28 @@ fn found(index: &ProjectIndex, path: &str, text: &str, offset: usize) -> Option<
     let mut out = Vec::new();
     let Some(ty) = receiver else {
         let (range, replacement, _) = after_caller(text, &call, &signature, None);
-        let title = match own_class.then(|| class_around(&call)).flatten() {
+        let title = match own_class.then(|| class_around(call.node)).flatten() {
             Some(class) => format!("Create member function '{}.{name}'", &text[class.byte_range()]),
             None => format!("Create function '{name}'"),
         };
-        out.extend(item(title, path, range, replacement, needed));
+        out.extend(item(title, path, range, replacement, cf::BODY, needed));
         return Some(out);
     };
 
     let class = kotlin_types::class_name(&ty);
     let class = class.rsplit('.').next()?;
-    // The project's own Kotlin class of that name; the caller's package or
-    // imports pick among several.
-    let declared: Vec<(&str, u32, bool)> = index
-        .symbols_named(class)
-        .filter(|(file, entry, s)| s.kind.is_type() && entry.lang == Lang::Kotlin && !ProjectIndex::is_external(file))
-        .map(|(file, _, s)| (file, s.line, s.detail.as_deref() == Some("object")))
-        .collect();
-    let header = imports::header(text);
-    let declared = if declared.len() > 1 {
-        declared.into_iter().find(|(file, ..)| {
-            read(index, file).is_some_and(|source| {
-                let pkg = imports::header(&source).package;
-                pkg == header.package || header.imports.iter().any(|(n, q)| n == class && *q == format!("{pkg}.{class}"))
-            })
-        })
-    } else {
-        declared.first().copied()
-    };
+    let declared = project_class(index, text, class);
     if let Some((file, line, object)) = declared {
         let same = file == path;
         let source = if same { Some(text.to_owned()) } else { read(index, file) };
         if let Some(source) = source {
             let companion = by_name && !object;
-            if let Some((range, replacement)) = into_class(&source, line, class, companion, &signature) {
+            let into = IntoClass { class: class.to_owned(), line, companion, declared: Declared::Function(signature.clone()) };
+            if let Some((range, replacement)) = into_class(&source, &into) {
                 let companion = if companion { ".Companion" } else { "" };
-                let imports = if same { needed.clone() } else { imports_for(index, text, &source, &signature) };
+                let imports = if same { needed.clone() } else { imports_for(index, text, &source, signature.types()) };
                 let title = format!("Create member function '{class}{companion}.{name}'");
-                let into = (!same).then(|| IntoClass { class: class.to_owned(), line, companion: !companion.is_empty(), signature: signature.clone() });
-                out.extend(item(title, file, range, replacement, imports).map(|c| CreateFunction { into, ..c }));
+                out.extend(item(title, file, range, replacement, cf::BODY, imports).map(|c| FromUsage { into: (!same).then_some(into), ..c }));
             }
         }
     }
@@ -555,14 +550,83 @@ fn found(index: &ProjectIndex, path: &str, text: &str, offset: usize) -> Option<
         let (range, replacement, _) = after_caller(text, &call, &signature, Some(&ty));
         let mut imports = needed;
         imports.extend(kotlin_types::imports(index, ImportStyle::Kotlin, text, &ty));
-        out.extend(item(format!("Create extension function '{class}.{name}'"), path, range, replacement, imports));
+        out.extend(item(format!("Create extension function '{class}.{name}'"), path, range, replacement, cf::BODY, imports));
     }
     Some(out)
 }
 
-/// The name of the class around the call.
-fn class_around<'t>(call: &Call<'t>) -> Option<Node<'t>> {
-    std::iter::successors(Some(call.node), |n| n.parent()).find(|n| matches!(n.kind(), "class_declaration" | "object_declaration")).and_then(|c| child(c, "type_identifier"))
+/// What a name is looked up on.
+pub(super) enum Receiver {
+    This,
+    /// A class named (`Repo.load()`), as written.
+    Class(String),
+    /// A value of this type.
+    Value(String),
+}
+
+/// What `on`, before the name at `start`, is; None when its type isn't
+/// known.
+pub(super) fn receiver(index: &ProjectIndex, text: &str, start: usize, on: Node) -> Option<Receiver> {
+    let written = &text[on.byte_range()];
+    if written == "this" {
+        return Some(Receiver::This);
+    }
+    let a_class = written.rsplit('.').next().is_some_and(|w| w.starts_with(char::is_uppercase))
+        && written.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.')
+        && !super::locals::visible(Lang::Kotlin, text, start).iter().any(|v| v.name == written);
+    if a_class && index.symbols_named(written.rsplit('.').next()?).any(|(_, _, s)| s.kind.is_type()) {
+        return Some(Receiver::Class(written.to_owned()));
+    }
+    let mut ty = kotlin_types::receiver_type(index, text, start)?;
+    if text[on.end_byte()..start].trim_start().starts_with("?.") {
+        ty = ty.trim_end_matches('?').to_owned();
+    }
+    kotlin_types::is_complete(&ty).then_some(Receiver::Value(ty))
+}
+
+/// Whether the type `ty`, or one above it, already has a member or a
+/// visible extension called `name`.
+pub(super) fn member_taken(index: &ProjectIndex, path: &str, text: &str, name: &str, ty: &str, by_name: bool) -> bool {
+    let class = kotlin_types::class_name(ty);
+    let class = class.rsplit('.').next().unwrap_or_default().to_owned();
+    let chain: Vec<String> = std::iter::once(class.clone()).chain(super::special::super_chain(index, std::slice::from_ref(&class))).chain(["Any".to_owned()]).collect();
+    index.symbols_named(name).any(|(file, _, s)| {
+        let owner = s.container.as_deref().and_then(|c| c.rsplit(['.', ':']).next());
+        match owner {
+            Some(owner) => chain.iter().any(|t| t == owner) || by_name && owner == "Companion",
+            None => s.supers.iter().any(|x| x.strip_prefix(symbols::EXTENDS).is_some_and(|x| chain.iter().any(|t| t == x))) && (file == path || read(index, file).is_some_and(|source| {
+                let pkg = imports::header(&source).package;
+                let header = imports::header(text);
+                let imported: Vec<String> = header.imports.iter().map(|(_, q)| q.clone()).chain(header.wildcards.iter().map(|w| format!("{w}.*"))).collect();
+                imports::is_callable_visible(&format!("{pkg}.{name}"), Some(&header.package), &imported, &imports::implicit_packages(ImportStyle::Kotlin))
+            })),
+        }
+    })
+}
+
+/// The project's own Kotlin class of that name: its file, line and whether
+/// it is an `object`. The package or imports of `text` pick among several.
+pub(super) fn project_class<'a>(index: &'a ProjectIndex, text: &str, class: &str) -> Option<(&'a str, u32, bool)> {
+    let declared: Vec<(&str, u32, bool)> = index
+        .symbols_named(class)
+        .filter(|(file, entry, s)| s.kind.is_type() && entry.lang == Lang::Kotlin && !ProjectIndex::is_external(file))
+        .map(|(file, _, s)| (file, s.line, s.detail.as_deref() == Some("object")))
+        .collect();
+    if declared.len() <= 1 {
+        return declared.first().copied();
+    }
+    let header = imports::header(text);
+    declared.into_iter().find(|(file, ..)| {
+        read(index, file).is_some_and(|source| {
+            let pkg = imports::header(&source).package;
+            pkg == header.package || header.imports.iter().any(|(n, q)| n == class && *q == format!("{pkg}.{class}"))
+        })
+    })
+}
+
+/// The name of the class around `node`.
+pub(super) fn class_around(node: Node) -> Option<Node> {
+    std::iter::successors(Some(node), |n| n.parent()).find(|n| matches!(n.kind(), "class_declaration" | "object_declaration")).and_then(|c| child(c, "type_identifier"))
 }
 
 #[cfg(test)]
@@ -598,7 +662,7 @@ mod tests {
         let new = found.get(item).map_or_else(String::new, |c| {
             let mut text = std::fs::read_to_string(dir.join(&c.path)).unwrap();
             text.replace_range(c.range.clone(), &c.replacement);
-            assert_eq!(&c.replacement[c.body.clone()], cf::BODY);
+            assert_eq!(&c.replacement[c.selection.clone()], cf::BODY);
             c.imports.iter().map(|i| format!("+{i}\n")).collect::<String>() + &text
         });
         std::fs::remove_dir_all(dir).ok();
