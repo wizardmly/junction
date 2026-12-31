@@ -451,6 +451,8 @@ impl KeymapPage {
                     .label(current)
                     .dropdown_caret(true)
                     .dropdown_menu(move |mut menu, _, _| {
+                        // A combo box's popup is at least as wide as it.
+                        menu = menu.min_w(px(260.));
                         for (name, label) in labels.iter() {
                             let (pick, name) = (pick.clone(), name.clone());
                             menu = menu.item(PopupMenuItem::new(label.clone()).checked(*name == chosen).on_click(move |_, _, cx| {
