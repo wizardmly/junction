@@ -56,6 +56,7 @@ impl FileEditor {
             return Some((super::fixes::offset_of(text, problem.start)..super::fixes::offset_of(text, problem.end), Choice::Fix(fix.clone())));
         }
         match problem.origin {
+            Origin::Unused => Some((offset..offset, Choice::OptimizeImports)),
             Origin::Inspection => self.layout_fixes(text, offset, cx).into_iter().next().map(|fix| (fix.edit.range.clone(), Choice::LayoutFix(fix))),
             Origin::Deprecated => {
                 let classes = |n: &str| self.class_texts(n, false, cx);

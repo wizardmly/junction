@@ -32,6 +32,7 @@ mod problems;
 mod test_marks;
 mod caret_usages;
 mod deprecated;
+mod unused_imports;
 mod reference_colors;
 mod todo_marks;
 mod usages_in_file;
@@ -612,6 +613,7 @@ pub struct FileEditor {
     braces: brace_match::BraceHighlight,
     reference_colors: reference_colors::ReferenceColors,
     deprecated: deprecated::DeprecatedUses,
+    unused_imports: unused_imports::UnusedImports,
     todos: todo_marks::TodoMarks,
     stripe_lens: stripe_lens::StripeLens,
     /// Where F2 left the caret with a problem's description showing.
@@ -1245,6 +1247,7 @@ impl FileEditor {
             braces: Default::default(),
             reference_colors: Default::default(),
             deprecated: Default::default(),
+            unused_imports: Default::default(),
             todos: Default::default(),
             stripe_lens: Default::default(),
             error_popup_at: None,
@@ -1751,8 +1754,8 @@ impl FileEditor {
             cursor.min(edit.range.start)
         };
         self.state.update(cx, |state, cx| {
-            state.set_selected_range(edit.range.clone(), cx);
-            state.replace(&edit.text, window, cx);
+            // Not selected first: Undo leaves the caret, not the block.
+            state.edit_range(edit.range.clone(), edit.text.clone(), window, cx);
             state.set_selected_range(cursor..cursor, cx);
         });
         let notice = match (edit.removed, edit.added) {
@@ -3632,8 +3635,8 @@ impl FileEditor {
         }
         let cursor = if cursor >= edit.range.end { cursor + edit.text.len() - edit.range.len() } else { cursor };
         self.state.update(cx, |state, cx| {
-            state.set_selected_range(edit.range.clone(), cx);
-            state.replace(&edit.text, window, cx);
+            // Not selected first: Undo leaves the caret, not the block.
+            state.edit_range(edit.range.clone(), edit.text.clone(), window, cx);
             state.set_selected_range(cursor..cursor, cx);
         });
     }

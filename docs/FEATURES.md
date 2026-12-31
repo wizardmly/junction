@@ -729,6 +729,7 @@ Linux 实测（Xvfb，示例 Gradle 项目）：类 `Calc` 改为 `Calculator`�
 | 按 IntelliJ 默认代码风格排序：Kotlin 为其他、`java.*`、`javax.*`、`kotlin.*`、别名导入，组间不空行；Java 为其他，空行，`javax.*` 与 `java.*`，空行，`import static` | ✅ |
 | 结果用提示显示：“Removed 3 unused imports”、“Rearranged imports”、“Unused imports not found” | ✅ |
 | Project 窗口对目录批量优化（2026-10-21，见第 11 节 Project 窗口右键） | ✅ |
+| 编辑器里没用到的 import 置灰（2026-12-31，照 IntelliJ 的 `KotlinUnusedImportInspection`、`UnusedImportInspection` 和 `NOT_USED_ELEMENT_ATTRIBUTES`）：Kotlin / Java 文件里 Optimize Imports 会删的单条 import 整句变灰（深色 #6F737A、浅色 #808080，行尾注释不变），算警告（右上角计数、标记条、Problems、F2），不画波浪线；悬停提示 “Unused import directive” / “Unused import statement”，Alt+Enter 和悬停里有 “Optimize imports”；停止输入 300 毫秒后重新算；`//noinspection UnusedImport` 和 `@file:Suppress("UnusedImport")` 照样生效。顺带：Optimize Imports 撤销后光标回到原处，不再留下整个 import 块的选区。没做：没用到的 `*` 导入、局部变量 / private 成员置灰 | ✅ Linux 实测（深色），Windows 需真机验证 |
 | Settings › Editor › Auto Import 页（2026-10-22）：Java、Kotlin 各一个 “Optimize imports on the fly”（默认关，同 IntelliJ）；勾上后 Ctrl+S 保存时静默删未用的 import 并排序，光标在 import 块里（正在写 import）时不动；IntelliJ 是编辑过程中随高亮完成就做，这里改在保存时做，切标签等自动保存不触发 | ✅ |
 | import 块里的注释（2026-10-22，照 IntelliJ 的 `ImportHelper`）：写在 import 行尾的注释跟着这行 import 一起排序（import 被删时注释一起删）；夹在 import 之间的整行注释（含多行 `/* */`）移到排好的 import 后面 | ✅ |
 
