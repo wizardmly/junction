@@ -163,6 +163,11 @@ impl SdkManagerView {
         }
     }
 
+    /// Whether Apply would install or delete packages.
+    pub fn modified(&self) -> bool {
+        !self.plan().is_empty()
+    }
+
     /// Apply: Confirm Change, the licenses to accept, then the installer.
     pub fn apply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let plan = self.plan();
