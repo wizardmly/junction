@@ -403,18 +403,50 @@ pub fn optimize_with(style: ImportStyle, text: &str, stars: &StarImports) -> Opt
     Some(ImportsEdit { range, text: out, removed, added })
 }
 
+/// The unused imports' statements: where each one is (bytes of `text`,
+/// without its indentation and a comment after it) and its path.
+pub fn unused_import_statements(style: ImportStyle, text: &str) -> Vec<(std::ops::Range<usize>, String)> {
+    let unused = unused_imports(style, text);
+    let mut lines = text.split_inclusive('\n').enumerate();
+    let mut at = 0;
+    unused
+        .into_iter()
+        .filter_map(|(line, path)| {
+            for (i, raw) in lines.by_ref() {
+                let start = at;
+                at += raw.len();
+                if i == line as usize {
+                    let indent = raw.len() - raw.trim_start().len();
+                    let end = raw.find("//").into_iter().chain(raw.find("/*")).min().unwrap_or(raw.len());
+                    let len = raw[indent..end].trim_end().len();
+                    return Some((start + indent..start + indent + len, path));
+                }
+            }
+            None
+        })
+        .collect()
+}
+
 /// Inspect Code's unused imports: the imports Optimize Imports drops
 /// (unused, duplicated, of the file's own package or `java.lang`), each
 /// with its 0-based line and path.
 pub fn unused_imports(style: ImportStyle, text: &str) -> Vec<(u32, String)> {
     let mut package = None;
     let mut imports = Vec::new();
+    // `//noinspection UnusedImport` keeps the import under it.
+    let mut suppressed = false;
     for (line, raw) in text.lines().enumerate() {
         let trimmed = raw.trim();
+        // The whole file's: `@file:Suppress("UnusedImport")`.
+        if trimmed.starts_with("@file:Suppress") && (trimmed.contains("\"UnusedImport\"") || trimmed.contains("\"unused\"")) {
+            return Vec::new();
+        }
         if trimmed.starts_with("import ") {
-            if let Some(import) = parse_import(trimmed) {
+            if let Some(import) = parse_import(trimmed).filter(|_| !std::mem::take(&mut suppressed)) {
                 imports.push((line as u32, import));
             }
+        } else if trimmed.starts_with("//noinspection ") {
+            suppressed = trimmed.contains("UnusedImport");
         } else if let Some(p) = trimmed.strip_prefix("package ") {
             package = Some(p.trim_end_matches(';').trim());
         } else if !(trimmed.is_empty() || trimmed.starts_with("//") || trimmed.starts_with("/*") || trimmed.starts_with('*') || trimmed.starts_with('@')) {
@@ -594,6 +626,15 @@ mod tests {
         let mut out = text.to_owned();
         out.replace_range(edit.range, &edit.text);
         out
+    }
+
+    #[test]
+    fn finds_unused_import_statements() {
+        let java = "package a;\r\nimport java.util.List; // 见下\r\n  import java.util.Map;\r\n//noinspection UnusedImport\r\nimport java.util.Set;\r\nimport java.io.File;\r\nclass C { File f; }\r\n";
+        let found = unused_import_statements(ImportStyle::Java, java);
+        assert_eq!(found.iter().map(|(range, path)| (&java[range.clone()], path.as_str())).collect::<Vec<_>>(), vec![("import java.util.List;", "java.util.List"), ("import java.util.Map;", "java.util.Map")]);
+        let kt = "@file:Suppress(\"UnusedImport\")\n\nimport a.B\n";
+        assert!(unused_import_statements(ImportStyle::Kotlin, kt).is_empty());
     }
 
     #[test]

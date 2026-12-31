@@ -17,7 +17,7 @@ use crate::index::kotlin_reference_colors::Colored;
 use crate::index::service::IndexEvent;
 
 /// IntelliJ's autoreparse delay.
-const DELAY: Duration = Duration::from_millis(300);
+pub(super) const DELAY: Duration = Duration::from_millis(300);
 /// Bigger files are only colored by how they are written.
 const MAX_TEXT: usize = 256 * 1024;
 
@@ -63,6 +63,8 @@ impl FileEditor {
     /// Finds the colors of the text as it is now.
     pub(super) fn update_reference_colors(&mut self, typing: bool, cx: &mut Context<Self>) {
         let Some(index) = self.code_index.clone().filter(|_| self.has_reference_colors()) else { return };
+        // Before the colors, so that an unused import's gray wins over them.
+        self.update_unused_imports(typing, cx);
         let text = self.state.read(cx).text().clone();
         let colors = &mut self.reference_colors;
         colors.dark = cx.theme().is_dark();

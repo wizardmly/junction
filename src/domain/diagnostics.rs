@@ -19,6 +19,8 @@ pub enum Origin {
     Inspection,
     /// Kotlin code using what is deprecated, struck through.
     Deprecated,
+    /// A Kotlin or Java import nothing uses, grayed.
+    Unused,
     /// The file's language server (`textDocument/publishDiagnostics`).
     Server,
 }
