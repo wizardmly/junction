@@ -8,15 +8,16 @@
 //! the right. Gradle configurations (+ › Gradle) run a line of tasks and
 //! arguments in a build instead, JUnit ones (+ › JUnit) a module's unit
 //! tests: all in a package, a class or a method, and Android Instrumented
-//! Tests ones its `androidTest` tests on the connected devices. OK saves them for the
-//! project.
+//! Tests ones its `androidTest` tests on the connected devices. OK, Apply and Run
+//! save them for the project.
 
 use std::path::PathBuf;
 
 use gpui_kit::component::{
     Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex,
-    button::Button,
+    button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
+    dialog::{DialogAction, DialogClose, DialogFooter},
     input::{Input, InputEvent, InputState},
     menu::{DropdownMenu as _, PopupMenuItem},
     v_flex,
@@ -33,7 +34,7 @@ use crate::ui::common::tool_button;
 use crate::ui::dialogs;
 
 /// A configuration being edited, and the build it belongs to.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct Draft {
     root: PathBuf,
     saved: SavedRunConfiguration,
@@ -80,6 +81,8 @@ impl ConfigType {
 
 pub struct RunConfigView {
     drafts: Vec<Draft>,
+    /// The configurations as last saved: Apply is for what differs.
+    applied: Vec<Draft>,
     selected: Option<usize>,
     /// The project's Gradle builds.
     roots: Vec<PathBuf>,
@@ -157,7 +160,13 @@ impl RunConfigView {
 
     /// The fields' text into the selected configuration.
     fn store_fields(&mut self, cx: &mut Context<Self>) {
-        let Some(d) = self.selected.and_then(|i| self.drafts.get_mut(i)) else { return };
+        let Some(ix) = self.selected.filter(|&i| i < self.drafts.len()) else { return };
+        let mut draft = self.drafts[ix].clone();
+        self.fields_into(&mut draft, cx);
+        self.drafts[ix] = draft;
+    }
+
+    fn fields_into(&self, d: &mut Draft, cx: &App) {
         d.saved.name = self.name.read(cx).value().trim().to_owned();
         d.saved.options.flags = self.flags.read(cx).value().trim().to_owned();
         if let Some(run) = &mut d.saved.gradle {
@@ -220,6 +229,15 @@ impl RunConfigView {
         self.drafts.push(draft);
         self.selected = Some(self.drafts.len() - 1);
         self.load_fields(window, cx);
+        // The new one's name is selected, for typing over (after the + menu
+        // gives the focus back).
+        let name = self.name.clone();
+        window.defer(cx, move |window, cx| {
+            name.update(cx, |s, cx| {
+                s.focus(window, cx);
+                s.select_all(window, cx);
+            })
+        });
         cx.notify();
     }
 
@@ -508,7 +526,21 @@ impl RunConfigView {
         activity_missing.then(|| "Activity not specified".into())
     }
 
-    /// OK: the configurations by build, saved.
+    /// Whether the dialog differs from what is saved.
+    fn modified(&self, cx: &App) -> bool {
+        let mut drafts = self.drafts.clone();
+        if let Some(d) = self.selected.and_then(|i| drafts.get_mut(i)) {
+            self.fields_into(d, cx);
+        }
+        drafts != self.applied
+    }
+
+    /// The selected configuration's build and name.
+    fn picked(&self) -> Option<(PathBuf, String)> {
+        self.selected.and_then(|i| self.drafts.get(i)).map(|d| (d.root.clone(), d.saved.name.clone()))
+    }
+
+    /// OK, Apply and Run: the configurations by build, saved.
     fn save(&mut self, cx: &mut Context<Self>) -> bool {
         if self.problem(cx).is_some() {
             return false;
@@ -521,6 +553,8 @@ impl RunConfigView {
             let list: Vec<SavedRunConfiguration> = self.drafts.iter().filter(|d| d.root == root).map(|d| d.saved.clone()).collect();
             crate::infra::run_config_store::save(&root, &list);
         }
+        self.applied = self.drafts.clone();
+        cx.notify();
         true
     }
 
@@ -805,9 +839,45 @@ impl Render for RunConfigView {
     }
 }
 
+/// `EditConfigurationsDialog`'s buttons: Run, OK, Cancel, Apply.
+fn footer(view: &Entity<RunConfigView>, on_saved: &OnSaved, cx: &App) -> DialogFooter {
+    let v = view.read(cx);
+    let valid = v.problem(cx).is_none();
+    let (can_run, can_apply) = (valid && v.picked().is_some(), valid && v.modified(cx));
+    let run = Button::new("rc-run").label("Run").outline().disabled(!can_run).on_click({
+        let (view, on_saved) = (view.clone(), on_saved.clone());
+        move |_, window, cx| {
+            if !view.update(cx, |v, cx| v.save(cx)) {
+                return;
+            }
+            let picked = view.read(cx).picked();
+            window.close_dialog(cx);
+            on_saved(picked, true, window, cx);
+        }
+    });
+    let apply = Button::new("rc-apply").label("Apply").outline().disabled(!can_apply).on_click({
+        let (view, on_saved) = (view.clone(), on_saved.clone());
+        move |_, window, cx| {
+            if view.update(cx, |v, cx| v.save(cx)) {
+                let picked = view.read(cx).picked();
+                on_saved(picked, false, window, cx);
+            }
+        }
+    });
+    let cancel = DialogClose::new().child(Button::new("cancel").label("Cancel").outline());
+    let ok = DialogAction::new().child(Button::new("ok").label("OK").primary());
+    let apply = div().flex().flex_col().child(apply);
+    let footer = DialogFooter::new().gap_2().child(run);
+    if dialogs::CANCEL_LAST { footer.child(ok).child(cancel).child(apply) } else { footer.child(cancel).child(apply).child(ok) }
+}
+
+/// What `open`'s caller does after OK, Apply or Run: the toolbar picks the
+/// selected configuration (build, name), and Run starts it.
+type OnSaved = std::rc::Rc<dyn Fn(Option<(PathBuf, String)>, bool, &mut Window, &mut App)>;
+
 /// Opens Edit Configurations: the saved configurations, else the default
-/// one per application module; `on_saved` after OK (to pick one again).
-pub fn open(roots: Vec<PathBuf>, modules: Vec<(PathBuf, ModuleInfo)>, devices: Vec<(String, String)>, current: Vec<(PathBuf, SavedRunConfiguration)>, selected: Option<String>, on_saved: impl Fn(&mut Window, &mut App) + 'static, window: &mut Window, cx: &mut App) {
+/// one per application module.
+pub fn open(roots: Vec<PathBuf>, modules: Vec<(PathBuf, ModuleInfo)>, devices: Vec<(String, String)>, current: Vec<(PathBuf, SavedRunConfiguration)>, selected: Option<String>, on_saved: impl Fn(Option<(PathBuf, String)>, bool, &mut Window, &mut App) + 'static, window: &mut Window, cx: &mut App) {
     let view = cx.new(|cx| {
         let name = cx.new(|cx| InputState::new(window, cx).placeholder("Name"));
         let activity = cx.new(|cx| InputState::new(window, cx).placeholder("e.g. .SettingsActivity"));
@@ -822,22 +892,23 @@ pub fn open(roots: Vec<PathBuf>, modules: Vec<(PathBuf, ModuleInfo)>, devices: V
                 cx.notify();
             }
         };
-        let _subscriptions = vec![cx.subscribe(&name, notify), cx.subscribe(&activity, notify), cx.subscribe(&flags, notify), cx.subscribe(&gradle_run, notify), cx.subscribe(&junit_class, notify), cx.subscribe(&junit_method, notify), cx.subscribe(&junit_args, notify)];
+        let _subscriptions = vec![cx.subscribe(&name, notify), cx.subscribe(&junit_package, notify), cx.subscribe(&activity, notify), cx.subscribe(&flags, notify), cx.subscribe(&gradle_run, notify), cx.subscribe(&junit_class, notify), cx.subscribe(&junit_method, notify), cx.subscribe(&junit_args, notify)];
         let drafts: Vec<Draft> = current.into_iter().map(|(root, saved)| Draft { root, saved }).collect();
         let selected_ix = selected.and_then(|n| drafts.iter().position(|d| d.saved.name == n)).or((!drafts.is_empty()).then_some(0));
-        let mut view = RunConfigView { drafts, selected: selected_ix, roots, modules, devices, name, activity, flags, gradle_run, junit_package, junit_args, junit_class, junit_method, before_selected: None, _subscriptions };
+        let mut view = RunConfigView { applied: drafts.clone(), drafts, selected: selected_ix, roots, modules, devices, name, activity, flags, gradle_run, junit_package, junit_args, junit_class, junit_method, before_selected: None, _subscriptions };
         view.load_fields(window, cx);
         view
     });
     let focus = view.read(cx).name.clone();
-    let on_saved = std::rc::Rc::new(on_saved);
-    window.open_dialog(cx, move |dialog, _, _| {
-        let (view_ok, on_saved) = (view.clone(), on_saved.clone());
-        dialog.title("Run/Debug Configurations").w(px(760.)).child(view.clone()).footer(dialogs::footer("OK")).on_ok(move |_, window, cx| {
+    let on_saved: OnSaved = std::rc::Rc::new(on_saved);
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let (view_ok, on_ok) = (view.clone(), on_saved.clone());
+        dialog.title("Run/Debug Configurations").w(px(760.)).child(view.clone()).footer(footer(&view, &on_saved, cx)).on_ok(move |_, window, cx| {
             if !view_ok.update(cx, |v, cx| v.save(cx)) {
                 return false;
             }
-            on_saved(window, cx);
+            let picked = view_ok.read(cx).picked();
+            on_ok(picked, false, window, cx);
             true
         })
     });
