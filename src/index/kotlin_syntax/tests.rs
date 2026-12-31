@@ -386,3 +386,31 @@ fn names_that_take_the_project_to_tell() {
     ];
     assert_eq!(told(text, false), of(&expected));
 }
+
+#[test]
+fn a_typed_name_is_a_types_where_a_type_can_start() {
+    let at = |text: &str| {
+        let end = text.find('^').unwrap();
+        let plain = text.replace('^', "");
+        let start = plain[..end].trim_end_matches(|c: char| c.is_alphanumeric()).len();
+        in_type(&plain, false, start, end)
+    };
+    for text in [
+        "val a: Str^",
+        "val a: List<out Str^> = x",
+        "val a = x as Str^",
+        "val a = x is\n    Str^",
+        "fun Str^.f() {}",
+        "val Str^.size get() = 1",
+        "val a: @Composable Col^",
+        "val a: // the name\n    Str^",
+        "typealias A = Str^",
+        "class A<T> where T : Str^",
+        "class A : Str^",
+    ] {
+        assert!(at(text), "{text}");
+    }
+    for text in ["fun f() {\n    Str^\n}", "fun f() {\n    g()\n    val a = b\n    Str^\n}", "fun f() { a = 1; Str^ }"] {
+        assert!(!at(text), "{text}");
+    }
+}

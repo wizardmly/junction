@@ -353,7 +353,37 @@ impl<'t> NodeAt<'t> for Node<'t> {
 /// it with a small edit, as while typing) reuses that tree: the same text
 /// gets it back, an edit is parsed incrementally from it.
 pub fn parse(lang: Lang, text: &str) -> Option<Tree> {
-    super::file_facts::tree(lang, text, || parse_anew(lang, text))
+    super::file_facts::tree(lang, text, || parse_once(lang, text))
+}
+
+/// [parse_anew], once for a big file's text: completion, coloring and the
+/// gutter ask about it one after another, and reading a big Kotlin file
+/// again (`kotlin_reread`) costs as much as parsing it.
+fn parse_once(lang: Lang, text: &str) -> Option<Tree> {
+    if text.len() < RECENT_MIN {
+        return parse_anew(lang, text);
+    }
+    if let Ok(finished) = finished().lock()
+        && let Some((.., tree)) = finished.iter().find(|(l, t, _)| *l == lang && t == text)
+    {
+        return Some(tree.clone());
+    }
+    let tree = parse_anew(lang, text)?;
+    if let Ok(mut finished) = finished().lock() {
+        const KEEP: usize = 2;
+        finished.retain(|(l, t, _)| !(*l == lang && t == text));
+        if finished.len() >= KEEP {
+            finished.remove(0);
+        }
+        finished.push((lang, text.to_owned(), tree.clone()));
+    }
+    Some(tree)
+}
+
+/// The last big texts [parse] was asked about, with what it gave.
+fn finished() -> &'static std::sync::Mutex<Recent> {
+    static FINISHED: std::sync::Mutex<Recent> = std::sync::Mutex::new(Vec::new());
+    &FINISHED
 }
 
 fn parse_anew(lang: Lang, text: &str) -> Option<Tree> {
@@ -2019,6 +2049,16 @@ mod tests {
         let text = format!("int a = 1{};\nint after(void) {{ return 0; }}\n", " + 1".repeat(20_000));
         let symbols = std::thread::Builder::new().stack_size(2 << 20).spawn(move || declared(Lang::Cpp, &text).symbols).unwrap().join().unwrap();
         assert!(symbols.iter().any(|s| s.name == "after"));
+    }
+
+    #[test]
+    fn a_big_text_parsed_again_gives_its_own_tree() {
+        let text: String = (0..2000).map(|i| format!("fun f{i}() {{}}\n")).collect();
+        let edited = text.replacen("fun f1000()", "val v1000 = 1", 1);
+        let tree = |text: &str| parse(Lang::Kotlin, text).unwrap().root_node().to_sexp();
+        let (first, other) = (tree(&text), tree(&edited));
+        assert_ne!(first, other);
+        assert_eq!((tree(&text), tree(&edited)), (first, other));
     }
 
     #[test]

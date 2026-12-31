@@ -105,9 +105,35 @@ pub fn references(text: &str, script: bool) -> Vec<Reference> {
 
 /// Whether the name typed from `start` to `end` is a type's: in `val a: Lis`.
 pub fn in_type(text: &str, script: bool, start: usize, end: usize) -> bool {
+    // The whole file is parsed to answer: not where no type can start.
+    if !type_may_start(&text[..start]) {
+        return false;
+    }
     // No type parameter's name, nor a keyword.
     let named = format!("{}{}Rulezzz{}", &text[..start], &text[start..end], &text[end..]);
     references(&named, script).iter().any(|r| r.range.start == start && r.used == Used::Type)
+}
+
+/// Whether what's before a name leaves it room to be a type's: not after a
+/// brace, a `;` or a word (a statement starts there), unless that word is
+/// one a type follows, or an annotation's.
+fn type_may_start(before: &str) -> bool {
+    let code = before.trim_end();
+    let Some(last) = code.chars().next_back() else { return true };
+    // A comment's last word says nothing.
+    if code.rsplit('\n').next().is_some_and(|line| line.contains("//")) && before[code.len()..].contains('\n') {
+        return true;
+    }
+    if matches!(last, '{' | '}' | ';') {
+        return false;
+    }
+    let named = |c: char| c.is_alphanumeric() || c == '_';
+    if !named(last) {
+        return true;
+    }
+    let word = &code[code.trim_end_matches(named).len()..];
+    let annotated = code.trim_end_matches(|c| named(c) || c == '.' || c == ':').ends_with('@');
+    annotated || matches!(word, "as" | "is" | "fun" | "val" | "var" | "in" | "out" | "where" | "suspend")
 }
 
 pub(super) fn names(text: &str, parsed: &Parsed) -> Names {
