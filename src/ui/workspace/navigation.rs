@@ -539,7 +539,10 @@ impl Workspace {
     pub(super) fn file_structure(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(editor) = self.editor() else { return };
         let path = editor.read(cx).path().to_owned();
-        let symbols = self.code_index.read(cx).file_symbols(&path);
+        let members = self.code_index.read(cx).structure_members(&path);
+        let parents: Vec<Option<usize>> = members.iter().map(|m| m.parent).collect();
+        let locals: Vec<bool> = members.iter().map(|m| m.local).collect();
+        let symbols: Vec<_> = members.into_iter().map(|m| m.m).collect();
         let mut texts = self.code_index.read(cx).member_texts(&path);
         // IntelliJ writes a member with its types (`onCreate(Bundle?): Unit`)
         // and no kind; where the language has no types here, the kind
@@ -551,23 +554,21 @@ impl Workspace {
         let lines: Vec<&str> = text.lines().collect();
         let kotlin = path.ends_with(".kt") || path.ends_with(".kts");
         let jvm = kotlin || path.ends_with(".java");
-        let mut paths: Vec<String> = Vec::new();
         let mut nodes = Vec::new();
-        for m in &symbols {
+        for (i, m) in symbols.iter().enumerate() {
             let t = &m.target;
-            let parent = t.container.as_ref().and_then(|c| paths.iter().rposition(|p| p == c));
+            let parent = parents[i];
             let line = lines.get(t.line as usize).copied().unwrap_or_default();
             let implicit = m.kind == crate::index::symbols::SymbolKind::EnumMember || parent.is_some_and(|p| symbols[p].kind == crate::index::symbols::SymbolKind::Interface);
             let access = crate::domain::structure_order::member_access(kotlin, line, &t.name, implicit);
-            let visibility = jvm.then(|| crate::domain::structure_order::visibility(kotlin, access));
+            let visibility = (jvm && !locals[i]).then(|| crate::domain::structure_order::visibility(kotlin, access));
             nodes.push(crate::domain::structure_order::Node { parent, name: t.name.clone(), access, inherited: false, visibility });
-            paths.push(t.container.as_ref().map_or_else(|| t.name.clone(), |c| format!("{c}.{}", t.name)));
+            indents.push(parent.map_or(0, |p| indents[p] + 1));
         }
         let class_lines: Vec<(u32, bool)> = symbols.iter().map(|m| (m.target.line, m.kind.is_type())).collect();
         let mut items: Vec<crate::ui::find_view::FoundItem> = symbols
             .into_iter()
             .map(|m| {
-                indents.push(m.target.container.as_deref().map(|c| c.split('.').count()).unwrap_or(0));
                 let text = texts.remove(&(m.target.line, m.target.name.clone()));
                 crate::ui::find_view::FoundItem {
                     detail: if typed { String::new() } else { m.target.label.split(" · ").next().unwrap_or_default().to_owned() },

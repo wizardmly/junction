@@ -3098,18 +3098,6 @@ fn symbols_matching(index: &ProjectIndex, query: &str, qualifier: &[&str], types
     found.into_iter().map(|(score, p, e, s)| SymbolMatch { target: symbol_target(p, e.lang, s), kind: s.kind, detail: s.detail.clone(), score, deprecated: s.deprecated }).collect()
 }
 
-/// File Structure (Ctrl+F12): the file's symbols in source order.
-pub fn file_symbols(index: &ProjectIndex, path: &str) -> Vec<SymbolMatch> {
-    let Some(entry) = index.file(path) else { return Vec::new() };
-    let mut out: Vec<SymbolMatch> = entry
-        .symbols
-        .iter()
-        .map(|s| SymbolMatch { target: symbol_target(path, entry.lang, s), kind: s.kind, detail: s.detail.clone(), score: 0, deprecated: s.deprecated })
-        .collect();
-    out.sort_by_key(|m| (m.target.line, m.target.col));
-    out
-}
-
 /// File Structure's Inherited members (IntelliJ's
 /// `InheritedMembersNodeProvider`): for each type in `path`, the members
 /// its supertypes declare and it doesn't (by name), nearest supertype

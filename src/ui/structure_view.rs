@@ -275,17 +275,23 @@ impl StructureView {
         let path = self.path.clone().unwrap_or_default();
         self.kotlin = path.ends_with(".kt") || path.ends_with(".kts");
         self.jvm = self.kotlin || path.ends_with(".java");
-        let (symbols, mut texts, source, inherited, ends) = match &self.path {
+        let (members, mut texts, source, inherited) = match &self.path {
             Some(path) => {
                 let index = self.index.read(cx);
                 let inherited = if self.jvm { index.inherited_members(path) } else { Vec::new() };
-                (index.file_symbols(path), index.member_texts(path), index.file_text(path).unwrap_or_default(), inherited, index.declaration_ends(path))
+                (index.structure_members(path), index.member_texts(path), index.file_text(path).unwrap_or_default(), inherited)
             }
             None => Default::default(),
         };
         let lines: Vec<&str> = source.lines().collect();
-        let depths: Vec<usize> = symbols.iter().map(|m| m.target.container.as_deref().map_or(0, |c| c.split('.').count())).collect();
+        let mut depths: Vec<usize> = Vec::with_capacity(members.len());
+        for member in &members {
+            depths.push(member.parent.map_or(0, |p| depths[p] + 1));
+        }
         let (roots, children) = nest(&depths);
+        let ends: Vec<u32> = members.iter().map(|m| m.end).collect();
+        let locals: Vec<bool> = members.iter().map(|m| m.local).collect();
+        let symbols: Vec<_> = members.into_iter().map(|m| m.m).collect();
         let keep = self.selected.and_then(|row| row.node).map(|n| self.nodes[n].key.clone());
         let types: Vec<bool> = symbols.iter().map(|m| m.kind.is_type()).collect();
         let interfaces: Vec<bool> = symbols.iter().map(|m| m.kind == crate::index::symbols::SymbolKind::Interface).collect();
@@ -303,9 +309,9 @@ impl StructureView {
             let implicit = m.kind == crate::index::symbols::SymbolKind::EnumMember || parents[i].is_some_and(|p| interfaces[p]);
             let access = structure_order::member_access(self.kotlin, line, &m.target.name, implicit);
             let property = is_property(self.kotlin, m.kind) && m.target.container.is_some();
-            let end = ends.get(&(m.target.line, m.target.name.clone())).copied().unwrap_or(m.target.line);
+            let end = ends[i];
             let span = Some((m.target.line, end.max(m.target.line)));
-            nodes.push(Node { icon: crate::ui::navigate::match_icon(&m), text: text.into(), key: key(&m.target), access, visibility: visibility(access, self.kotlin, self.jvm), property, deprecated: m.deprecated, from: None, span, parent: None, target: m.target, children });
+            nodes.push(Node { icon: crate::ui::navigate::match_icon(&m), text: text.into(), key: key(&m.target), access, visibility: visibility(access, self.kotlin, self.jvm && !locals[i]), property, deprecated: m.deprecated, from: None, span, parent: None, target: m.target, children });
         }
         // Show › Inherited: under their type, after its own members.
         for member in inherited {
