@@ -190,7 +190,7 @@ impl BookmarksView {
     /// Opens a bookmark; a file node without its own opens the file.
     fn open(&mut self, row: Row, cx: &mut Context<Self>) {
         let bookmark = match row {
-            Row::File(f) => Some(self.files[f].file_bookmark.clone().unwrap_or_else(|| Bookmark { file: self.files[f].path.clone(), line: 0, mnemonic: None, text: String::new(), whole_file: true })),
+            Row::File(f) => Some(self.files[f].file_bookmark.clone().unwrap_or_else(|| Bookmark { file: self.files[f].path.clone(), line: 0, mnemonic: None, text: String::new(), whole_file: true, description: String::new() })),
             _ => self.bookmark(row).cloned(),
         };
         if let Some(bookmark) = bookmark {
@@ -309,12 +309,21 @@ impl BookmarksView {
                         }
                         parts.push(crate::ui::common::file_icon(&file.name).xsmall().into_any_element());
                         parts.push(div().child(file.name.clone()).into_any_element());
+                        if let Some(b) = file.file_bookmark.as_ref().filter(|b| !b.description.is_empty()) {
+                            parts.push(div().pl_1().child(b.description.clone()).into_any_element());
+                        }
                         parts.push(div().pl_1().text_color(palette.text_secondary).child(file.dir.clone()).into_any_element());
                         parts
                     }
                     Row::Line(f, l) => {
                         let b = &self.files[f].lines[l];
-                        vec![Self::mark(b, cx), div().text_color(palette.text_secondary).child(format!("{}: ", b.line + 1)).into_any_element()]
+                        let mut parts = vec![Self::mark(b, cx), div().text_color(palette.text_secondary).child(format!("{}: ", b.line + 1)).into_any_element()];
+                        // The description first, then the line's text greyed.
+                        if !b.description.is_empty() {
+                            parts.push(div().pr_1().child(b.description.clone()).into_any_element());
+                        }
+                        parts.push(div().when(!b.description.is_empty(), |el| el.text_color(palette.text_secondary)).child(b.text.clone()).into_any_element());
+                        parts
                     }
                 };
                 h_flex()
@@ -409,7 +418,7 @@ mod tests {
     use super::*;
 
     fn mark(file: &str, line: Option<u32>) -> Bookmark {
-        Bookmark { file: file.into(), line: line.unwrap_or(0), mnemonic: None, text: String::new(), whole_file: line.is_none() }
+        Bookmark { file: file.into(), line: line.unwrap_or(0), mnemonic: None, text: String::new(), whole_file: line.is_none(), description: String::new() }
     }
 
     #[test]
