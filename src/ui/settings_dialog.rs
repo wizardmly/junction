@@ -2393,15 +2393,21 @@ impl SettingsView {
             .child(self.note("The editor, diff and merge viewers; lines are 1.6 times as tall", cx))
             .child(
                 div()
+                    .id("font-preview")
                     .mt_2()
+                    .h(px(400.))
                     .p_2()
                     .rounded(px(4.))
                     .border_1()
                     .border_color(palette.border)
+                    .bg(gpui_kit::component::ActiveTheme::theme(&**cx).highlight_theme.style.editor_background.unwrap_or(palette.panel))
+                    .text_color(palette.editor_text)
                     .font_family(mono)
                     .text_size(px(size))
                     .line_height(px((size * 1.6).round()))
-                    .children(["fn main() {", "    println!(\"Junction Studio\");", "}"].map(|l| div().whitespace_nowrap().child(l))),
+                    .whitespace_nowrap()
+                    .overflow_scroll()
+                    .child(crate::ui::font_preview::preview(crate::ui::workspace::APP_NAME)),
             )
     }
 
