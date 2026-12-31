@@ -1195,7 +1195,7 @@ pub fn extract_from(lang: Lang, text: &str, tree: &Tree) -> Vec<Symbol> {
 
 fn declared_in(lang: Lang, text: &str, tree: &Tree) -> Declared {
     let mut out = Declared::default();
-    let mut walker = Walker { lang, text, kinds: kinds(lang, tree), containers: Vec::new(), within: None, out: &mut out.symbols, anonymous: &mut out.anonymous };
+    let mut walker = Walker { lang, text, kinds: kinds(lang, tree), containers: Vec::new(), within: None, depth: 0, out: &mut out.symbols, anonymous: &mut out.anonymous };
     walker.walk(&mut tree.walk(), false);
     if lang == Lang::Kotlin {
         name_imported_aliases(text, &mut out);
@@ -1267,6 +1267,11 @@ fn kinds(lang: Lang, tree: &Tree) -> std::sync::Arc<Kinds> {
     known.entry(lang).or_insert_with(of).clone()
 }
 
+/// Nodes deeper than this are not walked: a recursion that follows an
+/// unparsable file's tree (a C header's large table, read as statements one
+/// inside another) would overflow the indexing thread's 2 MB stack.
+const MAX_DEPTH: usize = 1000;
+
 struct Walker<'a> {
     lang: Lang,
     text: &'a str,
@@ -1275,6 +1280,8 @@ struct Walker<'a> {
     /// The anonymous class whose members come next, by position, and how
     /// many bodies its own is read as.
     within: Option<(usize, usize)>,
+    /// How deep the node walked is.
+    depth: usize,
     out: &'a mut Vec<Symbol>,
     anonymous: &'a mut Vec<Anonymous>,
 }
@@ -1317,7 +1324,8 @@ impl Walker<'_> {
             self.within = Some((self.anonymous.len(), found.bodies));
             self.anonymous.push(anonymous::anonymous(&found, self.text, node.end_position().row as u32, container, supers));
         }
-        if cursor.goto_first_child() {
+        if self.depth < MAX_DEPTH && cursor.goto_first_child() {
+            self.depth += 1;
             loop {
                 let child = cursor.node();
                 if child.is_named() {
@@ -1335,6 +1343,7 @@ impl Walker<'_> {
                 }
             }
             cursor.goto_parent();
+            self.depth -= 1;
         }
         if pushed {
             self.containers.pop();
@@ -1955,6 +1964,14 @@ pub fn selector(node: Node, text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_deeply_nested_tree_is_walked_without_overflowing() {
+        // On an indexing thread's stack.
+        let text = format!("int a = 1{};\nint after(void) {{ return 0; }}\n", " + 1".repeat(20_000));
+        let symbols = std::thread::Builder::new().stack_size(2 << 20).spawn(move || declared(Lang::Cpp, &text).symbols).unwrap().join().unwrap();
+        assert!(symbols.iter().any(|s| s.name == "after"));
+    }
 
     #[test]
     fn a_probe_declares_what_its_text_does() {
