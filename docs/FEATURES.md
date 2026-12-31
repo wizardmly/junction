@@ -1054,7 +1054,7 @@ IntelliJ 的 View › Parameter Info（Ctrl+P，macOS ⌘P），Kotlin / Java。
 
 | 功能 | 状态 |
 |---|---|
-| 光标在调用的括号里按 Ctrl+P：用 Go to Declaration 找到所有声明（重载、项目和外部库源码），弹窗显示在 `(` 上方，每个重载一行，参数照源码写法（Kotlin `name: String, times: Int = 1`、Java `int a, int b`，去掉 `val` / `var` / 可见性修饰），没有参数显示 `<no parameters>` | ✅ |
+| 光标在调用的括号里按 Ctrl+P：用 Go to Declaration 找到所有声明（重载、项目和外部库源码），弹窗显示在 `(` 上方（解析不到声明时什么都不弹，同 IntelliJ；2026-12-31 前会提示 “No parameters”），每个重载一行，参数照源码写法（Kotlin `name: String, times: Int = 1`、Java `int a, int b`，去掉 `val` / `var` / 可见性修饰），没有参数显示 `<no parameters>` | ✅ |
 | 当前参数加粗：按光标前的逗号数（跳过字符串、字符、注释、内层括号和 lambda），Kotlin 命名实参（`times = `）按名字，vararg 收下多余的实参；实参比参数多的重载灰显 | ✅ |
 | 跟随光标：移动或输入时更新加粗的参数，光标离开这次调用就关闭，Esc 关闭（补全菜单打开时 Esc 先关补全） | ✅ |
 | 自动弹出：在名字后输入 `(` 1 秒后（IntelliJ 的 Autopopup 默认 1000 ms）光标仍在这次调用里就自动显示 | ✅ |

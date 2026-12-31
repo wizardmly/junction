@@ -38,8 +38,9 @@ pub(super) struct ParameterInfo {
 }
 
 impl FileEditor {
-    /// Ctrl+P: the parameters of the call at the caret.
-    pub(super) fn show_parameter_info(&mut self, explicit: bool, window: &mut Window, cx: &mut Context<Self>) {
+    /// Ctrl+P: the parameters of the call at the caret. Nothing shows for a
+    /// call that resolves to no declaration, as in IntelliJ.
+    pub(super) fn show_parameter_info(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((_, style)) = self.jvm_style() else { return };
         let kotlin = style == crate::domain::imports::ImportStyle::Kotlin;
         let lang = if kotlin { Lang::Kotlin } else { Lang::Java };
@@ -97,11 +98,8 @@ impl FileEditor {
                     (declared, docs, shown)
                 })
                 .await;
-            this.update_in(cx, |this, window, cx| {
+            this.update(cx, |this, cx| {
                 if declared.is_empty() {
-                    if explicit {
-                        Self::hint("Parameter Info", "No parameters", window, cx);
-                    }
                     return;
                 }
                 // Still in the same call.
@@ -213,7 +211,7 @@ impl FileEditor {
                         let state = this.state.read(cx);
                         let (caret, text) = (state.cursor(), state.value());
                         if this.parameter_info.is_none() && caret > open && pi::call_around(&text, open, caret, kotlin).is_some_and(|c| c.open == open) {
-                            this.show_parameter_info(false, window, cx);
+                            this.show_parameter_info(window, cx);
                         }
                     })
                     .ok();
