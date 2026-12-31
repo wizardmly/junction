@@ -597,6 +597,7 @@ fn kotlin_reread(text: &str, tree: &Tree) -> Option<Tree> {
 fn misreadings(text: &str, root: Node) -> Vec<(std::ops::Range<usize>, &'static str)> {
     let mut edits = misread_declarations(text, root);
     edits.extend(glued_when_conditions(text, root).into_iter().map(|span| (span, ";")));
+    edits.extend(glued_statements(text, root).into_iter().map(|span| (span, ";")));
     edits.extend(detached_constructors(text, root).into_iter().map(|span| (span, "")));
     edits.extend(delegations_before_bodies(text, root).into_iter().map(|span| (span, "")));
     edits
@@ -808,6 +809,53 @@ fn glued_call_at(text: &str, root: Node, at: usize) -> bool {
     }
     let rest = text[call.end_byte()..].trim_start_matches([' ', '\t']);
     rest.starts_with("->") || rest.starts_with(',')
+}
+
+/// A statement that starts with a parenthesis, read as the arguments of a
+/// call on the line above:
+///
+/// ```kotlin
+/// val context = create(project)
+/// (tool as Inspection).level = level
+/// ```
+///
+/// Kotlin never continues a call on the next line; the grammar does, and
+/// loses the end of the block the statements are in. The space before each
+/// such `(` (it is indented), to become a `;`. Only one followed by a member
+/// access is taken: `(a).b` can't be meant as a call of the line above.
+fn glued_statements(text: &str, root: Node) -> Vec<std::ops::Range<usize>> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::new();
+    let mut line = 0;
+    loop {
+        let indent = bytes[line..].iter().take_while(|c| matches!(c, b' ' | b'\t')).count();
+        let at = line + indent;
+        if indent > 0 && bytes.get(at) == Some(&b'(') && glued_statement_at(text, root, at) {
+            out.push(at - 1..at);
+        }
+        match memchr_at(bytes, b'\n', at) {
+            Some(nl) => line = nl + 1,
+            None => break,
+        }
+    }
+    out
+}
+
+fn glued_statement_at(text: &str, root: Node, at: usize) -> bool {
+    let Some(paren) = root.descendant_for_byte_range(at, at + 1) else { return false };
+    // The call's arguments, or what the grammar made of them.
+    let Some(args) = paren.parent().filter(|n| n.start_byte() == at) else { return false };
+    let Some(call) = args.parent().filter(|n| n.kind() == "call_suffix").and_then(|s| s.parent()) else { return false };
+    let Some(callee) = call.child(0) else { return false };
+    if callee.end_position().row >= paren.start_position().row {
+        return false;
+    }
+    // Within parentheses and brackets the lines do run on.
+    let runs_on = std::iter::successors(call.parent(), |n| n.parent())
+        .take_while(|n| n.kind() != "statements")
+        .any(|n| matches!(n.kind(), "value_arguments" | "parenthesized_expression" | "indexing_suffix" | "collection_literal"));
+    let rest = text[args.end_byte()..].trim_start_matches([' ', '\t']);
+    !runs_on && (rest.starts_with('.') || rest.starts_with("?.") || rest.starts_with("!!"))
 }
 
 /// The outermost node that starts at `at`, under the root.
