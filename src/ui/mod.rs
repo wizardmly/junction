@@ -35,6 +35,7 @@ pub mod file_menus;
 pub mod find_bar;
 pub mod find_popup;
 pub mod find_view;
+mod font_preview;
 pub mod hierarchy_view;
 pub mod coverage_view;
 pub mod recent_locations;
