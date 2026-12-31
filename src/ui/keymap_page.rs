@@ -93,6 +93,14 @@ impl KeymapPage {
         }
     }
 
+    /// Whether Apply would change the keymaps or the active one.
+    pub fn modified(&self, cx: &App) -> bool {
+        let keymap = cx.global::<Keymap>();
+        let mut settings = self.draft.clone();
+        settings.active = keymap.settings().active.clone();
+        self.selected != keymap.active() || settings != *keymap.settings()
+    }
+
     /// Applies the keymaps and makes the shown one active.
     pub fn apply(&mut self, cx: &mut Context<Self>) {
         let mut settings = self.draft.clone();

@@ -318,6 +318,27 @@ struct TemplateFields {
     _subscriptions: Vec<Subscription>,
 }
 
+impl TemplateFields {
+    /// What the fields hold, into the template.
+    fn write(&self, t: &mut crate::domain::live_templates::UserTemplate, cx: &App) {
+        t.abbreviation = self.abbreviation.read(cx).value().trim().to_owned();
+        t.description = self.description.read(cx).value().trim().to_owned();
+        t.text = self.text.read(cx).value().to_string();
+        t.defaults = self
+            .defaults
+            .iter()
+            .map(|(n, _, i)| (n.clone(), i.read(cx).value().to_string()))
+            .filter(|(_, v)| !v.is_empty())
+            .collect();
+        t.expressions = self
+            .defaults
+            .iter()
+            .map(|(n, e, _)| (n.clone(), e.read(cx).value().trim().to_owned()))
+            .filter(|(_, v)| !v.is_empty())
+            .collect();
+    }
+}
+
 impl SettingsView {
     fn new(model: Option<Entity<RepoModel>>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let initial = Settings::get(cx).clone();
@@ -482,8 +503,8 @@ impl SettingsView {
         self.search.read(cx).value().trim().to_lowercase()
     }
 
-    /// Apply / OK: the draft and the fields into effect.
-    fn apply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// The draft with what the fields hold.
+    fn edited(&self, cx: &App) -> Settings {
         let mut next = self.draft.clone();
         next.protected_branches = self.protected.read(cx).value().trim().to_owned();
         next.git_executable = self.git_path.read(cx).value().trim().to_owned();
@@ -564,6 +585,28 @@ impl SettingsView {
             }
             next.editor_font_tenths = tenths;
         }
+        next
+    }
+
+    /// Whether Apply has anything to do (IntelliJ's `isModified`).
+    fn modified(&self, cx: &App) -> bool {
+        let mut applied = Settings::get(cx).clone();
+        copy_options(&self.edited(cx), &mut applied);
+        let mut templates = self.templates.clone();
+        if let Some((ix, fields)) = &self.template
+            && let Some(template) = templates.user.get_mut(*ix)
+        {
+            fields.write(template, cx);
+        }
+        applied != *Settings::get(cx)
+            || templates != crate::domain::live_templates::custom()
+            || self.keymap_page.read(cx).modified(cx)
+            || self.sdk_manager.as_ref().is_some_and(|sdk| sdk.read(cx).modified())
+    }
+
+    /// Apply / OK: the draft and the fields into effect.
+    fn apply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let next = self.edited(cx);
         // Keep what changed elsewhere meanwhile (tool window sizes, View Options).
         let mut current = Settings::get(cx).clone();
         copy_options(&next, &mut current);
@@ -1415,21 +1458,7 @@ impl SettingsView {
     fn sync_template(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((ix, mut fields)) = self.template.take() else { return };
         if let Some(t) = self.templates.user.get_mut(ix) {
-            t.abbreviation = fields.abbreviation.read(cx).value().trim().to_owned();
-            t.description = fields.description.read(cx).value().trim().to_owned();
-            t.text = fields.text.read(cx).value().to_string();
-            t.defaults = fields
-                .defaults
-                .iter()
-                .map(|(n, _, i)| (n.clone(), i.read(cx).value().to_string()))
-                .filter(|(_, v)| !v.is_empty())
-                .collect();
-            t.expressions = fields
-                .defaults
-                .iter()
-                .map(|(n, e, _)| (n.clone(), e.read(cx).value().trim().to_owned()))
-                .filter(|(_, v)| !v.is_empty())
-                .collect();
+            fields.write(t, cx);
             let t = t.clone();
             self.default_fields(&mut fields, &t, window, cx);
         }
@@ -2622,7 +2651,8 @@ pub fn open_page(model: Option<Entity<RepoModel>>, page: &str, window: &mut Wind
         view
     });
     let focus = view.read(cx).search.clone();
-    window.open_dialog(cx, move |dialog, _, _| {
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let modified = view.read(cx).modified(cx);
         let (apply_view, ok_view, closed_view) = (view.clone(), view.clone(), view.clone());
         dialog
             // However it closes, the next one opens at this page.
@@ -2637,7 +2667,7 @@ pub fn open_page(model: Option<Entity<RepoModel>>, page: &str, window: &mut Wind
             .child(view.clone())
             .footer({
                 let cancel = DialogClose::new().child(Button::new("settings-cancel").label("Cancel").outline());
-                let apply = gpui_kit::div().min_w(px(72.)).flex().flex_col().child(Button::new("settings-apply").label("Apply").outline().on_click(move |_, window, cx| {
+                let apply = gpui_kit::div().min_w(px(72.)).flex().flex_col().child(Button::new("settings-apply").label("Apply").outline().disabled(!modified).on_click(move |_, window, cx| {
                     apply_view.update(cx, |this, cx| this.apply(window, cx))
                 }));
                 let ok = DialogAction::new().child(Button::new("settings-ok").label("OK").primary());
