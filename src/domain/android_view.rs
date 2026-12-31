@@ -1,6 +1,7 @@
 //! The Project window's Android view, as Android Studio draws it: each
-//! Gradle module with its `manifests`, `kotlin+java` (packages, with
-//! "(test)" / "(androidTest)" for the test source sets) and `res` (by
+//! Gradle module with its `manifests`, `kotlin+java` (packages nested,
+//! middle ones without files compacted, with "(test)" / "(androidTest)"
+//! for the test source sets) and `res` (by
 //! type, a resource's qualified copies under one node: "strings.xml (3)"),
 //! every source set merged in; then "Gradle Scripts" with each build
 //! file named for what it does ("(Module :app)", "(Project Settings)").
@@ -30,17 +31,19 @@ pub struct ViewNode {
     pub key: String,
     /// The project-relative file a file node opens, the folder a module is.
     pub path: Option<String>,
+    /// A package's folders, the main source set's first.
+    pub dirs: Vec<String>,
     pub kind: ViewKind,
     pub children: Vec<ViewNode>,
 }
 
 impl ViewNode {
     fn group(label: &str, key: String, kind: ViewKind) -> Self {
-        ViewNode { label: label.to_owned(), note: None, key, path: None, kind, children: Vec::new() }
+        ViewNode { label: label.to_owned(), note: None, key, path: None, dirs: Vec::new(), kind, children: Vec::new() }
     }
 
     fn file(label: String, note: Option<String>, path: &str) -> Self {
-        ViewNode { label, note, key: path.to_owned(), path: Some(path.to_owned()), kind: ViewKind::File, children: Vec::new() }
+        ViewNode { label, note, key: path.to_owned(), path: Some(path.to_owned()), dirs: Vec::new(), kind: ViewKind::File, children: Vec::new() }
     }
 
     /// The keys of the nodes above `path`'s file node, outermost first.
@@ -99,7 +102,7 @@ pub fn android_tree(project: &str, files: &[String]) -> Vec<ViewNode> {
     let module_of = |f: &str| modules.iter().filter(|m| f.starts_with(&format!("{m}/"))).max_by_key(|m| m.len()).copied();
     let mut out: Vec<ViewNode> = modules
         .iter()
-        .map(|m| ViewNode { label: module_name(m), note: None, key: m.to_string(), path: Some(m.to_string()), kind: ViewKind::Module, children: Vec::new() })
+        .map(|m| ViewNode { label: module_name(m), note: None, key: m.to_string(), path: Some(m.to_string()), dirs: Vec::new(), kind: ViewKind::Module, children: Vec::new() })
         .collect();
 
     // Per module: manifests, sources by (note, package), res by type then name, assets.
@@ -158,14 +161,28 @@ pub fn android_tree(project: &str, files: &[String]) -> Vec<ViewNode> {
         if !p.sources.is_empty() {
             let mut group = ViewNode::group(if p.kotlin { "kotlin+java" } else { "java" }, key("java"), ViewKind::Sources);
             // Main code's packages first, then the tests', as Android Studio lists them.
-            let mut packages: Vec<_> = p.sources.into_iter().collect();
-            packages.sort_by_key(|((note, package), _)| (note.is_some(), *note == Some("test"), package.clone()));
-            for ((note, package), mut sources) in packages {
-                sources.sort_by_key(|f| split_dir(f).1.to_lowercase());
-                let label = if package.is_empty() { "<default>".to_owned() } else { package.clone() };
-                let mut pkg = ViewNode { note: note.map(|n| format!("({n})")), ..ViewNode::group(&label, key(&format!("java/{}/{package}", note.unwrap_or("main"))), ViewKind::Package) };
-                pkg.children = sources.iter().map(|f| ViewNode::file(split_dir(f).1.to_owned(), None, f)).collect();
-                group.children.push(pkg);
+            let mut sets: BTreeMap<(bool, bool), (Option<&'static str>, PackageTree)> = BTreeMap::new();
+            for ((note, package), sources) in p.sources {
+                let (_, tree) = sets.entry((note.is_some(), note == Some("test"))).or_insert_with(|| (note, PackageTree::default()));
+                let mut at = tree;
+                for segment in package.split('.').filter(|s| !s.is_empty()) {
+                    at = at.packages.entry(segment.to_owned()).or_default();
+                }
+                at.files = sources;
+            }
+            for (note, tree) in sets.into_values() {
+                let keys = key(&format!("java/{}/", note.unwrap_or("main")));
+                if !tree.files.is_empty() {
+                    let mut default = ViewNode::group("<default>", keys.clone(), ViewKind::Package);
+                    default.note = note.map(|n| format!("({n})"));
+                    add_files(&mut default, tree.files);
+                    group.children.push(default);
+                }
+                for (segment, below) in tree.packages {
+                    let mut package = package_node(&keys, "", segment, below);
+                    package.note = note.map(|n| format!("({n})"));
+                    group.children.push(package);
+                }
             }
             node.children.push(group);
         }
@@ -199,6 +216,47 @@ pub fn android_tree(project: &str, files: &[String]) -> Vec<ViewNode> {
     // A module without sources (an empty folder with a build file) still shows.
     out.push(gradle_scripts(project, files, &modules));
     out
+}
+
+/// A source set's packages by their names' parts.
+#[derive(Default)]
+struct PackageTree<'f> {
+    files: Vec<&'f str>,
+    packages: BTreeMap<String, PackageTree<'f>>,
+}
+
+/// The node of the package `name` (what's shown) under the package `above`,
+/// its sub-packages before its files. A package with no files and a single
+/// sub-package is joined to it (Compact Middle Packages).
+fn package_node(keys: &str, above: &str, mut name: String, mut tree: PackageTree) -> ViewNode {
+    while tree.files.is_empty() && tree.packages.len() == 1 {
+        let (segment, below) = tree.packages.pop_first().unwrap();
+        name = format!("{name}.{segment}");
+        tree = below;
+    }
+    let full = if above.is_empty() { name.clone() } else { format!("{above}.{name}") };
+    let mut node = ViewNode::group(&name, format!("{keys}{full}"), ViewKind::Package);
+    node.children = tree.packages.into_iter().map(|(segment, below)| package_node(keys, &full, segment, below)).collect();
+    node.dirs = node.children.iter().flat_map(|c| c.dirs.iter().map(|d| parent(d, c.label.split('.').count()))).collect();
+    add_files(&mut node, tree.files);
+    node.dirs.sort_by_key(|d| (!d.contains("/src/main/"), d.clone()));
+    node.dirs.dedup();
+    node
+}
+
+/// `dir` without its last `parts` folders.
+fn parent(dir: &str, parts: usize) -> String {
+    dir.rsplitn(parts + 1, '/').last().unwrap_or_default().to_owned()
+}
+
+/// Adds `files`, by name, to a package, and their folders to its folders.
+fn add_files(node: &mut ViewNode, mut files: Vec<&str>) {
+    files.sort_by_key(|f| split_dir(f).1.to_lowercase());
+    for f in files {
+        let (dir, name) = split_dir(f);
+        node.dirs.push(dir.to_owned());
+        node.children.push(ViewNode::file(name.to_owned(), None, f));
+    }
 }
 
 /// "Gradle Scripts": the build files, settings, properties and catalogs,
@@ -247,6 +305,39 @@ mod tests {
     }
 
     #[test]
+    fn middle_packages_are_compacted() {
+        let files: Vec<String> = [
+            "app/build.gradle",
+            "app/src/main/java/org/demo/app/data/db/Dao.kt",
+            "app/src/main/java/org/demo/app/ui/theme/Color.kt",
+            "app/src/debug/java/org/demo/app/ui/theme/Debug.kt",
+            "app/src/main/java/Root.kt",
+        ]
+        .map(String::from)
+        .to_vec();
+        let tree = android_tree("demo", &files);
+        let mut out = Vec::new();
+        show(&tree[..1], 0, &mut out);
+        assert_eq!(
+            out.join("\n"),
+            "app
+  kotlin+java
+    <default>
+      Root.kt
+    org.demo.app
+      data.db
+        Dao.kt
+      ui.theme
+        Color.kt
+        Debug.kt"
+        );
+        let app = &tree[0].children[0].children[1];
+        // A compacted package's folder is the one of all its names.
+        assert_eq!(app.dirs, ["app/src/main/java/org/demo/app", "app/src/debug/java/org/demo/app"]);
+        assert_eq!(app.children[1].dirs, ["app/src/main/java/org/demo/app/ui/theme", "app/src/debug/java/org/demo/app/ui/theme"]);
+    }
+
+    #[test]
     fn modules_with_their_sources_and_resources() {
         let files: Vec<String> = [
             "build.gradle.kts",
@@ -290,10 +381,10 @@ mod tests {
     AndroidManifest.xml (debug)
   kotlin+java
     com.example
+      ui
+        Theme.kt
       Ads.kt
       MainActivity.kt
-    com.example.ui
-      Theme.kt
     com.example (androidTest)
       UiTest.kt
     com.example (test)
