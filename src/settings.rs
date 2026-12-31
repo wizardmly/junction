@@ -135,6 +135,9 @@ pub struct Settings {
     /// The Project window's view last picked between Android and Project
     /// (its label); empty lets an Android project open in Android.
     pub project_view: String,
+    /// The Settings page last shown; it opens there again, as IntelliJ's
+    /// `settings.editor.selected.configurable`.
+    pub settings_page: String,
     /// Select Multiple Devices…: the devices a run targets together (their
     /// Device Manager ids); empty runs on `run_device`.
     pub run_devices: Vec<String>,
@@ -693,6 +696,7 @@ impl Default for Settings {
             gradle_offline: false,
             run_device: String::new(),
             project_view: String::new(),
+            settings_page: String::new(),
             run_devices: Vec::new(),
             disabled_intentions: Vec::new(),
             language_servers: Default::default(),
@@ -975,6 +979,7 @@ impl Settings {
                     }
                 }
                 "project_view" => settings.project_view = value.to_owned(),
+                "settings_page" => settings.settings_page = value.to_owned(),
                 "project_sort" => {
                     settings.project.sort = match value {
                         "type" => ProjectSort::Type,
@@ -1108,6 +1113,9 @@ impl Settings {
         if !self.project_view.is_empty() {
             text.push_str(&format!("project_view={}\n", self.project_view));
         }
+        if !self.settings_page.is_empty() {
+            text.push_str(&format!("settings_page={}\n", self.settings_page));
+        }
         if !self.run_devices.is_empty() {
             text.push_str(&format!("run_devices={}\n", self.run_devices.join("\t")));
         }
@@ -1208,6 +1216,7 @@ mod tests {
         diff.project.single_click = true;
         diff.project.sort = ProjectSort::Modified;
         diff.project_view = "Project".into();
+        diff.settings_page = "EditorTabs".into();
         assert_eq!(Settings::parse(&diff.serialize()), diff);
         let custom = Settings {
             protected_branches: "release/*, main".into(),
