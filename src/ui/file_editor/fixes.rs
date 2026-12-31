@@ -76,6 +76,8 @@ pub(super) enum Choice {
     Fix(Fix),
     /// An unused import's "Optimize imports".
     OptimizeImports,
+    /// An unused declaration's "Safe delete 'name'".
+    SafeDeleteUnused(String),
     /// A deprecated name's `ReplaceWith`, at every use in the project.
     ReplaceEverywhere(Box<crate::index::replace_with::Replace>),
     /// An expression to introduce a variable or constant for (its text,
@@ -150,6 +152,7 @@ pub(super) fn choice_label(choice: &Choice, style: crate::domain::imports::Impor
     match choice {
         Choice::Fix(fix) => (Some(icons::INTENTION_BULB), fix.title.clone()),
         Choice::OptimizeImports => (Some(icons::INTENTION_BULB), "Optimize imports".to_owned()),
+        Choice::SafeDeleteUnused(name) => (Some(icons::INTENTION_BULB), format!("Safe delete '{name}'")),
         Choice::Expression(text, _) | Choice::Postfix(text, ..) | Choice::TypeInfo(text, _) => (None, text.clone()),
         Choice::Surround(s, key, _) => (None, format!("{key}. {}", s.label(style))),
         Choice::LiveTemplate(t, key) => (None, format!("{key}. {}  {}", t.name, t.description)),
@@ -211,9 +214,10 @@ impl FileEditor {
                 items.push((offset_of(&text, p.start)..offset_of(&text, p.end), Choice::Fix(fix.clone())));
             }
         }
-        if problems.iter().any(|p| p.start.line == cursor_line && p.origin == Origin::Unused) {
+        if problems.iter().any(|p| p.start.line == cursor_line && p.origin == Origin::UnusedImport) {
             items.push((cursor..cursor, Choice::OptimizeImports));
         }
+        items.extend(problems.iter().filter(|p| p.start.line == cursor_line && p.origin == Origin::UnusedDeclaration).filter_map(|p| self.safe_delete_unused(&text, p)));
         for fix in self.layout_fixes(&text, cursor, cx) {
             items.push((fix.edit.range.clone(), Choice::LayoutFix(fix)));
         }
@@ -654,6 +658,10 @@ impl FileEditor {
                 state.edit_range(range, &fix.replacement, window, cx);
             }),
             Choice::OptimizeImports => self.optimize_imports(window, cx),
+            Choice::SafeDeleteUnused(_) => {
+                self.state.update(cx, |state, cx| state.set_selected_range(range.start..range.start, cx));
+                self.safe_delete(&super::editing::SafeDelete, window, cx);
+            }
             Choice::Surround(surrounder, _, expression) => self.surround(surrounder, range, expression, window, cx),
             Choice::LiveTemplate(template, _) | Choice::Widget(_, template) => self.surround_with_template(template, range, window, cx),
             Choice::SurroundWidgets(widgets) => {

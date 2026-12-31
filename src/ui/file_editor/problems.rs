@@ -255,13 +255,13 @@ impl FileEditor {
     /// What the editor marks, in order: syntax errors (the language
     /// server's problems instead once it has published for the file, as
     /// they include them), the compiler's problems, the inspections', what
-    /// is deprecated (once when the compiler says so too) and the unused
-    /// imports.
+    /// is deprecated (once when the compiler says so too) and what is
+    /// unused.
     pub fn problems(&self) -> Vec<Problem> {
         let own = self.server_problems.as_ref().unwrap_or(&self.syntax_problems);
         let deprecated = &self.deprecated.problems;
         let twice = |p: &&Problem| p.message.contains("deprecat") && deprecated.iter().any(|d| d.start == p.start);
-        let mut all: Vec<Problem> = own.iter().chain(&self.compiler_problems).filter(|p| !twice(p)).chain(&self.inspection_problems).chain(deprecated).chain(&self.unused_imports.problems).cloned().collect();
+        let mut all: Vec<Problem> = own.iter().chain(&self.compiler_problems).filter(|p| !twice(p)).chain(&self.inspection_problems).chain(deprecated).chain(&self.unused.problems).cloned().collect();
         all.sort_by_key(|p| (p.start, p.end));
         // The file's highlighting level (the inspection widget's popup).
         super::inspection_popup::shown_at(self.highlight_level(), all, &self.syntax_problems)
@@ -274,7 +274,7 @@ impl FileEditor {
 
     pub(super) fn show_problems(&mut self, cx: &mut Context<Self>) {
         self.follow_deprecated(cx);
-        self.follow_unused_imports(cx);
+        self.follow_unused(cx);
         let all = self.problems();
         self.state.update(cx, |state, cx| {
             let text = state.text().clone();
@@ -294,7 +294,7 @@ impl FileEditor {
                 // Neither has a wavy line: their decorations show them.
                 shown.tags = match p.origin {
                     Origin::Deprecated => Some(vec![lsp_types::DiagnosticTag::DEPRECATED]),
-                    Origin::Unused => Some(vec![lsp_types::DiagnosticTag::UNNECESSARY]),
+                    Origin::UnusedImport | Origin::UnusedDeclaration => Some(vec![lsp_types::DiagnosticTag::UNNECESSARY]),
                     _ => None,
                 };
                 set.push(shown);

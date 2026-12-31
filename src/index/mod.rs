@@ -80,6 +80,7 @@ pub mod usage_types;
 pub mod surround;
 pub mod catches;
 pub mod types;
+pub mod unused_declarations;
 pub mod change_signature;
 pub mod postfix;
 pub mod presentation;

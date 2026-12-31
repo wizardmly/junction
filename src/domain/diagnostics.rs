@@ -20,7 +20,9 @@ pub enum Origin {
     /// Kotlin code using what is deprecated, struck through.
     Deprecated,
     /// A Kotlin or Java import nothing uses, grayed.
-    Unused,
+    UnusedImport,
+    /// A local variable or private member nothing uses, its name grayed.
+    UnusedDeclaration,
     /// The file's language server (`textDocument/publishDiagnostics`).
     Server,
 }
