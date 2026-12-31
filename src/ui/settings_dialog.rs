@@ -436,8 +436,9 @@ impl SettingsView {
             }));
         }
         Self {
-            draft: initial,
-            page: Page::Appearance,
+            draft: initial.clone(),
+            // The page last shown.
+            page: all_pages().find(|p| format!("{p:?}") == initial.settings_page).unwrap_or(Page::Appearance),
             search,
             protected,
             margin,
@@ -785,6 +786,15 @@ impl Render for SettingsView {
             }
         };
         h_flex()
+            // Esc with a filter typed clears it first, as IntelliJ's
+            // `SettingsEditor.cancel`; the next one closes.
+            .capture_action(cx.listener(|this, _: &gpui_kit::component::input::Escape, window, cx| {
+                if !this.search.read(cx).value().is_empty() {
+                    this.search.update(cx, |search, cx| search.set_value("", window, cx));
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
             .h(px(560.))
             .items_start()
             .gap_3()
@@ -2613,8 +2623,15 @@ pub fn open_page(model: Option<Entity<RepoModel>>, page: &str, window: &mut Wind
     });
     let focus = view.read(cx).search.clone();
     window.open_dialog(cx, move |dialog, _, _| {
-        let (apply_view, ok_view) = (view.clone(), view.clone());
+        let (apply_view, ok_view, closed_view) = (view.clone(), view.clone(), view.clone());
         dialog
+            // However it closes, the next one opens at this page.
+            .on_close(move |_, _, cx| {
+                let page = format!("{:?}", closed_view.read(cx).page);
+                if Settings::get(cx).settings_page != page {
+                    Settings::update(cx, |s| s.settings_page = page);
+                }
+            })
             .title("Settings")
             .w(px(980.))
             .child(view.clone())
