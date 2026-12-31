@@ -285,7 +285,7 @@ impl Workspace {
                         None => format!("{prefix}{}", target.name),
                     },
                     deprecated: false,
-                    detail: b.text.clone(),
+                    detail: if b.description.is_empty() { b.text.clone() } else { b.description.clone() },
                     icon: gpui_kit::component::Icon::new(crate::ui::as_icons::TW_BOOKMARKS),
                     target,
                 }

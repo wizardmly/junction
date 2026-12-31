@@ -22,6 +22,9 @@ pub struct Bookmark {
     /// A bookmark on the file itself (its tab, the Project view), not a line.
     #[serde(default)]
     pub whole_file: bool,
+    /// What the user wrote about it in the mnemonic chooser.
+    #[serde(default)]
+    pub description: String,
 }
 
 impl Bookmark {
@@ -108,7 +111,7 @@ impl Bookmarks {
     }
 
     fn new_one(file: &str, line: Option<u32>, mnemonic: Option<char>, text: &str) -> Bookmark {
-        Bookmark { file: file.to_owned(), line: line.unwrap_or(0), mnemonic, text: text.trim().to_owned(), whole_file: line.is_none() }
+        Bookmark { file: file.to_owned(), line: line.unwrap_or(0), mnemonic, text: text.trim().to_owned(), whole_file: line.is_none(), description: String::new() }
     }
 
     /// Puts a bookmark with `mnemonic` on a line (`None`: a plain one);
@@ -120,6 +123,12 @@ impl Bookmarks {
         match self.list.iter_mut().find(|b| b.is(file, line)) {
             Some(b) => b.mnemonic = mnemonic,
             None => self.list.push(Self::new_one(file, line, mnemonic, text)),
+        }
+    }
+
+    pub fn describe(&mut self, file: &str, line: Option<u32>, description: String) {
+        if let Some(b) = self.list.iter_mut().find(|b| b.is(file, line)) {
+            b.description = description;
         }
     }
 
