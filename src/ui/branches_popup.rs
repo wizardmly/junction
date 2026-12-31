@@ -13,7 +13,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, FontWeight, Hsla, InteractiveElement as _, IntoElement,
+    App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
     Window, div, prelude::FluentBuilder as _, px,
 };
@@ -868,35 +868,21 @@ impl Render for BranchesPopup {
             }
             for reference in refs_in_group {
                 let is_current = reference.kind == RefKind::LocalBranch && Some(&reference.name) == current.as_ref();
-                let color: Hsla = match reference.kind {
-                    _ if is_current => palette.ref_head,
-                    RefKind::RemoteBranch => palette.ref_remote,
-                    RefKind::Tag => palette.ref_tag,
-                    _ => palette.ref_local,
-                };
                 // Keyed by group too: a branch can be listed under Recent and Local.
                 let key = format!("{title}\0{}", reference.full_name);
                 let expanded = self.expanded.as_deref() == Some(key.as_str());
                 let toggle_name = key.clone();
                 let toggle_entity = entity.clone();
                 let is_favorite = favorites.contains(&reference.full_name);
-                let star = favorite_star(&self.model, title, &reference.full_name, is_favorite, &palette);
                 let nav_ix = nav.len();
                 nav.push((rows.len(), Nav::Branch(key.clone())));
+                let group = SharedString::from(key.clone());
+                let icon = branch_icon(&self.model, title, &reference, is_current, is_favorite, cursor == Some(nav_ix), group.clone());
                 rows.push(
                     highlight(row(format!("branch-{title}-{}", reference.full_name), &palette), nav_ix)
+                        .group(group)
                         .when(expanded, |el| el.bg(palette.selection))
-                        .child(
-                            Icon::new(if is_favorite {
-                                icons::STAR
-                            } else if reference.kind == RefKind::Tag {
-                                icons::BRANCH_LABEL
-                            } else {
-                                icons::BRANCH
-                            })
-                            .small()
-                            .text_color(if is_favorite { palette.ref_head } else { color }),
-                        )
+                        .child(icon)
                         .child(div().when(is_current, |el| el.font_weight(FontWeight::SEMIBOLD)).child(reference.name.clone()))
                         .when(reference.behind > 0, |el| el.child(div().text_xs().text_color(palette.link).child(format!("↓{}", reference.behind))))
                         .when(reference.ahead > 0, |el| el.child(div().text_xs().text_color(palette.status_added).child(format!("↑{}", reference.ahead))))
@@ -904,7 +890,6 @@ impl Render for BranchesPopup {
                         .when_some(reference.upstream.clone(), |el, upstream| {
                             el.child(div().text_xs().text_color(palette.text_secondary).child(upstream))
                         })
-                        .child(star)
                         .child(Icon::new(if expanded { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT }).xsmall().text_color(palette.text_secondary))
                         .on_click(move |_, _, cx| {
                             let name = toggle_name.clone();
@@ -1032,24 +1017,39 @@ impl Render for BranchesPopup {
     }
 }
 
-/// The star that adds a branch to Favorites or removes it.
-fn favorite_star(model: &Entity<RepoModel>, title: &str, full_name: &str, is_favorite: bool, palette: &crate::theme::Palette) -> gpui_kit::Stateful<gpui_kit::Div> {
+/// A branch row's icon, as IntelliJ's popup: the current branch's label, a
+/// star for a favorite; on the selected or hovered row (`group`) a branch
+/// that isn't one shows an empty star. Clicking it adds the branch to
+/// Favorites or removes it.
+fn branch_icon(model: &Entity<RepoModel>, title: &str, reference: &RefName, current: bool, favorite: bool, selected: bool, group: SharedString) -> gpui_kit::Stateful<gpui_kit::Div> {
     let star_model = model.clone();
-    let star_name = full_name.to_owned();
+    let star_name = reference.full_name.clone();
+    let icon = match (current, favorite) {
+        (true, true) => icons::CURRENT_BRANCH_FAVORITE_LABEL,
+        (true, false) => icons::CURRENT_BRANCH_LABEL,
+        (false, true) => icons::STAR,
+        _ if reference.kind == RefKind::Tag => icons::BRANCH_LABEL,
+        _ => icons::BRANCH,
+    };
     div()
-        .id(SharedString::from(format!("star-{title}-{full_name}")))
-        .px_0p5()
+        .id(SharedString::from(format!("star-{title}-{}", reference.full_name)))
+        .relative()
+        .flex_shrink_0()
         .child(
-            Icon::new(if is_favorite { icons::STAR } else { icons::STAR_EMPTY })
-                .xsmall()
-                .text_color(palette.text_secondary),
+            div()
+                .child(Icon::new(icon).small())
+                .when(!favorite, |el| if selected { el.invisible() } else { el.group_hover(group.clone(), |s| s.invisible()) }),
         )
+        .when(!favorite, |el| {
+            let star = div().absolute().inset_0().invisible().child(Icon::new(icons::STAR_EMPTY).small());
+            el.child(if selected { star.visible() } else { star.group_hover(group, |s| s.visible()) })
+        })
         .on_click(move |_, _, cx| {
             cx.stop_propagation();
             let name = star_name.clone();
             star_model.update(cx, |model, cx| {
                 if let Some(repo) = model.repository() {
-                    let _ = crate::git::refs::set_favorite(repo, &name, !is_favorite);
+                    let _ = crate::git::refs::set_favorite(repo, &name, !favorite);
                 }
                 model.reload(cx);
             });
