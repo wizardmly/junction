@@ -22,7 +22,7 @@ pub fn parse(text: &str) -> EditorConfig {
             continue;
         }
         let Some((key, value)) = line.split_once(['=', ':']) else { continue };
-        let (key, value) = (key.trim().to_ascii_lowercase(), value.trim().to_owned());
+        let (key, value) = (key.trim().to_ascii_lowercase(), without_comment(value).to_owned());
         match config.sections.last_mut() {
             Some((_, props)) => props.push((key, value)),
             None if key == "root" => config.root = value.eq_ignore_ascii_case("true"),
@@ -30,6 +30,20 @@ pub fn parse(text: &str) -> EditorConfig {
         }
     }
     config
+}
+
+/// A property's value without its trailing comment: a `#` or `;` after
+/// whitespace. The 0.15 spec keeps it in the value, but IntelliJ reads with
+/// ec4j, which drops it, and projects write `max_line_length = 140 # why`.
+fn without_comment(value: &str) -> &str {
+    let mut after_space = false;
+    for (i, c) in value.char_indices() {
+        if after_space && matches!(c, '#' | ';') {
+            return value[..i].trim();
+        }
+        after_space = c.is_whitespace();
+    }
+    value.trim()
 }
 
 /// Whether a section's glob matches `path` (relative to the config's
@@ -135,6 +149,13 @@ pub fn max_line_length(configs: &[(EditorConfig, String)]) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trailing_comments_are_not_part_of_a_value() {
+        let config = parse("[*]\nmax_line_length = 140 # ktlint official\nindent_size = 2\t; two\nindent_style=space\nkey = a#b\nempty = # nothing\n");
+        let values: Vec<&str> = config.sections[0].1.iter().map(|(_, v)| v.as_str()).collect();
+        assert_eq!(values, ["140", "2", "space", "a#b", ""]);
+    }
 
     #[test]
     fn globs() {
