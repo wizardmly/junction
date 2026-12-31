@@ -47,7 +47,29 @@ fn quiet_loader_errors() {
 #[cfg(not(windows))]
 fn quiet_loader_errors() {}
 
+/// Caps glibc's allocation arenas at the core count (4 to 8). By default a
+/// thread gets its own, up to 8 per core: the parallel indexing of a large
+/// project left its freed memory spread over thirty of them, which
+/// `malloc_trim` can't give back, twice the peak. `MALLOC_ARENA_MAX` wins.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn limit_heap_arenas() {
+    unsafe extern "C" {
+        fn mallopt(param: i32, value: i32) -> i32;
+    }
+    const M_ARENA_MAX: i32 = -8;
+    if std::env::var_os("MALLOC_ARENA_MAX").is_none() {
+        let arenas = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(4, 8);
+        // SAFETY: only sets a tuning parameter of the allocator.
+        unsafe { mallopt(M_ARENA_MAX, arenas as i32) };
+    }
+}
+
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+fn limit_heap_arenas() {}
+
 fn main() {
+    // Before the first thread.
+    limit_heap_arenas();
     crash::install();
     quiet_loader_errors();
     // Started by git as the interactive-rebase sequence editor.
