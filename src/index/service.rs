@@ -728,7 +728,8 @@ impl CodeIndex {
             if lang == Lang::Kotlin {
                 let receiver = |at: usize, name: &str| super::type_info::receiver_type(&index.read().unwrap(), lang, &text, at, name);
                 if let Some(shown) = super::type_info::kotlin_implicit_it(&text, offset, &receiver) {
-                    return Some(format!("```{}\n{shown}\n```\nparameter · {} · {path}", lang.language_id(), lang.name()));
+                    let place = place(&index.read().unwrap(), &path);
+                    return Some(format!("```{}\n{shown}\n```\nparameter · {} · {place}", lang.language_id(), lang.name()));
                 }
             }
             // A class member (a property) is the index's: "property", not "local variable".
@@ -756,9 +757,10 @@ impl CodeIndex {
                 out.push_str(&doc);
                 out.push_str("\n\n");
             }
+            let place = place(&index.read().unwrap(), &target.path);
             let location = match &target.container {
-                Some(c) => format!("{} · {c} · {}", target.label, target.path),
-                None => format!("{} · {}", target.label, target.path),
+                Some(c) => format!("{} · {c} · {place}", target.label),
+                None => format!("{} · {place}", target.label),
             };
             out.push_str(&location);
             if targets.len() > 1 {
@@ -1950,6 +1952,15 @@ fn parameter_usages(index: &ProjectIndex, root: &Path, path: &str, source: &str,
     found
 }
 
+/// Where Quick Documentation says a symbol is: a library's file by the
+/// library's name, as External Libraries lists it, the project's by its path.
+fn place(index: &ProjectIndex, path: &str) -> String {
+    match index.external.library_of(path).filter(|l| l.group != super::generated_sources::GROUP) {
+        Some(library) => library.name.clone(),
+        None => path.to_owned(),
+    }
+}
+
 /// Quick Documentation for a parameter or local variable named at byte `at`
 /// of `source`: its declaration, and a parameter's `@param` text.
 fn binding_doc(index: &RwLock<ProjectIndex>, root: &Path, lang: Lang, source: &str, at: usize, path: &str) -> Option<String> {
@@ -1957,7 +1968,8 @@ fn binding_doc(index: &RwLock<ProjectIndex>, root: &Path, lang: Lang, source: &s
         let name = nav::name_at(lang, source, at)?.0;
         let doc = super::quick_doc::parameter_doc(source, line, &if lang == Lang::Java { format!("<{name}>") } else { name });
         let doc = doc.map(|d| d + "\n\n").unwrap_or_default();
-        return Some(format!("```{}\n{shown}\n```\n{doc}type parameter · {} · {path}", lang.language_id(), lang.name()));
+        let place = place(&index.read().unwrap(), path);
+        return Some(format!("```{}\n{shown}\n```\n{doc}type parameter · {} · {place}", lang.language_id(), lang.name()));
     }
     let pattern = (lang == Lang::Java).then(|| super::pattern_variables::shown(source, at)).flatten().map(|shown| (shown, None));
     let (mut shown, list) = pattern.or_else(|| super::quick_doc::binding(source, at))?;
@@ -1985,7 +1997,8 @@ fn binding_doc(index: &RwLock<ProjectIndex>, root: &Path, lang: Lang, source: &s
     }
     // A destructuring's names are listed in parentheses too.
     let kind = if list.is_some() && !shown.starts_with("local ") { "parameter" } else { "local variable" };
-    out.push_str(&format!("{kind} · {} · {path}", lang.name()));
+    let place = place(&index.read().unwrap(), path);
+    out.push_str(&format!("{kind} · {} · {place}", lang.name()));
     Some(out)
 }
 
