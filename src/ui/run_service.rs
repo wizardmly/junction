@@ -167,7 +167,7 @@ impl RunService {
     }
 
     /// Run › Edit Configurations…: the dialog over this project's
-    /// configurations; OK saves them.
+    /// configurations; OK, Apply and Run save them.
     pub fn edit_configurations(&mut self, window: &mut gpui_kit::Window, cx: &mut Context<Self>) {
         let builds = SyncService::try_global(cx).map(|s| s.read(cx).builds().to_vec()).unwrap_or_default();
         let modules: Vec<(std::path::PathBuf, run::ModuleInfo)> =
@@ -181,8 +181,21 @@ impl RunService {
         let this = cx.entity().downgrade();
         let roots: Vec<std::path::PathBuf> = builds.iter().map(|(root, _)| root.clone()).collect();
         let devices = self.devices(cx).into_iter().map(|d| (d.id, d.name)).collect();
-        crate::ui::run_config_dialog::open(roots, modules, devices, current, selected, move |_, cx| {
-            this.update(cx, |_, cx| cx.notify()).ok();
+        crate::ui::run_config_dialog::open(roots, modules, devices, current, selected, move |picked, run, _, cx| {
+            this.update(cx, |this, cx| {
+                // `updateActiveConfigurationFromSelected`.
+                let picked = picked.and_then(|(root, name)| this.configurations(cx).into_iter().find(|c| c.build_root == root && c.name == name));
+                match picked {
+                    Some(config) => {
+                        this.pick_configuration(&config, cx);
+                        if run {
+                            this.run(cx);
+                        }
+                    }
+                    None => cx.notify(),
+                }
+            })
+            .ok();
         }, window, cx);
     }
 
