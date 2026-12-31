@@ -32,7 +32,7 @@ mod problems;
 mod test_marks;
 mod caret_usages;
 mod deprecated;
-mod unused_imports;
+mod unused;
 mod reference_colors;
 mod todo_marks;
 mod usages_in_file;
@@ -613,7 +613,7 @@ pub struct FileEditor {
     braces: brace_match::BraceHighlight,
     reference_colors: reference_colors::ReferenceColors,
     deprecated: deprecated::DeprecatedUses,
-    unused_imports: unused_imports::UnusedImports,
+    unused: unused::Unused,
     todos: todo_marks::TodoMarks,
     stripe_lens: stripe_lens::StripeLens,
     /// Where F2 left the caret with a problem's description showing.
@@ -1247,7 +1247,7 @@ impl FileEditor {
             braces: Default::default(),
             reference_colors: Default::default(),
             deprecated: Default::default(),
-            unused_imports: Default::default(),
+            unused: Default::default(),
             todos: Default::default(),
             stripe_lens: Default::default(),
             error_popup_at: None,
