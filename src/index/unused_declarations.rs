@@ -271,6 +271,14 @@ fun public() = 2
     }
 
     #[test]
+    fn a_statement_starting_with_a_parenthesis() {
+        let text = "fun run(tool: Any) {\n    val context = create(tool)\n    (tool as Inspection).level = 1\n    use(context)\n    wrap(context\n        (1))\n}\n";
+        assert_eq!(found(Lang::Kotlin, text), vec![]);
+        let tree = crate::index::symbols::parse(Lang::Kotlin, text).unwrap();
+        assert!(!tree.root_node().has_error(), "{}", tree.root_node().to_sexp());
+    }
+
+    #[test]
     fn java_unused_declarations() {
         let text = r#"
 class A {
