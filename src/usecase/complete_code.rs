@@ -178,6 +178,7 @@ fn listed(model: &dyn CodeModel, text: &str, offset: usize, explicit: bool, styl
     }
     let limit = if ctx.member_access || prefix.is_empty() { MEMBER_LIMIT } else { LIMIT };
     let mut ranked = described(model, prefix, candidates, limit, style == Some(ImportStyle::Java));
+    model.infer_locals(text, ctx.prefix.clone(), &mut ranked);
     if ctx.reference.is_some() {
         // Named, a function that takes a lambda is listed once.
         ranked.iter_mut().for_each(|c| c.trailing = None);
