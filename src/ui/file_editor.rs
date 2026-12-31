@@ -4354,7 +4354,7 @@ impl Render for FileEditor {
                     cx.stop_propagation();
                 }
             }))
-            .on_action(cx.listener(|this, _: &ParameterInfo, window, cx| this.show_parameter_info(true, window, cx)))
+            .on_action(cx.listener(|this, _: &ParameterInfo, window, cx| this.show_parameter_info(window, cx)))
             .on_action(cx.listener(|this, _: &QuickDocumentation, window, cx| this.show_quick_doc(window, cx)))
             .on_action(cx.listener(|this, _: &ShowUsages, _, cx| this.show_usages(cx)))
             .on_action(cx.listener(|this, _: &GotoImplementation, window, cx| this.goto_implementation(window, cx)))
