@@ -1648,7 +1648,9 @@ impl SettingsView {
                         view.update(cx, |this, cx| this.set(|s| { s.dark = to_dark; s.theme_follows_system = false; }, cx));
                     }
                 };
-                menu.item(PopupMenuItem::new("Dark").checked(dark).on_click(pick(true)))
+                // A combo box's popup is at least as wide as it.
+                menu.min_w(px(180.))
+                    .item(PopupMenuItem::new("Dark").checked(dark).on_click(pick(true)))
                     .item(PopupMenuItem::new("Light").checked(!dark).on_click(pick(false)))
             });
         let sync = Checkbox::new("settings-theme-sync")
