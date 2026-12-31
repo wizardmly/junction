@@ -1700,15 +1700,12 @@ impl CodeIndex {
         cx.background_spawn(async move { nav::search_symbols(&index.read().unwrap(), &query, types_only, libraries, 200) })
     }
 
-    pub fn file_symbols(&self, path: &str) -> Vec<nav::SymbolMatch> {
-        self.index.read().map(|index| nav::file_symbols(&index, path)).unwrap_or_default()
-    }
-
-    /// The last line of each of a file's declarations, by its name line and
-    /// name (the Structure view's Always Select Opened Element).
-    pub fn declaration_ends(&self, path: &str) -> std::collections::HashMap<(u32, String), u32> {
-        let Ok(index) = self.index.read() else { return Default::default() };
-        index.file(path).map(|entry| entry.symbols.iter().map(|s| ((s.line, s.name.clone()), s.end_line)).collect()).unwrap_or_default()
+    /// A file's declarations nested as the Structure view shows them (see
+    /// [`super::structure_members`]).
+    pub fn structure_members(&self, path: &str) -> Vec<super::structure_members::Member> {
+        let text = self.file_text(path).unwrap_or_default();
+        let Ok(index) = self.index.read() else { return Vec::new() };
+        index.file(path).map(|entry| super::structure_members::members(path, entry.lang, &entry.symbols, &entry.anonymous, &text)).unwrap_or_default()
     }
 
     /// A file's members as the Structure view writes them, with their types
