@@ -432,6 +432,9 @@ pub trait CodeModel {
     /// ones not described yet (reading their declarations costs), and drops
     /// what turns out not to be reachable (another file's private one).
     fn describe(&self, _candidates: &mut Vec<Candidate>) {}
+    /// Fills the types of the listed locals whose declarations leave them
+    /// to inference; `word` is the word being completed.
+    fn infer_locals(&self, _text: &str, _word: Range<usize>, _candidates: &mut [Candidate]) {}
 }
 
 /// Settings › Editor › General › Code Completion › Match case (IntelliJ's

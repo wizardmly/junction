@@ -25,6 +25,10 @@ use crate::index::nested_types;
 use crate::index::presentation;
 use crate::index::store::{FileEntry, ProjectIndex};
 use crate::index::symbols::{self, SymbolKind};
+use crate::index::type_info;
+
+/// How many listed locals have their types inferred.
+const INFERRED_LOCALS: usize = 24;
 
 /// [presentation::completion_texts] of a file.
 type CompletionTexts = HashMap<(u32, String), presentation::CompletionText>;
@@ -588,6 +592,17 @@ impl CodeModel for IndexCodeModel<'_> {
             .chain(crate::index::type_parameters::visible(self.lang, &tree, text, offset).into_iter().map(|name| Candidate::new(name, CandidateKind::Class, Scope::Local)))
             .map(|c| self.shown(c))
             .collect()
+    }
+
+    fn infer_locals(&self, text: &str, word: std::ops::Range<usize>, candidates: &mut [Candidate]) {
+        let untyped = |c: &&mut Candidate| c.scope == Scope::Local && matches!(c.kind, CandidateKind::Local | CandidateKind::Parameter) && c.type_text.is_none();
+        let mut rest = None;
+        // Each costs a parse of the file; the best matches come first.
+        for c in candidates.iter_mut().filter(untyped).take(INFERRED_LOCALS) {
+            // Without the word being typed, which would be read as a name.
+            let rest = rest.get_or_insert_with(|| format!("{}{}", &text[..word.start], &text[word.end..]));
+            c.type_text = type_info::receiver_type(self.index, self.lang, rest, word.start, &c.name);
+        }
     }
 
     fn file_symbols(&self, text: &str, offset: usize) -> Vec<Candidate> {
@@ -2534,6 +2549,21 @@ mod tests {
         let mut got = types(Lang::Java, "A.java", java);
         got.sort();
         let want = [("id", "int"), ("n", "long"), ("name", "String"), ("names", "List<String>"), ("repo", "Repo"), ("s", "String")];
+        assert_eq!(got, want.map(|(n, t)| (n.to_owned(), t.to_owned())));
+    }
+
+    #[test]
+    fn listed_locals_show_their_inferred_types() {
+        let (_dir, index) = project(&[("Repo.kt", "package com.app\n\nclass User(val name: String)\n\nfun load(): User = User(\"a\")\n")]);
+        let text = "package com.app\n\nfun main() {\n    val user = load()\n    val names = listOf(\"a\").map { it.uppercase() }\n    listOf(user).forEach { one ->\n        X\n    }\n}\n";
+        let at = text.find('X').unwrap();
+        let text = text.replacen('X', "n", 1);
+        let model = IndexCodeModel::new(&index, Lang::Kotlin, "Main.kt");
+        let mut listed = model.locals(&text, at + 1);
+        model.infer_locals(&text, at..at + 1, &mut listed);
+        let mut got: Vec<(String, String)> = listed.into_iter().map(|c| (c.name, c.type_text.unwrap_or_default())).collect();
+        got.sort();
+        let want = [("names", "List<String>"), ("one", "User"), ("user", "User")];
         assert_eq!(got, want.map(|(n, t)| (n.to_owned(), t.to_owned())));
     }
 
