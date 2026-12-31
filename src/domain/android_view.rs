@@ -118,7 +118,8 @@ pub fn android_tree(project: &str, files: &[String]) -> Vec<ViewNode> {
         let Some(rest) = f[m.len() + 1..].strip_prefix("src/") else { continue };
         let Some((set, inner)) = rest.split_once('/') else { continue };
         let p = &mut parts[ix];
-        let variant_note = (set != "main" && set_note(set).is_none()).then(|| set.to_owned());
+        // A manifest's and a resource's set is named unless it is main.
+        let variant_note = (set != "main").then(|| set.to_owned());
         if inner == "AndroidManifest.xml" {
             p.manifests.push((f, variant_note));
         } else if let Some(src) = inner.strip_prefix("java/").or_else(|| inner.strip_prefix("kotlin/")) {
@@ -146,7 +147,10 @@ pub fn android_tree(project: &str, files: &[String]) -> Vec<ViewNode> {
         let key = |what: &str| format!("{VIRTUAL}{m}/{what}");
         if !p.manifests.is_empty() {
             let mut group = ViewNode::group("manifests", key("manifests"), ViewKind::Folder);
-            for (f, note) in &p.manifests {
+            // main's first.
+            let mut manifests = p.manifests;
+            manifests.sort_by(|a, b| a.1.cmp(&b.1));
+            for (f, note) in &manifests {
                 group.children.push(ViewNode::file("AndroidManifest.xml".into(), note.as_ref().map(|n| format!("({n})")), f));
             }
             node.children.push(group);
@@ -255,6 +259,7 @@ mod tests {
             "app/proguard-rules.pro",
             "app/src/main/AndroidManifest.xml",
             "app/src/debug/AndroidManifest.xml",
+            "app/src/androidTest/AndroidManifest.xml",
             "app/src/main/java/com/example/MainActivity.kt",
             "app/src/main/java/com/example/ui/Theme.kt",
             "app/src/free/java/com/example/Ads.kt",
@@ -266,6 +271,7 @@ mod tests {
             "app/src/main/res/mipmap-hdpi/ic_launcher.webp",
             "app/src/main/res/layout/main.xml",
             "app/src/debug/res/values/strings.xml",
+            "app/src/test/res/values/test.xml",
             "app/src/main/assets/data/a.json",
             "core/data/build.gradle",
             "core/data/src/main/java/d/Repo.java",
@@ -280,6 +286,7 @@ mod tests {
             "app
   manifests
     AndroidManifest.xml
+    AndroidManifest.xml (androidTest)
     AndroidManifest.xml (debug)
   kotlin+java
     com.example
@@ -302,6 +309,7 @@ mod tests {
         strings.xml
         strings.xml (debug)
         strings.xml (fr)
+      test.xml (test)
   assets
     data/a.json
 core:data
