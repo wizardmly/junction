@@ -36,6 +36,15 @@ impl Workspace {
                 match event {
                     FindEvent::Open(target) => this.go_to_target(target.clone(), window, cx),
                     FindEvent::Close => this.close_popups(window, cx),
+                    // As IntelliJ's `FindPopupPanel.canBeClosed`: not when
+                    // pinned, behind another application or under a dialog.
+                    FindEvent::FocusLost => {
+                        let pinned = this.find_popup.as_ref().is_some_and(|(p, _)| p.read(cx).is_pinned());
+                        if this.show_find_popup && !pinned && window.is_window_active() && !gpui_kit::component::WindowExt::has_active_dialog(window, cx) {
+                            this.show_find_popup = false;
+                            cx.notify();
+                        }
+                    }
                     FindEvent::ShowInFindWindow(request) => {
                         let request = request.clone();
                         this.find.update(cx, |view, cx| view.find_text(request, cx));
@@ -402,6 +411,14 @@ impl Workspace {
                 match event {
                     SeEvent::Open(target) => this.go_to_target(target.clone(), window, cx),
                     SeEvent::Close => this.close_popups(window, cx),
+                    // `SearchEverywhereUI.onFocusLost`: the focus stays
+                    // where it went.
+                    SeEvent::FocusLost => {
+                        if this.show_search_everywhere {
+                            this.show_search_everywhere = false;
+                            cx.notify();
+                        }
+                    }
                     SeEvent::Run(run) => {
                         let run = run.clone();
                         window.defer(cx, move |window, cx| run(window, cx));
