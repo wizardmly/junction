@@ -10,9 +10,10 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     dialog::{DialogAction, DialogClose, DialogFooter},
 };
-use gpui_kit::{App, Context, Entity, Global, ParentElement as _, Styled as _, Window, div, px};
+use gpui_kit::{App, AppContext as _, Context, Entity, Global, ParentElement as _, Styled as _, Window, div, px};
 
 use super::FileEditor;
+use crate::ui::diff_view::{DiffSource, DiffView};
 
 /// The files being asked about: their editors in both splits, and every
 /// save while the dialog is up, ask once.
@@ -77,18 +78,77 @@ fn open(editor: Entity<FileEditor>, window: &mut Window, cx: &mut App) {
         let (load, keep) = (editor.clone(), editor.clone());
         let ok = DialogAction::new().child(Button::new("conflict-load").label("Load File System Changes").primary());
         let cancel = DialogClose::new().child(Button::new("conflict-keep").label("Keep Memory Changes").outline());
+        let shown = editor.clone();
+        let difference = Button::new("conflict-diff")
+            .label("Show Difference")
+            .outline()
+            .on_click(move |_, window, cx| show_difference(&shown, window, cx));
+        // After the other two, as IntelliJ's `DialogBuilder` adds it.
+        let footer = DialogFooter::new().gap_2();
+        let footer = if crate::ui::dialogs::CANCEL_LAST {
+            crate::ui::dialogs::ok_cancel(footer, ok, cancel).child(difference)
+        } else {
+            crate::ui::dialogs::ok_cancel(footer.child(difference), ok, cancel)
+        };
         dialog
             .title("File Cache Conflict")
             .w(px(520.))
             .overlay_closable(false)
             .child(div().text_sm().child(message.clone()))
-            .footer(crate::ui::dialogs::ok_cancel(DialogFooter::new().gap_2(), ok, cancel))
+            .footer(footer)
             .on_ok(move |_, window, cx| {
                 answer(&load, true, window, cx);
                 true
             })
             .on_cancel(move |_, window, cx| {
                 answer(&keep, false, window, cx);
+                true
+            })
+    });
+}
+
+/// Show Difference: the file system's text against the editor's, over the
+/// conflict dialog. Save Memory Content keeps the editor's and closes both;
+/// Cancel goes back to the question.
+fn show_difference(editor: &Entity<FileEditor>, window: &mut Window, cx: &mut App) {
+    let file = editor.read(cx);
+    let path = file.disk_path();
+    let (repository, own) = file.source();
+    let memory = file.state.read(cx).text().to_string();
+    let disk = std::fs::read(&path).map(|bytes| String::from_utf8_lossy(&bytes).into_owned()).unwrap_or_default();
+    let source = DiffSource::Texts {
+        path: own,
+        old: disk,
+        new: memory,
+        old_title: "File system content".to_owned(),
+        new_title: "Memory content".to_owned(),
+    };
+    let diff = cx.new(DiffView::new);
+    diff.update(cx, |view, cx| {
+        view.set_in_window();
+        view.show(repository, source, cx);
+    });
+    let title = format!("File Cache Conflict {}", path.display());
+    let editor = editor.clone();
+    let size = window.viewport_size();
+    let (width, height) = (size.width - px(160.), size.height - px(240.));
+    window.open_dialog(cx, move |dialog, _, _| {
+        let keep = editor.clone();
+        let ok = DialogAction::new().child(Button::new("conflict-save").label("Save Memory Content").primary());
+        let cancel = DialogClose::new().child(Button::new("conflict-diff-cancel").label("Cancel").outline());
+        dialog
+            .title(title.clone())
+            .w(width)
+            .overlay_closable(false)
+            .child(div().h(height).child(diff.clone()))
+            .footer(crate::ui::dialogs::ok_cancel(DialogFooter::new().gap_2(), ok, cancel))
+            .on_ok(move |_, window, cx| {
+                let keep = keep.clone();
+                // This dialog closes on return; then the question under it.
+                window.defer(cx, move |window, cx| {
+                    window.close_dialog(cx);
+                    answer(&keep, false, window, cx);
+                });
                 true
             })
     });
