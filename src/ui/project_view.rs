@@ -1124,12 +1124,7 @@ impl ProjectView {
         let Some(node) = find(&self.android, &row.path) else { return Vec::new() };
         let files: Vec<&String> = node.children.iter().filter_map(|c| c.path.as_ref().filter(|_| c.kind == ViewKind::File)).collect();
         match node.kind {
-            ViewKind::Package => {
-                let mut dirs: Vec<String> = files.iter().filter_map(|f| f.rsplit_once('/').map(|(dir, _)| dir.to_owned())).collect();
-                dirs.sort_by_key(|d| (!d.contains("/src/main/"), d.clone()));
-                dirs.dedup();
-                dirs.into_iter().map(|d| (d, true)).collect()
-            }
+            ViewKind::Package => node.dirs.iter().map(|d| (d.clone(), true)).collect(),
             // A resource with several copies: "ic_launcher.webp (5)".
             ViewKind::Folder if node.note.is_some() && files.len() == node.children.len() => files.into_iter().map(|f| (f.clone(), false)).collect(),
             // A resource type's folder (or `res`): its folders, the main
