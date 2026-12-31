@@ -104,6 +104,8 @@ pub struct FindRequest {
 pub enum FindEvent {
     Open(Target),
     Close,
+    /// The focus left the popup (a tool window's shortcut, another popup).
+    FocusLost,
     ShowInFindWindow(FindRequest),
     /// Replace changed these files on disk.
     FilesChanged(Vec<String>),
@@ -209,6 +211,8 @@ impl FindPopup {
                 if *secondary { this.open_in_find_window(cx) } else { this.replace_selected(window, cx) }
             }
         }));
+        let focus = cx.focus_handle();
+        subscriptions.push(cx.on_focus_out(&focus, window, |_, _, _, cx| cx.emit(FindEvent::FocusLost)));
         Self {
             index,
             replace_mode: false,
@@ -238,7 +242,7 @@ impl FindPopup {
             cancel: Arc::new(AtomicBool::new(false)),
             history: None,
             scroll: gpui_kit::UniformListScrollHandle::new(),
-            focus: cx.focus_handle(),
+            focus,
             _search: None,
             _subscriptions: subscriptions,
         }

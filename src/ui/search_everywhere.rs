@@ -87,6 +87,8 @@ pub enum SeEvent {
     Open(Target),
     Run(Rc<dyn Fn(&mut Window, &mut App)>),
     Close,
+    /// The focus left the popup (a tool window's shortcut, another window).
+    FocusLost,
     FindWindowText(FindRequest),
     FindWindowItems(String, Vec<FoundItem>),
 }
@@ -268,6 +270,8 @@ impl SearchEverywhere {
                 cx.stop_propagation();
             }
         }));
+        let focus = cx.focus_handle();
+        subscriptions.push(cx.on_focus_out(&focus, window, |_, _, _, cx| cx.emit(SeEvent::FocusLost)));
         Self {
             index,
             input,
@@ -284,7 +288,7 @@ impl SearchEverywhere {
             ignored: None,
             preview: None,
             scroll: gpui_kit::UniformListScrollHandle::new(),
-            focus: cx.focus_handle(),
+            focus,
             drag: Default::default(),
             cancel: Arc::new(AtomicBool::new(false)),
             _search: None,
