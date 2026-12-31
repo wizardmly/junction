@@ -439,6 +439,8 @@ impl FindPopup {
                 state.set_search_query(found, insensitive, cx);
                 state.set_cursor_position(lsp_types::Position::new(m.line, m.col), window, cx);
                 state.set_selected_range(range, cx);
+                // Centered once the preview has its size.
+                state.scroll_caret_to_center_on_layout(true, cx);
             });
         }
         // Moving the preview's caret focuses it; keep typing in the field.
@@ -960,8 +962,9 @@ impl FindPopup {
             .track_scroll(&self.scroll)
             .size_full();
             let preview = self.preview.as_ref().map(|(path, state)| {
+                // All the room below the list, as IntelliJ's preview.
                 v_flex()
-                    .h(px(250.))
+                    .flex_1()
                     .min_h_0()
                     .border_t_1()
                     .border_color(palette.border)
