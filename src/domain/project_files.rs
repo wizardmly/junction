@@ -9,6 +9,10 @@ pub trait ProjectFiles {
     }
     /// Renames a file; fails when the new one exists.
     fn rename(&self, from: &str, to: &str) -> Result<(), String>;
+    /// Deletes a file a refactoring emptied or (undoing it) made.
+    fn remove(&self, path: &str) -> Result<(), String> {
+        Err(format!("Cannot delete {path}"))
+    }
     /// The project's files (not ignored ones).
     fn list(&self) -> Vec<String>;
 }

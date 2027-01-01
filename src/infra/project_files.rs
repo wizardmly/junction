@@ -28,7 +28,16 @@ impl ProjectFiles for DiskFiles {
     }
 
     fn write(&self, path: &str, text: &str) -> Result<(), String> {
-        std::fs::write(self.root.join(path), text).map_err(|e| format!("{path}: {e}"))
+        let file = self.root.join(path);
+        // A refactoring may write into a new package's folder.
+        if let Some(dir) = file.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| format!("{path}: {e}"))?;
+        }
+        std::fs::write(file, text).map_err(|e| format!("{path}: {e}"))
+    }
+
+    fn remove(&self, path: &str) -> Result<(), String> {
+        std::fs::remove_file(self.root.join(path)).map_err(|e| format!("{path}: {e}"))
     }
 
     fn exists(&self, path: &str) -> bool {

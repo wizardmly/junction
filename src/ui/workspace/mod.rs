@@ -152,6 +152,7 @@ mod empty_editor;
 mod events;
 mod files;
 mod menu;
+mod move_element;
 mod navigation;
 mod panels;
 mod run_anything;

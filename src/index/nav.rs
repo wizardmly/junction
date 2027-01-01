@@ -1887,7 +1887,7 @@ pub fn usages_with(index: &ProjectIndex, root: &Path, word: &str, lang: Option<L
         // git reports the first match's byte column; the line's later
         // ones are usages too (`foo(foo)`).
         let first = (c.saturating_sub(1) as usize).min(text.len());
-        let hits = word_columns(text, word, first).map(|col| (l.saturating_sub(1), col, text.to_owned()));
+        let hits = word_columns(text, word, first, templates(entry.lang)).map(|col| (l.saturating_sub(1), col, text.to_owned()));
         match groups.last_mut() {
             Some((p, _, found)) if *p == path.as_str() => found.extend(hits),
             _ => groups.push((path.as_str(), entry, hits.collect())),
@@ -1899,7 +1899,7 @@ pub fn usages_with(index: &ProjectIndex, root: &Path, word: &str, lang: Option<L
             let hits: Vec<(u32, usize, String)> = text
                 .lines()
                 .enumerate()
-                .flat_map(|(l, line)| word_columns(line, word, 0).map(move |c| (l as u32, c, line.to_owned())))
+                .flat_map(|(l, line)| word_columns(line, word, 0, templates(entry.lang)).map(move |c| (l as u32, c, line.to_owned())))
                 .collect();
             if !hits.is_empty() {
                 groups.push((path.as_str(), entry, hits));
@@ -1952,7 +1952,7 @@ pub fn usages_with(index: &ProjectIndex, root: &Path, word: &str, lang: Option<L
                         .enumerate()
                         // The import itself is listed for `word`.
                         .filter(|(_, line)| !line.trim_start().starts_with("import "))
-                        .flat_map(|(l, line)| word_columns(line, alias, 0).map(move |c| (l as u32, c, line.to_owned())))
+                        .flat_map(|(l, line)| word_columns(line, alias, 0, true).map(move |c| (l as u32, c, line.to_owned())))
                         .collect();
                     usages_in_file(&source, path, entry, &hits, alias)
                 })
@@ -1988,7 +1988,7 @@ pub fn declared_private(line: &str, word: &str) -> bool {
 
 /// Whether `line` declares `word` with the `modifier` keyword before it.
 pub fn declared_with(line: &str, word: &str, modifier: &str) -> bool {
-    word_columns(line, word, 0).next().is_some_and(|at| line[..at].split(|c: char| !is_word_char(c)).any(|w| w == modifier))
+    word_columns(line, word, 0, false).next().is_some_and(|at| line[..at].split(|c: char| !is_word_char(c)).any(|w| w == modifier))
 }
 
 /// The Gradle module a project file is in: its nearest folder (below
@@ -2009,12 +2009,18 @@ pub fn gradle_module(root: &std::path::Path, path: &str, cache: &mut std::collec
 }
 
 /// Byte columns of `word`'s whole-word occurrences in `line`, from `from`.
-fn word_columns<'a>(line: &'a str, word: &'a str, from: usize) -> impl Iterator<Item = usize> + 'a {
+/// Whether the language's strings name things after a `$`: Kotlin's and
+/// Dart's `"$name"`.
+fn templates(lang: Lang) -> bool {
+    matches!(lang, Lang::Kotlin | Lang::Dart)
+}
+
+fn word_columns<'a>(line: &'a str, word: &'a str, from: usize, templates: bool) -> impl Iterator<Item = usize> + 'a {
     let from = from.min(line.len());
     line[from..]
         .match_indices(word)
         .map(move |(i, _)| from + i)
-        .filter(move |&i| !word.is_empty() && !line[..i].chars().next_back().is_some_and(is_word_char) && !line[i + word.len()..].chars().next().is_some_and(is_word_char))
+        .filter(move |&i| !word.is_empty() && !line[..i].chars().next_back().is_some_and(|c| is_word_char(c) && !(templates && c == '$')) && !line[i + word.len()..].chars().next().is_some_and(is_word_char))
 }
 
 /// The usages among `hits` (0-based line, byte column, line text) in one
@@ -2029,7 +2035,7 @@ fn usages_in_file(source: &str, path: &str, entry: &super::store::FileEntry, hit
         declared.entry(s.line).or_default().push(s.col);
     }
     // UTF-16 columns of `word`'s whole-word occurrences in `line`.
-    let text_cols = |line: &'_ str, word: &'_ str| word_columns(line, word, 0).map(|b| line[..b].encode_utf16().count() as u32).collect::<Vec<_>>().into_iter();
+    let text_cols = |line: &'_ str, word: &'_ str| word_columns(line, word, 0, templates(entry.lang)).map(|b| line[..b].encode_utf16().count() as u32).collect::<Vec<_>>().into_iter();
     let mut out = Vec::new();
     for (line0, byte_col, text) in hits {
         if entry.lang == Lang::Kotlin && (kotlin_soft_keyword(text, *byte_col, word) || not_the_name(text, *byte_col, word)) {
@@ -2557,13 +2563,7 @@ pub fn library_usages(index: &ProjectIndex, files: &[String], word: &str) -> Vec
                         }
                         let mut hits = Vec::new();
                         for (n, line) in text.lines().enumerate() {
-                            for (at, _) in line.match_indices(word) {
-                                let before = line[..at].chars().next_back();
-                                let after = line[at + word.len()..].chars().next();
-                                if !before.is_some_and(is_word_char) && !after.is_some_and(is_word_char) {
-                                    hits.push((n as u32, at, line.to_owned()));
-                                }
-                            }
+                            hits.extend(word_columns(line, word, 0, templates(entry.lang)).map(|at| (n as u32, at, line.to_owned())));
                         }
                         done.push((i, usages_in_file(&text, path, entry, &hits, word)));
                     }
@@ -2943,8 +2943,10 @@ fn what_an_import_line_puts_before_a_name() {
 #[cfg(test)]
 #[test]
 fn every_occurrence_on_a_line() {
-    assert_eq!(word_columns("foo(foo, food, xfoo)", "foo", 0).collect::<Vec<_>>(), vec![0, 4]);
-    assert_eq!(word_columns("a.name = b.name // name", "name", 2).collect::<Vec<_>>(), vec![2, 11, 19]);
+    assert_eq!(word_columns("foo(foo, food, xfoo)", "foo", 0, false).collect::<Vec<_>>(), vec![0, 4]);
+    assert_eq!(word_columns("a.name = b.name // name", "name", 2, false).collect::<Vec<_>>(), vec![2, 11, 19]);
+    assert_eq!(word_columns("\"$first$name\"", "name", 0, true).collect::<Vec<_>>(), vec![8]);
+    assert_eq!(word_columns("$name", "name", 0, false).count(), 0);
 }
 
 #[cfg(test)]
@@ -3335,6 +3337,15 @@ pub(super) mod tests {
         let at = uses.find("plus").unwrap();
         let found = definitions(&index, "other/Use.kt", Lang::Kotlin, uses, at);
         assert_eq!(found.iter().map(|t| t.line).collect::<Vec<_>>(), [16]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn usages_include_names_in_templates() {
+        let text = "package ex\n\nconst val mark = \"!\"\n\nfun greet(name: String) = \"Hello, $name$mark\"\n";
+        let (dir, index) = project(&[("ex/A.kt", text)]);
+        let found = usages(&index, &dir, "mark", Some(Lang::Kotlin));
+        assert_eq!(found.iter().map(|u| u.line).collect::<Vec<_>>(), [2, 4]);
         std::fs::remove_dir_all(&dir).ok();
     }
 
