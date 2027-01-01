@@ -56,6 +56,9 @@ pub struct TestRun {
     pub results: TestResults,
     /// Gradle's other output, for the root's console.
     pub lines: Vec<SharedString>,
+    /// All of it as it arrived, the tests' own and their failures too: what
+    /// a debugger's console shows.
+    pub log: Vec<SharedString>,
     pub running: bool,
     pub started: Instant,
     pub took: Option<Duration>,
@@ -67,6 +70,15 @@ pub struct TestRun {
 enum Message {
     Event(TestEvent),
     Line(String),
+}
+
+/// The console lines of `event`: a test's output, a failure's stack.
+fn logged(event: &TestEvent) -> Vec<SharedString> {
+    match event {
+        TestEvent::Output { line, .. } => vec![line.text.clone().into()],
+        TestEvent::Finished { failure: Some(failure), .. } => failure.lines().map(|l| l.to_owned().into()).collect(),
+        _ => Vec::new(),
+    }
 }
 
 #[derive(Default)]
@@ -160,6 +172,7 @@ impl TestService {
             name: saved.name,
             results: saved.results,
             lines: saved.lines.into_iter().map(SharedString::from).collect(),
+            log: Vec::new(),
             running: false,
             started: Instant::now(),
             took: saved.duration_ms.map(Duration::from_millis),
@@ -355,6 +368,7 @@ impl TestService {
         self.run = Some(TestRun {
             name: launch.request.name.clone(),
             results: TestResults::default(),
+            log: vec![first.clone().into()],
             lines: vec![first.into()],
             running: true,
             started: Instant::now(),
@@ -408,8 +422,15 @@ impl TestService {
                     any = true;
                     let Some(run) = self.run.as_mut() else { continue };
                     match message {
-                        Message::Event(event) => run.results.apply(event),
-                        Message::Line(line) => run.lines.push(line.into()),
+                        Message::Event(event) => {
+                            run.log.extend(logged(&event));
+                            run.results.apply(event);
+                        }
+                        Message::Line(line) => {
+                            let line = SharedString::from(line);
+                            run.log.push(line.clone());
+                            run.lines.push(line);
+                        }
                     }
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => break,
@@ -483,5 +504,19 @@ impl TestService {
             }
         }
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn logs_output_and_failures() {
+        let line = testing::OutputLine { text: "hello".into(), stderr: false };
+        assert_eq!(logged(&TestEvent::Output { class: "A".into(), id: None, line }), ["hello"]);
+        let finished = TestEvent::Finished { class: "A".into(), name: "t".into(), id: "t".into(), outcome: Outcome::Failed, duration_ms: 1, failure: Some("java.lang.AssertionError\n\tat A.t(A.kt:3)".into()), comparison: None };
+        assert_eq!(logged(&finished), ["java.lang.AssertionError", "\tat A.t(A.kt:3)"]);
+        assert!(logged(&TestEvent::Started { class: "A".into(), name: "t".into(), id: "t".into() }).is_empty());
     }
 }
