@@ -147,6 +147,8 @@ pub struct Settings {
     /// Per-language server command overrides (`rust` → `rust-analyzer`);
     /// "off" disables that language's server.
     pub language_servers: std::collections::BTreeMap<String, String>,
+    /// Run Anything's recent commands by project directory, oldest first.
+    pub run_anything_history: std::collections::BTreeMap<String, Vec<String>>,
 }
 
 /// The Log's View Options: columns, references, highlighting and sorting.
@@ -699,6 +701,7 @@ impl Default for Settings {
             settings_page: String::new(),
             run_devices: Vec::new(),
             disabled_intentions: Vec::new(),
+            run_anything_history: Default::default(),
             language_servers: Default::default(),
             auto_update_on_push_rejected: false,
             warn_crlf: true,
@@ -1020,6 +1023,9 @@ impl Settings {
                         settings.gradle_jdk.insert(key["gradle_jdk_".len()..].to_owned(), value.to_owned());
                     }
                 }
+                key if key.starts_with("run_anything_") => {
+                    settings.run_anything_history.insert(key["run_anything_".len()..].to_owned(), value.split('\t').map(str::to_owned).collect());
+                }
                 key if key.starts_with("lsp_") => {
                     if !value.is_empty() {
                         settings.language_servers.insert(key["lsp_".len()..].to_owned(), value.to_owned());
@@ -1153,6 +1159,9 @@ impl Settings {
         text.push_str(&format!("add_new_files={add_new_files}\n"));
         for (lang, command) in &self.language_servers {
             text.push_str(&format!("lsp_{lang}={command}\n"));
+        }
+        for (project, commands) in &self.run_anything_history {
+            text.push_str(&format!("run_anything_{project}={}\n", commands.join("\t")));
         }
         text
     }

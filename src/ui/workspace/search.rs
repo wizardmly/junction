@@ -89,8 +89,8 @@ impl Workspace {
     }
 
     /// Remembers the focus for [`Self::close_popups`].
-    fn remember_opener(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if !self.show_find_popup && !self.show_search_everywhere {
+    pub(super) fn remember_opener(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if !self.show_find_popup && !self.show_search_everywhere && !self.run_anything.open {
             self.popup_opener = window.focused(cx);
         }
     }
@@ -98,6 +98,7 @@ impl Workspace {
     pub(super) fn close_popups(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_find_popup = false;
         self.show_search_everywhere = false;
+        self.run_anything.open = false;
         // Unless what was picked has the focus, back to where it was.
         let opener = self.popup_opener.take();
         let moved = self.center_focused(window, cx);
@@ -135,6 +136,7 @@ impl Workspace {
             );
             out.push(div().absolute().top(px(96.)).left_0().right_0().flex().justify_center().child(se.clone()).into_any_element());
         }
+        out.extend(self.run_anything_popup(cx));
         if out.is_empty() {
             return out;
         }
@@ -172,6 +174,7 @@ impl Workspace {
         }
         let navigate: Vec<(&str, &str, VcsRun)> = vec![
             ("Search Everywhere", "Double Shift", op(|this, window, cx| this.open_search_everywhere(SeTab::All, window, cx))),
+            ("Run Anything", "Double Ctrl", op(|this, window, cx| this.open_run_anything(window, cx))),
             ("Find in Files…", "Ctrl+Shift+F", op(|this, window, cx| this.open_find_popup(false, window, cx))),
             ("Replace in Files…", "Ctrl+Shift+R", op(|this, window, cx| this.open_find_popup(true, window, cx))),
             ("Go to Class…", "Ctrl+N", op(|this, window, cx| this.open_search_everywhere(SeTab::Classes, window, cx))),

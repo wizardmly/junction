@@ -46,6 +46,8 @@ allprojects { p ->
             def chosen = System.getProperty("junction.variants", "").split(";").findAll { it.contains("=") }.collectEntries { def kv = it.split("=", 2); [(kv[0]): kv[1]] }
             def variant = chosen[p.path] ?: (variants.contains("debug") ? "debug" : (variants.find { it.endsWith("Debug") } ?: (variants ? variants[0] : "debug")))
             println "JUNCTION_MODULE ${p.path}\t${kind}\t${variants.join(',')}\t${p.projectDir}"
+            // Names only: nothing gets configured for them.
+            p.tasks.names.each { if (it != "junctionSync") println "JUNCTION_TASK ${p.path} ${it}" }
             def names = [variant + "CompileClasspath", variant + "UnitTestCompileClasspath", variant + "AndroidTestCompileClasspath", "compileClasspath", "testCompileClasspath"]
             def ids = new LinkedHashSet()
             names.each { name ->
@@ -149,6 +151,9 @@ impl ProjectSync for GradleSync {
         for c in &record.dependencies {
             text.push_str(&format!("{c}\n"));
         }
+        for t in &record.tasks {
+            text.push_str(&format!("task\t{t}\n"));
+        }
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).ok();
         }
@@ -177,9 +182,12 @@ pub fn load(build_root: &Path) -> Option<SyncRecord> {
     let stamp = lines.next()?.strip_prefix("stamp ")?.parse().ok()?;
     let mut record = SyncRecord { stamp, ..Default::default() };
     for line in lines {
-        match line.strip_prefix("module\t") {
-            Some(m) => record.modules.extend(parse_module(m)),
-            None => record.dependencies.extend(Coordinate::parse(line)),
+        if let Some(m) = line.strip_prefix("module\t") {
+            record.modules.extend(parse_module(m));
+        } else if let Some(t) = line.strip_prefix("task\t") {
+            record.tasks.push(t.to_owned());
+        } else {
+            record.dependencies.extend(Coordinate::parse(line));
         }
     }
     Some(record)
@@ -269,6 +277,10 @@ pub fn parse_output(output: &str) -> SyncReport {
             if let Some(c) = rest.split_once(' ').and_then(|(_, c)| Coordinate::parse(c)) {
                 report.dependencies.push(c);
             }
+        } else if let Some(rest) = line.strip_prefix("JUNCTION_TASK ") {
+            if let Some((project, task)) = rest.split_once(' ') {
+                report.tasks.push(format!("{}:{task}", project.trim_end_matches(':')));
+            }
         } else if let Some(rest) = line.strip_prefix("JUNCTION_UNRESOLVED ") {
             let what = rest.split_once(' ').map_or(rest, |(_, w)| w);
             let message = format!("Failed to resolve: {what}");
@@ -281,6 +293,8 @@ pub fn parse_output(output: &str) -> SyncReport {
     report.modules.dedup_by(|a, b| a.path == b.path);
     report.dependencies.sort();
     report.dependencies.dedup();
+    report.tasks.sort();
+    report.tasks.dedup();
     report
 }
 
@@ -293,6 +307,8 @@ mod tests {
         let output = "\
 > Task :app:junctionSync
 JUNCTION_MODULE :app\tapplication\tdebug,release\t/p/app
+JUNCTION_TASK :app assembleDebug
+JUNCTION_TASK : help
 JUNCTION_UNRESOLVED :app does.not:exist:1.0
 JUNCTION_UNRESOLVED :app does.not:exist:1.0
 JUNCTION_DEP :app com.squareup.okhttp3:okhttp:4.12.0
@@ -306,6 +322,7 @@ BUILD SUCCESSFUL in 2s
         assert_eq!(r.dependencies[0].to_string(), "com.google.code.gson:gson:2.11.0");
         assert_eq!(r.unresolved, vec!["Failed to resolve: does.not:exist:1.0"]);
         assert_eq!(r.modules.len(), 1);
+        assert_eq!(r.tasks, [":app:assembleDebug", ":help"]);
         assert_eq!((r.modules[0].kind, r.modules[0].variants.len()), (ModuleType::Application, 2));
         assert_eq!(parse_module(&module_line(&r.modules[0])).as_ref(), Some(&r.modules[0]));
     }

@@ -47,6 +47,8 @@ pub struct SyncReport {
     pub unresolved: Vec<String>,
     /// The build's modules, with their variants.
     pub modules: Vec<ModuleInfo>,
+    /// Every task of every project, as its path (`:app:assembleDebug`).
+    pub tasks: Vec<String>,
     /// The build's output, to explain a failure.
     pub output: String,
     /// Stopped from the Build window's Sync tab.
@@ -60,6 +62,7 @@ pub struct SyncRecord {
     pub stamp: u64,
     pub dependencies: Vec<Coordinate>,
     pub modules: Vec<ModuleInfo>,
+    pub tasks: Vec<String>,
 }
 
 /// Syncs builds and keeps their records. Implemented over Gradle.
