@@ -6,6 +6,7 @@
 //! Kotlin parameter can take the expression as its default value instead,
 //! the calls left alone. The analysis is `index::introduce_parameter`.
 
+use super::keep_comments::Comments;
 use std::ops::Range;
 
 use crate::domain::imports::ImportStyle;
@@ -125,6 +126,10 @@ pub struct CallSite {
     pub args_close: usize,
     /// Its arguments: Kotlin's name when named, and the value.
     pub args: Vec<(Option<String>, String)>,
+    /// The comments around each of `args`.
+    pub comments: Vec<Comments>,
+    /// The indent of the line the arguments open on.
+    pub indent: String,
     /// `repo` of `repo.load(…)`; none for `load(…)` and `this.load(…)`.
     pub receiver: Option<String>,
     /// Kotlin's trailing lambda `{ … }`, the last parameter's value. With
@@ -166,6 +171,14 @@ impl CallSite {
             return Some(&self.args[ix].1);
         }
         (self.lambda.is_some() && ix + 1 == params.len()).then_some(self.lambda_text.as_str())
+    }
+
+    /// The comments around the argument [`CallSite::value_for`] gives.
+    pub fn comments_for(&self, params: &[String], ix: usize) -> Option<&Comments> {
+        let name = params.get(ix)?;
+        let named = self.args.iter().position(|(n, _)| n.as_deref() == Some(name.as_str()));
+        let positional = self.args.iter().take_while(|(n, _)| n.is_none()).count();
+        self.comments.get(named.or((ix < positional).then_some(ix))?)
     }
 
     /// Whether the call has parentheses (`run { … }` has none).
