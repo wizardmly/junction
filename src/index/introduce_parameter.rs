@@ -3,6 +3,7 @@
 //! members it uses (a local variable can't go along), its occurrences in
 //! the function, and the function's calls in a file.
 
+use crate::domain::keep_comments::{self, Comments};
 use std::ops::Range;
 
 use tree_sitter::Node;
@@ -326,6 +327,21 @@ fn kotlin_arguments(args: Node, text: &str) -> Vec<(Option<String>, String)> {
         .collect()
 }
 
+/// The comments around each argument of the list from `open` to `close`,
+/// and the indent of the line it opens on.
+fn argument_comments(lang: Lang, root: Node, text: &str, open: usize, close: usize) -> (Vec<Comments>, String) {
+    let line = text[..open].rfind('\n').map_or(0, |i| i + 1);
+    let indent = text[line..open].chars().take_while(|c| matches!(c, ' ' | '\t')).collect();
+    let list = descendants(root).into_iter().find(|n| n.start_byte() == open && n.end_byte() == close + 1 && matches!(n.kind(), "value_arguments" | "argument_list"));
+    let Some(list) = list else { return (Vec::new(), indent) };
+    let items: Vec<Range<usize>> = children(list)
+        .into_iter()
+        .filter(|a| if lang == Lang::Kotlin { a.kind() == "value_argument" } else { !a.kind().ends_with("comment") })
+        .map(|a| a.start_byte() - open - 1..a.end_byte() - open - 1)
+        .collect();
+    (keep_comments::of_items(&text[open + 1..close], &items), indent)
+}
+
 /// The calls of `function` in a file, with `params` arguments (Kotlin's
 /// may leave defaults out).
 pub fn call_sites(lang: Lang, text: &str, function: &str, params: usize) -> Vec<CallSite> {
@@ -363,7 +379,7 @@ pub fn call_sites(lang: Lang, text: &str, function: &str, params: usize) -> Vec<
                 let values = args.map(|a| kotlin_arguments(*a, text)).unwrap_or_default();
                 let passed = values.len() + usize::from(lambda.is_some());
                 let lambda_text = lambda.clone().map(|l| text[l].to_owned()).unwrap_or_default();
-                (name == function && passed <= params && (lambda.is_none() || params > 0)).then(|| CallSite { name_range: name_node.byte_range(), args_open, args_close, args: values, receiver, lambda, lambda_text, reference: false, statement: None })
+                (name == function && passed <= params && (lambda.is_none() || params > 0)).then(|| CallSite { name_range: name_node.byte_range(), args_open, args_close, args: values, receiver, lambda, lambda_text, reference: false, statement: None, comments: Vec::new(), indent: String::new() })
             }
             // A Kotlin constructor's calls besides `A(…)`: a supertype's
             // `: A(…)`, and `: this(…)` / `: super(…)` from a secondary constructor.
@@ -428,6 +444,9 @@ pub fn call_sites(lang: Lang, text: &str, function: &str, params: usize) -> Vec<
             _ => None,
         };
         out.extend(site.map(|mut s| {
+            if !s.reference && s.args_close > s.args_open {
+                (s.comments, s.indent) = argument_comments(lang, tree.root_node(), text, s.args_open, s.args_close);
+            }
             if matches!(n.kind(), "call_expression" | "method_invocation") {
                 s.statement = statement_site(lang, n, text);
             }

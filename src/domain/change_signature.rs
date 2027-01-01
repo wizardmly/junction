@@ -4,6 +4,7 @@
 //! declaration, the parameters' uses in the body and every call follow.
 //! The analysis is `index::change_signature`.
 
+use super::keep_comments::{join_items, Comments};
 use std::ops::Range;
 
 use crate::domain::imports::ImportStyle;
@@ -28,6 +29,8 @@ pub struct Param {
     pub property: bool,
     /// Its name in the declaration.
     pub name_range: Range<usize>,
+    /// Those around it in the list.
+    pub comments: Comments,
 }
 
 /// The function as the analysis found it.
@@ -184,13 +187,20 @@ fn render_param(style: ImportStyle, old: Option<&Param>, p: &NewParam) -> String
 /// when it was so).
 pub fn parameter_list(style: ImportStyle, signature: &Signature, request: &SignatureRequest, original: &str) -> String {
     let rendered: Vec<String> = request.params.iter().map(|p| render_param(style, p.old.and_then(|i| signature.params.get(i)), p)).collect();
+    let comments: Vec<Comments> = request.params.iter().map(|p| p.old.and_then(|i| signature.params.get(i)).map(|old| old.comments.clone()).unwrap_or_default()).collect();
+    let commented = comments.iter().any(|c| *c != Comments::default());
     // Kept on separate lines when they were.
     if original.contains('\n') && !rendered.is_empty() {
         let indent = original.lines().nth(1).map(|l| l.len() - l.trim_start().len()).unwrap_or(4);
         let close_indent = original.lines().last().filter(|l| l.trim().is_empty()).map(|l| l.len()).unwrap_or(0);
         let pad = " ".repeat(indent);
-        let trailing = if original.trim_end().ends_with(',') { "," } else { "" };
-        return format!("\n{}{trailing}\n{}", rendered.iter().map(|r| format!("{pad}{r}")).collect::<Vec<_>>().join(",\n"), " ".repeat(close_indent));
+        // A comment after the last `,` is not part of what ends the list.
+        let trailing = original.trim_end().ends_with(',') || signature.params.last().is_some_and(|p| original.rfind(&p.text).is_some_and(|at| original[at + p.text.len()..].trim_start().starts_with(',')));
+        let items: Vec<(String, Comments)> = rendered.into_iter().zip(comments).collect();
+        return join_items(&items, Some((&pad, &" ".repeat(close_indent))), trailing, "");
+    }
+    if commented {
+        return join_items(&rendered.into_iter().zip(comments).collect::<Vec<_>>(), None, false, "");
     }
     rendered.join(", ")
 }
@@ -198,7 +208,7 @@ pub fn parameter_list(style: ImportStyle, signature: &Signature, request: &Signa
 /// A call's new arguments, each rendered (named when it must be), and
 /// whether the last one is the old last parameter (a trailing lambda can
 /// stay); none when the call can't be rewritten.
-fn argument_list(style: ImportStyle, signature: &Signature, request: &SignatureRequest, call: &CallSite) -> Option<(Vec<String>, bool)> {
+fn argument_list(style: ImportStyle, signature: &Signature, request: &SignatureRequest, call: &CallSite) -> Option<(Vec<(String, Comments)>, bool)> {
     let kotlin = style == ImportStyle::Kotlin;
     let names: Vec<String> = signature.params.iter().map(|p| p.name.clone()).collect();
     let mut named = false;
@@ -222,7 +232,8 @@ fn argument_list(style: ImportStyle, signature: &Signature, request: &SignatureR
             let moved = p.old.is_some_and(|i| i != ix);
             named = was_named || (moved && call.args.iter().any(|(n, _)| n.is_some()));
         }
-        out.push(if named { format!("{} = {value}", p.name) } else { value });
+        let comments = p.old.and_then(|i| call.comments_for(&names, i)).cloned().unwrap_or_default();
+        out.push((if named { format!("{} = {value}", p.name) } else { value }, comments));
     }
     let last_kept = signature.params.len().checked_sub(1).is_some_and(|last| request.params.last().is_some_and(|p| p.old == Some(last)));
     Some((out, last_kept))
@@ -232,7 +243,7 @@ fn argument_list(style: ImportStyle, signature: &Signature, request: &SignatureR
 /// call can't be rewritten.
 #[cfg(test)]
 pub fn call_arguments(style: ImportStyle, signature: &Signature, request: &SignatureRequest, call: &CallSite) -> Option<String> {
-    argument_list(style, signature, request, call).map(|(args, _)| args.join(", "))
+    argument_list(style, signature, request, call).map(|(args, _)| join_items(&args, None, false, &call.indent))
 }
 
 /// The request for an override of the function (`other`): the same
@@ -483,12 +494,13 @@ pub fn call_edits(style: ImportStyle, signature: &Signature, request: &Signature
         return out;
     }
     let Some((mut args, last_kept)) = argument_list(style, signature, request, call) else { return out };
+    let joined = |args: &[(String, Comments)]| join_items(args, None, false, &call.indent);
     match &call.lambda {
-        None => out.push((call.args_open + 1..call.args_close, args.join(", "))),
+        None => out.push((call.args_open + 1..call.args_close, joined(&args))),
         // Still the last parameter: the lambda stays outside the parentheses.
         Some(lambda) if last_kept => {
             args.pop();
-            let inside = args.join(", ");
+            let inside = joined(&args);
             if call.has_parens() {
                 out.push((call.args_open + 1..call.args_close, inside));
             } else if !inside.is_empty() {
@@ -496,7 +508,7 @@ pub fn call_edits(style: ImportStyle, signature: &Signature, request: &Signature
             }
         }
         // Moved or removed: it goes inside the parentheses, as an argument.
-        Some(lambda) => out.push((call.args_open..lambda.end, format!("({})", args.join(", ")))),
+        Some(lambda) => out.push((call.args_open..lambda.end, format!("({})", joined(&args)))),
     }
     out
 }
@@ -508,7 +520,7 @@ mod tests {
 
     fn kotlin() -> (String, Signature) {
         let text = "fun total(price: Double, count: Int = 1): Double {\n    return price * count\n}\n".to_owned();
-        let p = |name: &str, ty: &str, default: Option<&str>, text: &str, uses: Vec<Range<usize>>| Param { name: name.into(), ty: ty.into(), prefix: String::new(), default: default.map(Into::into), text: text.into(), uses, docs: Vec::new(), property: false, name_range: 0..0 };
+        let p = |name: &str, ty: &str, default: Option<&str>, text: &str, uses: Vec<Range<usize>>| Param { name: name.into(), ty: ty.into(), prefix: String::new(), default: default.map(Into::into), text: text.into(), uses, docs: Vec::new(), property: false, name_range: 0..0, comments: Default::default() };
         let price = text.find("price *").unwrap();
         let count = text.find("count\n").unwrap();
         let open = text.find('(').unwrap();

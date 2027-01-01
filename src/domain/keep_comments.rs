@@ -38,6 +38,79 @@ fn comments(code: &str) -> Vec<(Range<usize>, bool)> {
     out
 }
 
+/// The comments next to one item of a comma-separated list.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Comments {
+    /// Between the item before and this one.
+    pub before: Vec<String>,
+    /// After it, on its line.
+    pub after: Vec<String>,
+}
+
+/// The comments of the list `code` (what is inside its parentheses) by the
+/// item of `items` they are next to: the one before on its line (a `/* … */`
+/// only before the `,`), else the next.
+pub fn of_items(code: &str, items: &[Range<usize>]) -> Vec<Comments> {
+    let mut out = vec![Comments::default(); items.len()];
+    for (range, line) in comments(code) {
+        // Those inside an item are part of its text.
+        if items.iter().any(|item| item.start <= range.start && range.end <= item.end) {
+            continue;
+        }
+        let comment = code[range.clone()].to_owned();
+        let before = items.iter().rposition(|item| item.end <= range.start);
+        let next = before.map_or(0, |i| i + 1);
+        let same_line = before.filter(|&i| {
+            let between = &code[items[i].end..range.start];
+            !between.contains('\n') && (line || !between.contains(','))
+        });
+        match same_line {
+            Some(i) => out[i].after.push(comment),
+            None if next < items.len() => out[next].before.push(comment),
+            None => {
+                if let Some(last) = out.last_mut() {
+                    last.after.push(comment);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// `items` with their comments, between parentheses: on one line, unless
+/// `lines` gives the indent of each item and of the `)`, or a `// …` makes
+/// each item need a line of its own.
+pub fn join_items(items: &[(String, Comments)], lines: Option<(&str, &str)>, trailing_comma: bool, own_line: &str) -> String {
+    let line = |comment: &String| comment.starts_with("//");
+    let needs = items.iter().any(|(_, c)| c.before.iter().chain(&c.after).any(line));
+    let indented = format!("{own_line}    ");
+    let Some((pad, close)) = lines.or(needs.then_some((indented.as_str(), own_line))) else {
+        let items: Vec<String> = items.iter().map(|(item, c)| c.before.iter().chain([item]).chain(&c.after).cloned().collect::<Vec<_>>().join(" ")).collect();
+        return items.join(", ");
+    };
+    let mut out = String::new();
+    for (i, (item, comments)) in items.iter().enumerate() {
+        for comment in comments.before.iter().filter(|c| line(c) || c.contains('\n')) {
+            out.push_str(&format!("\n{pad}{comment}"));
+        }
+        out.push_str(&format!("\n{pad}"));
+        for comment in comments.before.iter().filter(|c| !line(c) && !c.contains('\n')) {
+            out.push_str(&format!("{comment} "));
+        }
+        out.push_str(item);
+        for comment in comments.after.iter().filter(|c| !line(c)) {
+            out.push_str(&format!(" {comment}"));
+        }
+        if i + 1 < items.len() || trailing_comma {
+            out.push(',');
+        }
+        for comment in comments.after.iter().filter(|c| line(c)) {
+            out.push_str(&format!(" {comment}"));
+        }
+    }
+    format!("{out}\n{close}")
+}
+
 /// Where the `// …` that `code` ends in starts.
 pub fn line_comment_at_end(code: &str) -> Option<usize> {
     let (range, line) = comments(code).pop()?;
@@ -141,6 +214,21 @@ mod tests {
         assert_eq!(kept("f(a) // c", "a.f() /* c */").as_deref(), Some("a.f() /* c */"));
         // The caret after a changed comment moves with it.
         assert_eq!(keep("// c\nb", "// c b", 6), Some(("/* c */ b".to_owned(), 9)));
+    }
+
+    #[test]
+    fn gives_each_item_its_comments() {
+        let code = "\n    /* a */ x, // one\n    // two\n    y /* why */, z // three\n";
+        let at = |item: &str| code.find(item).map(|i| i..i + item.len()).unwrap();
+        let found = of_items(code, &[at("x"), at("y"), at("z")]);
+        let of = |i: usize| (found[i].before.join("|"), found[i].after.join("|"));
+        assert_eq!(of(0), ("/* a */".into(), "// one".into()));
+        assert_eq!(of(1), ("// two".into(), "/* why */".into()));
+        assert_eq!(of(2), (String::new(), "// three".into()));
+        let items: Vec<(String, Comments)> = ["z", "y"].iter().map(|s| s.to_string()).zip([found[2].clone(), found[1].clone()]).collect();
+        assert_eq!(join_items(&items, None, false, ""), "\n    z, // three\n    // two\n    y /* why */\n");
+        let plain = [("b".to_owned(), Comments::default()), ("a".to_owned(), Comments { before: vec!["/* c */".into()], after: Vec::new() })];
+        assert_eq!(join_items(&plain, None, false, ""), "b, /* c */ a");
     }
 
     #[test]

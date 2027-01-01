@@ -2,6 +2,7 @@
 //! function at the caret, its parameters as written (modifiers, type,
 //! Kotlin's default value) and their uses in its body, and its return type.
 
+use crate::domain::keep_comments;
 use tree_sitter::Node;
 
 use super::extract_method::{children, descendants, inside, is_function, is_reference, java_decls, kotlin_decls};
@@ -109,6 +110,7 @@ pub fn signature_at(lang: Lang, text: &str, offset: usize) -> Result<Signature, 
         Vec::new()
     };
     let mut params = Vec::new();
+    let mut items = Vec::new();
     for seg in segments.into_iter().filter(|s| !s.is_empty()) {
         let (start, end) = (seg[0].start_byte(), seg.last().unwrap().end_byte());
         let mut property = false;
@@ -168,7 +170,12 @@ pub fn signature_at(lang: Lang, text: &str, offset: usize) -> Result<Signature, 
             Lang::Kotlin => doc_references::uses_of_local(lang, text, &pname, name_node.start_byte()).into_iter().map(|at| at..at + pname.len()).collect(),
             _ => Vec::new(),
         };
-        params.push(Param { name: pname, ty, prefix, default, text: text[trimmed(text, start, end)].to_owned(), uses, docs, property, name_range: name_node.byte_range() });
+        params.push(Param { name: pname, ty, prefix, default, text: text[trimmed(text, start, end)].to_owned(), uses, docs, property, name_range: name_node.byte_range(), comments: Default::default() });
+        let item = trimmed(text, start, end);
+        items.push(item.start - open..item.end - open);
+    }
+    for (param, comments) in params.iter_mut().zip(keep_comments::of_items(&text[open..close], &items)) {
+        param.comments = comments;
     }
     // The return type.
     let (return_type, return_range) = match lang {
@@ -278,6 +285,24 @@ mod tests {
         let out = apply(text, edits(ImportStyle::Kotlin, text, &s, &[], &request).unwrap());
         assert!(out.contains("fun total(amount: Double, vararg counts: Int = intArrayOf(), tax: Double): Int {"), "{out}");
         assert!(out.contains("val price2 = amount\n        return amount * counts.size"), "{out}");
+    }
+
+    #[test]
+    fn keeps_the_comments_of_parameters_and_arguments() {
+        use crate::domain::change_signature::call_edits;
+        use crate::index::introduce_parameter::call_sites;
+        let text = "fun box(\n    width: Int, // in dp\n    /* tall */ height: Int,\n) = width\n\nfun use() {\n    box(\n        1, // w\n        2 // h\n    )\n    box(/* a */ 3, 4 /* b */)\n}\n";
+        let s = signature_at(Lang::Kotlin, text, text.find("box(").unwrap() + 1).unwrap();
+        let mut request = SignatureRequest::of(&s);
+        request.params.reverse();
+        let mut all = edits(ImportStyle::Kotlin, text, &s, &[], &request).unwrap();
+        for call in call_sites(Lang::Kotlin, text, "box", 2) {
+            all.extend(call_edits(ImportStyle::Kotlin, &s, &request, &call));
+        }
+        assert_eq!(
+            apply(text, all),
+            "fun box(\n    /* tall */ height: Int,\n    width: Int, // in dp\n) = width\n\nfun use() {\n    box(\n        2, // h\n        1 // w\n    )\n    box(4 /* b */, /* a */ 3)\n}\n"
+        );
     }
 
     #[test]
