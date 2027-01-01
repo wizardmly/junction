@@ -1091,6 +1091,21 @@ impl CodeIndex {
         })
     }
 
+    /// F6 on a top-level declaration: its move into another file.
+    pub fn move_declarations(&self, request: super::move_declarations::Request, cx: &App) -> Task<super::move_declarations::Moved> {
+        let Some(root) = self.root.clone() else { return Task::ready(Default::default()) };
+        let files = super::store::list_files(&root);
+        let searches = super::move_declarations::searches(&root, &files, &request);
+        let found: Vec<_> = searches.iter().map(|s| self.usages(s.path.clone(), s.text.clone(), s.offset, cx)).collect();
+        cx.background_spawn(async move {
+            let mut usages = Vec::new();
+            for search in found {
+                usages.push(search.await.1);
+            }
+            super::move_declarations::edits(&root, files, &request, &searches, usages)
+        })
+    }
+
     /// What [`Self::move_refactoring`]'s `moves` would collide with.
     pub fn move_clashes(&self, moves: &[(String, String)]) -> Vec<String> {
         let Some(root) = &self.root else { return Vec::new() };

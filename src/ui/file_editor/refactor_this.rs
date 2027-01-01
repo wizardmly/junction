@@ -17,6 +17,7 @@ pub(super) enum Refactoring {
     Parameter,
     Method,
     Inline,
+    Move,
     SafeDelete,
 }
 
@@ -31,6 +32,7 @@ impl Refactoring {
             Self::Parameter => "Introduce Parameter…",
             Self::Method => "Extract Method…",
             Self::Inline => "Inline…",
+            Self::Move => "Move…",
             Self::SafeDelete => "Safe Delete…",
         }
     }
@@ -45,6 +47,7 @@ impl Refactoring {
             Self::Parameter => Box::new(super::IntroduceParameter),
             Self::Method => Box::new(super::ExtractMethod),
             Self::Inline => Box::new(super::editing::Inline),
+            Self::Move => Box::new(super::MoveElement),
             Self::SafeDelete => Box::new(super::editing::SafeDelete),
         }
     }
@@ -59,7 +62,7 @@ pub(super) fn separator(shown: &[Refactoring], ix: usize) -> Option<Option<&'sta
         Variable | Constant | Field | Parameter => 1,
         Method => 2,
         Inline => 3,
-        SafeDelete => 4,
+        Move | SafeDelete => 4,
     };
     let here = group(shown.get(ix)?);
     let before = group(shown.get(ix.checked_sub(1)?)?);
@@ -88,7 +91,7 @@ pub(super) fn available(path: &str, text: &str, offset: usize) -> Vec<Refactorin
     use Refactoring::*;
     match Lang::from_path(path) {
         Some(Lang::Java | Lang::Kotlin) => {
-            let mut all = vec![Rename, ChangeSignature, Variable, Constant, Field, Parameter, Method, Inline, SafeDelete];
+            let mut all = vec![Rename, ChangeSignature, Variable, Constant, Field, Parameter, Method, Inline, Move, SafeDelete];
             if !names_a_function(text, offset) {
                 all.retain(|r| *r != ChangeSignature);
             }
@@ -131,8 +134,8 @@ mod tests {
 
     #[test]
     fn introductions_sit_under_their_name() {
-        let shown = [Rename, Variable, Constant, Method, Inline, SafeDelete];
+        let shown = [Rename, Variable, Constant, Method, Inline, Move, SafeDelete];
         let separators: Vec<_> = (0..shown.len()).map(|ix| separator(&shown, ix)).collect();
-        assert_eq!(separators, [None, Some(Some("Extract/Introduce")), None, Some(None), Some(None), Some(None)]);
+        assert_eq!(separators, [None, Some(Some("Extract/Introduce")), None, Some(None), Some(None), Some(None), None]);
     }
 }

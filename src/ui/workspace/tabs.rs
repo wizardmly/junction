@@ -560,7 +560,7 @@ impl Workspace {
 
     /// The tab's file as a Project view menu target (Git, Rename, Open In,
     /// Create Gist), for a file of the project.
-    fn tab_target(&self, ix: usize, weak: gpui_kit::WeakEntity<Workspace>, cx: &gpui_kit::App) -> Option<crate::ui::file_menus::ProjectTarget> {
+    pub(super) fn tab_target(&self, ix: usize, weak: gpui_kit::WeakEntity<Workspace>, cx: &gpui_kit::App) -> Option<crate::ui::file_menus::ProjectTarget> {
         let path = self.editors.get(ix)?.view.read(cx).path().to_owned();
         if std::path::Path::new(&path).is_absolute() {
             return None;

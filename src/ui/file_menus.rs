@@ -1014,7 +1014,7 @@ pub fn drop_items(target: &ProjectTarget, sources: Vec<PathBuf>, copy: bool, win
 /// Refactor › Move… (F6) and Copy… (F5): IntelliJ's dialogs for the
 /// selected items, with the directory to put them in (project-relative,
 /// created when missing) and, copying one item, its new name.
-fn move_or_copy(target: &ProjectTarget, copy: bool, window: &mut Window, cx: &mut App) {
+pub(crate) fn move_or_copy(target: &ProjectTarget, copy: bool, window: &mut Window, cx: &mut App) {
     let sources: Vec<PathBuf> = if copy { target.fulls() } else { target.removable().iter().map(|p| target.item_full(p)).collect() };
     let Some(first) = sources.first().cloned() else { return };
     let rel = |p: &Path| p.strip_prefix(&target.root).map(|r| r.to_string_lossy().replace('\\', "/")).unwrap_or_default();

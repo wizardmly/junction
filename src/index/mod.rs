@@ -32,6 +32,7 @@ pub mod nav;
 pub mod deprecated_uses;
 pub mod rename_conflicts;
 pub mod replace_with;
+pub mod move_declarations;
 mod move_refactoring;
 pub use move_refactoring::namespaces as module_namespaces;
 mod package_rename;

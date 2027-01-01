@@ -196,6 +196,10 @@ impl Workspace {
                 cx.notify();
             }
             FileEditorEvent::ReplaceEverywhere { first } => self.replace_everywhere(first.clone(), window, cx),
+            FileEditorEvent::Move { text, offset } => {
+                let Some(path) = self.editor().map(|e| e.read(cx).path().to_owned()) else { return };
+                self.move_element(path, text.clone(), *offset, window, cx);
+            }
             FileEditorEvent::Rename { text, offset, dialog } => {
                 let Some(path) = self.editor().map(|e| e.read(cx).path().to_owned()) else { return };
                 self.rename_symbol(path, text.clone(), *offset, *dialog, window, cx);
@@ -677,7 +681,7 @@ impl Workspace {
 
     /// Refactor › Move of Java and Kotlin, as Android Studio's: the files
     /// move and their packages, imports and qualified names follow.
-    fn move_code(&mut self, moves: Vec<(String, String)>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn move_code(&mut self, moves: Vec<(String, String)>, window: &mut Window, cx: &mut Context<Self>) {
         let conflicts = self.code_index.read(cx).move_clashes(&moves);
         if conflicts.is_empty() {
             return self.carry_out_move(moves, window, cx);
@@ -751,7 +755,7 @@ impl Workspace {
     /// class's file renamed along with it, its open tabs following.
     /// "Renamed 'a' to 'b'" with an Undo button: Android Studio undoes a
     /// refactoring with Ctrl+Z; here the notification carries it.
-    fn offer_refactoring_undo(&mut self, files: crate::infra::project_files::DiskFiles, renamed: crate::usecase::rename_symbol::Renamed, title: &'static str, message: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn offer_refactoring_undo(&mut self, files: crate::infra::project_files::DiskFiles, renamed: crate::usecase::rename_symbol::Renamed, title: &'static str, message: String, window: &mut Window, cx: &mut Context<Self>) {
         let entity = cx.entity().downgrade();
         let undo = std::rc::Rc::new((files, renamed));
         let notification = Notification::success(message).title(title).action(move |_, _, _| {
@@ -766,6 +770,7 @@ impl Workspace {
                         Ok(()) => {
                             this.renamed_in_place = None;
                             let mut changed = renamed.changed.clone();
+                            this.follow_created(renamed, true, window, cx);
                             for (from, to) in renamed.file_moves() {
                                 this.retarget_tabs(to, from, window, cx);
                                 changed.retain(|p| p != from);
@@ -1351,6 +1356,7 @@ impl Workspace {
             return;
         }
         let mut changed = undo.renamed.changed.clone();
+        self.follow_created(&undo.renamed, true, window, cx);
         for (from, to) in undo.renamed.file_moves() {
             self.retarget_tabs(to, from, window, cx);
         }
@@ -1400,6 +1406,7 @@ impl Workspace {
             return;
         }
         let mut changed = redo.renamed.changed.clone();
+        self.follow_created(&redo.renamed, false, window, cx);
         for (from, to) in redo.renamed.file_moves() {
             self.retarget_tabs(from, to, window, cx);
             changed.retain(|p| p != from);
@@ -1960,17 +1967,17 @@ pub(super) struct PendingRename {
 /// with the Rename dialog: what Undo in its file puts back.
 pub(super) struct RenamedInPlace {
     /// The file renamed in (its new name when it was renamed).
-    path: String,
+    pub(super) path: String,
     /// Its text before a rename made in it (in place); None after the
     /// Rename dialog, whose edits include this file's.
-    before: Option<String>,
+    pub(super) before: Option<String>,
     /// Its text right after that in-place rename, kept when it's undone,
     /// for Redo.
-    after: Option<String>,
+    pub(super) after: Option<String>,
     /// IntelliJ's command name: "Renaming class Topic to Subject".
-    label: String,
-    files: crate::infra::project_files::DiskFiles,
-    renamed: crate::usecase::rename_symbol::Renamed,
+    pub(super) label: String,
+    pub(super) files: crate::infra::project_files::DiskFiles,
+    pub(super) renamed: crate::usecase::rename_symbol::Renamed,
 }
 
 /// The automatic renames a class's rename offers (Rename dialog options).
@@ -1987,6 +1994,11 @@ pub(super) struct Automatic {
 /// Where a rename's file is once it's undone: its old name when the rename
 /// renamed it.
 fn undone_path(renamed: &RenamedInPlace) -> String {
+    // Move made a file from the one it emptied.
+    let made = renamed.renamed.created.iter().zip(&renamed.renamed.deleted).find(|(made, _)| **made == renamed.path);
+    if let Some((_, emptied)) = made {
+        return emptied.clone();
+    }
     match &renamed.renamed.file {
         Some((from, to)) if *to == renamed.path => from.clone(),
         _ => renamed.path.clone(),
@@ -2134,7 +2146,7 @@ mod tests {
 }
 
 /// IntelliJ's "Problems Detected": the collisions, then Continue or Cancel.
-fn problems_detected(conflicts: Vec<String>, run: Rc<dyn Fn(&mut Window, &mut App)>, window: &mut Window, cx: &mut App) {
+pub(super) fn problems_detected(conflicts: Vec<String>, run: Rc<dyn Fn(&mut Window, &mut App)>, window: &mut Window, cx: &mut App) {
     // After the dialog being confirmed has closed.
     window.defer(cx, move |window, cx| {
         crate::ui::dialogs::choose("Problems Detected", "The following problems were found:", conflicts, "Cancel", vec![("Continue", run)], window, cx);

@@ -57,7 +57,7 @@ fn folder(path: &str) -> &str {
 
 /// The top-level declarations of a file: (name, line, offset, is a
 /// function or property, is an extension).
-fn top_level(lang: Lang, text: &str) -> Vec<(String, u32, usize, bool, bool)> {
+pub(super) fn top_level(lang: Lang, text: &str) -> Vec<(String, u32, usize, bool, bool)> {
     super::symbols::extract(lang, text)
         .into_iter()
         .filter(|s| s.container.is_none())
@@ -72,7 +72,7 @@ fn top_level(lang: Lang, text: &str) -> Vec<(String, u32, usize, bool, bool)> {
 
 /// A line of code (not an import, package statement or comment) naming
 /// `name` on its own.
-fn mentions(text: &str, name: &str) -> bool {
+pub(super) fn mentions(text: &str, name: &str) -> bool {
     let ident = |c: char| c.is_alphanumeric() || c == '_';
     text.lines()
         .filter(|l| !["import ", "package ", "//", "*", "/*"].iter().any(|p| l.trim_start().starts_with(p)))
@@ -92,7 +92,7 @@ pub fn namespaces(root: &Path, files: &[String]) -> Vec<(String, String)> {
         .collect()
 }
 
-fn namespace_of<'a>(namespaces: &'a [(String, String)], path: &str) -> Option<&'a str> {
+pub(super) fn namespace_of<'a>(namespaces: &'a [(String, String)], path: &str) -> Option<&'a str> {
     let inside = |module: &str| module.is_empty() || path.strip_prefix(module).is_some_and(|r| r.starts_with('/'));
     namespaces.iter().filter(|(module, _)| inside(module)).max_by_key(|(module, _)| module.len()).map(|(_, n)| n.as_str())
 }
@@ -187,6 +187,12 @@ pub fn plan(root: &Path, files: Vec<String>, moves: &[(String, String)]) -> Plan
     }
     plan.files = files;
     plan
+}
+
+/// Requalifies `renames` (old → new qualified names) and adds the imports
+/// of `needs` (by file) across `files`, their packages unchanged.
+pub(super) fn rewrite(root: &Path, files: Vec<String>, renames: BTreeMap<String, String>, needs: BTreeMap<String, BTreeSet<String>>) -> Vec<(String, String, String)> {
+    edits(root, Plan { files, renames, needs, ..Default::default() }, Vec::new())
 }
 
 /// The files' new texts, given each search's usages: (path before the

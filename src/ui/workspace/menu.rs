@@ -342,6 +342,7 @@ pub(super) fn main_menu(
             })
             .item(code("Inline…", "editing::Inline", Box::new(editing::Inline), cx))
             .separator()
+            .item(code("Move…", "file_editor::MoveElement", Box::new(fe::MoveElement), cx))
             .item(code("Safe Delete…", "editing::SafeDelete", Box::new(editing::SafeDelete), cx))
             .separator()
             .menu("Remove Unused Resources…", Box::new(RemoveUnusedResources))

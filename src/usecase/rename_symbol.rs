@@ -22,6 +22,10 @@ pub struct Renamed {
     pub moved: Vec<(String, String)>,
     /// Each changed file's (path, text before, text after), for Undo.
     pub edits: Vec<(String, String, String)>,
+    /// Files of `edits` the refactoring made (their text before is empty).
+    pub created: Vec<String>,
+    /// Files of `edits` it deleted (their text after is empty).
+    pub deleted: Vec<String>,
 }
 
 impl Renamed {
@@ -163,6 +167,14 @@ pub fn move_files(files: &dyn ProjectFiles, moves: &[(String, String)], edits: V
     Ok(moved)
 }
 
+/// Writes Move's declarations into their new file: the texts, the file it
+/// makes and the one it empties and deletes.
+pub fn move_declarations(files: &dyn ProjectFiles, edits: Vec<(String, String, String)>, created: Vec<String>, deleted: Vec<String>) -> Result<Renamed, String> {
+    let renamed = Renamed { changed: edits.iter().map(|e| e.0.clone()).collect(), replaced: edits.len(), edits, created, deleted, ..Default::default() };
+    redo(files, &renamed).map_err(|_| "Files have changed; move them again".to_owned())?;
+    Ok(renamed)
+}
+
 /// The view binding class a renamed layout's code names
 /// (`ContentMainBinding`), in the files that import from `databinding`.
 pub fn binding_rename(files: &dyn ProjectFiles, old: &str, new: &str) -> Option<Also> {
@@ -226,7 +238,8 @@ pub fn related_variables(files: &dyn ProjectFiles, occurrences: &[Occurrence], o
 pub fn undo(files: &dyn ProjectFiles, renamed: &Renamed) -> Result<(), String> {
     for (path, _, after) in &renamed.edits {
         let current = renamed.now(path);
-        if files.read(&current)? != *after {
+        let as_left = if renamed.deleted.contains(path) { !files.exists(&current) } else { files.read(&current)? == *after };
+        if !as_left {
             return Err(format!("Cannot undo: {current} has changed since the rename"));
         }
     }
@@ -234,7 +247,11 @@ pub fn undo(files: &dyn ProjectFiles, renamed: &Renamed) -> Result<(), String> {
         files.rename(to, from)?;
     }
     for (path, before, _) in &renamed.edits {
-        files.write(path, before)?;
+        if renamed.created.contains(path) {
+            files.remove(path)?;
+        } else {
+            files.write(path, before)?;
+        }
     }
     Ok(())
 }
@@ -257,12 +274,17 @@ pub fn undo_in_place(files: &dyn ProjectFiles, renamed: &Renamed, here: &str, be
 /// the undo.
 pub fn redo(files: &dyn ProjectFiles, renamed: &Renamed) -> Result<(), String> {
     for (path, before, _) in &renamed.edits {
-        if files.read(path)? != *before {
+        let as_left = if renamed.created.contains(path) { !files.exists(path) } else { files.read(path)? == *before };
+        if !as_left {
             return Err(format!("Cannot redo: {path} has changed since the undo"));
         }
     }
     for (path, _, after) in &renamed.edits {
-        files.write(path, after)?;
+        if renamed.deleted.contains(path) {
+            files.remove(path)?;
+        } else {
+            files.write(path, after)?;
+        }
     }
     for (from, to) in renamed.file_moves() {
         files.rename(from, to)?;
