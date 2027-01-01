@@ -147,6 +147,7 @@ mod tabs;
 mod unused_resources;
 use crate::domain::navigation_history as history;
 mod background_sync;
+mod disk_watch;
 mod chrome;
 mod empty_editor;
 mod events;
@@ -957,6 +958,7 @@ impl Workspace {
         }
         let welcome_search = cx.new(|cx| gpui_kit::component::input::InputState::new(window, cx).placeholder("Search projects"));
         subscriptions.push(cx.subscribe(&welcome_search, |_, _, _: &gpui_kit::component::input::InputEvent, cx| cx.notify()));
+        disk_watch::start(window, cx);
         Self {
             model,
             welcome_search,

@@ -2,11 +2,56 @@
 //! (or ran Git) when it changes. Only reads what the file system keeps
 //! about each file, never the contents.
 
-use std::collections::HashSet;
 use std::collections::hash_map::DefaultHasher;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// When a file or folder was last written, and a file's size; None when
+/// there is none.
+pub type Stamp = Option<(SystemTime, u64)>;
+
+pub fn stamp(path: &Path) -> Stamp {
+    let data = std::fs::metadata(path).ok()?;
+    Some((data.modified().ok()?, if data.is_dir() { 0 } else { data.len() }))
+}
+
+/// The files and folders watched one by one, as they were last seen.
+#[derive(Default)]
+pub struct Watched {
+    seen: HashMap<PathBuf, Stamp>,
+    /// Gone at the last look: another program may be writing it anew.
+    missing: HashSet<PathBuf>,
+}
+
+impl Watched {
+    /// Which of `looked` differ from the last look, and whether each was
+    /// seen before. One that went counts at the second look without it.
+    /// What isn't looked at any more is forgotten.
+    pub fn changes(&mut self, looked: Vec<(PathBuf, Stamp)>) -> Vec<(PathBuf, bool)> {
+        let mut seen = HashMap::with_capacity(looked.len());
+        let mut missing = HashSet::new();
+        let mut changed = Vec::new();
+        for (path, now) in looked {
+            match self.seen.get(&path).copied() {
+                Some(before) if before == now => {
+                    seen.insert(path, now);
+                }
+                Some(before @ Some(_)) if now.is_none() && !self.missing.contains(&path) => {
+                    missing.insert(path.clone());
+                    seen.insert(path, before);
+                }
+                before => {
+                    changed.push((path.clone(), before.is_some()));
+                    seen.insert(path, now);
+                }
+            }
+        }
+        (self.seen, self.missing) = (seen, missing);
+        changed
+    }
+}
 
 /// How deep references nest (`refs/heads/feature/a/b`), at most.
 const REFS_DEPTH: usize = 12;
@@ -68,6 +113,23 @@ fn stat(path: &Path, hasher: &mut DefaultHasher) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_watched_file_that_goes_counts_the_second_time() {
+        let at = |n: u64| Some((UNIX_EPOCH, n));
+        let file = PathBuf::from("a");
+        let mut watched = Watched::default();
+        let mut look = |now: Stamp| watched.changes(vec![(file.clone(), now)]);
+        assert_eq!(look(at(1)), [(file.clone(), false)]);
+        assert_eq!(look(at(1)), []);
+        assert_eq!(look(at(2)), [(file.clone(), true)]);
+        // Written anew by deleting it first.
+        assert_eq!(look(None), []);
+        assert_eq!(look(at(3)), [(file.clone(), true)]);
+        assert_eq!(look(None), []);
+        assert_eq!(look(None), [(file.clone(), true)]);
+        assert_eq!(look(None), []);
+    }
 
     #[test]
     fn changes_with_the_files_and_the_repository() {
