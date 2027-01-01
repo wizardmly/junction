@@ -687,17 +687,15 @@ impl CodeIndex {
             let value = if value.is_empty() { String::new() } else { format!("\n\n```\n{value}\n```") };
             return Task::ready(Some(format!("`{}`{value}\n\n{}", catalog.accessor_of(&entry), catalog.path)));
         }
-        if let Some((r, _)) = resource_at(&path, &text, offset) {
-            let table = self.resources.read().unwrap();
-            if let Some(first) = table.declarations(&r).first() {
-                let value = table.value(&r).map(|v| format!(" = {v}")).unwrap_or_default();
-                return Task::ready(Some(format!("`{}`{value}\n\n{} · {}", r.xml(), first.folder, first.path)));
-            }
-        }
-        if let (Some(r), Some(table)) = (crate::domain::android_resources::framework_reference_at(&path, &text, offset), self.framework_table()) {
-            if let Some(first) = table.declarations(&r).first() {
-                let value = table.value(&r).map(|v| format!(" = {v}")).unwrap_or_default();
-                return Task::ready(Some(format!("`@android:{}/{}`{value}\n\n{} · {}", r.kind, r.name, first.folder, first.path)));
+        let project = resource_at(&path, &text, offset).map(|(r, _)| (false, r));
+        if let Some((framework, r)) = project.or_else(|| Some((true, crate::domain::android_resources::framework_reference_at(&path, &text, offset)?))) {
+            let table = if framework { self.framework_table() } else { None };
+            let declared = match &table {
+                Some(table) => !table.declarations(&r).is_empty(),
+                None => !framework && !self.resources.read().unwrap().declarations(&r).is_empty(),
+            };
+            if declared {
+                return self.resource_hover(framework, r, table, path, cx);
             }
         }
         let (Some(root), Some(lang)) = (self.root.clone(), Self::lang_of(&path, &text)) else { return Task::ready(None) };
@@ -767,6 +765,26 @@ impl CodeIndex {
                 out.push_str(&format!(" (+{} more)", targets.len() - 1));
             }
             Some(out)
+        })
+    }
+
+    /// Quick Documentation of a declared resource: its value in every
+    /// configuration, drawn off the main thread.
+    fn resource_hover(&self, framework: bool, r: crate::domain::android_resources::ResourceRef, framework_table: Option<Arc<crate::usecase::android_resources::ResourceTable>>, path: String, cx: &App) -> Task<Option<String>> {
+        let (resources, documents, root) = (self.resources.clone(), self.documents.clone(), self.root.clone().unwrap_or_default());
+        cx.background_spawn(async move {
+            let table = resources.read().ok()?;
+            let read = |file: &str| Self::read_file(Some(&root), &documents, file);
+            let doc = crate::usecase::resource_doc::ResourceDoc { table: &table, framework: framework_table.as_deref(), root: &root, read: &read };
+            if let Some(shown) = doc.render(&r, framework, &path) {
+                return Some(shown);
+            }
+            // An id, a layout…: where it is declared.
+            let table = framework_table.as_deref().unwrap_or(&table);
+            let first = table.declarations(&r).first()?;
+            let value = table.value(&r).map(|v| format!(" = {v}")).unwrap_or_default();
+            let name = if framework { format!("@android:{}/{}", r.kind, r.name) } else { r.xml() };
+            Some(format!("`{name}`{value}\n\n{} · {}", first.folder, first.path))
         })
     }
 

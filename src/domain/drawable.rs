@@ -67,7 +67,7 @@ impl Bitmap {
         Some((w.saturating_sub(border) as f32 / self.density, h.saturating_sub(border) as f32 / self.density))
     }
 
-    fn data_uri(&self) -> String {
+    pub(crate) fn data_uri(&self) -> String {
         let mime = match self.bytes.get(..4) {
             Some([0xFF, 0xD8, ..]) => "image/jpeg",
             Some(b"RIFF") => "image/webp",
@@ -118,7 +118,7 @@ pub fn image_size(b: &[u8]) -> Option<(u32, u32)> {
     None
 }
 
-fn base64(bytes: &[u8]) -> String {
+pub(crate) fn base64(bytes: &[u8]) -> String {
     const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
