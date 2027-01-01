@@ -5,6 +5,7 @@
 //! as after a branch switch or a pull.
 
 use std::path::Path;
+use std::time::{Duration, SystemTime};
 
 use crate::domain::sync::{ProjectSync, SyncRecord, SyncReport};
 
@@ -36,6 +37,27 @@ pub fn decide(record: Option<&SyncRecord>, stamp: u64, trigger: Trigger) -> Next
     }
 }
 
+/// A build's sync as it started: when, and the build files listed then.
+#[derive(Clone, Debug)]
+pub struct Started {
+    pub at: SystemTime,
+    pub files: Vec<String>,
+}
+
+/// File times may trail the clock by a few milliseconds.
+const TIME_SLACK: Duration = Duration::from_millis(50);
+
+/// Whether the last sync already read the build files as they are: it
+/// started after the latest was written (`changed`), and none it knew of is
+/// gone. The file list can catch up with a new module only after the sync
+/// its `include` started, and that mustn't start a second one.
+pub fn covered(last: Option<&Started>, files: &[String], changed: Option<SystemTime>) -> bool {
+    match (last, changed) {
+        (Some(last), Some(changed)) => changed + TIME_SLACK < last.at && last.files.iter().all(|f| files.contains(f)),
+        _ => false,
+    }
+}
+
 /// Syncs a build; a successful sync becomes its record (the libraries are
 /// then re-indexed from it), a failed one keeps the previous record.
 pub fn sync(port: &dyn ProjectSync, root: &Path, build_root: &Path, files: &[String], variants: &[(String, String)], line: &mut dyn FnMut(&str), cancelled: &dyn Fn() -> bool) -> SyncReport {
@@ -63,6 +85,23 @@ mod tests {
         assert_eq!(decide(Some(&record), 8, Trigger::Seen(8)), Next::Nothing);
         // Switched back to the synced state.
         assert_eq!(decide(Some(&record), 7, Trigger::Seen(8)), Next::Nothing);
+    }
+
+    #[test]
+    fn a_sync_covers_what_was_written_before_it() {
+        let files = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
+        let at = SystemTime::UNIX_EPOCH + Duration::from_secs(100);
+        let last = Started { at, files: files(&["settings.gradle.kts"]) };
+        let later = files(&["lib/build.gradle.kts", "settings.gradle.kts"]);
+        // A new module's script the list didn't have yet.
+        assert!(covered(Some(&last), &later, Some(at - Duration::from_secs(1))));
+        // Edited since, or too close to tell.
+        assert!(!covered(Some(&last), &later, Some(at + Duration::from_secs(1))));
+        assert!(!covered(Some(&last), &later, Some(at)));
+        // A file it read is gone.
+        assert!(!covered(Some(&last), &files(&["lib/build.gradle.kts"]), Some(at - Duration::from_secs(1))));
+        assert!(!covered(None, &later, Some(at)));
+        assert!(!covered(Some(&last), &later, None));
     }
 
     struct Fake {

@@ -7,6 +7,7 @@
 
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use super::run::ModuleInfo;
 
@@ -68,6 +69,10 @@ pub trait ProjectSync {
     fn build_roots(&self, root: &Path, files: &[String]) -> Vec<PathBuf>;
     /// Changes whenever a build file of `build_root` does.
     fn stamp(&self, root: &Path, build_root: &Path, files: &[String]) -> u64;
+    /// When the latest of the build files was written or moved into place.
+    fn changed_at(&self, _root: &Path, _files: &[String]) -> Option<SystemTime> {
+        None
+    }
     /// Resolves each module's classpaths for its variant (`variants`:
     /// module path and variant, for the ones picked in Build Variants).
     /// Gradle's output goes to `line` as it comes; `cancelled` stops it.

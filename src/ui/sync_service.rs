@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Global, Task};
 
@@ -41,6 +41,8 @@ pub struct SyncService {
     seen: HashMap<PathBuf, u64>,
     running: HashSet<PathBuf>,
     again: HashSet<PathBuf>,
+    /// Each build's last sync, as it started.
+    started: HashMap<PathBuf, sync_project::Started>,
     /// The project root and files the last look used.
     project: Option<(PathBuf, Vec<String>)>,
     /// Builds whose files changed since their last sync, until synced or
@@ -255,36 +257,42 @@ impl SyncService {
         self.project = Some((root.clone(), build_files.clone()));
         let seen = self.seen.clone();
         cx.spawn(async move |this, cx| {
-            let looks = cx
+            let (looks, build_files) = cx
                 .background_spawn(async move {
-                    GradleSync
+                    let looks = GradleSync
                         .build_roots(&root, &build_files)
                         .into_iter()
                         .map(|build| {
                             let stamp = GradleSync.stamp(&root, &build, &build_files);
+                            let changed = GradleSync.changed_at(&root, &build_files);
                             let trigger = seen.get(&build).map_or(Trigger::Opened, |s| Trigger::Seen(*s));
                             let record = GradleSync.load(&build);
                             let next = sync_project::decide(record.as_ref(), stamp, trigger);
                             let modules = record.map(|r| r.modules).filter(|m| !m.is_empty()).unwrap_or_else(|| gradle_sync::guess_modules(&root, &build, &build_files));
-                            (build, stamp, next, modules)
+                            (build, stamp, next, modules, changed)
                         })
-                        .collect::<Vec<_>>()
+                        .collect::<Vec<_>>();
+                    (looks, build_files)
                 })
                 .await;
             this.update(cx, |this, cx| {
-                let builds: Vec<(PathBuf, Vec<ModuleInfo>)> = looks.iter().map(|(b, _, _, m)| (b.clone(), m.clone())).collect();
+                let builds: Vec<(PathBuf, Vec<ModuleInfo>)> = looks.iter().map(|(b, _, _, m, _)| (b.clone(), m.clone())).collect();
                 if builds != this.builds {
                     this.builds = builds;
                     cx.emit(SyncEvent::Modules);
                 }
-                for (build, stamp, next, _) in looks {
+                for (build, stamp, next, _, changed) in looks {
                     // Two looks started before either finished (the index
                     // reports changes in quick succession) decide alike: the
                     // first one to land acts, so the offer shows once.
                     if this.seen.insert(build.clone(), stamp) == Some(stamp) {
                         continue;
                     }
-                    let next = if this.fresh.remove(&build) { Next::Sync } else { next };
+                    let next = match next {
+                        _ if this.fresh.remove(&build) => Next::Sync,
+                        Next::Sync if sync_project::covered(this.started.get(&build), &build_files, changed) => Next::Nothing,
+                        next => next,
+                    };
                     match next {
                         Next::Nothing => {}
                         Next::Offer => {
@@ -321,6 +329,9 @@ impl SyncService {
             self.again.insert(build);
             return;
         }
+        // The list can still hold files just removed.
+        let present = files.iter().filter(|f| root.join(f).is_file()).cloned().collect();
+        self.started.insert(build.clone(), sync_project::Started { at: SystemTime::now(), files: present });
         cx.emit(SyncEvent::Status);
         let send = self.start_log(&build, cx);
         let cancel = self.cancel.clone();
