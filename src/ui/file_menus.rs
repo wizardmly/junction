@@ -33,6 +33,8 @@ pub enum FileAction {
     Created(Vec<String>),
     /// New › Module…
     NewModule,
+    /// New › Vector Asset, asked from this folder (relative).
+    NewVectorAsset(String),
     /// Open with the caret at a 0-based line and column.
     OpenAt { path: String, line: u32, col: u32 },
     /// Open in Right Split.
@@ -845,6 +847,10 @@ pub fn new_menu(mut menu: PopupMenu, target: &ProjectTarget) -> PopupMenu {
     if target.is_module() {
         let actions = target.actions.clone();
         menu = menu.item(entry("Module…", "").icon(Icon::new(icons::FOLDER)).on_click(move |_, window, cx| actions(FileAction::NewModule, window, cx)));
+    }
+    if target.is_module() || relative.split('/').any(|part| part == "res") {
+        let (actions, folder) = (target.actions.clone(), relative.clone());
+        menu = menu.item(entry("Vector Asset", "").icon(Icon::new(crate::ui::as_icons::FILE_XML)).on_click(move |_, window, cx| actions(FileAction::NewVectorAsset(folder.clone()), window, cx)));
     }
     menu.when(!offered.is_empty() || target.is_module(), |m| m.separator())
         .item(entry("File", "").icon(Icon::new(icons::FILE_TEXT)).on_click(move |_, window, cx| new_entry(&file, false, window, cx)))
