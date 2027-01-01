@@ -239,6 +239,16 @@ impl FileEditor {
             let kotlin = style == crate::domain::imports::ImportStyle::Kotlin;
             let settings = crate::settings::Settings::get(cx).clone();
             let on = |i: &crate::domain::intentions::Intention| settings.intention_on(kotlin, &i.title);
+            // A deprecated name's `ReplaceWith`: a fix, so before the
+            // intentions.
+            if kotlin {
+                let replace = self.code_index.as_ref().and_then(|index| crate::index::replace_with::replace_with(&*index.read(cx).index.read().ok()?, &self.path, &text, cursor));
+                if let Some(r) = replace {
+                    let intention = crate::domain::intentions::Intention { title: r.title.clone(), range: r.range.clone(), replacement: r.text.clone(), caret: r.caret };
+                    items.push((intention.range.clone(), Choice::Typed(intention, r.imports.clone())));
+                    items.push((r.range.clone(), Choice::ReplaceEverywhere(Box::new(r))));
+                }
+            }
             // Compose's actions come first, as Android Studio ranks them.
             if lang == crate::index::lang::Lang::Kotlin {
                 items.extend(self.compose_choices(&text, cursor, &settings, cx));
@@ -268,13 +278,6 @@ impl FileEditor {
                 }
             }
             if kotlin {
-                // A deprecated name's `ReplaceWith`.
-                let replace = self.code_index.as_ref().and_then(|index| crate::index::replace_with::replace_with(&*index.read(cx).index.read().ok()?, &self.path, &text, cursor));
-                if let Some(r) = replace {
-                    let intention = crate::domain::intentions::Intention { title: r.title.clone(), range: r.range.clone(), replacement: r.text.clone(), caret: r.caret };
-                    items.push((intention.range.clone(), Choice::Typed(intention, r.imports.clone())));
-                    items.push((r.range.clone(), Choice::ReplaceEverywhere(Box::new(r))));
-                }
                 for intention in crate::index::intentions::intentions(&text, cursor).into_iter().filter(on) {
                     items.push((intention.range.clone(), Choice::Intention(intention)));
                 }

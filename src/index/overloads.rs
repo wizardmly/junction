@@ -333,8 +333,15 @@ fn receiver_types(at: &Use) -> Vec<String> {
 /// the right one when it is simple enough to see its end.
 pub(super) fn infix(text: &str, name: &Range<usize>) -> Option<(usize, Range<usize>)> {
     let before = &text[..name.start];
-    let left = before.trim_end_matches([' ', '\t']);
-    let after = text[name.end..].trim_start_matches([' ', '\t']);
+    // `/* … */` may stand between an operand and the name.
+    let mut left = before.trim_end_matches([' ', '\t']);
+    while let Some((rest, _)) = left.strip_suffix("*/").and_then(|l| l.rsplit_once("/*")) {
+        left = rest.trim_end_matches([' ', '\t']);
+    }
+    let mut after = text[name.end..].trim_start_matches([' ', '\t']);
+    while let Some((_, rest)) = after.strip_prefix("/*").and_then(|a| a.split_once("*/")) {
+        after = rest.trim_start_matches([' ', '\t']);
+    }
     let from = text.len() - after.len();
     if left.len() == before.len() || from == name.end || !left.ends_with(|c: char| is_word_char(c) || matches!(c, ')' | ']' | '}' | '"' | '\'')) || !after.starts_with(|c: char| is_word_char(c) || matches!(c, '(' | '"' | '\'' | '{' | '-')) {
         return None;

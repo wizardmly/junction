@@ -463,11 +463,34 @@ fn argument_lines(text: &str, caret: usize, unit: &str) -> Vec<Intention> {
         let inner: Vec<String> = args.iter().map(|a| format!("{indent}{unit}{a}")).collect();
         let replacement = format!("(\n{}\n{indent})", inner.join(",\n"));
         out.push(Intention { title: format!("Put {what} on separate lines"), range: call.open..close + 1, caret: call.open + 2 + indent.len() + unit.len(), replacement });
-    } else {
+    } else if !ends_a_line(&text[call.open..close]) {
+        // Joined, a `// …` would take what follows it along.
         let replacement = format!("({})", args.join(", "));
         out.push(Intention { title: format!("Put {what} on one line"), range: call.open..close + 1, caret: call.open + 1, replacement });
     }
     out
+}
+
+/// Whether `code` has a `// …` comment.
+fn ends_a_line(code: &str) -> bool {
+    let (mut quote, mut block, mut before) = (None, false, ' ');
+    for c in code.chars() {
+        match (quote, block) {
+            (Some(q), _) if c == q && before != '\\' => quote = None,
+            // An escaped backslash escapes nothing after it.
+            (Some(_), _) if c == '\\' && before == '\\' => {
+                before = ' ';
+                continue;
+            }
+            (Some(_), _) => {}
+            (None, true) => block = !(before == '*' && c == '/'),
+            (None, false) if matches!(c, '"' | '\'') => quote = Some(c),
+            (None, false) if before == '/' && c == '/' => return true,
+            (None, false) => block = before == '/' && c == '*',
+        }
+        before = c;
+    }
+    false
 }
 
 #[cfg(test)]
@@ -547,5 +570,8 @@ mod tests {
         let decl = "fun f(a: Int, b: String) {}";
         assert!(find(&intentions(ImportStyle::Kotlin, decl, 2), "Put parameters on separate lines").is_some());
         assert!(find(&intentions(ImportStyle::Kotlin, "foo(1)", 4), "Put arguments on separate lines").is_none());
+        // A `// …` keeps its lines; in a string it is no comment.
+        assert!(find(&intentions(ImportStyle::Kotlin, "foo(\n    1, // one\n    2\n)", 5), "Put arguments on one line").is_none());
+        assert!(find(&intentions(ImportStyle::Kotlin, "foo(\n    \"http://a\",\n    '\\''\n)", 5), "Put arguments on one line").is_some());
     }
 }
