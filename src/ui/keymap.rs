@@ -284,6 +284,7 @@ pub const ENTRIES: &[Entry] = &[
     entry(REFACTOR, "Refactor This…", "file_editor::RefactorThis", "Refactorings.QuickListPopupAction"),
     entry(REFACTOR, "Rename…", "file_editor::RenameElement", "RenameElement"),
     entry(REFACTOR, "Move…", "file_editor::MoveElement", "Move"),
+    entry(REFACTOR, "Copy…", "file_editor::CopyElement", "CopyElement"),
     entry(REFACTOR, "Change Signature…", "file_editor::ChangeSignature", "ChangeSignature"),
     entry(REFACTOR, "Safe Delete…", "editing::SafeDelete", "SafeDelete"),
     entry(REFACTOR, "Inline…", "editing::Inline", "Inline"),

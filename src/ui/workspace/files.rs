@@ -196,6 +196,12 @@ impl Workspace {
                 cx.notify();
             }
             FileEditorEvent::ReplaceEverywhere { first } => self.replace_everywhere(first.clone(), window, cx),
+            FileEditorEvent::Copy => {
+                let Some(ix) = self.editors.iter().position(|t| t.view == *view) else { return };
+                if let Some(target) = self.tab_target(ix, cx.entity().downgrade(), cx) {
+                    crate::ui::file_menus::move_or_copy(&target, true, window, cx);
+                }
+            }
             FileEditorEvent::Move { text, offset } => {
                 let Some(path) = self.editor().map(|e| e.read(cx).path().to_owned()) else { return };
                 self.move_element(path, text.clone(), *offset, window, cx);

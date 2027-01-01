@@ -1028,15 +1028,24 @@ pub(crate) fn move_or_copy(target: &ProjectTarget, copy: bool, window: &mut Wind
     let name = cx.new(|cx| InputState::new(window, cx).default_value(first.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
     let focus = if copy && single { name.clone() } else { directory.clone() };
     let (target, window_handle) = (target.clone(), window.window_handle());
+    // IntelliJ's "Open copy in editor", offered copying one file.
+    let offers_open = copy && single && first.is_file();
+    let open = Rc::new(std::cell::Cell::new(crate::settings::Settings::get(cx).diff.open_copy_in_editor));
     window.open_dialog(cx, move |dialog, _, cx| {
         let palette = cx.palette().clone();
         let label = |text: &'static str| div().w(px(100.)).flex_none().text_sm().child(text);
         let (directory, name, target, sources) = (directory.clone(), name.clone(), target.clone(), sources.clone());
+        let (toggle, chosen) = (open.clone(), open.clone());
+        let open_box = gpui_kit::component::checkbox::Checkbox::new("copy-open").label("Open copy in editor").checked(open.get()).on_click(move |checked: &bool, window, _| {
+            toggle.set(*checked);
+            window.refresh();
+        });
         let body = gpui_kit::component::v_flex()
             .gap_2()
             .when(copy && single, |el| el.child(h_flex().gap_2().child(label("New name:")).child(div().flex_1().child(Input::new(&name)))))
             .child(h_flex().gap_2().child(label("To directory:")).child(div().flex_1().child(Input::new(&directory))))
-            .child(div().text_xs().text_color(palette.text_secondary).child("Relative to the project; a missing directory is created."));
+            .child(div().text_xs().text_color(palette.text_secondary).child("Relative to the project; a missing directory is created."))
+            .when(offers_open, |el| el.child(open_box));
         dialog.title(title.clone()).w(px(520.)).child(body).footer(dialogs::footer(if copy { "OK" } else { "Refactor" })).on_ok(move |_, _, cx| {
             let dir = directory.read(cx).value().trim().trim_matches('/').to_owned();
             let folder = if dir.is_empty() { target.root.clone() } else { target.root.join(&dir) };
@@ -1044,14 +1053,24 @@ pub(crate) fn move_or_copy(target: &ProjectTarget, copy: bool, window: &mut Wind
             if std::fs::create_dir_all(&folder).is_err() {
                 return false;
             }
+            let open_copy = offers_open && chosen.get();
+            if offers_open && crate::settings::Settings::get(cx).diff.open_copy_in_editor != chosen.get() {
+                let value = chosen.get();
+                crate::settings::Settings::update(cx, |s| s.diff.open_copy_in_editor = value);
+            }
             let (target, sources) = (target.clone(), sources.clone());
             // The dialog's OK runs while its window is being updated; act once that's done.
             cx.defer(move |cx| {
-                window_handle.update(cx, |_, window, cx| transfer_to(&target, &folder, &sources, !copy, new_name.as_deref(), window, cx)).ok();
+                window_handle.update(cx, |_, window, cx| transfer_to(&target, &folder, &sources, !copy, new_name.as_deref(), open_copy, window, cx)).ok();
             });
             true
         })
     });
+    // IntelliJ preselects the name without its extension.
+    if copy && single && first.is_file() {
+        let stem = first.file_stem().map_or(0, |s| s.to_string_lossy().len());
+        focus.update(cx, |state, cx| state.set_selected_range(0..stem, cx));
+    }
     dialogs::focus_input(&focus, window, cx);
 }
 
@@ -1166,12 +1185,13 @@ fn clean_up(target: &ProjectTarget, clean_up: crate::usecase::clean_up_files::Cl
 
 /// Copies (or moves) `sources` into the target's folder.
 fn transfer(target: &ProjectTarget, sources: &[PathBuf], cut: bool, window: &mut Window, cx: &mut App) {
-    transfer_to(target, &target.folder(), sources, cut, None, window, cx);
+    transfer_to(target, &target.folder(), sources, cut, None, false, window, cx);
 }
 
 /// Copies (or moves) `sources` into `folder`; one item may get a new name.
 /// Asks before a file that is there is overwritten.
-fn transfer_to(target: &ProjectTarget, folder: &Path, sources: &[PathBuf], cut: bool, new_name: Option<&str>, window: &mut Window, cx: &mut App) {
+#[allow(clippy::too_many_arguments)]
+fn transfer_to(target: &ProjectTarget, folder: &Path, sources: &[PathBuf], cut: bool, new_name: Option<&str>, open_copy: bool, window: &mut Window, cx: &mut App) {
     let (mut transfers, mut merged) = (Vec::new(), Vec::new());
     for source in sources {
         let Some(name) = source.file_name() else { continue };
@@ -1188,11 +1208,11 @@ fn transfer_to(target: &ProjectTarget, folder: &Path, sources: &[PathBuf], cut: 
     // Unsaved text is on disk before a file is replaced or moved.
     crate::ui::file_editor::documents::save_all_documents_now(cx);
     let target = target.clone();
-    file_conflicts::resolve(if cut { "Move" } else { "Copy" }, transfers, move |transfers, window, cx| carry_out(&target, &transfers, cut, &merged, window, cx), window, cx);
+    file_conflicts::resolve(if cut { "Move" } else { "Copy" }, transfers, move |transfers, window, cx| carry_out(&target, &transfers, cut, &merged, open_copy, window, cx), window, cx);
 }
 
 /// What [`transfer_to`] planned and was allowed to do.
-fn carry_out(target: &ProjectTarget, transfers: &[file_conflicts::Transfer], cut: bool, merged: &[PathBuf], window: &mut Window, cx: &mut App) {
+fn carry_out(target: &ProjectTarget, transfers: &[file_conflicts::Transfer], cut: bool, merged: &[PathBuf], open_copy: bool, window: &mut Window, cx: &mut App) {
     let relative = |p: &Path| p.strip_prefix(&target.root).ok().map(|r| r.to_string_lossy().replace('\\', "/"));
     let mut code = Vec::new();
     let mut copied = Vec::new();
@@ -1246,6 +1266,11 @@ fn carry_out(target: &ProjectTarget, transfers: &[file_conflicts::Transfer], cut
     }
     (target.actions)(FileAction::FilesChanged, window, cx);
     if !copied.is_empty() {
+        if open_copy {
+            if let Some(path) = copied.first() {
+                (target.actions)(FileAction::OpenFile(path.clone()), window, cx);
+            }
+        }
         (target.actions)(FileAction::Created(copied), window, cx);
     }
 }

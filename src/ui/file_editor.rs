@@ -100,6 +100,7 @@ actions!(
         FindUsages,
         RenameElement,
         MoveElement,
+        CopyElement,
         OptimizeImports,
         ReformatCode,
         ReformatFile,
@@ -191,6 +192,7 @@ pub fn init(cx: &mut gpui_kit::App) {
         KeyBinding::new("ctrl-alt-shift-up", PreviousChange, Some(CONTEXT)),
         KeyBinding::new("alt-f7", FindUsages, Some(CONTEXT)),
         KeyBinding::new("shift-f6", RenameElement, Some(CONTEXT)),
+        KeyBinding::new("f5", CopyElement, Some(CONTEXT)),
         KeyBinding::new("f6", MoveElement, Some(CONTEXT)),
         KeyBinding::new("ctrl-alt-o", OptimizeImports, Some(CONTEXT)),
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-alt-l" } else { "ctrl-alt-l" }, ReformatCode, Some(CONTEXT)),
@@ -287,6 +289,8 @@ pub enum FileEditorEvent {
     /// Refactor › Rename (Shift+F6) of the identifier at this offset; in
     /// the editor when it can be, unless `dialog`.
     Rename { text: String, offset: usize, dialog: bool },
+    /// Refactor › Copy (F5) of the file.
+    Copy,
     /// Refactor › Move (F6) at this offset.
     Move { text: String, offset: usize },
     /// A rename in the editor finished: the name's uses in other files
@@ -1719,6 +1723,14 @@ impl FileEditor {
         let text = self.text(cx);
         let offset = self.state.read(cx).cursor();
         cx.emit(FileEditorEvent::Rename { text, offset, dialog: false });
+    }
+
+    fn copy_element(&mut self, _: &CopyElement, _: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only() {
+            return;
+        }
+        self.save_now(cx);
+        cx.emit(FileEditorEvent::Copy);
     }
 
     fn move_element(&mut self, _: &MoveElement, _: &mut Window, cx: &mut Context<Self>) {
@@ -4503,6 +4515,7 @@ impl Render for FileEditor {
             .on_action(cx.listener(Self::find_usages))
             .on_action(cx.listener(Self::rename_element))
             .on_action(cx.listener(Self::move_element))
+            .on_action(cx.listener(Self::copy_element))
             .on_action(cx.listener(Self::optimize_imports_action))
             .on_action(cx.listener(|this, _: &ReformatCode, window, cx| this.reformat_code(window, cx)))
             .on_action(cx.listener(|this, _: &ReformatFile, window, cx| this.reformat_file(window, cx)))
@@ -4753,6 +4766,7 @@ impl Render for FileEditor {
                                         .menu_with_disabled("Inline…", read_only, Box::new(editing::Inline))
                                         .separator()
                                         .menu_with_disabled("Move…", read_only, Box::new(MoveElement))
+                                        .menu_with_disabled("Copy…", read_only, Box::new(CopyElement))
                                         .menu_with_disabled("Safe Delete…", read_only, Box::new(editing::SafeDelete)),
                                 )
                                 .menu_with_disabled("Generate…", read_only, Box::new(Generate))
