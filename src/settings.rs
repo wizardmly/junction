@@ -312,6 +312,9 @@ pub struct DiffSettings {
     /// The Delete dialog's "Safe delete (with usage search)", remembered
     /// (`SAFE_DELETE_WHEN_DELETE`).
     pub safe_delete_when_delete: bool,
+    /// The Copy dialog's "Open copy in editor", remembered
+    /// (`Copy.OpenInEditor`).
+    pub open_copy_in_editor: bool,
     pub rename_comments_class: bool,
     pub rename_comments_method: bool,
     pub rename_comments_field: bool,
@@ -432,6 +435,7 @@ impl Default for DiffSettings {
             rename_inheritors: true,
             rename_tests: true,
             safe_delete_when_delete: true,
+            open_copy_in_editor: true,
             rename_comments_class: false,
             rename_comments_method: false,
             rename_comments_field: false,
@@ -581,7 +585,7 @@ impl DiffSettings {
         }
     }
 
-    fn fields(&mut self) -> [(&'static str, &mut bool); 55] {
+    fn fields(&mut self) -> [(&'static str, &mut bool); 56] {
         [
             ("diff_completion_match_case", &mut self.completion_match_case),
             ("diff_completion_match_all_letters", &mut self.completion_match_all_letters),
@@ -624,6 +628,7 @@ impl DiffSettings {
             ("diff_rename_inheritors", &mut self.rename_inheritors),
             ("diff_rename_tests", &mut self.rename_tests),
             ("diff_safe_delete_when_delete", &mut self.safe_delete_when_delete),
+            ("diff_open_copy_in_editor", &mut self.open_copy_in_editor),
             ("diff_rename_comments_class", &mut self.rename_comments_class),
             ("diff_rename_comments_method", &mut self.rename_comments_method),
             ("diff_rename_comments_field", &mut self.rename_comments_field),
