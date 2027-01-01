@@ -327,6 +327,7 @@ pub(super) fn main_menu(
         let code = |label: &'static str, name: &'static str, action: Box<dyn gpui_kit::Action>, cx: &App| editor_command(&e, label.into(), name, action, cx);
         let e2 = e.clone();
         menu.action_context(f.clone())
+            .item(code("Refactor This…", "file_editor::RefactorThis", Box::new(fe::RefactorThis), cx))
             .item(code("Rename…", "file_editor::RenameElement", Box::new(fe::RenameElement), cx))
             .item(code("Change Signature…", "file_editor::ChangeSignature", Box::new(fe::ChangeSignature), cx))
             .separator()
