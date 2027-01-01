@@ -167,6 +167,11 @@ impl RunService {
         }
     }
 
+    /// Which run the console shows: a new run has a new one.
+    pub fn run_token(&self) -> Arc<AtomicBool> {
+        self.cancel.clone()
+    }
+
     /// One "Android App" configuration per application module.
     pub fn configurations(&self, cx: &App) -> Vec<RunConfiguration> {
         SyncService::try_global(cx).map(|s| s.read(cx).builds().iter().flat_map(|(root, modules)| run::run_configurations(root, modules, &crate::infra::run_config_store::load(root))).collect()).unwrap_or_default()
@@ -757,7 +762,10 @@ impl RunService {
         let run_line = target.task_path(&config.module.path);
         let first = format!("{}: Executing '{run_line}'…", chrono::Local::now().format("%H:%M:%S"));
         self.console = Some(Console { name: config.name.clone(), lines: vec![ConsoleLine::Info(first)], serials: Vec::new(), application_id: None, active: true, command: None });
-        cx.emit(RunEvent::ShowRun);
+        // Debug shows the output in the Debug window instead.
+        if port.is_none() {
+            cx.emit(RunEvent::ShowRun);
+        }
         let (send, cancel) = self.open_channel(cx);
         let variant = sync_service::variant_of(&config.build_root, &config.module, cx);
         let cfg = config.clone();

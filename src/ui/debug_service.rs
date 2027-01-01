@@ -19,6 +19,7 @@ use crate::infra::breakpoint_store::{self, SavedBreakpoint};
 use crate::infra::jdwp_client::JdwpVm;
 use crate::ui::run_service::RunService;
 use crate::ui::test_service::TestService;
+use crate::usecase::run_app::ConsoleLine;
 use crate::usecase::debug_session::{BreakpointActions, DebugSession, Implementation, LineBreakpoint, PauseReason, SessionEvent};
 
 /// How long Debug waits for the test JVM to listen (Gradle builds first).
@@ -119,6 +120,8 @@ pub struct BreakpointMark {
 /// The Debug window's session.
 #[derive(Clone)]
 pub struct DebugRun {
+    /// Each session's own number.
+    pub session: u64,
     /// "CalcTest.adds".
     pub name: String,
     pub status: DebugStatus,
@@ -173,8 +176,10 @@ pub struct DebugService {
     changed_sources: Vec<PathBuf>,
     swapped_at: Option<SystemTime>,
     android: bool,
-    /// The build that started the `main` the session is on.
+    /// The build that started the `main` the session is on, and the copy
+    /// of its output into the session's console.
     application: Option<Entity<RunService>>,
+    output: Option<gpui_kit::Subscription>,
     pub hot_swap: HotSwapStatus,
     pub device: Option<DeviceProvider>,
     _poll: Option<Task<()>>,
@@ -676,7 +681,7 @@ impl DebugService {
         self.run.as_ref().is_some_and(|r| r.status == DebugStatus::Paused)
     }
 
-    /// Debug a test (the gutter popup's Debug, Ctrl+Shift+F9): runs it with
+    /// Debug a test (the gutter popup's Debug): runs it with
     /// its JVM waiting for the debugger, and attaches.
     pub fn debug_test(&mut self, path: PathBuf, marks: Vec<TestMark>, mark: &TestMark, cx: &mut Context<Self>) {
         let mark = mark.clone();
@@ -738,7 +743,34 @@ impl DebugService {
         self.end_session(cx);
         let build = run.clone();
         self.connect_jvm(name, port, "JVM", move |cx| build.read(cx).is_busy(), cx);
-        self.application = Some(run);
+        self.application = Some(run.clone());
+        self.follow_output(run, cx);
+    }
+
+    /// The program's output, which the build prints, into the session's
+    /// console, as IntelliJ's debugger shows it.
+    fn follow_output(&mut self, run: Entity<RunService>, cx: &mut Context<Self>) {
+        let (token, generation) = (run.read(cx).run_token(), self.generation);
+        let mut copied = 0;
+        let mut copy = move |this: &mut Self, build: Entity<RunService>, cx: &mut Context<Self>| {
+            let build = build.read(cx);
+            // Another run's output isn't this session's.
+            if this.generation != generation || !Arc::ptr_eq(&build.run_token(), &token) {
+                return;
+            }
+            let (Some(output), Some(session)) = (build.console.as_ref(), this.run.as_mut()) else { return };
+            let fresh = output.lines.get(copied..).unwrap_or_default();
+            if fresh.is_empty() {
+                return;
+            }
+            copied += fresh.len();
+            session.console.extend(fresh.iter().map(|line| match line {
+                ConsoleLine::Info(t) | ConsoleLine::Command(t) | ConsoleLine::Error(t) => SharedString::from(t.clone()),
+            }));
+            cx.notify();
+        };
+        copy(self, run.clone(), cx);
+        self.output = Some(cx.observe(&run, copy));
     }
 
     /// Attaches to a local JVM once it listens on `port`, while what
@@ -844,10 +876,12 @@ impl DebugService {
         self.generation += 1;
         self.android = false;
         self.application = None;
+        self.output = None;
         self.changed_sources.clear();
         self.swapped_at = None;
         self.hot_swap = HotSwapStatus::Hidden;
         self.run = Some(DebugRun {
+            session: self.generation,
             name,
             status: DebugStatus::Connecting,
             reason: None,

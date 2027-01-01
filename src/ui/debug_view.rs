@@ -53,6 +53,8 @@ pub(crate) struct VarRow {
 pub struct DebugView {
     service: Entity<DebugService>,
     tab: Tab,
+    /// The session shown, and whether it was paused: which tab to show.
+    session: Option<(u64, bool)>,
     rows: Vec<VarRow>,
     frames_scroll: UniformListScrollHandle,
     vars_scroll: UniformListScrollHandle,
@@ -157,6 +159,7 @@ impl DebugView {
         let _subscriptions = vec![
             cx.observe_in(&service, window, |this: &mut Self, _, window, cx| {
                 this.sync_console(window, cx);
+                this.follow_session(cx);
                 cx.notify();
             }),
             cx.subscribe(&console, |_, _, event: &crate::ui::console_view::ConsoleEvent, cx| {
@@ -179,7 +182,20 @@ impl DebugView {
                 }
             }),
         ];
-        Self { service, tab: Tab::Variables, rows: Vec::new(), frames_scroll: UniformListScrollHandle::new(), vars_scroll: UniformListScrollHandle::new(), expression, console, _subscriptions }
+        Self { service, tab: Tab::Variables, session: None, rows: Vec::new(), frames_scroll: UniformListScrollHandle::new(), vars_scroll: UniformListScrollHandle::new(), expression, console, _subscriptions }
+    }
+
+    /// IntelliJ's focus: a new session shows the Console, a pause the
+    /// threads and variables.
+    fn follow_session(&mut self, cx: &mut Context<Self>) {
+        let now = self.service.read(cx).run.as_ref().map(|run| (run.session, run.status == DebugStatus::Paused));
+        let Some((session, paused)) = now else { return };
+        if self.session.is_none_or(|(s, _)| s != session) {
+            self.tab = if paused { Tab::Variables } else { Tab::Console };
+        } else if paused && self.session.is_some_and(|(_, p)| !p) {
+            self.tab = Tab::Variables;
+        }
+        self.session = now;
     }
 
     fn sync_console(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -452,7 +468,7 @@ impl Render for DebugView {
             return v_flex()
                 .size_full()
                 .bg(palette.panel)
-                .child(div().p_4().text_sm().text_color(palette.text_secondary).child("Nothing is being debugged. Click the run icon in the gutter of a test and choose Debug, or press Ctrl+Shift+F9 in it."))
+                .child(div().p_4().text_sm().text_color(palette.text_secondary).child("Nothing is being debugged. Click the run icon in the gutter of a test or a main function and choose Debug."))
                 .into_any_element();
         };
         let (dot, status) = match run.status {

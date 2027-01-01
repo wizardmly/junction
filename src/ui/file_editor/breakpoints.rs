@@ -3,7 +3,8 @@
 //! breakpoint, drawn over the line number, its line tinted red; while
 //! paused, the frame's line is tinted blue. Shift+click adds a logging
 //! breakpoint, drawn yellow: it prints its hits and doesn't suspend. Run to Cursor (Alt+F9) and
-//! Debug the test at the caret (Ctrl+Shift+F9) start here too.
+//! Debug the test at the caret (⌃⇧D on macOS; no shortcut in IntelliJ's
+//! default keymap elsewhere) start here too.
 
 use gpui_kit::component::input::RopeExt as _;
 use gpui_kit::component::checkbox::Checkbox;
@@ -29,10 +30,6 @@ pub fn init(cx: &mut gpui_kit::App) {
         KeyBinding::new("alt-f8", EvaluateExpression, Some(super::CONTEXT)),
         KeyBinding::new(if mac { "ctrl-shift-d" } else { "ctrl-shift-f9" }, DebugTestAtCaret, Some(super::CONTEXT)),
     ]);
-}
-
-pub(super) fn debug_shortcut() -> &'static str {
-    if cfg!(target_os = "macos") { "⌃⇧D" } else { "Ctrl+Shift+F9" }
 }
 
 impl FileEditor {
@@ -65,7 +62,7 @@ impl FileEditor {
         crate::ui::evaluate_dialog::open(initial, window, cx);
     }
 
-    /// Ctrl+Shift+F9: debugs the test method at the caret, else its class,
+    /// Debug the context: the test method at the caret, else its class,
     /// else the file's main.
     pub(super) fn debug_test_at_caret(&mut self, _: &DebugTestAtCaret, _: &mut Window, cx: &mut Context<Self>) {
         let line = self.state.read(cx).cursor_position().line;

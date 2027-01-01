@@ -26,8 +26,9 @@ pub fn init(cx: &mut gpui_kit::App) {
     cx.bind_keys([KeyBinding::new(if cfg!(target_os = "macos") { "ctrl-shift-r" } else { "ctrl-shift-f10" }, RunTestAtCaret, Some(super::CONTEXT))]);
 }
 
-pub(super) fn run_shortcut() -> &'static str {
-    if cfg!(target_os = "macos") { "⌃⇧R" } else { "Ctrl+Shift+F10" }
+/// An action's shortcut in the active keymap, for the popup's right side.
+fn shortcut(action: &str, cx: &gpui_kit::App) -> String {
+    crate::ui::keymap::first_shortcut(action, cx).flatten().unwrap_or_default()
 }
 
 /// What a run icon runs.
@@ -282,7 +283,7 @@ impl FileEditor {
                                 .hover(|el| el.bg(palette.hover))
                                 .child(Icon::new(icons::RUN).xsmall())
                                 .child(div().flex_1().child(format!("Run '{}'", mark.name())))
-                                .child(div().pl_4().text_xs().text_color(palette.text_secondary).child(run_shortcut()))
+                                .child(div().pl_4().text_xs().text_color(palette.text_secondary).child(shortcut("test_marks::RunTestAtCaret", cx)))
                                 .on_click(cx.listener(move |this, _, _, cx| this.run_mark(run.clone(), cx))),
                         )
                         .child(
@@ -296,7 +297,7 @@ impl FileEditor {
                                 .hover(|el| el.bg(palette.hover))
                                 .child(Icon::new(icons::DEBUG).xsmall())
                                 .child(div().flex_1().child(format!("Debug '{}'", mark.name())))
-                                .child(div().pl_4().text_xs().text_color(palette.text_secondary).child(super::breakpoints::debug_shortcut()))
+                                .child(div().pl_4().text_xs().text_color(palette.text_secondary).child(shortcut("breakpoints::DebugTestAtCaret", cx)))
                                 .on_click(cx.listener(move |this, _, _, cx| this.debug_mark(debug.clone(), cx))),
                         )
                         .when_some(coverage, |el, cover| {
