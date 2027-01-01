@@ -15,7 +15,6 @@ use gpui_kit::{
 };
 
 use super::FileEditor;
-use crate::domain::testing;
 use crate::infra::breakpoint_store::SavedBreakpoint;
 use crate::theme::ActivePalette as _;
 use crate::ui::debug_service::DebugService;
@@ -66,11 +65,12 @@ impl FileEditor {
         crate::ui::evaluate_dialog::open(initial, window, cx);
     }
 
-    /// Ctrl+Shift+F9: debugs the test method at the caret, else its class.
+    /// Ctrl+Shift+F9: debugs the test method at the caret, else its class,
+    /// else the file's main.
     pub(super) fn debug_test_at_caret(&mut self, _: &DebugTestAtCaret, _: &mut Window, cx: &mut Context<Self>) {
         let line = self.state.read(cx).cursor_position().line;
-        if let Some(mark) = testing::test_at(&self.test_marks, line).cloned() {
-            self.debug_test(mark, cx);
+        if let Some(mark) = self.run_mark_at(line) {
+            self.debug_mark(mark, cx);
         }
     }
 

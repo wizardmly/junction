@@ -1,7 +1,9 @@
 //! Android Studio's run icons in the editor gutter of a test file: ▶▶ on a
 //! test class, ▶ on a test method, showing the last run's outcome (green
 //! check, yellow or red cross). A click opens the "Run 'ExampleUnitTest'"
-//! popup; Ctrl+Shift+F10 runs the test at the caret.
+//! popup; Ctrl+Shift+F10 runs the test at the caret. A JVM module's `main`
+//! functions (and the Java classes declaring them) have the same icons,
+//! for "Run 'Main.main()'".
 
 use gpui_kit::component::input::RopeExt as _;
 use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
@@ -10,7 +12,8 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Window, prelude::FluentBuilder as _, actions, anchored, canvas, deferred, div, point, px, size,
 };
 
-use super::{FileEditor, GUTTER_ICON, GUTTER_ICON_GAP, GUTTER_ICON_SLOT};
+use super::{FileEditor, FileEditorEvent, GUTTER_ICON, GUTTER_ICON_GAP, GUTTER_ICON_SLOT};
+use crate::domain::jvm_main::{self, MainMark};
 use crate::domain::testing::{self, Outcome, TestMark};
 use crate::theme::ActivePalette as _;
 use crate::ui::as_icons::{self as icons, AsIcon};
@@ -27,6 +30,30 @@ pub(super) fn run_shortcut() -> &'static str {
     if cfg!(target_os = "macos") { "⌃⇧R" } else { "Ctrl+Shift+F10" }
 }
 
+/// What a run icon runs.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum RunMark {
+    Test(TestMark),
+    Main(MainMark),
+}
+
+impl RunMark {
+    /// What the popup and the context menu run: `Run '…'`.
+    pub(super) fn name(&self) -> String {
+        match self {
+            RunMark::Test(m) => m.name(),
+            RunMark::Main(m) => m.label(),
+        }
+    }
+
+    fn line(&self) -> u32 {
+        match self {
+            RunMark::Test(m) => m.line,
+            RunMark::Main(m) => m.line,
+        }
+    }
+}
+
 /// The gutter icon of a test, by its last outcome.
 fn gutter_icon(mark: &TestMark, outcome: Option<Outcome>) -> AsIcon {
     match outcome {
@@ -39,11 +66,17 @@ fn gutter_icon(mark: &TestMark, outcome: Option<Outcome>) -> AsIcon {
 }
 
 impl FileEditor {
-    /// The file's test classes and methods, recomputed from the text (a
-    /// moment after typing). Only files in test source sets have them.
+    /// The file's test classes and methods and its mains, recomputed from
+    /// the text (a moment after typing). Only files in test source sets
+    /// have tests, only those of JVM modules runnable mains.
     pub(super) fn update_test_marks(&mut self, debounce: bool, cx: &mut Context<Self>) {
         let Some(file) = self.bookmark_file() else { return };
-        if !(file.ends_with(".kt") || file.ends_with(".java")) || testing::test_kind(&file).is_none() {
+        if !(file.ends_with(".kt") || file.ends_with(".java")) {
+            return;
+        }
+        let test = testing::test_kind(&file).is_some();
+        let jvm = self.jvm_module;
+        if !test && !jvm && self.main_marks.is_empty() {
             return;
         }
         let text = self.state.read(cx).text().clone();
@@ -51,10 +84,20 @@ impl FileEditor {
             if debounce {
                 cx.background_executor().timer(std::time::Duration::from_millis(400)).await;
             }
-            let marks = cx.background_spawn(async move { testing::find_tests(&text.to_string()) }).await;
+            let (tests, mains) = cx
+                .background_spawn(async move {
+                    let text = text.to_string();
+                    let tests = if test { testing::find_tests(&text) } else { Vec::new() };
+                    let mut mains = if jvm { jvm_main::find_mains(&file, &text) } else { Vec::new() };
+                    // A test's icon wins the line.
+                    mains.retain(|m| !tests.iter().any(|t| t.line == m.line));
+                    (tests, mains)
+                })
+                .await;
             this.update(cx, |this, cx| {
-                if this.test_marks != marks {
-                    this.test_marks = marks;
+                if this.test_marks != tests || this.main_marks != mains {
+                    this.test_marks = tests;
+                    this.main_marks = mains;
                     this.apply_gutter_extra(cx);
                     cx.notify();
                 }
@@ -63,19 +106,49 @@ impl FileEditor {
         }));
     }
 
-    /// Ctrl+Shift+F10: the test method at the caret, else its class.
-    pub(super) fn run_test_at_caret(&mut self, _: &RunTestAtCaret, _: &mut Window, cx: &mut Context<Self>) {
-        let line = self.state.read(cx).cursor_position().line;
-        let Some(mark) = testing::test_at(&self.test_marks, line).cloned() else { return };
-        self.run_test(mark, cx);
+    /// Whether the file's module is a JVM one, whose mains can run: known
+    /// once Gradle sync has said what the modules are.
+    pub(super) fn update_jvm_module(&mut self, cx: &mut Context<Self>) {
+        let jvm = self.bookmark_file().filter(|f| f.ends_with(".kt") || f.ends_with(".java")).is_some_and(|f| {
+            let sync = crate::ui::sync_service::SyncService::global(cx);
+            testing::module_of(std::path::Path::new(&f), sync.read(cx).builds()).is_some_and(|(_, m)| !m.kind.is_android())
+        });
+        if jvm != self.jvm_module {
+            self.jvm_module = jvm;
+            if !jvm {
+                self.main_marks.clear();
+                self.apply_gutter_extra(cx);
+            }
+            self.update_test_marks(false, cx);
+        }
     }
 
-    /// Debug: the test with its JVM waiting for the debugger.
-    pub(super) fn debug_test(&mut self, mark: TestMark, cx: &mut Context<Self>) {
+    /// The test or main at a line: the test first.
+    pub(super) fn run_mark_at(&self, line: u32) -> Option<RunMark> {
+        testing::test_at(&self.test_marks, line)
+            .map(|m| RunMark::Test(m.clone()))
+            .or_else(|| jvm_main::main_at(&self.main_marks, line).map(|m| RunMark::Main(m.clone())))
+    }
+
+    /// Ctrl+Shift+F10: the test method at the caret, else its class, else
+    /// the file's main.
+    pub(super) fn run_test_at_caret(&mut self, _: &RunTestAtCaret, _: &mut Window, cx: &mut Context<Self>) {
+        let line = self.state.read(cx).cursor_position().line;
+        let Some(mark) = self.run_mark_at(line) else { return };
+        self.run_mark(mark, cx);
+    }
+
+    /// Debug: the test (or main) with its JVM waiting for the debugger.
+    pub(super) fn debug_mark(&mut self, mark: RunMark, cx: &mut Context<Self>) {
         let Some(file) = self.bookmark_file() else { return };
-        let marks = self.test_marks.clone();
         self.test_menu = None;
-        crate::ui::debug_service::DebugService::global(cx).update(cx, |s, cx| s.debug_test(file.into(), marks, &mark, cx));
+        match mark {
+            RunMark::Test(mark) => {
+                let marks = self.test_marks.clone();
+                crate::ui::debug_service::DebugService::global(cx).update(cx, |s, cx| s.debug_test(file.into(), marks, &mark, cx));
+            }
+            RunMark::Main(mark) => cx.emit(FileEditorEvent::RunMain { path: file, class: mark.class, debug: true }),
+        }
     }
 
     /// Run '…' with Coverage.
@@ -86,27 +159,33 @@ impl FileEditor {
         TestService::global(cx).update(cx, |s, cx| s.cover_mark(file.into(), marks, &mark, cx));
     }
 
-    fn run_test(&mut self, mark: TestMark, cx: &mut Context<Self>) {
+    fn run_mark(&mut self, mark: RunMark, cx: &mut Context<Self>) {
         let Some(file) = self.bookmark_file() else { return };
-        let marks = self.test_marks.clone();
         self.test_menu = None;
-        TestService::global(cx).update(cx, |s, cx| s.run_mark(file.into(), marks, &mark, None, cx));
+        match mark {
+            RunMark::Test(mark) => {
+                let marks = self.test_marks.clone();
+                TestService::global(cx).update(cx, |s, cx| s.run_mark(file.into(), marks, &mark, None, cx));
+            }
+            RunMark::Main(mark) => cx.emit(FileEditorEvent::RunMain { path: file, class: mark.class, debug: false }),
+        }
     }
 
     /// The run icons' column, the gutter's last.
     pub(super) fn test_strip(&self, slot: usize, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        if self.test_marks.is_empty() {
+        if self.test_marks.is_empty() && self.main_marks.is_empty() {
             return None;
         }
         let service = TestService::try_global(cx);
-        let marks: Vec<(TestMark, AsIcon)> = self
+        let mut marks: Vec<(RunMark, AsIcon)> = self
             .test_marks
             .iter()
             .map(|m| {
                 let outcome = service.as_ref().and_then(|s| s.read(cx).outcome_of(&m.class, m.method.as_deref()));
-                (m.clone(), gutter_icon(m, outcome))
+                (RunMark::Test(m.clone()), gutter_icon(m, outcome))
             })
             .collect();
+        marks.extend(self.main_marks.iter().map(|m| (RunMark::Main(m.clone()), if m.of_class { icons::GUTTER_RUN_CLASS } else { icons::GUTTER_RUN })));
         let state = self.state.clone();
         let this = cx.entity().downgrade();
         let dark = cx.palette().dark;
@@ -114,17 +193,17 @@ impl FileEditor {
             canvas(
                 |_, _, _| {},
                 move |bounds, _, window, cx| {
-                    let placed: Vec<(Bounds<Pixels>, TestMark, AsIcon)> = {
+                    let placed: Vec<(Bounds<Pixels>, RunMark, AsIcon)> = {
                         let state = state.read(cx);
                         let (Some(line_height), Some(visible), Some(left)) = (state.line_height(), state.visible_row_range(), state.gutter_extra_left()) else { return };
                         let rope = state.text();
                         let lines = rope.lines_len().max(1);
                         marks
                             .iter()
-                            .filter(|(m, _)| (m.line as usize) >= visible.start && (m.line as usize) <= visible.end && (m.line as usize) < lines)
-                            .filter(|(m, _)| !state.is_line_folded_away(m.line as usize))
+                            .filter(|(m, _)| (m.line() as usize) >= visible.start && (m.line() as usize) <= visible.end && (m.line() as usize) < lines)
+                            .filter(|(m, _)| !state.is_line_folded_away(m.line() as usize))
                             .filter_map(|(mark, icon)| {
-                                let at = rope.line_start_offset(mark.line as usize);
+                                let at = rope.line_start_offset(mark.line() as usize);
                                 let top = state.range_to_bounds(&(at..at))?.top();
                                 let size_px = px(GUTTER_ICON);
                                 let rect = Bounds::new(point(left + px(GUTTER_ICON_GAP + 1. + GUTTER_ICON_SLOT * slot as f32), top + (line_height - size_px) / 2.), size(size_px, size_px));
@@ -132,7 +211,7 @@ impl FileEditor {
                             })
                             .collect()
                     };
-                    let mut hits: Vec<(Bounds<Pixels>, TestMark)> = Vec::new();
+                    let mut hits: Vec<(Bounds<Pixels>, RunMark)> = Vec::new();
                     for (rect, mark, icon) in placed {
                         for (path, rgba) in if dark { icon.dark } else { icon.light } {
                             let color: gpui_kit::Hsla = gpui_kit::rgba(*rgba).into();
@@ -167,14 +246,19 @@ impl FileEditor {
     pub(super) fn render_test_menu(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let (mark, at) = self.test_menu.clone()?;
         let palette = cx.palette().clone();
-        let (run, debug, cover) = (mark.clone(), mark.clone(), mark.clone());
+        let (run, debug) = (mark.clone(), mark.clone());
         // Coverage is measured for unit tests.
-        let unit = self.bookmark_file().is_some_and(|f| testing::test_kind(&f) == Some(testing::TestKind::Unit));
+        let coverage = match &mark {
+            RunMark::Test(m) if self.bookmark_file().is_some_and(|f| testing::test_kind(&f) == Some(testing::TestKind::Unit)) => Some(m.clone()),
+            _ => None,
+        };
         Some(
             deferred(
                 anchored().position(at).snap_to_window_with_margin(px(8.)).child(
                     v_flex()
                         .id("test-run-menu")
+                        // Its clicks don't reach the text underneath.
+                        .occlude()
                         .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                             this.test_menu = None;
                             cx.notify();
@@ -199,7 +283,7 @@ impl FileEditor {
                                 .child(Icon::new(icons::RUN).xsmall())
                                 .child(div().flex_1().child(format!("Run '{}'", mark.name())))
                                 .child(div().pl_4().text_xs().text_color(palette.text_secondary).child(run_shortcut()))
-                                .on_click(cx.listener(move |this, _, _, cx| this.run_test(run.clone(), cx))),
+                                .on_click(cx.listener(move |this, _, _, cx| this.run_mark(run.clone(), cx))),
                         )
                         .child(
                             h_flex()
@@ -213,9 +297,9 @@ impl FileEditor {
                                 .child(Icon::new(icons::DEBUG).xsmall())
                                 .child(div().flex_1().child(format!("Debug '{}'", mark.name())))
                                 .child(div().pl_4().text_xs().text_color(palette.text_secondary).child(super::breakpoints::debug_shortcut()))
-                                .on_click(cx.listener(move |this, _, _, cx| this.debug_test(debug.clone(), cx))),
+                                .on_click(cx.listener(move |this, _, _, cx| this.debug_mark(debug.clone(), cx))),
                         )
-                        .when(unit, |el| {
+                        .when_some(coverage, |el, cover| {
                             el.child(
                                 h_flex()
                                     .id("test-coverage-item")

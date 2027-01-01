@@ -275,6 +275,8 @@ pub enum FileEditorEvent {
     /// Go to Declaration found nothing for the identifier at this offset
     /// (on a declaration itself, IntelliJ shows its usages instead).
     NoDeclaration { text: String, offset: usize, at: Option<Point<Pixels>>, declaration: bool },
+    /// Run or Debug a file's `main` (its gutter icon).
+    RunMain { path: String, class: String, debug: bool },
     /// A gutter implementation marker: its targets, chosen in a popup at `at`.
     ChooseTargets { title: String, targets: Vec<crate::index::nav::Target>, at: Point<Pixels> },
     /// Go to Test from a class: its tests in a popup at `at`, with Create
@@ -635,8 +637,11 @@ pub struct FileEditor {
     /// The test classes and methods of a test file, for the gutter's run
     /// icons, and the popup a click on one opens.
     test_marks: Vec<crate::domain::testing::TestMark>,
+    /// The mains of a JVM module's file, beside the tests' icons.
+    main_marks: Vec<crate::domain::jvm_main::MainMark>,
+    jvm_module: bool,
     test_marks_task: Option<gpui_kit::Task<()>>,
-    test_menu: Option<(crate::domain::testing::TestMark, Point<Pixels>)>,
+    test_menu: Option<(test_marks::RunMark, Point<Pixels>)>,
     /// The color picker a click on a color literal's gutter swatch opens.
     color_edit: Option<previews::ColorEdit>,
     /// A breakpoint's properties popup (a right-click on it).
@@ -1265,6 +1270,8 @@ impl FileEditor {
             error_popup_fix: None,
             import_hint_dismissed: Vec::new(),
             test_marks: Vec::new(),
+            main_marks: Vec::new(),
+            jvm_module: false,
             test_marks_task: None,
             test_menu: None,
             color_edit: None,
@@ -1321,7 +1328,12 @@ impl FileEditor {
         this._subscriptions.push(cx.observe(&this.find, |_, _, cx| cx.notify()));
         // The "Gradle files have changed" banner comes and goes.
         let sync = crate::ui::sync_service::SyncService::global(cx);
-        this._subscriptions.push(cx.observe(&sync, |_, _, cx| cx.notify()));
+        this._subscriptions.push(cx.observe(&sync, |this, _, cx| {
+            // Sync says which modules' mains can run.
+            this.update_jvm_module(cx);
+            cx.notify()
+        }));
+        this.update_jvm_module(cx);
         this.watch_coverage(cx);
         if this.bookmark_file().is_some_and(|f| crate::domain::testing::test_kind(&f).is_some()) {
             // The run icons show the last run's outcomes.
@@ -3928,7 +3940,7 @@ impl FileEditor {
     fn apply_gutter_extra(&mut self, cx: &mut Context<Self>) {
         let shown = crate::settings::Settings::get(cx).diff.show_gutter_icons;
         let bookmarked = self.bookmark_file().is_some_and(|f| crate::bookmarks::Bookmarks::get(cx).of_file(&f).next().is_some());
-        let slots = if shown { self.hierarchy_slots + bookmarked as usize + !self.previews.is_empty() as usize + !self.test_marks.is_empty() as usize } else { 0 };
+        let slots = if shown { self.hierarchy_slots + bookmarked as usize + !self.previews.is_empty() as usize + (!self.test_marks.is_empty() || !self.main_marks.is_empty()) as usize } else { 0 };
         let extra = if slots == 0 { px(0.) } else { px(GUTTER_ICON_GAP + GUTTER_ICON_SLOT * slots as f32) };
         self.state.update(cx, |state, cx| state.set_gutter_extra(extra, cx));
     }
@@ -4777,11 +4789,9 @@ impl Render for FileEditor {
                                 )
                                 .menu_with_disabled("Generate…", read_only, Box::new(Generate))
                                 .separator();
-                            // In a test, IntelliJ's run context group: "Run 'ExampleUnitTest'".
+                            // In a test or a file with a main, IntelliJ's run context group: "Run 'ExampleUnitTest'".
                             // (The input is being updated: the caret's line comes with the menu.)
-                            let test = menu_editor.upgrade().and_then(|editor| {
-                                crate::domain::testing::test_at(&editor.read(cx).test_marks, capabilities.caret_line() as _).map(|mark| mark.name())
-                            });
+                            let test = menu_editor.upgrade().and_then(|editor| editor.read(cx).run_mark_at(capabilities.caret_line() as _).map(|mark| mark.name()));
                             let menu = match test {
                                 Some(name) => menu
                                     .menu(format!("Run '{name}'"), Box::new(test_marks::RunTestAtCaret))

@@ -15,6 +15,7 @@ use crate::domain::diagnostics::FileProblem;
 use crate::domain::run::{self, BuildResult, RunConfiguration};
 use crate::infra::adb_device::AdbDevice;
 use crate::infra::gradle::GradleBuild;
+use crate::infra::gradle_main;
 use crate::settings::Settings;
 use crate::ui::device_manager::DeviceManager;
 use crate::ui::sync_service::{self, SyncService};
@@ -42,6 +43,8 @@ pub enum RunEvent {
     Generated { title: String, message: String, folder: PathBuf },
     /// Debug 'app' started the app waiting for the debugger: attach.
     Attach { name: String, serial: String, pid: u32, adb: crate::android::adb::Adb },
+    /// Debug of an Application configuration: attach to its JVM.
+    AttachJvm { name: String, port: u16 },
     /// "Clear log before launch" cleared the device's log: its Logcat
     /// panels empty too (Android Studio's `ClearLogcatListener`).
     ClearLogcat { serial: String },
@@ -184,7 +187,7 @@ impl RunService {
         let current: Vec<(std::path::PathBuf, run::SavedRunConfiguration)> = self
             .configurations(cx)
             .into_iter()
-            .map(|c| (c.build_root.clone(), run::SavedRunConfiguration { name: c.name, module: if c.gradle.is_some() { String::new() } else { c.module.path }, gradle: c.gradle, junit: c.junit, options: c.options }))
+            .map(|c| (c.build_root.clone(), run::SavedRunConfiguration { name: c.name, module: if c.gradle.is_some() { String::new() } else { c.module.path }, gradle: c.gradle, junit: c.junit, application: c.application, temporary: c.temporary, options: c.options }))
             .collect();
         let selected = self.configuration(cx).map(|c| c.name);
         let this = cx.entity().downgrade();
@@ -217,37 +220,85 @@ impl RunService {
         let instrumented = request.kind == crate::domain::testing::TestKind::Instrumented;
         let junit = run::JUnitTarget::from_filters(&request.filters, instrumented)?;
         let options = run::LaunchOptions { before_launch: Vec::new(), ..Default::default() };
-        Some((root, run::SavedRunConfiguration { name, module: module.path, gradle: None, junit: Some(junit), options }))
+        Some((root, run::SavedRunConfiguration { name, module: module.path, gradle: None, junit: Some(junit), application: None, temporary: false, options }))
     }
 
     /// The dropdown's Save '…' Configuration: its name, when the picked
-    /// temporary configuration can be saved.
+    /// configuration is a temporary one that can be saved.
     pub fn save_test_label(&self, cx: &App) -> Option<String> {
-        self.savable_test(cx).map(|(_, s)| format!("Save '{}' Configuration", s.name))
+        let name = match self.selected_test(cx) {
+            Some(_) => self.savable_test(cx)?.1.name,
+            None => self.configuration(cx).filter(|c| c.temporary)?.name,
+        };
+        Some(format!("Save '{name}' Configuration"))
+    }
+
+    /// The build's configurations as they are saved: the defaults too,
+    /// so that saving another keeps them.
+    fn saved_list(&self, root: &std::path::Path, cx: &App) -> Vec<run::SavedRunConfiguration> {
+        let list = crate::infra::run_config_store::load(root);
+        if list.iter().any(|c| !c.temporary) {
+            return list;
+        }
+        self.configurations(cx)
+            .into_iter()
+            .filter(|c| c.build_root == root)
+            .map(|c| run::SavedRunConfiguration { name: c.name, module: c.module.path, gradle: c.gradle, junit: c.junit, application: c.application, temporary: c.temporary, options: c.options })
+            .collect()
     }
 
     /// Save '…' Configuration: the temporary configuration becomes a saved
-    /// JUnit (or Android Instrumented Tests) one, picked.
+    /// one (a test's: JUnit or Android Instrumented Tests), picked.
     pub fn save_test(&mut self, cx: &mut Context<Self>) {
+        if self.selected_test(cx).is_none() {
+            let Some(config) = self.configuration(cx).filter(|c| c.temporary) else { return };
+            let mut list = self.saved_list(&config.build_root, cx);
+            if let Some(saved) = list.iter_mut().find(|c| c.name == config.name) {
+                saved.temporary = false;
+            }
+            crate::infra::run_config_store::save(&config.build_root, &list);
+            cx.notify();
+            return;
+        }
         let Some((root, mut saved)) = self.savable_test(cx) else { return };
         let temporary = saved.name.clone();
         // A build on its defaults keeps them alongside.
-        let mut list = crate::infra::run_config_store::load(&root);
-        if list.is_empty() {
-            list = self
-                .configurations(cx)
-                .into_iter()
-                .filter(|c| c.build_root == root)
-                .map(|c| run::SavedRunConfiguration { name: c.name, module: c.module.path, gradle: c.gradle, junit: c.junit, options: c.options })
-                .collect();
-        }
-        let base = saved.name.clone();
-        saved.name = (0..).map(|i| if i == 0 { base.clone() } else { format!("{base} ({i})") }).find(|n| !list.iter().any(|c| c.name == *n)).unwrap_or(base);
+        let mut list = self.saved_list(&root, cx);
+        saved.name = unused_name(&saved.name, &list);
         list.push(saved.clone());
         crate::infra::run_config_store::save(&root, &list);
         TestService::global(cx).update(cx, |t, cx| t.forget_temporary(&temporary, cx));
         if let Some(config) = self.configurations(cx).into_iter().find(|c| c.build_root == root && c.name == saved.name) {
             self.pick_configuration(&config, cx);
+        }
+    }
+
+    /// Run or Debug 'Main.main()' from the editor: the module's
+    /// configuration for that class, else a new temporary one, picked.
+    pub fn run_main(&mut self, path: &str, class: &str, debug: bool, cx: &mut Context<Self>) {
+        let name = crate::domain::jvm_main::simple_name(class);
+        let builds = SyncService::try_global(cx).map(|s| s.read(cx).builds().to_vec()).unwrap_or_default();
+        let Some((root, module)) = crate::domain::testing::module_of(std::path::Path::new(path), &builds).map(|(b, m)| (b.to_path_buf(), m.clone())) else {
+            cx.emit(RunEvent::Error { title: format!("Error running '{name}'"), message: "The file is not in a synced Gradle module.".into() });
+            return;
+        };
+        let find = |all: Vec<RunConfiguration>| all.into_iter().find(|c| c.build_root == root && c.module.path == module.path && c.application.as_ref().is_some_and(|a| a.main_class == class));
+        let config = find(self.configurations(cx)).or_else(|| {
+            let target = run::ApplicationTarget { main_class: class.to_owned(), source_set: run::source_set_of(path), ..Default::default() };
+            let mut list = crate::infra::run_config_store::load(&root);
+            let taken = self.saved_list(&root, cx);
+            let options = run::LaunchOptions { before_launch: Vec::new(), ..Default::default() };
+            let new = run::SavedRunConfiguration { name: unused_name(&name, &taken), module: module.path.clone(), gradle: None, junit: None, application: Some(target), temporary: true, options };
+            run::add_temporary(&mut list, new);
+            crate::infra::run_config_store::save(&root, &list);
+            find(self.configurations(cx))
+        });
+        let Some(config) = config else { return };
+        self.pick_configuration(&config, cx);
+        if debug {
+            self.debug(cx);
+        } else {
+            self.run(cx);
         }
     }
 
@@ -495,6 +546,10 @@ impl RunService {
             }
             return;
         }
+        if config.application.is_some() {
+            self.run_application(config, debug, cx);
+            return;
+        }
         if config.gradle.is_some() {
             if debug {
                 cx.emit(RunEvent::Error { title: format!("Error running '{}'", config.name), message: "Debugging Gradle configurations is not supported.".into() });
@@ -679,18 +734,62 @@ impl RunService {
         let work = cx.background_spawn(async move {
             run_app::run_gradle(&GradleBuild, &cfg, &variant, &mut |l| drop(send.send(Message::Console(ConsoleLine::Info(l.to_owned())))), &|| cancel.load(Ordering::Relaxed))
         });
+        self.finish_task(config.build_root, run_line, work, cx);
+    }
+
+    /// An Application configuration: the task an init script adds to its
+    /// module, in the Run window; Debug has the JVM wait and attaches.
+    fn run_application(&mut self, config: RunConfiguration, debug: bool, cx: &mut Context<Self>) {
+        let title = format!("Error running '{}'", config.name);
+        let Some(target) = config.application.clone().filter(|t| !t.main_class.trim().is_empty()) else {
+            cx.emit(RunEvent::Error { title, message: "No main class specified.".into() });
+            return;
+        };
+        let port = if debug { std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).ok().map(|a| a.port()) } else { None };
+        let script = gradle_main::application_script(&config.module.path, &target, &run::split_command_line(&target.vm_options), &run::split_command_line(&target.arguments), port);
+        let script = match gradle_main::write(&script) {
+            Ok(path) => path.to_string_lossy().into_owned(),
+            Err(e) => {
+                cx.emit(RunEvent::Error { title, message: format!("Cannot write the init script: {e}") });
+                return;
+            }
+        };
+        let run_line = target.task_path(&config.module.path);
+        let first = format!("{}: Executing '{run_line}'…", chrono::Local::now().format("%H:%M:%S"));
+        self.console = Some(Console { name: config.name.clone(), lines: vec![ConsoleLine::Info(first)], serials: Vec::new(), application_id: None, active: true, command: None });
+        cx.emit(RunEvent::ShowRun);
+        let (send, cancel) = self.open_channel(cx);
+        let variant = sync_service::variant_of(&config.build_root, &config.module, cx);
+        let cfg = config.clone();
+        let work = cx.background_spawn(async move {
+            run_app::run_application(&GradleBuild, &cfg, &variant, &script, &mut |l| drop(send.send(Message::Console(ConsoleLine::Info(l.to_owned())))), &|| cancel.load(Ordering::Relaxed))
+        });
+        self.finish_task(config.build_root, run_line, work, cx);
+        if let Some(port) = port {
+            cx.emit(RunEvent::AttachJvm { name: config.name, port });
+        }
+    }
+
+    /// When a run's Gradle build ends: "Execution finished '…'" and its
+    /// problems.
+    fn finish_task(&mut self, build_root: std::path::PathBuf, run_line: String, work: gpui_kit::Task<BuildResult>, cx: &mut Context<Self>) {
+        let this_run = self.cancel.clone();
         cx.spawn(async move |this, cx| {
             let result = work.await;
             this.update(cx, |this, cx| {
+                // Stopped for a newer run: the window shows that one now.
+                if !Arc::ptr_eq(&this.cancel, &this_run) {
+                    return;
+                }
                 this.drain();
                 this.busy = false;
                 if let Some(console) = this.console.as_mut() {
                     console.active = false;
                     let end = if result.cancelled { "Execution cancelled" } else { "Execution finished" };
-                    console.lines.push(ConsoleLine::Info(format!("{}: {end} '{run_line}'.", time())));
+                    console.lines.push(ConsoleLine::Info(format!("{}: {end} '{run_line}'.", chrono::Local::now().format("%H:%M:%S"))));
                 }
                 if !result.cancelled {
-                    crate::ui::compile_service::CompileService::global(cx).update(cx, |c, cx| c.set_build_problems(&config.build_root, result.problems, cx));
+                    crate::ui::compile_service::CompileService::global(cx).update(cx, |c, cx| c.set_build_problems(&build_root, result.problems, cx));
                 }
                 cx.notify();
             })
@@ -872,6 +971,17 @@ impl RunService {
 }
 
 /// A configuration by its build, module and name (several can share a module).
+/// `name`, or `name (1)`…, that no configuration of `list` has.
+fn unused_name(name: &str, list: &[run::SavedRunConfiguration]) -> String {
+    let mut candidate = name.to_owned();
+    let mut i = 1;
+    while list.iter().any(|c| c.name == candidate) {
+        candidate = format!("{name} ({i})");
+        i += 1;
+    }
+    candidate
+}
+
 fn config_key(config: &RunConfiguration) -> String {
     format!("{}#{}", sync_service::variant_key(&config.build_root, &config.module.path), config.name)
 }

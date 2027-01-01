@@ -71,14 +71,14 @@ pub fn config_name(class: &str, method: Option<&str>) -> String {
 const TEST_ANNOTATIONS: &[&str] = &["Test", "ParameterizedTest", "RepeatedTest", "TestFactory", "TestTemplate", "Theory"];
 
 #[derive(Clone, Debug, PartialEq)]
-enum Tok {
+pub(super) enum Tok {
     Ident(String),
     Sym(char),
 }
 
 /// Identifiers (backquoted Kotlin names as one) and symbols, with their
 /// 0-based lines; comments, strings and characters left out.
-fn tokens(text: &str) -> Vec<(Tok, u32)> {
+pub(super) fn tokens(text: &str) -> Vec<(Tok, u32)> {
     let chars: Vec<char> = text.chars().collect();
     let mut out = Vec::new();
     let (mut i, mut line) = (0usize, 0u32);

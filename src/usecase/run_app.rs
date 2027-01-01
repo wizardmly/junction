@@ -143,6 +143,22 @@ pub fn run_gradle(runner: &dyn TaskRunner, config: &RunConfiguration, variant: &
     result
 }
 
+/// Runs an Application configuration: its Before launch tasks, then the
+/// task `init_script` adds to the module to start the main class.
+pub fn run_application(runner: &dyn TaskRunner, config: &RunConfiguration, variant: &str, init_script: &str, line: &mut dyn FnMut(&str), cancelled: &dyn Fn() -> bool) -> BuildResult {
+    let Some(target) = &config.application else { return BuildResult::default() };
+    let build = before_launch(runner, config, variant, &[], line, cancelled);
+    if !build.succeeded || build.cancelled || cancelled() {
+        return build;
+    }
+    let tasks = ["--init-script".to_owned(), init_script.to_owned(), target.task_path(&config.module.path)];
+    let mut result = runner.run_tasks(&config.build_root, &tasks, &[], line, cancelled);
+    let mut problems = build.problems;
+    problems.append(&mut result.problems);
+    result.problems = problems;
+    result
+}
+
 /// Installs and starts the built app on one device.
 fn deploy(device: &dyn DeviceBridge, config: &RunConfiguration, output: &ApkOutput, target: Target, console: &mut dyn FnMut(ConsoleLine), cancelled: &dyn Fn() -> bool) -> RunOutcome {
     // Deploy: "Nothing" leaves what's installed.
@@ -253,7 +269,7 @@ mod tests {
 
     fn config() -> RunConfiguration {
         let module = ModuleInfo { path: ":app".into(), dir: "/p/app".into(), kind: ModuleType::Application, variants: vec!["debug".into()] };
-        RunConfiguration { name: "app".into(), build_root: "/p".into(), module, options: Default::default(), gradle: None, junit: None }
+        RunConfiguration { name: "app".into(), build_root: "/p".into(), module, options: Default::default(), gradle: None, junit: None, application: None, temporary: false }
     }
 
     #[test]

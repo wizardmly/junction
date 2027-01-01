@@ -17,6 +17,7 @@ use crate::domain::debugger::{self, Frame, StepDepth, ThreadInfo, Value, Variabl
 use crate::domain::testing::{TestKind, TestMark};
 use crate::infra::breakpoint_store::{self, SavedBreakpoint};
 use crate::infra::jdwp_client::JdwpVm;
+use crate::ui::run_service::RunService;
 use crate::ui::test_service::TestService;
 use crate::usecase::debug_session::{BreakpointActions, DebugSession, Implementation, LineBreakpoint, PauseReason, SessionEvent};
 
@@ -172,6 +173,8 @@ pub struct DebugService {
     changed_sources: Vec<PathBuf>,
     swapped_at: Option<SystemTime>,
     android: bool,
+    /// The build that started the `main` the session is on.
+    application: Option<Entity<RunService>>,
     pub hot_swap: HotSwapStatus,
     pub device: Option<DeviceProvider>,
     _poll: Option<Task<()>>,
@@ -725,12 +728,27 @@ impl DebugService {
         if !start(port, cx) {
             return;
         }
-        let generation = self.begin(name, format!("Waiting for the test JVM on port {port}…"), cx);
-        let address = format!("127.0.0.1:{port}");
         let tests = TestService::global(cx);
+        self.connect_jvm(name, port, "test JVM", move |cx| tests.read(cx).is_running(), cx);
+    }
+
+    /// Debug of an Application configuration: its JVM, started by the Run
+    /// window's build, waits on `port`.
+    pub fn attach_jvm(&mut self, name: String, port: u16, run: Entity<RunService>, cx: &mut Context<Self>) {
+        self.end_session(cx);
+        let build = run.clone();
+        self.connect_jvm(name, port, "JVM", move |cx| build.read(cx).is_busy(), cx);
+        self.application = Some(run);
+    }
+
+    /// Attaches to a local JVM once it listens on `port`, while what
+    /// starts it is still running.
+    fn connect_jvm(&mut self, name: String, port: u16, what: &'static str, running: impl Fn(&App) -> bool + 'static, cx: &mut Context<Self>) {
+        let generation = self.begin(name, format!("Waiting for the {what} on port {port}…"), cx);
+        let address = format!("127.0.0.1:{port}");
         self._poll = Some(cx.spawn(async move |this, cx| {
-            // Gradle builds, then starts the test JVM: try until it listens,
-            // the test run ends without it, or Stop.
+            // Gradle builds, then starts the JVM: try until it listens,
+            // the build ends without it, or Stop.
             let started = Instant::now();
             let vm = loop {
                 let attempt = address.clone();
@@ -738,7 +756,7 @@ impl DebugService {
                     break Some(vm);
                 }
                 let gone = this.update(cx, |this, _| this.generation != generation).unwrap_or(true);
-                let finished = cx.update(|cx| !tests.read(cx).is_running());
+                let finished = cx.update(|cx| !running(cx));
                 if gone || finished || started.elapsed() > CONNECT_TIMEOUT {
                     break None;
                 }
@@ -746,7 +764,7 @@ impl DebugService {
             };
             match vm {
                 Some(vm) => drive(this, cx, generation, vm, format!("address: '{address}', transport: 'socket'")).await,
-                None => drop(this.update(cx, |this, cx| this.ended(generation, Some("The test JVM did not start."), cx))),
+                None => drop(this.update(cx, |this, cx| this.ended(generation, Some(&format!("The {what} did not start.")), cx))),
             }
         }));
     }
@@ -825,6 +843,7 @@ impl DebugService {
     fn begin(&mut self, name: String, first_line: String, cx: &mut Context<Self>) -> u64 {
         self.generation += 1;
         self.android = false;
+        self.application = None;
         self.changed_sources.clear();
         self.swapped_at = None;
         self.hot_swap = HotSwapStatus::Hidden;
@@ -1026,7 +1045,11 @@ impl DebugService {
         let connecting = self.run.as_ref().is_some_and(|r| r.status == DebugStatus::Connecting);
         self.end_session(cx);
         if connecting {
-            TestService::global(cx).update(cx, |s, cx| s.stop(cx));
+            if let Some(run) = self.application.clone() {
+                cx.defer(move |cx| run.update(cx, |r, cx| r.stop(cx)));
+            } else {
+                TestService::global(cx).update(cx, |s, cx| s.stop(cx));
+            }
         }
     }
 

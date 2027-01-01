@@ -469,6 +469,8 @@ impl Workspace {
             icons::TEST_ROOT
         } else if config.as_ref().is_some_and(|c| c.gradle.is_some()) {
             icons::GRADLE
+        } else if config.as_ref().is_some_and(|c| c.application.is_some()) {
+            icons::APPLICATION
         } else {
             icons::MODULE_ANDROID
         };
@@ -544,6 +546,8 @@ impl Workspace {
                                 icons::GRADLE
                             } else if c.junit.is_some() {
                                 icons::TEST_ROOT
+                            } else if c.application.is_some() {
+                                icons::APPLICATION
                             } else {
                                 icons::MODULE_ANDROID
                             };

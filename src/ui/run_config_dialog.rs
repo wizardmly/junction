@@ -27,7 +27,7 @@ use gpui_kit::{
     Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
 
-use crate::domain::run::{self as run, BeforeLaunch, DeployTarget, JUnitKind, JUnitTarget, LaunchOptions, LaunchTarget, ModuleInfo, ModuleType, SavedRunConfiguration};
+use crate::domain::run::{ApplicationTarget, self as run, BeforeLaunch, DeployTarget, JUnitKind, JUnitTarget, LaunchOptions, LaunchTarget, ModuleInfo, ModuleType, SavedRunConfiguration};
 use crate::theme::ActivePalette as _;
 use crate::ui::as_icons as icons;
 use crate::ui::common::tool_button;
@@ -44,19 +44,21 @@ struct Draft {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ConfigType {
     App,
+    Application,
     Gradle,
     JUnit,
     Instrumented,
 }
 
 impl ConfigType {
-    const ALL: [ConfigType; 4] = [ConfigType::App, ConfigType::Instrumented, ConfigType::Gradle, ConfigType::JUnit];
+    const ALL: [ConfigType; 5] = [ConfigType::App, ConfigType::Application, ConfigType::Instrumented, ConfigType::Gradle, ConfigType::JUnit];
 
     fn of(saved: &SavedRunConfiguration) -> Self {
         match (&saved.gradle, &saved.junit) {
             (Some(_), _) => ConfigType::Gradle,
             (None, Some(j)) if j.instrumented => ConfigType::Instrumented,
             (None, Some(_)) => ConfigType::JUnit,
+            (None, None) if saved.application.is_some() => ConfigType::Application,
             (None, None) => ConfigType::App,
         }
     }
@@ -64,6 +66,7 @@ impl ConfigType {
     fn label(self) -> &'static str {
         match self {
             ConfigType::App => "Android App",
+            ConfigType::Application => "Application",
             ConfigType::Gradle => "Gradle",
             ConfigType::JUnit => "JUnit",
             ConfigType::Instrumented => "Android Instrumented Tests",
@@ -73,6 +76,7 @@ impl ConfigType {
     fn icon(self) -> icons::AsIcon {
         match self {
             ConfigType::App => icons::MODULE_ANDROID,
+            ConfigType::Application => icons::APPLICATION,
             ConfigType::Gradle => icons::GRADLE,
             ConfigType::JUnit | ConfigType::Instrumented => icons::TEST_ROOT,
         }
@@ -95,6 +99,11 @@ pub struct RunConfigView {
     flags: Entity<InputState>,
     /// A Gradle configuration's Run line.
     gradle_run: Entity<InputState>,
+    /// An Application configuration's Main class, VM options and Program
+    /// arguments.
+    main_class: Entity<InputState>,
+    vm_options: Entity<InputState>,
+    arguments: Entity<InputState>,
     /// A JUnit configuration's Package, Class and Method.
     junit_package: Entity<InputState>,
     /// Android Instrumented Tests' instrumentation arguments, `-e key value`.
@@ -125,6 +134,11 @@ impl RunConfigView {
         self.modules.iter().filter(|(_, m)| m.kind == ModuleType::Application).cloned().collect()
     }
 
+    /// The JVM modules, what Application configurations run in.
+    fn jvm_modules(&self) -> Vec<(PathBuf, ModuleInfo)> {
+        self.modules.iter().filter(|(_, m)| !m.kind.is_android()).cloned().collect()
+    }
+
     /// The Android modules, what Android Instrumented Tests configurations run.
     fn android_modules(&self) -> Vec<(PathBuf, ModuleInfo)> {
         self.modules.iter().filter(|(_, m)| m.kind.is_android()).cloned().collect()
@@ -148,6 +162,10 @@ impl RunConfigView {
             })
             .unwrap_or_default();
         let junit = self.selected.and_then(|i| self.drafts.get(i)).and_then(|d| d.saved.junit.clone()).unwrap_or_default();
+        let application = self.selected.and_then(|i| self.drafts.get(i)).and_then(|d| d.saved.application.clone()).unwrap_or_default();
+        self.main_class.update(cx, |s, cx| s.set_value(application.main_class, window, cx));
+        self.vm_options.update(cx, |s, cx| s.set_value(application.vm_options, window, cx));
+        self.arguments.update(cx, |s, cx| s.set_value(application.arguments, window, cx));
         self.junit_package.update(cx, |s, cx| s.set_value(junit.package, window, cx));
         self.junit_class.update(cx, |s, cx| s.set_value(junit.class, window, cx));
         self.junit_method.update(cx, |s, cx| s.set_value(junit.method, window, cx));
@@ -171,6 +189,11 @@ impl RunConfigView {
         d.saved.options.flags = self.flags.read(cx).value().trim().to_owned();
         if let Some(run) = &mut d.saved.gradle {
             *run = self.gradle_run.read(cx).value().trim().to_owned();
+        }
+        if let Some(application) = &mut d.saved.application {
+            application.main_class = self.main_class.read(cx).value().trim().to_owned();
+            application.vm_options = self.vm_options.read(cx).value().trim().to_owned();
+            application.arguments = self.arguments.read(cx).value().trim().to_owned();
         }
         if let Some(junit) = &mut d.saved.junit {
             junit.package = self.junit_package.read(cx).value().trim().to_owned();
@@ -201,17 +224,26 @@ impl RunConfigView {
         // Gradle run builds what it needs.
         let bare = LaunchOptions { before_launch: Vec::new(), ..Default::default() };
         let draft = match (new, self.selected.and_then(|i| self.drafts.get(i))) {
-            (None, Some(d)) => Draft { root: d.root.clone(), saved: SavedRunConfiguration { name: unique_name(&d.saved.name, &self.names()), ..d.saved.clone() } },
+            // A copy is the user's own: not a temporary one.
+            (None, Some(d)) => Draft { root: d.root.clone(), saved: SavedRunConfiguration { name: unique_name(&d.saved.name, &self.names()), temporary: false, ..d.saved.clone() } },
             (None, None) => return,
             (Some(ConfigType::Gradle), _) => {
                 let Some(root) = self.roots.first() else { return };
-                Draft { root: root.clone(), saved: SavedRunConfiguration { name, module: String::new(), gradle: Some(String::new()), junit: None, options: bare } }
+                Draft { root: root.clone(), saved: SavedRunConfiguration { name, module: String::new(), gradle: Some(String::new()), junit: None, application: None, temporary: false, options: bare } }
+            }
+            (Some(ConfigType::Application), _) => {
+                // The first module with sources, else the first.
+                let jvm = self.jvm_modules();
+                let pick = jvm.iter().find(|(_, m)| m.dir.join("src/main").is_dir()).or(jvm.first());
+                let Some((root, module)) = pick else { return };
+                let target = ApplicationTarget { source_set: "main".into(), ..Default::default() };
+                Draft { root: root.clone(), saved: SavedRunConfiguration { name, module: module.path.clone(), gradle: None, junit: None, application: Some(target), temporary: false, options: bare } }
             }
             (Some(ConfigType::JUnit), _) => {
                 // The first module with unit tests' source set, else the first.
                 let pick = self.modules.iter().find(|(_, m)| m.dir.join("src/test").is_dir()).or(self.modules.first());
                 let Some((root, module)) = pick else { return };
-                Draft { root: root.clone(), saved: SavedRunConfiguration { name, module: module.path.clone(), gradle: None, junit: Some(JUnitTarget::default()), options: bare } }
+                Draft { root: root.clone(), saved: SavedRunConfiguration { name, module: module.path.clone(), gradle: None, junit: Some(JUnitTarget::default()), application: None, temporary: false, options: bare } }
             }
             (Some(ConfigType::Instrumented), _) => {
                 // The first Android module with an androidTest source set, else the first app.
@@ -219,11 +251,11 @@ impl RunConfigView {
                 let pick = android.iter().find(|(_, m)| m.dir.join("src/androidTest").is_dir()).or(android.first());
                 let Some((root, module)) = pick else { return };
                 let target = JUnitTarget { kind: JUnitKind::Module, instrumented: true, ..Default::default() };
-                Draft { root: root.clone(), saved: SavedRunConfiguration { name, module: module.path.clone(), gradle: None, junit: Some(target), options: bare } }
+                Draft { root: root.clone(), saved: SavedRunConfiguration { name, module: module.path.clone(), gradle: None, junit: Some(target), application: None, temporary: false, options: bare } }
             }
             (Some(ConfigType::App), _) => {
                 let Some((root, module)) = self.app_modules().into_iter().next() else { return };
-                Draft { root, saved: SavedRunConfiguration { name, module: module.path.clone(), gradle: None, junit: None, options: LaunchOptions::default() } }
+                Draft { root, saved: SavedRunConfiguration { name, module: module.path.clone(), gradle: None, junit: None, application: None, temporary: false, options: LaunchOptions::default() } }
             }
         };
         self.drafts.push(draft);
@@ -504,6 +536,9 @@ impl RunConfigView {
         if selected.is_some_and(|d| d.saved.gradle.is_some()) && self.gradle_run.read(cx).value().trim().is_empty() {
             return Some("No tasks specified".into());
         }
+        if selected.is_some_and(|d| d.saved.application.is_some()) && self.main_class.read(cx).value().trim().is_empty() {
+            return Some("No main class specified".into());
+        }
         if let Some((kind, instrumented)) = selected.and_then(|d| d.saved.junit.as_ref()).map(|j| (j.kind, j.instrumented)) {
             let typed = JUnitTarget {
                 kind,
@@ -561,7 +596,7 @@ impl RunConfigView {
     fn render_settings(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
         let palette = cx.palette().clone();
         let Some(d) = self.selected.and_then(|i| self.drafts.get(i)).cloned() else {
-            return div().p_4().text_sm().text_color(palette.text_secondary).child("Press + to add an Android App, Android Instrumented Tests, Gradle or JUnit configuration.").into_any_element();
+            return div().p_4().text_sm().text_color(palette.text_secondary).child("Press + to add an Android App, Application, Android Instrumented Tests, Gradle or JUnit configuration.").into_any_element();
         };
         let label = |text: &'static str| div().w(px(110.)).flex_none().text_sm().text_color(palette.text_secondary).child(text);
         let heading = |text: &'static str| div().pt_2().text_sm().font_weight(FontWeight::SEMIBOLD).child(text);
@@ -598,6 +633,7 @@ impl RunConfigView {
                 .into_any_element();
         }
         let modules = match &d.saved.junit {
+            _ if d.saved.application.is_some() => self.jvm_modules(),
             Some(j) if j.instrumented => self.android_modules(),
             Some(_) => self.modules.clone(),
             None => self.app_modules(),
@@ -633,6 +669,27 @@ impl RunConfigView {
                 menu
             })
         };
+        if d.saved.application.is_some() {
+            // Wide enough for "Program arguments:" on one line.
+            let label = |text: &'static str| label(text).w(px(140.));
+            let field = |text: &'static str, input: &Entity<InputState>| h_flex().gap_2().child(label(text)).child(div().flex_1().child(Input::new(input).small()));
+            return v_flex()
+                .id("rc-settings")
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .overflow_y_scroll()
+                .p_3()
+                .gap_2()
+                .child(field("Name:", &self.name))
+                .child(h_flex().gap_2().child(label("Module:")).child(module))
+                .child(field("Main class:", &self.main_class))
+                .child(field("VM options:", &self.vm_options))
+                .child(field("Program arguments:", &self.arguments))
+                .child(heading("Before launch"))
+                .child(self.render_before_launch(&d, cx))
+                .into_any_element();
+        }
         if let Some(junit) = &d.saved.junit {
             let (kind, instrumented) = (junit.kind, junit.instrumented);
             let kinds = Button::new("rc-junit-kind").outline().small().label(kind.label(instrumented)).child(Icon::new(icons::CHEVRON_DOWN).xsmall()).dropdown_menu({
@@ -810,12 +867,14 @@ impl Render for RunConfigView {
                                         let no_apps = self.app_modules().is_empty();
                                         let no_modules = self.modules.is_empty();
                                         let no_android = self.android_modules().is_empty();
+                                        let no_jvm = self.jvm_modules().is_empty();
                                         move |mut menu, _, _| {
                                             menu = menu.label("Add New Configuration");
                                             for ty in ConfigType::ALL {
                                                 let this = this.clone();
                                                 let disabled = match ty {
                                                     ConfigType::App => no_apps,
+                                                    ConfigType::Application => no_jvm,
                                                     ConfigType::JUnit => no_modules,
                                                     ConfigType::Instrumented => no_android,
                                                     ConfigType::Gradle => false,
@@ -883,6 +942,9 @@ pub fn open(roots: Vec<PathBuf>, modules: Vec<(PathBuf, ModuleInfo)>, devices: V
         let activity = cx.new(|cx| InputState::new(window, cx).placeholder("e.g. .SettingsActivity"));
         let flags = cx.new(|cx| InputState::new(window, cx).placeholder("e.g. --ez demo true"));
         let gradle_run = cx.new(|cx| InputState::new(window, cx).placeholder("e.g. clean build"));
+        let main_class = cx.new(|cx| InputState::new(window, cx).placeholder("e.g. com.example.MainKt"));
+        let vm_options = cx.new(|cx| InputState::new(window, cx).placeholder("e.g. -Xmx256m"));
+        let arguments = cx.new(|cx| InputState::new(window, cx));
         let junit_package = cx.new(|cx| InputState::new(window, cx).placeholder("e.g. com.example"));
         let junit_class = cx.new(|cx| InputState::new(window, cx).placeholder("e.g. com.example.ExampleUnitTest"));
         let junit_method = cx.new(|cx| InputState::new(window, cx).placeholder("e.g. addition_isCorrect"));
@@ -892,10 +954,10 @@ pub fn open(roots: Vec<PathBuf>, modules: Vec<(PathBuf, ModuleInfo)>, devices: V
                 cx.notify();
             }
         };
-        let _subscriptions = vec![cx.subscribe(&name, notify), cx.subscribe(&junit_package, notify), cx.subscribe(&activity, notify), cx.subscribe(&flags, notify), cx.subscribe(&gradle_run, notify), cx.subscribe(&junit_class, notify), cx.subscribe(&junit_method, notify), cx.subscribe(&junit_args, notify)];
+        let _subscriptions = vec![cx.subscribe(&main_class, notify), cx.subscribe(&vm_options, notify), cx.subscribe(&arguments, notify), cx.subscribe(&name, notify), cx.subscribe(&junit_package, notify), cx.subscribe(&activity, notify), cx.subscribe(&flags, notify), cx.subscribe(&gradle_run, notify), cx.subscribe(&junit_class, notify), cx.subscribe(&junit_method, notify), cx.subscribe(&junit_args, notify)];
         let drafts: Vec<Draft> = current.into_iter().map(|(root, saved)| Draft { root, saved }).collect();
         let selected_ix = selected.and_then(|n| drafts.iter().position(|d| d.saved.name == n)).or((!drafts.is_empty()).then_some(0));
-        let mut view = RunConfigView { applied: drafts.clone(), drafts, selected: selected_ix, roots, modules, devices, name, activity, flags, gradle_run, junit_package, junit_args, junit_class, junit_method, before_selected: None, _subscriptions };
+        let mut view = RunConfigView { applied: drafts.clone(), drafts, selected: selected_ix, roots, modules, devices, name, activity, flags, gradle_run, main_class, vm_options, arguments, junit_package, junit_args, junit_class, junit_method, before_selected: None, _subscriptions };
         view.load_fields(window, cx);
         view
     });

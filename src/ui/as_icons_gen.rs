@@ -12,6 +12,7 @@ pub const ADD_FILE: AsIcon = AsIcon { light: &[("as/add-file.l0.svg", 0x3574f0ff
 pub const ALIAS: AsIcon = AsIcon { light: &[("as/alias.l0.svg", 0xe7effdff), ("as/alias.l1.svg", 0x3574f0ff)], dark: &[("as/alias.d0.svg", 0x25324dff), ("as/alias.d1.svg", 0x548af7ff)] };
 pub const ANNOTATION: AsIcon = AsIcon { light: &[("as/annotation.l0.svg", 0xf2fcf3ff), ("as/annotation.l1.svg", 0x208a3cff)], dark: &[("as/annotation.d0.svg", 0x253627ff), ("as/annotation.d1.svg", 0x57965cff)] };
 pub const ANNOTATION_KOTLIN: AsIcon = AsIcon { light: &[("as/annotation-kotlin.l0.svg", 0xf2fcf3ff), ("as/annotation-kotlin.l1.svg", 0xfaf5ffff), ("as/annotation-kotlin.l2.svg", 0x834df0ff), ("as/annotation-kotlin.l3.svg", 0xf2fcf3ff), ("as/annotation-kotlin.l4.svg", 0x208a3cff)], dark: &[("as/annotation-kotlin.d0.svg", 0x253627ff), ("as/annotation-kotlin.d1.svg", 0x2f2936ff), ("as/annotation-kotlin.d2.svg", 0xa571e6ff), ("as/annotation-kotlin.d3.svg", 0x253627ff), ("as/annotation-kotlin.d4.svg", 0x57965cff)] };
+pub const APPLICATION: AsIcon = AsIcon { light: &[("as/application.l0.svg", 0xe7effdff), ("as/application.l1.svg", 0x3574f0ff)], dark: &[("as/application.d0.svg", 0x25324dff), ("as/application.d1.svg", 0x548af7ff)] };
 pub const APPLY_NON_CONFLICTS: AsIcon = AsIcon { light: &[("as/apply-non-conflicts.l0.svg", 0x6c707eff)], dark: &[("as/apply-non-conflicts.d0.svg", 0xced0d6ff)] };
 pub const APPLY_NON_CONFLICTS_LEFT: AsIcon = AsIcon { light: &[("as/apply-non-conflicts-left.l0.svg", 0x6c707eff)], dark: &[("as/apply-non-conflicts-left.d0.svg", 0xced0d6ff)] };
 pub const APPLY_NON_CONFLICTS_RIGHT: AsIcon = AsIcon { light: &[("as/apply-non-conflicts-right.l0.svg", 0x6c707eff)], dark: &[("as/apply-non-conflicts-right.d0.svg", 0xced0d6ff)] };
@@ -403,6 +404,10 @@ pub static FILES: &[(&str, &[u8])] = &[
     ("as/annotation-kotlin.d2.svg", include_bytes!("../../assets/as-icons/gen/annotation-kotlin.d2.svg")),
     ("as/annotation-kotlin.d3.svg", include_bytes!("../../assets/as-icons/gen/annotation-kotlin.d3.svg")),
     ("as/annotation-kotlin.d4.svg", include_bytes!("../../assets/as-icons/gen/annotation-kotlin.d4.svg")),
+    ("as/application.l0.svg", include_bytes!("../../assets/as-icons/gen/application.l0.svg")),
+    ("as/application.l1.svg", include_bytes!("../../assets/as-icons/gen/application.l1.svg")),
+    ("as/application.d0.svg", include_bytes!("../../assets/as-icons/gen/application.d0.svg")),
+    ("as/application.d1.svg", include_bytes!("../../assets/as-icons/gen/application.d1.svg")),
     ("as/apply-non-conflicts.l0.svg", include_bytes!("../../assets/as-icons/gen/apply-non-conflicts.l0.svg")),
     ("as/apply-non-conflicts.d0.svg", include_bytes!("../../assets/as-icons/gen/apply-non-conflicts.d0.svg")),
     ("as/apply-non-conflicts-left.l0.svg", include_bytes!("../../assets/as-icons/gen/apply-non-conflicts-left.l0.svg")),
