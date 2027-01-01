@@ -1,0 +1,5 @@
+# Copied byte for byte into new projects.
+assets/gradle-wrapper/gradlew text eol=lf
+assets/gradle-wrapper/gradlew.bat text eol=crlf
+assets/gradle-wrapper/gradle-wrapper.properties text eol=lf
+assets/gradle-wrapper/*.jar binary

@@ -9,6 +9,7 @@ pub mod changes_view;
 pub mod clone_dialog;
 pub mod file_conflicts;
 pub mod new_file_dialog;
+pub mod new_project_dialog;
 pub mod vcs_empty_state;
 pub mod commit_view;
 pub mod compile_service;

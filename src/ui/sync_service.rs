@@ -35,6 +35,8 @@ pub enum SyncEvent {
 
 #[derive(Default)]
 pub struct SyncService {
+    /// Builds New Project just wrote: synced when first looked at.
+    fresh: HashSet<PathBuf>,
     /// The build files' stamp when last looked at, by build.
     seen: HashMap<PathBuf, u64>,
     running: HashSet<PathBuf>,
@@ -74,6 +76,12 @@ impl SyncService {
 
     pub fn try_global(cx: &App) -> Option<Entity<Self>> {
         cx.try_global::<GlobalSync>().map(|g| g.0.clone())
+    }
+
+    /// New Project's build syncs by itself once it is open, as in Android
+    /// Studio (an opened folder is only offered a sync).
+    pub fn sync_when_opened(&mut self, build: PathBuf) {
+        self.fresh.insert(build);
     }
 
     /// The "Ignore these changes" of the offer: no banner until the build
@@ -276,6 +284,7 @@ impl SyncService {
                     if this.seen.insert(build.clone(), stamp) == Some(stamp) {
                         continue;
                     }
+                    let next = if this.fresh.remove(&build) { Next::Sync } else { next };
                     match next {
                         Next::Nothing => {}
                         Next::Offer => {

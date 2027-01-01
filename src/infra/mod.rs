@@ -34,6 +34,7 @@ pub mod gradle_tests;
 pub mod jacoco;
 pub mod jdk_discovery;
 pub mod project_files;
+pub mod project_writer;
 pub mod res_files;
 pub mod jdwp_client;
 pub mod keytool;
