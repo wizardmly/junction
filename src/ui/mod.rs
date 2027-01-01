@@ -86,6 +86,7 @@ pub mod wifi_pairing;
 pub mod worktree_view;
 pub mod submodule_view;
 pub mod sync_service;
+pub mod run_anything;
 pub mod run_service;
 pub mod signed_apk_dialog;
 pub mod item_tree;

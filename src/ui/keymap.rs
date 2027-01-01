@@ -198,6 +198,7 @@ pub const ENTRIES: &[Entry] = &[
     entry(NAV, "Last Edit Location", "workspace::LastEditLocation", "JumpToLastChange"),
     entry(NAV, "Next Edit Location", "workspace::NextEditLocation", "JumpToNextChange"),
     entry(NAV, "Search Everywhere", "workspace::SearchEverywhere", ""),
+    entry(NAV, "Run Anything", "workspace::RunAnything", ""),
     entry(NAV, "Class…", "workspace::GotoClass", "GotoClass"),
     entry(NAV, "File…", "workspace::GotoFile", "GotoFile"),
     entry(NAV, "Symbol…", "workspace::GotoSymbol", "GotoSymbol"),
@@ -690,6 +691,7 @@ pub fn display(keys: &str) -> String {
                 "end" => "End".to_owned(),
                 "insert" => "Insert".to_owned(),
                 "shift" => "Shift".to_owned(),
+                "control" => "Ctrl".to_owned(),
                 // The numpad keys GPUI names on Linux, as IntelliJ shows them.
                 "multiply" => "NumPad *".to_owned(),
                 "add" => "NumPad +".to_owned(),
@@ -732,6 +734,7 @@ mod tests {
         if !cfg!(target_os = "macos") {
             assert_eq!(super::display("ctrl-shift-k"), "Ctrl+Shift+K");
             assert_eq!(super::display("shift shift"), "Shift, Shift");
+            assert_eq!(super::display("control control"), "Ctrl, Ctrl");
             assert_eq!(super::display("alt-f1"), "Alt+F1");
         }
         assert_eq!(super::normalize("shift-ctrl-n"), "ctrl-shift-n");

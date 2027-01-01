@@ -455,7 +455,7 @@ impl Render for RunView {
                     cx,
                 )
                 .child(div().flex_1())
-                .child(tool_button("run-rerun", icons::RERUN, rerun_label()).on_click(move |_, _, cx| rerun.update(cx, |s, cx| s.run(cx))))
+                .child(tool_button("run-rerun", icons::RERUN, rerun_label()).on_click(move |_, _, cx| rerun.update(cx, |s, cx| s.rerun(cx))))
                 .when(can_stop, |el| el.child(tool_button("run-stop", icons::STOP, stop_label()).on_click(move |_, _, cx| stop.update(cx, |s, cx| s.stop(cx)))))
                 // With tabs, the strip above already has the window's Hide.
                 .when(!has_tabs, |el| el.child(tool_button("run-hide", icons::HIDE, "Hide").on_click(cx.listener(|_, _, _, cx| cx.emit(RunViewEvent::Hide))))),

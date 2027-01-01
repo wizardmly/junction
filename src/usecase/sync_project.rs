@@ -64,7 +64,7 @@ pub fn sync(port: &dyn ProjectSync, root: &Path, build_root: &Path, files: &[Str
     let stamp = port.stamp(root, build_root, files);
     let report = port.sync(build_root, variants, line, cancelled);
     if report.succeeded {
-        port.save(build_root, &SyncRecord { stamp, dependencies: report.dependencies.clone(), modules: report.modules.clone() });
+        port.save(build_root, &SyncRecord { stamp, dependencies: report.dependencies.clone(), modules: report.modules.clone(), tasks: report.tasks.clone() });
     }
     report
 }

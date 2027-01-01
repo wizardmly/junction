@@ -14,6 +14,7 @@ pub mod new_project;
 pub mod clipboard_history;
 pub mod find_word;
 pub mod resource_doc;
+pub mod run_anything;
 pub mod word_expand;
 pub mod preserve_case;
 pub mod copy_reference;

@@ -63,7 +63,8 @@ impl TaskRunner for GradleBuild {
             use std::os::windows::process::CommandExt as _;
             process.creation_flags(0x0800_0000);
         }
-        let (succeeded, cancelled, output) = stream_named(process, program, line, cancelled);
+        let (status, cancelled, output) = stream_named(process, program, line, cancelled);
+        let succeeded = status.is_some_and(|s| s.success());
         BuildResult { succeeded, cancelled, failure: (!succeeded && !cancelled).then(|| format!("External tool '{program}' failed")), problems: parse_output(&output) }
     }
 
@@ -82,7 +83,25 @@ pub fn stream(command: Command, line: &mut dyn FnMut(&str), cancelled: &dyn Fn()
     let Some(_turn) = BuildTurn::wait(&root, line, cancelled) else {
         return (false, true, String::new());
     };
-    stream_named(command, "Gradle", line, cancelled)
+    let (status, was_cancelled, output) = stream_named(command, "Gradle", line, cancelled);
+    (status.is_some_and(|s| s.success()), was_cancelled, output)
+}
+
+/// Runs a command typed into Run Anything: `command[0]` with the rest as
+/// its arguments, in `dir`. Its exit code, none when it did not start or
+/// was stopped.
+pub fn run_command(dir: &Path, command: &[String], line: &mut dyn FnMut(&str), cancelled: &dyn Fn() -> bool) -> Option<i32> {
+    let (program, args) = command.split_first()?;
+    let mut process = Command::new(program);
+    process.args(args).current_dir(dir);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        process.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let (status, was_cancelled, _) = stream_named(process, program, line, cancelled);
+    // Killed by a signal: no code.
+    status.filter(|_| !was_cancelled).map(|s| s.code().unwrap_or(-1))
 }
 
 /// Builds of the project whose Gradle runs now, by build root.
@@ -129,7 +148,7 @@ impl Drop for BuildTurn {
 }
 
 /// [`stream`] for any program, `what` naming it when it can't start.
-fn stream_named(mut command: Command, what: &str, line: &mut dyn FnMut(&str), cancelled: &dyn Fn() -> bool) -> (bool, bool, String) {
+fn stream_named(mut command: Command, what: &str, line: &mut dyn FnMut(&str), cancelled: &dyn Fn() -> bool) -> (Option<std::process::ExitStatus>, bool, String) {
     use std::io::BufRead as _;
     command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
     let mut child = match command.spawn() {
@@ -137,7 +156,7 @@ fn stream_named(mut command: Command, what: &str, line: &mut dyn FnMut(&str), ca
         Err(e) => {
             let message = format!("Could not run {what}: {e}");
             line(&message);
-            return (false, false, message);
+            return (None, false, message);
         }
     };
     let (tx, rx) = std::sync::mpsc::channel::<String>();
@@ -176,8 +195,9 @@ fn stream_named(mut command: Command, what: &str, line: &mut dyn FnMut(&str), ca
         }
     }
     let was_cancelled = stopped_at.is_some();
-    let succeeded = child.wait().is_ok_and(|s| s.success()) && !was_cancelled;
-    (succeeded, was_cancelled, output)
+    // A stopped run didn't succeed, however its client exited.
+    let status = child.wait().ok().filter(|_| !was_cancelled);
+    (status, was_cancelled, output)
 }
 
 /// Kills Gradle's client: on Windows `cmd` and the wrapper's java under it.

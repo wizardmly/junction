@@ -21,6 +21,13 @@ use crate::ui::sync_service::{self, SyncService};
 use crate::ui::test_service::TestService;
 use crate::usecase::run_app::{self, ConsoleLine, RunOutcome};
 
+/// What Run Anything runs in the Run window.
+#[derive(Clone)]
+pub enum CommandLine {
+    Gradle(Vec<String>),
+    Program(Vec<String>),
+}
+
 pub enum RunEvent {
     /// A build ended; it may have generated sources.
     Built,
@@ -75,6 +82,8 @@ pub struct Console {
     pub application_id: Option<String>,
     /// Launching, or the app runs.
     pub active: bool,
+    /// Run Anything's command line: what Rerun runs again.
+    command: Option<(std::path::PathBuf, CommandLine)>,
 }
 
 enum Message {
@@ -506,7 +515,7 @@ impl RunService {
         let variant = sync_service::variant_of(&config.build_root, &config.module, cx);
         let tasks = config.gradle_tasks(&variant);
         let (send, cancel) = self.start_build(format!("Run '{}'", config.name), tasks, cx);
-        self.console = Some(Console { name: config.name.clone(), lines: Vec::new(), serials: targets.iter().filter_map(|d| d.serial.clone()).collect(), application_id: None, active: true });
+        self.console = Some(Console { name: config.name.clone(), lines: Vec::new(), serials: targets.iter().filter_map(|d| d.serial.clone()).collect(), application_id: None, active: true, command: None });
         let on = if targets.len() > 1 { "Multiple Devices".to_owned() } else { targets[0].name.clone() };
         let launch_line = format!("{}: Launching '{}' on {on}.", chrono::Local::now().format("%m/%d %H:%M:%S"), config.name);
         let devices = self.devices.clone();
@@ -662,7 +671,7 @@ impl RunService {
     fn run_gradle(&mut self, config: RunConfiguration, cx: &mut Context<Self>) {
         let run_line = config.gradle.clone().unwrap_or_default();
         let time = || chrono::Local::now().format("%H:%M:%S").to_string();
-        self.console = Some(Console { name: config.name.clone(), lines: vec![ConsoleLine::Info(format!("{}: Executing '{run_line}'…", time()))], serials: Vec::new(), application_id: None, active: true });
+        self.console = Some(Console { name: config.name.clone(), lines: vec![ConsoleLine::Info(format!("{}: Executing '{run_line}'…", time()))], serials: Vec::new(), application_id: None, active: true, command: None });
         cx.emit(RunEvent::ShowRun);
         let (send, cancel) = self.open_channel(cx);
         let variant = sync_service::variant_of(&config.build_root, &config.module, cx);
@@ -682,6 +691,74 @@ impl RunService {
                 }
                 if !result.cancelled {
                     crate::ui::compile_service::CompileService::global(cx).update(cx, |c, cx| c.set_build_problems(&config.build_root, result.problems, cx));
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The Run window's Rerun: what it shows, again.
+    pub fn rerun(&mut self, cx: &mut Context<Self>) {
+        match self.console.as_ref().and_then(|c| Some((c.name.clone(), c.command.clone()?))) {
+            Some((name, (dir, target))) => self.run_command_line(name, dir, target, cx),
+            None => self.run(cx),
+        }
+    }
+
+    /// Run Anything's `gradle …` or command line, in the Run window under
+    /// the typed text, as IntelliJ's `RunAnythingRunProfile`.
+    pub fn run_command_line(&mut self, command: String, dir: std::path::PathBuf, target: CommandLine, cx: &mut Context<Self>) {
+        crate::ui::file_editor::documents::save_all_documents(cx);
+        if self.busy {
+            self.stop(cx);
+        }
+        let first = match &target {
+            CommandLine::Gradle(_) => format!("{}: Executing '{command}'…", chrono::Local::now().format("%H:%M:%S")),
+            CommandLine::Program(words) => words.join(" "),
+        };
+        self.console = Some(Console { name: command.clone(), lines: vec![ConsoleLine::Info(first)], serials: Vec::new(), application_id: None, active: true, command: Some((dir.clone(), target.clone())) });
+        cx.emit(RunEvent::ShowRun);
+        let (send, cancel) = self.open_channel(cx);
+        let build_root = dir.clone();
+        let this_run = cancel.clone();
+        // The last line, and a Gradle build's problems.
+        let work = cx.background_spawn(async move {
+            let mut line = |l: &str| drop(send.send(Message::Console(ConsoleLine::Info(l.to_owned()))));
+            let cancelled = || cancel.load(Ordering::Relaxed);
+            match target {
+                CommandLine::Gradle(arguments) => {
+                    use crate::domain::run::TaskRunner as _;
+                    let result = GradleBuild.run_tasks(&dir, &arguments, &[], &mut line, &cancelled);
+                    let end = if result.cancelled { "Execution cancelled" } else { "Execution finished" };
+                    (format!("{}: {end} '{command}'.", chrono::Local::now().format("%H:%M:%S")), (!result.cancelled).then_some(result.problems))
+                }
+                CommandLine::Program(words) => {
+                    let code = crate::infra::gradle::run_command(&dir, &words, &mut line, &cancelled);
+                    let end = match code {
+                        Some(code) => format!("Process finished with exit code {code}"),
+                        None => "Process finished".to_owned(),
+                    };
+                    (end, None)
+                }
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let (end, problems) = work.await;
+            this.update(cx, |this, cx| {
+                // Stopped for a newer run: the window shows that one now.
+                if !Arc::ptr_eq(&this.cancel, &this_run) {
+                    return;
+                }
+                this.drain();
+                this.busy = false;
+                if let Some(console) = this.console.as_mut() {
+                    console.active = false;
+                    console.lines.push(ConsoleLine::Info(end));
+                }
+                if let Some(problems) = problems {
+                    crate::ui::compile_service::CompileService::global(cx).update(cx, |c, cx| c.set_build_problems(&build_root, problems, cx));
                 }
                 cx.notify();
             })

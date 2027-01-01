@@ -126,6 +126,7 @@ actions!(
         DebugStepOver,
         DebugStepOut,
         ViewBreakpoints,
+        RunAnything,
         MuteBreakpoints,
         EditConfigurations,
         ToggleLogcatWindow,
@@ -153,6 +154,7 @@ mod files;
 mod menu;
 mod navigation;
 mod panels;
+mod run_anything;
 mod search;
 mod session;
 mod vcs;
@@ -254,6 +256,7 @@ pub fn init(cx: &mut gpui_kit::App) {
         KeyBinding::new("cmd-shift-f", FindInPath, Some("Input")),
         KeyBinding::new("secondary-shift-r", ReplaceInPath, Some(CONTEXT)),
         KeyBinding::new("shift shift", SearchEverywhere, Some(CONTEXT)),
+        KeyBinding::new("control control", RunAnything, Some(CONTEXT)),
         KeyBinding::new("secondary-shift-a", FindAction, Some(CONTEXT)),
         KeyBinding::new("secondary-e", RecentFiles, Some(CONTEXT)),
         KeyBinding::new("secondary-shift-e", RecentLocations, Some(CONTEXT)),
@@ -388,6 +391,7 @@ pub struct Workspace {
     /// Search Everywhere (Shift twice), kept between uses.
     search_everywhere: Option<(Entity<crate::ui::search_everywhere::SearchEverywhere>, Subscription)>,
     show_search_everywhere: bool,
+    run_anything: run_anything::RunAnythingPopup,
     /// Recently opened files, newest first, for Recent Files and the Scope tab.
     background_sync: background_sync::BackgroundSync,
     recent_files: history::RecentPaths,
@@ -993,6 +997,7 @@ impl Workspace {
             find_in: None,
             search_everywhere: None,
             show_search_everywhere: false,
+            run_anything: Default::default(),
             background_sync: background_sync::BackgroundSync::start(window, cx),
             recent_files: history::RecentPaths::with_limit(50),
             recently_changed: history::RecentPaths::default(),
@@ -1202,6 +1207,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &GotoSymbol, window, cx| this.open_search_everywhere(SeTab::Symbols, window, cx)))
             .on_action(cx.listener(|this, _: &SearchEverywhere, window, cx| this.open_search_everywhere(SeTab::All, window, cx)))
             .on_action(cx.listener(|this, _: &FindAction, window, cx| this.open_search_everywhere(SeTab::Actions, window, cx)))
+            .on_action(cx.listener(|this, _: &RunAnything, window, cx| this.open_run_anything(window, cx)))
             .on_action(cx.listener(|this, _: &RecentFiles, window, cx| this.recent_files_popup(window, cx)))
             .on_action(cx.listener(|this, _: &RecentLocations, window, cx| this.recent_locations_popup(false, window, cx)))
             .on_action(cx.listener(|this, _: &CloseProject, _, cx| this.close_project(cx)))
