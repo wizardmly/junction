@@ -46,12 +46,12 @@ impl FileEditor {
         if !(file.ends_with(".kt") || file.ends_with(".java")) || testing::test_kind(&file).is_none() {
             return;
         }
-        let text = self.text(cx);
+        let text = self.state.read(cx).text().clone();
         self.test_marks_task = Some(cx.spawn(async move |this, cx| {
             if debounce {
                 cx.background_executor().timer(std::time::Duration::from_millis(400)).await;
             }
-            let marks = cx.background_spawn(async move { testing::find_tests(&text) }).await;
+            let marks = cx.background_spawn(async move { testing::find_tests(&text.to_string()) }).await;
             this.update(cx, |this, cx| {
                 if this.test_marks != marks {
                     this.test_marks = marks;

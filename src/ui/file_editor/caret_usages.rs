@@ -153,7 +153,7 @@ impl FileEditor {
     /// highlight when the caret or the text moved.
     pub(super) fn follow_caret_usages(&mut self, cx: &mut Context<Self>) {
         let state = self.state.read(cx);
-        let key = (state.value().len(), state.cursor());
+        let key = (state.text().len(), state.cursor());
         let usages = &mut self.caret_usages;
         if usages.key == key {
             return;

@@ -81,14 +81,15 @@ impl FileEditor {
         let delta = lines as i64 - self.line_count as i64;
         self.line_count = lines;
         let Some(file) = self.breakpoint_file() else { return };
-        // The text before each edit, kept for the next one.
-        let new = self.text(cx);
+        // The text before each edit, kept for the next one: the rope, which
+        // shares its chunks, so nothing is copied until breakpoints move.
+        let new = self.state.read(cx).text().clone();
         let old = self.breakpoint_text.replace(new.clone());
         if delta == 0 || DebugService::global(cx).read(cx).breakpoints_of(&file).is_empty() {
             return;
         }
         if let Some(old) = old {
-            DebugService::global(cx).update(cx, |s, cx| s.follow_edit(&file, &old, &new, cx));
+            DebugService::global(cx).update(cx, |s, cx| s.follow_edit(&file, &old.to_string(), &new.to_string(), cx));
         }
     }
 

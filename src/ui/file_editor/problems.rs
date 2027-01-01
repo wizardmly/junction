@@ -21,14 +21,18 @@ impl FileEditor {
         if self.read_only() || self.image.is_some() {
             return;
         }
-        let text = self.text(cx);
-        let Some(lang) = CodeIndex::lang_of(&self.path, &text) else { return };
+        // The rope: the text is copied out of it off the main thread, and
+        // not at all when the next keystroke drops the task first. Only a
+        // header's language depends on its text.
+        let text = self.state.read(cx).text().clone();
+        let header = if self.path.ends_with(".h") { text.to_string() } else { String::new() };
+        let Some(lang) = CodeIndex::lang_of(&self.path, &header) else { return };
         let checker = TreeSitterSyntax::new(lang, &self.path);
         self.problems_task = Some(cx.spawn(async move |this, cx| {
             if debounce {
                 cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
             }
-            let problems = cx.background_spawn(async move { check_syntax::check(&checker, &text) }).await;
+            let problems = cx.background_spawn(async move { check_syntax::check(&checker, &text.to_string()) }).await;
             this.update(cx, |this, cx| {
                 this.syntax_problems = problems;
                 this.show_problems(cx);
@@ -97,7 +101,7 @@ impl FileEditor {
         if self.read_only() {
             return;
         }
-        let text = self.text(cx);
+        let text = self.state.read(cx).text().clone();
         // A layout: its attributes, against the SDK's when it is known; a
         // values file: Lint's unit checks.
         let values = self.in_values();
@@ -110,6 +114,7 @@ impl FileEditor {
                 let problems = cx
                     .background_spawn(async move {
                         use crate::domain::layout_inspections as li;
+                        let text = text.to_string();
                         if values {
                             return li::problems(&text, li::check_values(&text));
                         }
@@ -135,7 +140,12 @@ impl FileEditor {
                 if debounce {
                     cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
                 }
-                let problems = cx.background_spawn(async move { crate::domain::layout_inspections::problems(&text, check(&text)) }).await;
+                let problems = cx
+                    .background_spawn(async move {
+                        let text = text.to_string();
+                        crate::domain::layout_inspections::problems(&text, check(&text))
+                    })
+                    .await;
                 this.update(cx, |this, cx| {
                     this.inspection_problems = problems;
                     this.show_problems(cx);
@@ -144,8 +154,14 @@ impl FileEditor {
             }));
             return;
         }
-        let others = buildsrc_sources(&self.path, &self.absolute_path());
-        let sites = dependency_updates::sites_with(&self.path, &text, &others);
+        let (text, sites) = if dependency_updates::has_sites(&self.path) {
+            let text = text.to_string();
+            let others = buildsrc_sources(&self.path, &self.absolute_path());
+            let sites = dependency_updates::sites_with(&self.path, &text, &others);
+            (text, sites)
+        } else {
+            (String::new(), Vec::new())
+        };
         if sites.is_empty() {
             if !self.inspection_problems.is_empty() {
                 self.inspection_problems.clear();

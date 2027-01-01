@@ -7,6 +7,7 @@
 //! line or the name gets resolved.
 
 use gpui_kit::component::h_flex;
+use gpui_kit::component::input::RopeExt as _;
 use gpui_kit::{
     Context, InteractiveElement as _, IntoElement, ParentElement as _, StatefulInteractiveElement as _, Styled as _, Window, anchored, deferred, div, point,
     prelude::FluentBuilder as _, px,
@@ -56,15 +57,20 @@ impl FileEditor {
             return;
         }
         let state = self.state.read(cx);
-        let text = state.value();
+        // The rope, not `value()`: this runs on every change of the editor.
+        let text = state.text();
         let caret = state.cursor();
         let key = (text.len(), caret);
         if self.import_hint_key == key {
             return;
         }
         self.import_hint_key = key;
-        let line = |at: usize| text[..at.min(text.len())].matches('\n').count();
-        if self.import_hint.as_ref().is_some_and(|h| text.get(h.range.clone()) != Some(h.name.as_str()) || line(h.range.start) != line(caret)) {
+        let line = |at: usize| text.offset_to_point(at.min(text.len())).row;
+        let stale = |h: &ImportHint| {
+            let there = h.range.end <= text.len() && text.is_char_boundary(h.range.start) && text.is_char_boundary(h.range.end);
+            !there || text.slice(h.range.clone()) != h.name.as_str() || line(h.range.start) != line(caret)
+        };
+        if self.import_hint.as_ref().is_some_and(stale) {
             self.import_hint = None;
             cx.notify();
         }

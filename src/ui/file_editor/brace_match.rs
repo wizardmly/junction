@@ -120,8 +120,8 @@ impl FileEditor {
             self.show_braces(key, Vec::new(), cx);
             return;
         }
-        let text = state.text().to_string();
-        let found = cx.background_spawn(async move { braces.highlight(&text, key.1) });
+        let text = state.text().clone();
+        let found = cx.background_spawn(async move { braces.highlight(&text.to_string(), key.1) });
         self.braces.task = Some(cx.spawn(async move |this, cx| {
             let found = found.await;
             this.update(cx, |this, cx| this.show_braces(key, found, cx)).ok();
