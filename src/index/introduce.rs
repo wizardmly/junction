@@ -11,7 +11,7 @@ use tree_sitter::Node;
 
 use super::lang::Lang;
 use super::symbols;
-use crate::domain::introduce_variable::{ConstantPlan, ExpressionBody, FieldPlan, LocalToField, Extraction, Literal, NameSource, Occurrence};
+use crate::domain::introduce_variable::{ConstantPlan, ConstructorSite, DefaultConstructor, InitializePlace, ExpressionBody, FieldPlan, LocalToField, Extraction, Literal, NameSource, Occurrence};
 
 const NO_EXPRESSION: &str = "Cannot find an expression to introduce";
 const NOT_AN_EXPRESSION: &str = "Selected block should represent an expression";
@@ -714,7 +714,37 @@ pub fn field(text: &str, range: Range<usize>) -> Result<(FieldPlan, Vec<String>)
         let statement = std::iter::successors(Some(n), |n| n.parent()).find(|n| n.parent().is_some_and(|p| matches!(p.kind(), "block" | "constructor_body")));
         only_constructor && statement.and_then(|s| s.parent()).is_some_and(|p| p.kind() == "constructor_body")
     };
-    let mut plan = FieldPlan { extraction: None, local: None, insert_at, indent, is_static, after_field: last_field.is_some(), shadowed: Vec::new(), qualifier, is_final: false };
+    let mut plan = FieldPlan {
+        extraction: None,
+        local: None,
+        insert_at,
+        indent,
+        is_static,
+        after_field: last_field.is_some(),
+        shadowed: Vec::new(),
+        qualifier,
+        is_final: false,
+        places: Vec::new(),
+        written: false,
+        in_constructor: false,
+        constructors: Vec::new(),
+        default_constructor: None,
+    };
+    // The constructor the expression is in, and the others.
+    let current = std::iter::successors(Some(node), |n| n.parent()).take_while(|n| n.id() != body.id()).find(|n| n.kind() == "constructor_declaration");
+    plan.in_constructor = current.is_some();
+    plan.constructors = members
+        .iter()
+        .filter(|m| m.kind() == "constructor_declaration" && current.is_none_or(|c| c.id() != m.id()))
+        .filter_map(|m| constructor_site(text, *m))
+        .collect();
+    // An anonymous class has no constructor of its own.
+    let has_constructor = members.iter().any(|m| m.kind() == "constructor_declaration");
+    plan.default_constructor = class_name.filter(|_| !has_constructor).map(|class| DefaultConstructor {
+        head: if body.kind() == "class_body" { format!("public {class}()") } else { format!("{class}()") },
+        unit: crate::domain::surround::indent_unit(text),
+    });
+    let constructible = !is_static && class_name.is_some() && !(plan.in_constructor && members.iter().filter(|m| m.kind() == "constructor_declaration").count() == 1);
     // A parameter's or local's name can be the field's (`this.name`);
     // another field's can't.
     let taken: Vec<String> = members
@@ -725,7 +755,10 @@ pub fn field(text: &str, range: Range<usize>) -> Result<(FieldPlan, Vec<String>)
     let Some(name_range) = local else {
         plan.shadowed = declared_names(Lang::Java, node, text);
         plan.is_final = in_constructor(node);
-        plan.extraction = Some(extraction(Lang::Java, text, range)?.0);
+        let found = extraction(Lang::Java, text, range)?.0;
+        plan.written = found.occurrences.iter().any(|o| root.node_at(o.range.start, o.range.end).is_some_and(assigned_to));
+        plan.places = initialize_places(text, node, body, &plan.shadowed, constructible);
+        plan.extraction = Some(found);
         return Ok((plan, taken));
     };
     let name = &text[name_range.clone()];
@@ -760,11 +793,14 @@ pub fn field(text: &str, range: Range<usize>) -> Result<(FieldPlan, Vec<String>)
         stack.extend(n.named_children(&mut cursor));
     }
     uses.sort_by_key(|r| r.start);
-    let written = |r: &Range<usize>| {
-        let used = root.node_at(r.start, r.end);
-        used.and_then(|n| n.parent().map(|p| (n, p))).is_some_and(|(n, p)| p.kind() == "update_expression" || p.kind() == "assignment_expression" && p.child_by_field_name("left") == Some(n))
+    let written = |r: &Range<usize>| root.node_at(r.start, r.end).is_some_and(assigned_to);
+    plan.written = uses.iter().any(written);
+    plan.is_final = declarator.child_by_field_name("value").is_some() && !plan.written && in_constructor(declaration);
+    // Without a value there is nothing to initialize anywhere else.
+    plan.places = match declarator.child_by_field_name("value") {
+        Some(value) => initialize_places(text, value, body, &declared_names(Lang::Java, node, text), constructible),
+        None => vec![InitializePlace::CurrentMethod],
     };
-    plan.is_final = declarator.child_by_field_name("value").is_some() && !uses.iter().any(written) && in_constructor(declaration);
     plan.local = Some(LocalToField {
         declaration: declaration.byte_range(),
         name: name_range,
@@ -773,6 +809,118 @@ pub fn field(text: &str, range: Range<usize>) -> Result<(FieldPlan, Vec<String>)
         uses,
     });
     Ok((plan, taken))
+}
+
+/// Whether the expression `n` is assigned to or incremented.
+fn assigned_to(n: Node) -> bool {
+    n.parent().is_some_and(|p| p.kind() == "update_expression" || p.kind() == "assignment_expression" && p.child_by_field_name("left") == Some(n))
+}
+
+/// What Introduce Field's "Initialize in:" offers for `value`, in the
+/// class whose body is `body` (IntelliJ's
+/// `getInitializationPlaceParameters`): not in the declaration when it uses
+/// the method's `locals` or a field without an initializer, and not in the
+/// constructors when it uses a local or such a field that isn't `final`, or
+/// when they aren't `constructible` for it. Inside `this(…)` or `super(…)`
+/// nothing can be assigned before it: only the declaration.
+fn initialize_places(text: &str, value: Node, body: Node, locals: &[String], constructible: bool) -> Vec<InitializePlace> {
+    let (mut uses_local, mut uses_field, mut field_not_final) = (false, false, false);
+    let mut stack = vec![value];
+    while let Some(n) = stack.pop() {
+        let mut cursor = n.walk();
+        stack.extend(n.named_children(&mut cursor));
+        if n.kind() != "identifier" {
+            continue;
+        }
+        let Some(parent) = n.parent() else { continue };
+        let is = |field: &str| parent.child_by_field_name(field).is_some_and(|c| c.id() == n.id());
+        // A member's or a declaration's name, not a use of a variable.
+        let named = matches!(parent.kind(), "field_access") && is("field")
+            || matches!(parent.kind(), "method_invocation" | "variable_declarator" | "formal_parameter") && is("name")
+            || matches!(parent.kind(), "inferred_parameters" | "lambda_expression" | "method_reference" | "annotation" | "marker_annotation");
+        if named {
+            continue;
+        }
+        let name = &text[n.byte_range()];
+        if locals.iter().any(|l| l == name) {
+            // Not one the expression declares itself (a lambda's parameter).
+            uses_local |= !declares(text, value, name);
+            continue;
+        }
+        // The nearest enclosing class's field of the name.
+        let field = std::iter::successors(Some(body), |n| n.parent()).filter(|n| matches!(n.kind(), "class_body" | "enum_body_declarations")).find_map(|class| {
+            let mut cursor = class.walk();
+            let found = class.named_children(&mut cursor).filter(|m| m.kind() == "field_declaration").find_map(|m| {
+                let declarator = m.children_by_field_name("declarator", &mut m.walk()).find(|d| d.child_by_field_name("name").is_some_and(|c| &text[c.byte_range()] == name))?;
+                let is_final = m.named_child(0).is_some_and(|c| c.kind() == "modifiers" && text[c.byte_range()].split_whitespace().any(|w| w == "final"));
+                Some((declarator.child_by_field_name("value").is_some(), is_final))
+            });
+            found
+        });
+        if let Some((initialized, is_final)) = field.filter(|(initialized, _)| !initialized) {
+            uses_field |= !initialized;
+            field_not_final |= !is_final;
+        }
+    }
+    let delegated = std::iter::successors(Some(value), |n| n.parent()).any(|n| n.kind() == "explicit_constructor_invocation");
+    let mut places = Vec::new();
+    if !delegated {
+        places.push(InitializePlace::CurrentMethod);
+    }
+    if !uses_local && !uses_field {
+        places.push(InitializePlace::FieldDeclaration);
+    }
+    if !delegated && !uses_local && !field_not_final && constructible {
+        places.push(InitializePlace::Constructor);
+    }
+    places
+}
+
+/// Whether `node`'s subtree declares a variable called `name`.
+fn declares(text: &str, node: Node, name: &str) -> bool {
+    let mut stack = vec![node];
+    while let Some(n) = stack.pop() {
+        if n.kind() == "identifier" && &text[n.byte_range()] == name {
+            let declaring = n.parent().is_some_and(|p| {
+                matches!(p.kind(), "inferred_parameters" | "lambda_expression") && p.child_by_field_name("body").is_none_or(|b| b.id() != n.id())
+                    || matches!(p.kind(), "formal_parameter" | "variable_declarator") && p.child_by_field_name("name").is_some_and(|c| c.id() == n.id())
+            });
+            if declaring {
+                return true;
+            }
+        }
+        let mut cursor = n.walk();
+        stack.extend(n.named_children(&mut cursor));
+    }
+    false
+}
+
+/// Where `constructor` assigns a new field: at the end of its body. None
+/// for one that starts with `this(…)` (the other constructor assigns it).
+fn constructor_site(text: &str, constructor: Node) -> Option<ConstructorSite> {
+    let block = constructor.child_by_field_name("body")?;
+    let mut cursor = block.walk();
+    let statements: Vec<Node> = block.named_children(&mut cursor).collect();
+    let first = statements.iter().find(|s| !s.kind().contains("comment"));
+    if first.is_some_and(|s| s.kind() == "explicit_constructor_invocation" && text[s.byte_range()].starts_with("this")) {
+        return None;
+    }
+    let line_start = |at: usize| text[..at].rfind('\n').map_or(0, |i| i + 1);
+    let indent_of = |at: usize| text[line_start(at)..].chars().take_while(|c| *c == ' ' || *c == '\t').collect::<String>();
+    let (open, close) = (block.start_byte() + 1, block.end_byte() - 1);
+    let outer = indent_of(constructor.start_byte());
+    let inner = match statements.last().filter(|s| text[line_start(s.start_byte())..s.start_byte()].trim().is_empty()) {
+        Some(s) => indent_of(s.start_byte()),
+        None => format!("{outer}{}", crate::domain::surround::indent_unit(text)),
+    };
+    let shadowed = declared_names(Lang::Java, block, text);
+    Some(if statements.is_empty() {
+        ConstructorSite { range: open..close, before: format!("\n{inner}"), after: format!("\n{outer}"), shadowed }
+    } else if text[line_start(close)..close].trim().is_empty() {
+        ConstructorSite { range: line_start(close)..line_start(close), before: inner, after: "\n".into(), shadowed }
+    } else {
+        ConstructorSite { range: close..close, before: format!("\n{inner}"), after: format!("\n{outer}"), shadowed }
+    })
 }
 
 /// Where Introduce Constant's "Move to another class" puts the constant
@@ -1192,7 +1340,7 @@ mod tests {
             if let Some(e) = &mut plan.extraction {
                 e.java_type.get_or_insert_with(|| "int".into());
             }
-            let done = introduce_field(text, &plan, all, name).unwrap();
+            let done = introduce_field(text, &plan, all, name, InitializePlace::CurrentMethod).unwrap();
             let mut out = text.to_owned();
             out.replace_range(done.range.clone(), &done.text);
             assert_eq!(&out[done.name_at.clone()], name);
@@ -1230,6 +1378,69 @@ mod tests {
         let text = "class A {\n    A() {\n        int n = 1;\n    }\n}\n";
         let (out, _) = apply(text, at(text, "n =").start..at(text, "n =").start, false, "n");
         assert_eq!(out, "class A {\n    private final int n;\n\n    A() {\n        n = 1;\n    }\n}\n");
+    }
+
+    #[test]
+    fn initializes_a_field_elsewhere() {
+        use crate::domain::introduce_variable::introduce_field;
+        use InitializePlace::{Constructor, CurrentMethod, FieldDeclaration};
+        let places = |text: &str, range: Range<usize>| field(text, range).unwrap().0.places;
+        let apply = |text: &str, range: Range<usize>, all: bool, name: &str, place: InitializePlace| {
+            let (mut plan, _) = field(text, range).unwrap();
+            assert!(plan.places.contains(&place), "{:?}", plan.places);
+            if let Some(e) = &mut plan.extraction {
+                e.java_type.get_or_insert_with(|| "int".into());
+            }
+            let done = introduce_field(text, &plan, all, name, place).unwrap();
+            let mut out = text.to_owned();
+            out.replace_range(done.range.clone(), &done.text);
+            assert_eq!(&out[done.name_at.clone()], name);
+            assert!(done.uses.iter().all(|u| &out[u.clone()] == name));
+            out
+        };
+        let text = "class A {\n    private int a;\n\n    void f() {\n        use(1 + 2);\n        use(1 + 2);\n    }\n}\n";
+        assert_eq!(places(text, at(text, "1 + 2")), [CurrentMethod, FieldDeclaration, Constructor]);
+        assert_eq!(
+            apply(text, at(text, "1 + 2"), true, "i", FieldDeclaration),
+            "class A {\n    private int a;\n    private final int i = 1 + 2;\n\n    void f() {\n        use(i);\n        use(i);\n    }\n}\n"
+        );
+        // A class without a constructor gets one.
+        assert_eq!(
+            apply(text, at(text, "1 + 2"), true, "i", Constructor),
+            "class A {\n    private int a;\n    private final int i;\n\n    public A() {\n        i = 1 + 2;\n    }\n\n    void f() {\n        use(i);\n        use(i);\n    }\n}\n"
+        );
+        // Every constructor assigns it, but one that calls another; a
+        // statement that was only the value goes.
+        let text = "class A {\n    A() {\n        this(1);\n    }\n\n    A(int i) {\n        log();\n    }\n\n    A(long b) {}\n\n    void f() {\n        next();\n    }\n}\n";
+        assert_eq!(
+            apply(text, at(text, "next()"), false, "i", Constructor),
+            "class A {\n    private final int i;\n\n    A() {\n        this(1);\n    }\n\n    A(int i) {\n        log();\n        this.i = next();\n    }\n\n    A(long b) {\n        i = next();\n    }\n\n    void f() {\n    }\n}\n"
+        );
+        // A local's value moves with it; an array literal stays one.
+        let text = "class A {\n    void f() {\n        int[] a = {1};\n        use(a);\n    }\n}\n";
+        let name = local_name_at(text, at(text, "a =").start..at(text, "a =").start).unwrap();
+        assert_eq!(apply(text, name.clone(), false, "a", FieldDeclaration), "class A {\n    private final int[] a = {1};\n\n    void f() {\n        use(a);\n    }\n}\n");
+        assert_eq!(apply(text, name, false, "a", Constructor), "class A {\n    private final int[] a;\n\n    public A() {\n        a = new int[]{1};\n    }\n\n    void f() {\n        use(a);\n    }\n}\n");
+        // A written local isn't final.
+        let text = "class A {\n    void f() {\n        int n = 0;\n        n++;\n    }\n}\n";
+        let name = local_name_at(text, at(text, "n =").start..at(text, "n =").start).unwrap();
+        assert_eq!(apply(text, name, false, "n", FieldDeclaration), "class A {\n    private int n = 0;\n\n    void f() {\n        n++;\n    }\n}\n");
+        // What the value uses decides what is offered.
+        let text = "class A {\n    int open;\n    final int fixed;\n    int set = 1;\n    void f(int v) {\n        use(v + 1);\n        use(open + 2);\n        use(fixed + 3);\n        use(set + 4);\n        use(call(x -> x + 5));\n    }\n}\n";
+        assert_eq!(places(text, at(text, "v + 1")), [CurrentMethod]);
+        assert_eq!(places(text, at(text, "open + 2")), [CurrentMethod]);
+        assert_eq!(places(text, at(text, "fixed + 3")), [CurrentMethod, Constructor]);
+        assert_eq!(places(text, at(text, "set + 4")), [CurrentMethod, FieldDeclaration, Constructor]);
+        assert_eq!(places(text, at(text, "call(x -> x + 5)")), [CurrentMethod, FieldDeclaration, Constructor]);
+        // Not in the constructors for static code or the only constructor.
+        let text = "class A {\n    static void f() {\n        use(1 + 2);\n    }\n}\n";
+        assert_eq!(places(text, at(text, "1 + 2")), [CurrentMethod, FieldDeclaration]);
+        assert!(apply(text, at(text, "1 + 2"), false, "i", FieldDeclaration).contains("private static final int i = 1 + 2;"));
+        let text = "class A {\n    A() {\n        use(1 + 2);\n    }\n}\n";
+        assert_eq!(places(text, at(text, "1 + 2")), [CurrentMethod, FieldDeclaration]);
+        // Nothing is assigned before `super(…)`.
+        let text = "class A extends B {\n    A() {\n        super(1 + 2);\n    }\n\n    A(int x) {}\n}\n";
+        assert_eq!(places(text, at(text, "1 + 2")), [FieldDeclaration]);
     }
 
     #[test]
