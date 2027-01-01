@@ -1052,7 +1052,7 @@ impl Render for Workspace {
         // "project – Junction Studio", as Android Studio titles its windows.
         let title = match self.model.read(cx).repository().and_then(|r| r.root().file_name().map(|n| n.to_string_lossy().into_owned())) {
             Some(name) => format!("{name} – {APP_NAME}"),
-            None => APP_NAME.to_owned(),
+            None => format!("Welcome to {APP_NAME}"),
         };
         if self.window_title != title {
             window.set_window_title(&title);
@@ -1363,17 +1363,24 @@ impl Render for Workspace {
             .text_color(palette.text)
             .text_size(px(13.))
             .child(self.render_title_bar(cx))
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .children(self.render_stripe(false, cx))
-                    // min_w_0: the tool windows' content (a long tab row) must
-                    // not widen this past the window and push the right stripe out.
-                    .child(div().flex_1().min_w_0().h_full().overflow_hidden().child(main))
-                    .children(self.render_stripe(true, cx)),
-            )
-            .child(self.render_status_bar(cx))
+            .map(|el| {
+                // With no project, as Android Studio's Welcome window: no
+                // tool windows, stripes or status bar.
+                if !has_repo {
+                    return el.child(div().flex_1().min_h_0().bg(palette.panel).child(self.render_welcome(cx)));
+                }
+                el.child(
+                    h_flex()
+                        .flex_1()
+                        .min_h_0()
+                        .children(self.render_stripe(false, cx))
+                        // min_w_0: the tool windows' content (a long tab row) must
+                        // not widen this past the window and push the right stripe out.
+                        .child(div().flex_1().min_w_0().h_full().overflow_hidden().child(main))
+                        .children(self.render_stripe(true, cx)),
+                )
+                .child(self.render_status_bar(cx))
+            })
             .children(self.render_popups(cx))
     }
 }

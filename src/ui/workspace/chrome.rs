@@ -23,8 +23,9 @@ impl Workspace {
                     .overflow_hidden()
                     .when(focused && matches!(self.front, Front::Editor(_)), |el| el.key_context(TABS_CONTEXT))
                     .map(|el| {
+                        // The Welcome screen takes the window (see `render`).
                         if !has_repo {
-                            return el.child(self.render_welcome(cx));
+                            return el;
                         }
                         match self.front {
                             Front::Editor(ix) if ix < self.editors.len() => el.child(crate::ui::common::cached(&self.editors[ix].view)),
@@ -301,100 +302,102 @@ impl Workspace {
                             move |menu, window, cx| super::menu::main_menu(menu, entity.clone(), focus.clone(), window, cx)
                         }),
                 )
-                .child(
-                    Button::new("project-widget")
-                        .ghost()
-                        .small()
-                        .child(
-                            h_flex()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .size(px(18.))
-                                        .rounded(px(4.))
-                                        .bg(palette.accent)
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .text_xs()
-                                        .font_weight(FontWeight::BOLD)
-                                        .text_color(gpui_kit::white())
-                                        .child(project.chars().take(2).collect::<String>().to_uppercase()),
-                                )
-                                .child(div().font_weight(FontWeight::SEMIBOLD).child(project))
-                                .child(Icon::new(icons::CHEVRON_DOWN).xsmall()),
-                        )
-                        .dropdown_menu({
-                            let entity = entity.clone();
-                            move |menu, _, cx| {
-                                let current = { let m = entity.read(cx).model.read(cx); m.project_root().map(std::path::Path::to_path_buf).or_else(|| m.repository().map(|r| r.root().to_path_buf())) };
-                                let mut menu = menu.label("Recent Projects");
-                                for path in crate::settings::recent_projects().into_iter().take(10) {
-                                    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                                    let entity = entity.clone();
-                                    let is_current = current.as_deref() == Some(path.as_path());
-                                    menu = menu.item(PopupMenuItem::new(name).checked(is_current).on_click(move |_, _, cx| {
-                                        let path = path.clone();
-                                        let model = entity.read(cx).model.clone();
-                                        model.update(cx, |m, cx| m.open(path, cx));
-                                    }));
-                                }
-                                let (open, clone, init) = (entity.clone(), entity.clone(), entity.clone());
-                                menu.separator()
-                                    .item(PopupMenuItem::new("Open…").on_click(move |_, window, cx| {
-                                        open.update(cx, |this, cx| this.open_repository(window, cx))
-                                    }))
-                                    .item(PopupMenuItem::new("Get from Version Control…").on_click(move |_, window, cx| {
-                                        clone_dialog::clone(clone.read(cx).model.clone(), window, cx)
-                                    }))
-                                    .item(PopupMenuItem::new("Create Git Repository…").on_click(move |_, _, cx| {
-                                        clone_dialog::init(init.read(cx).model.clone(), cx)
-                                    }))
-                            }
-                        }),
-                )
-                .map(|el| {
-                    if unversioned {
-                        return el.child(self.render_no_vcs_widget());
-                    }
+                .when(open, |el| {
                     el.child(
-                        Popover::new("branches-popover")
-                            .anchor(gpui_kit::Anchor::TopLeft)
-                            .open(self.branches_open)
-                            .track_focus(&popup.read(cx).search_focus(cx))
-                            .on_open_change({
-                                let entity = entity.clone();
-                                move |open, window, cx| {
-                                    let open = *open;
-                                    entity.update(cx, |this, cx| {
-                                        if open {
-                                            this.open_branches(window, cx);
-                                        } else {
-                                            this.branches_open = false;
-                                            cx.notify();
-                                        }
-                                    })
-                                }
-                            })
-                            .trigger(
-                                Button::new("vcs-widget")
-                                    .ghost()
-                                    .small()
-                                    .icon(Icon::new(icons::BRANCH).small())
-                                    .label(branch)
-                                    .when_some(track, |el, (behind, ahead)| {
-                                        el.child(
-                                            h_flex()
-                                                .gap_1()
-                                                .text_xs()
-                                                .when(behind > 0, |el| el.child(div().text_color(palette.link).child(format!("↓{behind}"))))
-                                                .when(ahead > 0, |el| el.child(div().text_color(palette.status_added).child(format!("↑{ahead}")))),
-                                        )
-                                    })
+                        Button::new("project-widget")
+                            .ghost()
+                            .small()
+                            .child(
+                                h_flex()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .size(px(18.))
+                                            .rounded(px(4.))
+                                            .bg(palette.accent)
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .text_xs()
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(gpui_kit::white())
+                                            .child(project.chars().take(2).collect::<String>().to_uppercase()),
+                                    )
+                                    .child(div().font_weight(FontWeight::SEMIBOLD).child(project))
                                     .child(Icon::new(icons::CHEVRON_DOWN).xsmall()),
                             )
-                            .child(popup),
+                            .dropdown_menu({
+                                let entity = entity.clone();
+                                move |menu, _, cx| {
+                                    let current = { let m = entity.read(cx).model.read(cx); m.project_root().map(std::path::Path::to_path_buf).or_else(|| m.repository().map(|r| r.root().to_path_buf())) };
+                                    let mut menu = menu.label("Recent Projects");
+                                    for path in crate::settings::recent_projects().into_iter().take(10) {
+                                        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                                        let entity = entity.clone();
+                                        let is_current = current.as_deref() == Some(path.as_path());
+                                        menu = menu.item(PopupMenuItem::new(name).checked(is_current).on_click(move |_, _, cx| {
+                                            let path = path.clone();
+                                            let model = entity.read(cx).model.clone();
+                                            model.update(cx, |m, cx| m.open(path, cx));
+                                        }));
+                                    }
+                                    let (open, clone, init) = (entity.clone(), entity.clone(), entity.clone());
+                                    menu.separator()
+                                        .item(PopupMenuItem::new("Open…").on_click(move |_, window, cx| {
+                                            open.update(cx, |this, cx| this.open_repository(window, cx))
+                                        }))
+                                        .item(PopupMenuItem::new("Get from Version Control…").on_click(move |_, window, cx| {
+                                            clone_dialog::clone(clone.read(cx).model.clone(), window, cx)
+                                        }))
+                                        .item(PopupMenuItem::new("Create Git Repository…").on_click(move |_, _, cx| {
+                                            clone_dialog::init(init.read(cx).model.clone(), cx)
+                                        }))
+                                }
+                            }),
                     )
+                    .map(|el| {
+                        if unversioned {
+                            return el.child(self.render_no_vcs_widget());
+                        }
+                        el.child(
+                            Popover::new("branches-popover")
+                                .anchor(gpui_kit::Anchor::TopLeft)
+                                .open(self.branches_open)
+                                .track_focus(&popup.read(cx).search_focus(cx))
+                                .on_open_change({
+                                    let entity = entity.clone();
+                                    move |open, window, cx| {
+                                        let open = *open;
+                                        entity.update(cx, |this, cx| {
+                                            if open {
+                                                this.open_branches(window, cx);
+                                            } else {
+                                                this.branches_open = false;
+                                                cx.notify();
+                                            }
+                                        })
+                                    }
+                                })
+                                .trigger(
+                                    Button::new("vcs-widget")
+                                        .ghost()
+                                        .small()
+                                        .icon(Icon::new(icons::BRANCH).small())
+                                        .label(branch)
+                                        .when_some(track, |el, (behind, ahead)| {
+                                            el.child(
+                                                h_flex()
+                                                    .gap_1()
+                                                    .text_xs()
+                                                    .when(behind > 0, |el| el.child(div().text_color(palette.link).child(format!("↓{behind}"))))
+                                                    .when(ahead > 0, |el| el.child(div().text_color(palette.status_added).child(format!("↑{ahead}")))),
+                                            )
+                                        })
+                                        .child(Icon::new(icons::CHEVRON_DOWN).xsmall()),
+                                )
+                                .child(popup),
+                        )
+                    })
                 })
                 .child(div().flex_1())
                 .when_some(busy, |el, busy| {
@@ -403,7 +406,7 @@ impl Workspace {
                 // (Windows: the title bar is the window's caption, where a press
                 // starts a window drag and the click never ends; the toolbar
                 // occludes it so its buttons get their clicks.)
-                .child(h_flex().occlude().gap_1().when(!unversioned, |el| el.child(tool_button("tb-update", icons::VCS_UPDATE, if cfg!(target_os = "macos") { "Update Project…  ⌘T" } else { "Update Project…  Ctrl+T" }).on_click(cx.listener(
+                .child(h_flex().occlude().gap_1().when(open && !unversioned, |el| el.child(tool_button("tb-update", icons::VCS_UPDATE, if cfg!(target_os = "macos") { "Update Project…  ⌘T" } else { "Update Project…  Ctrl+T" }).on_click(cx.listener(
                     |this, _, window, cx| dialogs::update_project(this.model.clone(), window, cx),
                 )))
                 .child(tool_button("tb-commit", icons::CHECKED, if cfg!(target_os = "macos") { "Commit…  ⌘K" } else { "Commit…  Ctrl+K" }).on_click(cx.listener(
@@ -426,10 +429,12 @@ impl Workspace {
                         )
                 })
                 // The new UI's right corner: Search Everywhere and Settings.
-                .child(div().w(px(1.)).h(px(16.)).mx_1().bg(palette.border))
-                .child(tool_button("tb-search", icons::SEARCH, "Search Everywhere  Double Shift").on_click(cx.listener(
-                    |this, _, window, cx| this.open_search_everywhere(SeTab::All, window, cx),
-                )))
+                .when(open, |el| el.child(div().w(px(1.)).h(px(16.)).mx_1().bg(palette.border)))
+                .when(open, |el| {
+                    el.child(tool_button("tb-search", icons::SEARCH, "Search Everywhere  Double Shift").on_click(cx.listener(
+                        |this, _, window, cx| this.open_search_everywhere(SeTab::All, window, cx),
+                    )))
+                })
                 .child(tool_button("tb-settings", icons::SETTINGS, if cfg!(target_os = "macos") { "Settings…  ⌘," } else { "Settings…  Ctrl+Alt+S" }).on_click(
                     cx.listener(|this, _, window, cx| crate::ui::settings_dialog::open(Some(this.model.clone()), window, cx)),
                 ))),
