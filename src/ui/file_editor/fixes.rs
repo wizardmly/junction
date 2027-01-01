@@ -3,6 +3,7 @@
 //! 1.13.1"). Enter or a click applies one; Escape closes it. The same
 //! popup is Introduce Variable's "Expressions" chooser.
 
+use crate::domain::keep_comments::keeping;
 use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     AppContext as _, Context, InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Pixels, Point, StatefulInteractiveElement as _, Styled as _, Window, actions, anchored, deferred, div,
@@ -331,6 +332,18 @@ impl FileEditor {
         if let Some((fix, file)) = self.catalog_move(&text, cursor, cx) {
             items.push((fix.range.clone(), Choice::Catalog(fix, file)));
         }
+        // A rewrite mustn't lose a comment, nor put code after a `// …`.
+        let items: Vec<_> = items
+            .into_iter()
+            .filter_map(|(range, choice)| {
+                let choice = match choice {
+                    Choice::Intention(i) => Choice::Intention(keeping(&text, i)?),
+                    Choice::Typed(i, imports) => Choice::Typed(keeping(&text, i)?, imports),
+                    other => other,
+                };
+                Some((range, choice))
+            })
+            .collect();
         // A language server's actions join the list when they arrive.
         self.request_server_actions(&text, cursor, window, cx);
         if items.is_empty() {
