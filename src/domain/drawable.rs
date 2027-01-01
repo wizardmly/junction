@@ -3,6 +3,7 @@
 //! gradient; stroke with dashes; `<size>`), a `<selector>` in its default
 //! state (and each item's state for the state list), `<layer-list>` and
 //! `<ripple>` layers with their insets, `<inset>`, `<color>`; at level 0
+//! `<adaptive-icon>` with its layers behind the rounded square mask; at level 0
 //! and not running, as Android first draws them: an `<animated-vector>`'s
 //! vector, an `<animated-selector>` as a selector, an `<animation-list>`'s
 //! first frame, a `<rotate>` at its `fromDegrees`, and nothing for
@@ -148,6 +149,7 @@ const ROOTS: &[&str] = &[
     "clip",
     "bitmap",
     "nine-patch",
+    "adaptive-icon",
 ];
 
 /// Whether an XML file is a drawable the preview can draw.
@@ -284,6 +286,8 @@ impl Writer<'_, '_> {
                 let image = vector_drawable::to_svg(&standalone(node, text), 1., self.lookup.color).ok()?;
                 Some((image.width, image.height))
             }
+            // The 72dp that show of its 108dp layers (AdaptiveIconDrawable).
+            "adaptive-icon" => Some((72., 72.)),
             "shape" => {
                 let size = node.children().find(|n| n.has_tag_name("size"))?;
                 let (w, h) = (self.dimen(attr(size, "width")), self.dimen(attr(size, "height")));
@@ -413,6 +417,23 @@ impl Writer<'_, '_> {
         }
     }
 
+    /// The background and foreground, each reaching a quarter of the icon's
+    /// size past every edge, cut to the system's rounded square.
+    fn adaptive_icon(&mut self, node: Node, text: &str, (x, y, w, h): Rect, out: &mut String) -> Result<(), String> {
+        self.ids += 1;
+        let id = self.ids;
+        let radius = w.min(h) * 0.08;
+        let _ = write!(out, "<clipPath id=\"a{id}\"><rect x=\"{x}\" y=\"{y}\" width=\"{w}\" height=\"{h}\" rx=\"{radius}\" ry=\"{radius}\"/></clipPath><g clip-path=\"url(#a{id})\">");
+        let layer = (x - w / 4., y - h / 4., w * 1.5, h * 1.5);
+        for name in ["background", "foreground"] {
+            if let Some(part) = node.children().find(|n| n.has_tag_name(name)) {
+                self.draw_item(part, text, layer, out)?;
+            }
+        }
+        out.push_str("</g>");
+        Ok(())
+    }
+
     /// An item's drawable (its `android:drawable` or its child) in `rect`.
     fn draw_item(&mut self, item: Node, text: &str, rect: Rect, out: &mut String) -> Result<(), String> {
         match attr(item, "drawable") {
@@ -440,6 +461,7 @@ impl Writer<'_, '_> {
                 self.shape(node, rect, out);
                 Ok(())
             }
+            "adaptive-icon" => self.adaptive_icon(node, text, rect, out),
             "color" => {
                 if let Some(rgba) = self.color(attr(node, "color")) {
                     fill_rect(rect, rgba, out);
@@ -889,6 +911,21 @@ mod tests {
     }
 
     #[test]
+    fn draws_adaptive_icons() {
+        let icon = format!("<adaptive-icon {NS}><background android:drawable=\"@color/accent\"/><foreground android:drawable=\"@drawable/dot\"/><monochrome android:drawable=\"@drawable/dot\"/></adaptive-icon>");
+        let dot = format!("<vector {NS} android:width=\"108dp\" android:height=\"108dp\" android:viewportWidth=\"108\" android:viewportHeight=\"108\"><path android:fillColor=\"#FFFFFF\" android:pathData=\"M30,30h48v48h-48z\"/></vector>");
+        assert!(is_previewable(&icon));
+        let image = render_with(&icon, &[("@drawable/dot", dot)]).unwrap();
+        assert_eq!((image.width, image.height), (72., 72.));
+        // The layers are 108dp, centred on the 72dp that show.
+        assert!(image.svg.contains("<rect x=\"-18\" y=\"-18\" width=\"108\" height=\"108\" fill=\"#3574f0\""), "{}", image.svg);
+        assert!(image.svg.contains("<svg x=\"-18\" y=\"-18\" width=\"108\" height=\"108\""), "{}", image.svg);
+        assert_eq!(image.svg.matches("<svg x=").count(), 1, "the monochrome layer isn't drawn");
+        assert!(image.svg.contains("clip-path=\"url(#a1)\""), "{}", image.svg);
+        roxmltree::Document::parse(&image.svg).unwrap();
+    }
+
+    #[test]
     fn draws_shapes() {
         let rounded = format!(
             "<shape {NS} android:shape=\"rectangle\"><solid android:color=\"@color/accent\"/><corners android:radius=\"@dimen/radius\"/>\
@@ -957,7 +994,7 @@ mod tests {
         }
         let looped = [("@drawable/me", format!("<inset {NS} android:drawable=\"@drawable/me\" android:inset=\"1dp\"/>"))];
         assert!(render_with(&looped[0].1, &looped).is_err());
-        assert!(is_previewable(&selector) && !is_previewable("<adaptive-icon/>"));
+        assert!(is_previewable(&selector) && !is_previewable("<resources/>"));
     }
 
     #[test]
