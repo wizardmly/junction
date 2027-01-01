@@ -3334,6 +3334,16 @@ impl FileEditor {
         if crate::index::store::ProjectIndex::is_external(&self.path) { std::path::PathBuf::from(&self.path) } else { self.repository.root().join(&self.own) }
     }
 
+    /// The file to watch for other programs' writes: one being edited.
+    pub fn watched_file(&self) -> Option<std::path::PathBuf> {
+        (!self.read_only() && self.error.is_none()).then(|| self.disk_path())
+    }
+
+    /// Whether `disk` is what was last read from or written to the file.
+    pub fn knows(&self, disk: &[u8]) -> bool {
+        String::from_utf8_lossy(disk) == self.saved.as_str()
+    }
+
     pub fn read_only(&self) -> bool {
         self.revision.is_some() || self.image.is_some() || crate::index::store::ProjectIndex::is_external(&self.path)
     }

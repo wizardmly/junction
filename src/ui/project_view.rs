@@ -363,6 +363,11 @@ impl ProjectView {
     }
 
     /// Tabs closed: the Open Files view follows.
+    /// The folders open in the tree, project-relative ("" the root).
+    pub fn open_folders(&self) -> impl Iterator<Item = &String> {
+        self.expanded.iter()
+    }
+
     pub fn set_open_files(&mut self, open_files: Vec<String>, cx: &mut Context<Self>) {
         self.open_files = open_files;
         if self.mode == ProjectMode::OpenFiles {
