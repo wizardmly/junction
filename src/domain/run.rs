@@ -157,6 +157,62 @@ pub struct RunConfiguration {
     /// A JUnit or Android Instrumented Tests configuration: the module's
     /// tests it runs.
     pub junit: Option<JUnitTarget>,
+    /// An Application configuration: the JVM module's main class it runs.
+    pub application: Option<ApplicationTarget>,
+    /// Made by running from the editor: kept among the last few, until the
+    /// user saves it.
+    pub temporary: bool,
+}
+
+/// IntelliJ's "Application" configuration: a `main` run by Gradle.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ApplicationTarget {
+    pub main_class: String,
+    /// The source set whose classpath it runs with: `main`, `test`.
+    #[serde(default)]
+    pub source_set: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub vm_options: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub arguments: String,
+}
+
+impl ApplicationTarget {
+    /// The Gradle task IntelliJ adds to run it: `com.example.MainKt.main()`.
+    pub fn task_name(&self) -> String {
+        format!("{}.main()", self.main_class)
+    }
+
+    /// With its module: `:app:Main.main()`.
+    pub fn task_path(&self, module: &str) -> String {
+        format!("{}:{}", module.trim_end_matches(':'), self.task_name())
+    }
+}
+
+/// How many temporary configurations IntelliJ keeps.
+pub const TEMPORARY_LIMIT: usize = 5;
+
+/// A temporary configuration joins the saved list: past the limit, the
+/// oldest temporary one goes.
+pub fn add_temporary(list: &mut Vec<SavedRunConfiguration>, new: SavedRunConfiguration) {
+    list.push(new);
+    let mut over = list.iter().filter(|c| c.temporary).count().saturating_sub(TEMPORARY_LIMIT);
+    list.retain(|c| {
+        let drop = c.temporary && over > 0;
+        over -= drop as usize;
+        !drop
+    });
+}
+
+/// The source set of a file, from Gradle's `src/<set>/java` layout.
+pub fn source_set_of(file: &str) -> String {
+    let parts: Vec<&str> = file.split(['/', '\\']).collect();
+    parts
+        .windows(3)
+        .rev()
+        .find(|w| w[0] == "src" && matches!(w[2], "java" | "kotlin"))
+        .map_or("main", |w| w[1])
+        .to_owned()
 }
 
 /// IntelliJ's JUnit configuration (and Android Studio's Android
@@ -467,6 +523,11 @@ pub struct SavedRunConfiguration {
     /// A JUnit configuration's tests.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub junit: Option<JUnitTarget>,
+    /// An Application configuration's main class.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub application: Option<ApplicationTarget>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub temporary: bool,
     #[serde(flatten)]
     pub options: LaunchOptions,
 }
@@ -538,29 +599,34 @@ pub trait DeviceBridge {
 }
 
 /// The run configurations of a build: the saved ones (whose module is
-/// still there), else one per application module by module path.
+/// still there), else one per application module by module path. Temporary
+/// ones don't replace those: they follow them.
 pub fn run_configurations(build_root: &std::path::Path, modules: &[ModuleInfo], saved: &[SavedRunConfiguration]) -> Vec<RunConfiguration> {
-    if !saved.is_empty() {
-        return saved
-            .iter()
-            .filter_map(|s| {
+    let of = |list: &mut dyn Iterator<Item = &SavedRunConfiguration>| -> Vec<RunConfiguration> {
+        list.filter_map(|s| {
                 // A Gradle configuration runs in the build's root project.
                 let module = match (&s.gradle, &s.junit) {
                     (Some(_), _) => ModuleInfo { path: ":".into(), dir: build_root.to_path_buf(), kind: ModuleType::Other, variants: Vec::new() },
                     // A JUnit configuration's module is any with tests.
                     (None, Some(_)) => modules.iter().find(|m| m.path == s.module)?.clone(),
+                    // An Application configuration's is a JVM one.
+                    (None, None) if s.application.is_some() => modules.iter().find(|m| m.path == s.module)?.clone(),
                     (None, None) => modules.iter().find(|m| m.path == s.module && m.kind == ModuleType::Application)?.clone(),
                 };
-                Some(RunConfiguration { name: s.name.clone(), build_root: build_root.to_path_buf(), module, options: s.options.clone(), gradle: s.gradle.clone(), junit: s.junit.clone() })
+                Some(RunConfiguration { name: s.name.clone(), build_root: build_root.to_path_buf(), module, options: s.options.clone(), gradle: s.gradle.clone(), junit: s.junit.clone(), application: s.application.clone(), temporary: s.temporary })
             })
-            .collect();
+            .collect()
+    };
+    if saved.iter().any(|s| !s.temporary) {
+        return of(&mut saved.iter());
     }
     let mut out: Vec<RunConfiguration> = modules
         .iter()
         .filter(|m| m.kind == ModuleType::Application)
-        .map(|m| RunConfiguration { name: m.name(), build_root: build_root.to_path_buf(), module: m.clone(), options: LaunchOptions::default(), gradle: None, junit: None })
+        .map(|m| RunConfiguration { name: m.name(), build_root: build_root.to_path_buf(), module: m.clone(), options: LaunchOptions::default(), gradle: None, junit: None, application: None, temporary: false })
         .collect();
     out.sort_by(|a, b| a.module.path.cmp(&b.module.path));
+    out.extend(of(&mut saved.iter()));
     out
 }
 
@@ -579,6 +645,35 @@ pub fn duration_label(d: Duration) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn temporary_application_configurations() {
+        let m = |path: &str, kind| ModuleInfo { path: path.into(), dir: PathBuf::from("/p"), kind, variants: Vec::new() };
+        let modules = [m(":app", ModuleType::Application), m(":core", ModuleType::Jvm)];
+        let temporary = |n: usize| SavedRunConfiguration {
+            name: format!("Main{n}"),
+            module: ":core".into(),
+            gradle: None,
+            junit: None,
+            application: Some(ApplicationTarget { main_class: format!("Main{n}"), source_set: "main".into(), ..Default::default() }),
+            temporary: true,
+            options: LaunchOptions { before_launch: Vec::new(), ..Default::default() },
+        };
+        let mut list = Vec::new();
+        (0..7).for_each(|n| add_temporary(&mut list, temporary(n)));
+        assert_eq!(list.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Main2", "Main3", "Main4", "Main5", "Main6"]);
+        // Temporary ones follow the applications' defaults…
+        let names = |saved: &[SavedRunConfiguration]| run_configurations(std::path::Path::new("/p"), &modules, saved).into_iter().map(|c| c.name).collect::<Vec<_>>();
+        assert_eq!(names(&list[4..]), ["app", "Main6"]);
+        // …which a saved one replaces.
+        list[4].temporary = false;
+        assert_eq!(names(&list[4..]), ["Main6"]);
+        let json = serde_json::to_string(&temporary(1)).unwrap();
+        assert_eq!(serde_json::from_str::<SavedRunConfiguration>(&json).unwrap(), temporary(1));
+        assert_eq!(source_set_of("/p/core/src/test/kotlin/a/B.kt"), "test");
+        assert_eq!(source_set_of("C:\\p\\src\\main\\java\\B.java"), "main");
+        assert_eq!(source_set_of("/p/Main.kt"), "main");
+    }
 
     #[test]
     fn device_properties_as_android_studio() {
@@ -623,16 +718,16 @@ mod tests {
         let mut settings = LaunchOptions { launch: LaunchTarget::Activity(".SettingsActivity".into()), ..Default::default() };
         settings.flags = "-W".into();
         let saved = [
-            SavedRunConfiguration { name: "Settings".into(), module: ":app".into(), gradle: None, junit: None, options: settings.clone() },
-            SavedRunConfiguration { name: "Old".into(), module: ":gone".into(), gradle: None, junit: None, options: LaunchOptions::default() },
-            SavedRunConfiguration { name: "lint".into(), module: String::new(), gradle: Some(":app:lint".into()), junit: None, options: LaunchOptions { before_launch: Vec::new(), ..Default::default() } },
+            SavedRunConfiguration { name: "Settings".into(), module: ":app".into(), gradle: None, junit: None, application: None, temporary: false, options: settings.clone() },
+            SavedRunConfiguration { name: "Old".into(), module: ":gone".into(), gradle: None, junit: None, application: None, temporary: false, options: LaunchOptions::default() },
+            SavedRunConfiguration { name: "lint".into(), module: String::new(), gradle: Some(":app:lint".into()), junit: None, application: None, temporary: false, options: LaunchOptions { before_launch: Vec::new(), ..Default::default() } },
         ];
         let configs = run_configurations(std::path::Path::new("/p"), &[m(":app", ModuleType::Application, &["debug"])], &saved);
         assert_eq!((configs.len(), configs[0].name.as_str(), &configs[0].options), (2, "Settings", &settings));
         assert_eq!((configs[1].gradle.as_deref(), configs[1].module.dir.as_path()), (Some(":app:lint"), std::path::Path::new("/p")));
         // A JUnit configuration takes any module.
         let junit = JUnitTarget { kind: JUnitKind::Class, class: "com.ex.CalcTest".into(), ..Default::default() };
-        let saved = [SavedRunConfiguration { name: "CalcTest".into(), module: ":core".into(), gradle: None, junit: Some(junit.clone()), options: LaunchOptions::default() }];
+        let saved = [SavedRunConfiguration { name: "CalcTest".into(), module: ":core".into(), gradle: None, junit: Some(junit.clone()), application: None, temporary: false, options: LaunchOptions::default() }];
         let configs = run_configurations(std::path::Path::new("/p"), &[m(":core", ModuleType::Jvm, &[])], &saved);
         assert_eq!((configs[0].module.path.as_str(), configs[0].junit.as_ref()), (":core", Some(&junit)));
         assert_eq!(activity_component("com.ex", ".SettingsActivity"), "com.ex/.SettingsActivity");
@@ -682,13 +777,13 @@ mod tests {
         assert_eq!(split_command_line(r#"clean  :app:lint "a b"c"#), ["clean", ":app:lint", "a bc"]);
         assert_eq!(split_command_line(r#"x "" y"#), ["x", "", "y"]);
         let module = ModuleInfo { path: ":app".into(), dir: "/p/app".into(), kind: ModuleType::Application, variants: vec!["debug".into()] };
-        let mut config = RunConfiguration { name: "app".into(), build_root: "/p".into(), module, options: LaunchOptions::default(), gradle: None, junit: None };
+        let mut config = RunConfiguration { name: "app".into(), build_root: "/p".into(), module, options: LaunchOptions::default(), gradle: None, junit: None, application: None, temporary: false };
         assert_eq!(config.gradle_tasks("debug"), [":app:assembleDebug"]);
         config.options.before_launch = vec![BeforeLaunch::Gradle("clean".into()), BeforeLaunch::External("echo hi".into()), BeforeLaunch::Make];
         assert_eq!(config.gradle_tasks("debug"), ["clean", ":app:assembleDebug"]);
         assert_eq!(BeforeLaunch::Gradle(":app:lint".into()).label(), "Run Gradle task ':app:lint'");
         // Only a changed list is saved.
-        let saved = |options: LaunchOptions| serde_json::to_string(&SavedRunConfiguration { name: "a".into(), module: ":app".into(), gradle: None, junit: None, options }).unwrap();
+        let saved = |options: LaunchOptions| serde_json::to_string(&SavedRunConfiguration { name: "a".into(), module: ":app".into(), gradle: None, junit: None, application: None, temporary: false, options }).unwrap();
         assert!(!saved(LaunchOptions::default()).contains("before_launch"));
         let json = saved(config.options.clone());
         let read: SavedRunConfiguration = serde_json::from_str(&json).unwrap();
@@ -697,7 +792,7 @@ mod tests {
 
     #[test]
     fn deployment_targets() {
-        let saved = |options: LaunchOptions| serde_json::to_string(&SavedRunConfiguration { name: "a".into(), module: ":app".into(), gradle: None, junit: None, options }).unwrap();
+        let saved = |options: LaunchOptions| serde_json::to_string(&SavedRunConfiguration { name: "a".into(), module: ":app".into(), gradle: None, junit: None, application: None, temporary: false, options }).unwrap();
         assert!(!saved(LaunchOptions::default()).contains("target"));
         let specific = LaunchOptions { target: DeployTarget::Specific(vec!["emulator-5554".into(), "Pixel_7_API_34".into()]), ..Default::default() };
         let read: SavedRunConfiguration = serde_json::from_str(&saved(specific.clone())).unwrap();

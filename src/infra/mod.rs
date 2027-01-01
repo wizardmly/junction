@@ -31,6 +31,7 @@ pub mod catalog_files;
 pub mod gradle;
 pub mod gradle_sync;
 pub mod gradle_tests;
+pub mod gradle_main;
 pub mod jacoco;
 pub mod jdk_discovery;
 pub mod project_files;

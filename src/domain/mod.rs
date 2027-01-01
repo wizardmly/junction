@@ -129,3 +129,4 @@ pub mod introduce_parameter;
 pub mod inline_function;
 pub mod version_catalog;
 pub mod xml_classes;
+pub mod jvm_main;

@@ -105,6 +105,10 @@ impl Workspace {
     pub(crate) fn on_file_editor_event(&mut self, view: &Entity<FileEditor>, event: &FileEditorEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             FileEditorEvent::TextChanged => self.mirror_to_twin(view, window, cx),
+            FileEditorEvent::RunMain { path, class, debug } => {
+                let (path, class, debug) = (path.clone(), class.clone(), *debug);
+                self.run.update(cx, |r, cx| r.run_main(&path, &class, debug, cx));
+            }
             FileEditorEvent::Edited => {
                 self.keep_tab(view, cx);
                 let editor = view.read(cx);

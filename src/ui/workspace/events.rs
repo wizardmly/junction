@@ -350,6 +350,11 @@ impl Workspace {
                 let pid = *pid;
                 crate::ui::debug_service::DebugService::global(cx).update(cx, |d, cx| d.attach_android(name, adb, serial, pid, cx));
             }
+            RunEvent::AttachJvm { name, port } => {
+                let (name, port) = (name.clone(), *port);
+                let run = self.run.clone();
+                crate::ui::debug_service::DebugService::global(cx).update(cx, |d, cx| d.attach_jvm(name, port, run, cx));
+            }
             RunEvent::ClearLogcat { serial } => self.logcat_view.update(cx, |l, cx| l.clear_device(serial, cx)),
             RunEvent::ShowLogcat { serial, application_id } => {
                 self.tools.open(ToolWindow::Logcat);
