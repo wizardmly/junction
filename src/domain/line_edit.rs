@@ -5,6 +5,7 @@
 //! New Line (Shift+Enter), Toggle Case (Ctrl+Shift+U), Sort / Reverse
 //! Lines (no default shortcut) and Transpose (⌃T on macOS).
 
+use super::keep_comments;
 use std::ops::Range;
 
 /// The result: the whole new text and the selection in it.
@@ -592,7 +593,25 @@ fn smart_join(text: &str, from: usize, left: usize, next_start: usize, next_end:
         return Some((from + lead..next_end, joined, caret));
     }
     let indent = next_line.len() - next_line.trim_start().len();
-    kotlin_statements(text, from, left_line, next_line.trim_start()).then(|| (left..next_start + indent, "; ".to_owned(), left + 1))
+    // The `;` goes before the comments that end the line.
+    let code = before_comments(left_line);
+    let (code_end, comments) = (from + code.len(), left_line[code.len()..].trim_start());
+    kotlin_statements(text, from, code, next_line.trim_start()).then(|| {
+        if comments.is_empty() {
+            (left..next_start + indent, "; ".to_owned(), left + 1)
+        } else {
+            (code_end..next_start + indent, format!("; {comments} "), code_end + 2 + comments.len())
+        }
+    })
+}
+
+/// `line` up to the `/* … */` comments that end it.
+fn before_comments(line: &str) -> &str {
+    let mut code = line.trim_end();
+    while let Some((before, _)) = code.strip_suffix("*/").and_then(|c| c.rsplit_once("/*")) {
+        code = before.trim_end();
+    }
+    code
 }
 
 /// Kotlin's `JoinInitializerAndIfToElvisHandler`: a local `val x = foo()`
@@ -861,7 +880,10 @@ fn join_kotlin_property(left: &str, next: &str) -> Option<String> {
 /// statement, and they sit in a function body or lambda (a property
 /// declaration anywhere).
 fn kotlin_statements(text: &str, from: usize, left_line: &str, next: &str) -> bool {
-    let code = left_line.trim();
+    let mut code = left_line.trim();
+    while let Some((_, after)) = code.strip_prefix("/*").and_then(|c| c.split_once("*/")) {
+        code = after.trim_start();
+    }
     if code.is_empty() || next.is_empty() || has_line_comment(code, "//") || code.starts_with("/*") || code.starts_with('*') || code.starts_with('@') && !code.contains(' ') {
         return false;
     }
@@ -978,6 +1000,8 @@ pub fn join_lines_in(text: &str, sel: Range<usize>, syntax: JoinSyntax) -> Optio
         return None;
     }
     let mut caret = end;
+    // Whether the line's `// …` was just made a block comment.
+    let mut converted = false;
     // Join each break from the first through `end`.
     let mut at = lines.start;
     loop {
@@ -1004,6 +1028,22 @@ pub fn join_lines_in(text: &str, sel: Range<usize>, syntax: JoinSyntax) -> Optio
             continue;
         }
         let next_end = line_end(&out, next_start);
+        // Code joined after a `// …` would be part of it.
+        let code = out[next_start..next_end].trim_start();
+        if syntax.stars
+            && syntax.line_comment == Some("//")
+            && !code.is_empty()
+            && !code.starts_with("//")
+            && let Some(comment) = keep_comments::line_comment_at_end(&out[..left])
+        {
+            let block = keep_comments::as_block(&out[comment..left]);
+            end = end + block.len() - (left - comment);
+            out.replace_range(comment..left, &block);
+            converted = true;
+            continue;
+        }
+        // Java puts no space after such a comment.
+        let tight = std::mem::take(&mut converted) && syntax.java;
         if syntax.java || syntax.kotlin {
             if let Some((range, with, new_caret)) = smart_join(&out, line_start(&out, nl), left, next_start, next_end, syntax) {
                 end = (end + with.len()).saturating_sub(range.len());
@@ -1028,7 +1068,7 @@ pub fn join_lines_in(text: &str, sel: Range<usize>, syntax: JoinSyntax) -> Optio
             comment = true;
         }
         let next_is_empty = out[next_start + indent..].starts_with('\n') || next_start + indent == out.len();
-        let joiner = if next_is_empty || !comment && (out[..left].ends_with(['(', '[']) || out[next_start + indent..].starts_with([')', ']', '.', ','])) { "" } else { " " };
+        let joiner = if next_is_empty || tight || !comment && (out[..left].ends_with(['(', '[']) || out[next_start + indent..].starts_with([')', ']', '.', ','])) { "" } else { " " };
         out.replace_range(left..next_start + indent, joiner);
         caret = left;
         let mut removed = next_start + indent - left - joiner.len();
@@ -2188,7 +2228,8 @@ mod tests {
         assert_eq!(kt("fun f() {\n    foo(a,\n        b)\n}", 10).text, "fun f() {\n    foo(a, b)\n}");
         assert_eq!(kt("class A {\n    fun a() = 1\n    fun b() = 2\n}", 10).text, "class A {\n    fun a() = 1 fun b() = 2\n}");
         assert_eq!(kt("class A {\n    val a = 1\n    val b = 2\n}", 10).text, "class A {\n    val a = 1; val b = 2\n}");
-        assert_eq!(kt("fun f() {\n    foo() // x\n    bar()\n}", 10).text, "fun f() {\n    foo() // x bar()\n}");
+        assert_eq!(kt("fun f() {\n    foo() // x\n    bar()\n}", 10).text, "fun f() {\n    foo(); /* x */ bar()\n}");
+        assert_eq!(kt("fun f() {\n    /*0*/a() /*1*/ /*2*/\nb()  // 4\n}", 10).text, "fun f() {\n    /*0*/a(); /*1*/ /*2*/ b()  // 4\n}");
         assert_eq!(kt("fun f() {\n    if (a) foo()\n    else bar()\n}", 10).text, "fun f() {\n    if (a) foo() else bar()\n}");
         assert_eq!(kt("    fun f(): Int {\n        return 1\n    }\n", 4), Edited { text: "    fun f(): Int = 1\n".into(), selection: 19..19 });
         assert_eq!(kt("fun f(a: Int) {\n    return a + 1\n}", 0).text, "fun f(a: Int) = a + 1");
@@ -2226,7 +2267,7 @@ mod tests {
         assert_eq!(kt(w, 42).text, "fun f(x: Int) = when (x) {\n    1 -> foo()\n    2 -> foo(); 3 -> bar()\n    else -> bar()\n}");
         assert_eq!(kt(w, 57).text, "fun f(x: Int) = when (x) {\n    1 -> foo()\n    2 -> foo()\n    3 -> bar(); else -> bar()\n}");
         assert_eq!(kt("when {\n    x > 0 -> \"a\"\n    x < 0 -> \"a\"\n}", 7).text, "when {\n    x > 0 || x < 0 -> \"a\"\n}");
-        assert_eq!(kt("when (x) {\n    1 -> foo() // one\n    2 -> foo()\n}", 11).text, "when (x) {\n    1 -> foo() // one 2 -> foo()\n}");
+        assert_eq!(kt("when (x) {\n    1 -> foo() // one\n    2 -> foo()\n}", 11).text, "when (x) {\n    1 -> foo() /* one */ 2 -> foo()\n}");
         assert_eq!(kt("val y = foo(a, b,\n)", 0), Edited { text: "val y = foo(a, b)".into(), selection: 16..16 });
         assert_eq!(kt("val y = listOf(\n    a,\n)", 16).text, "val y = listOf(\n    a,)");
         // Without the language: plain joins.
@@ -2341,6 +2382,13 @@ mod tests {
         // Switch labels.
         assert_eq!(join("  case 0:\n  case 1:\n", 2..2), Edited { text: "  case 0, 1:\n".into(), selection: 9..9 });
         assert_eq!(join("default:\ncase 0:\ncase 1:\ncase 2:\nx", 0..32).text, "default: case 0, 1, 2:\nx");
+        // A `// …` that code follows becomes `/* … */`.
+        assert_eq!(join("a(); //one\nb();\n", 0..0), Edited { text: "a(); /*one*/b();\n".into(), selection: 12..12 });
+        assert_eq!(join("// one\nb();\n", 0..0).text, "/* one */b();\n");
+        assert_eq!(join("a(); // one\n// two\n", 0..0).text, "a(); // one two\n");
+        assert_eq!(join("a(); // one\nb(); // two\nc();\n", 0..27).text, "a(); /* one */b(); /* two */c();\n");
+        // Not a `//` in a string or a block comment.
+        assert_eq!(join("/*\n * http://a\n */\n", 5..5).text, "/*\n * http://a */\n");
         // Declarations of one type.
         assert_eq!(join("    int a;\n    int b;\n", 4..4).text, "    int a, b;\n");
         assert_eq!(join("final int a = 1;\nfinal int b = 2, c = 3;", 0..0), Edited { text: "final int a = 1, b = 2, c = 3;".into(), selection: 15..15 });
