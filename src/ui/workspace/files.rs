@@ -591,6 +591,27 @@ impl Workspace {
         .detach();
     }
 
+    /// File › New › New Module…: once written, the project is reloaded (the
+    /// changed Gradle scripts then sync by themselves) and the module's first
+    /// file opens.
+    pub(super) fn new_module(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.model.read(cx).project_root().map(|r| r.to_path_buf()) else { return };
+        let workspace = cx.entity().downgrade();
+        let created: crate::ui::new_module_dialog::Created = Rc::new(move |written, first, window, cx| {
+            use crate::ui::file_menus::FileAction;
+            workspace
+                .update(cx, |w, cx| {
+                    w.file_action(FileAction::FilesChanged, window, cx);
+                    // New files only: the scripts it changed are tracked already.
+                    let dir = first.split_inclusive('/').next().unwrap_or_default().to_owned();
+                    w.file_action(FileAction::Created(written.into_iter().filter(|p| p.starts_with(&dir)).collect()), window, cx);
+                    w.file_action(FileAction::OpenFile(first), window, cx);
+                })
+                .ok();
+        });
+        crate::ui::new_module_dialog::open(root, created, window, cx);
+    }
+
     /// Analyze › Analyze Dependencies… on a scope: its Java and Kotlin files
     /// in the Dependency Viewer.
     pub(super) fn analyze_dependencies(&mut self, items: Vec<(String, bool)>, scope: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -1669,6 +1690,7 @@ impl Workspace {
                 self.files_changed_on_disk(files, window, cx);
             }
             FileAction::Created(paths) => crate::ui::add_to_git::offer(self.model.clone(), paths, window, cx),
+            FileAction::NewModule => self.new_module(window, cx),
             FileAction::FilesChanged => {
                 self.code_index.update(cx, |index, cx| index.refresh(cx));
                 self.model.update(cx, |m, cx| m.reload(cx));

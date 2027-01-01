@@ -232,6 +232,7 @@ pub fn first_file(project: &NewProject) -> Option<String> {
 }
 
 mod templates;
+pub(crate) use templates::{INSTRUMENTED_TEST, PROGUARD, UNIT_TEST};
 
 #[cfg(test)]
 mod tests;

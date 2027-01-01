@@ -3,6 +3,7 @@
 
 pub mod merged_manifest;
 pub mod mark_directory;
+pub mod create_module;
 pub mod create_project;
 pub mod override_file_type;
 pub mod inspect_code;

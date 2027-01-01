@@ -45,7 +45,7 @@ pub fn move_to_catalog(script: &str, offset: usize, catalog: &Catalog, catalog_t
     id.contains('.').then(|| plugin(catalog, catalog_text, id, version, c.get(0).unwrap().range()))
 }
 
-fn library(catalog: &Catalog, text: &str, group: &str, artifact: &str, version: &str, range: Range<usize>) -> CatalogMove {
+pub(crate) fn library(catalog: &Catalog, text: &str, group: &str, artifact: &str, version: &str, range: Range<usize>) -> CatalogMove {
     let module = format!("{group}:{artifact}");
     let reference = |key: &str| format!("{}.{}", catalog.name, accessor(key));
     if let Some(e) = catalog.entries.iter().find(|e| e.section == Section::Libraries && e.module.as_deref() == Some(module.as_str())) {
@@ -62,19 +62,12 @@ fn library(catalog: &Catalog, text: &str, group: &str, artifact: &str, version: 
     }
 }
 
-fn plugin(catalog: &Catalog, text: &str, id: &str, version: &str, range: Range<usize>) -> CatalogMove {
+pub(crate) fn plugin(catalog: &Catalog, text: &str, id: &str, version: &str, range: Range<usize>) -> CatalogMove {
     let reference = |key: &str| format!("alias({}.plugins.{})", catalog.name, accessor(key));
     if let Some(e) = catalog.entries.iter().find(|e| e.section == Section::Plugins && e.module.as_deref() == Some(id)) {
         return CatalogMove { title: format!("Replace with existing version catalog reference '{}'", e.key), range, replacement: reference(&e.key), catalog_text: text.to_owned() };
     }
-    let base = if let Some(rest) = id.strip_prefix("com.android.") {
-        format!("android-{}", rest.replace('.', "-"))
-    } else if let Some(rest) = id.strip_prefix("org.jetbrains.kotlin.") {
-        format!("kotlin-{}", rest.replace('.', "-"))
-    } else {
-        id.replace('.', "-")
-    };
-    let key = unique(catalog, Section::Plugins, &base, None);
+    let key = unique(catalog, Section::Plugins, &plugin_key(id), None);
     let version_name = if id.starts_with("com.android.") {
         "agp".to_owned()
     } else if id.starts_with("org.jetbrains.kotlin.") {
@@ -92,6 +85,18 @@ fn plugin(catalog: &Catalog, text: &str, id: &str, version: &str, range: Range<u
     }
 }
 
+/// A plugin's key: `android-application`, `kotlin-android`, else its id
+/// with dashes.
+pub(crate) fn plugin_key(id: &str) -> String {
+    if let Some(rest) = id.strip_prefix("com.android.") {
+        format!("android-{}", rest.replace('.', "-"))
+    } else if let Some(rest) = id.strip_prefix("org.jetbrains.kotlin.") {
+        format!("kotlin-{}", rest.replace('.', "-"))
+    } else {
+        id.replace('.', "-")
+    }
+}
+
 /// A library's key: `androidx-<artifact>` for AndroidX, else the
 /// artifact, else with its group's last part before it.
 fn library_key(catalog: &Catalog, group: &str, artifact: &str) -> String {
@@ -103,7 +108,7 @@ fn library_key(catalog: &Catalog, group: &str, artifact: &str) -> String {
 
 /// `base`, `qualifier-base`, then `base2`, `base3`… whichever no entry of
 /// the section has (keys that read as the same accessor clash).
-fn unique(catalog: &Catalog, section: Section, base: &str, qualifier: Option<&str>) -> String {
+pub(crate) fn unique(catalog: &Catalog, section: Section, base: &str, qualifier: Option<&str>) -> String {
     let taken = |key: &str| catalog.entries.iter().any(|e| e.section == section && accessor(&e.key) == accessor(key));
     let mut candidates = vec![base.to_owned()];
     candidates.extend(qualifier.filter(|q| !base.starts_with(q)).map(|q| format!("{q}-{base}")));
@@ -115,7 +120,7 @@ fn unique(catalog: &Catalog, section: Section, base: &str, qualifier: Option<&st
 
 /// The `[versions]` key for a version: one named so with that version
 /// already, else a new one (the catalog's text with it).
-fn version_entry(catalog: &Catalog, text: &str, name: &str, version: &str) -> (String, String) {
+pub(crate) fn version_entry(catalog: &Catalog, text: &str, name: &str, version: &str) -> (String, String) {
     let versions = || catalog.entries.iter().filter(|e| e.section == Section::Versions);
     let candidates = std::iter::once(name.to_owned()).chain((2..).map(|n| format!("{name}{n}")));
     for key in candidates {
@@ -150,7 +155,7 @@ fn camel(name: &str) -> String {
 
 /// The catalog's text with a line added at the end of a section (after
 /// its last entry), or a new section at the end of the file.
-fn append(text: &str, section: &str, line: &str) -> String {
+pub(crate) fn append(text: &str, section: &str, line: &str) -> String {
     let mut lines: Vec<&str> = text.lines().collect();
     let header = lines.iter().position(|l| l.trim().strip_prefix('[').and_then(|h| h.split(']').next()).is_some_and(|h| h.trim() == section));
     let out = match header {

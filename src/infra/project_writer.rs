@@ -74,4 +74,23 @@ mod tests {
         assert!(create(&DiskProjectWriter, &project, None).is_err());
         std::fs::remove_dir_all(root).unwrap();
     }
+
+    #[test]
+    fn adds_a_module_to_a_new_project() {
+        use crate::domain::new_module::{default_package as module_package, ModuleKind, NewModule};
+        use crate::usecase::create_module;
+        let root = std::env::temp_dir().join(format!("junction-new-module-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let project = NewProject { template: Template::NoActivity, name: "Demo".into(), package: default_package("Demo"), location: root.clone(), min_sdk: 26 };
+        create(&DiskProjectWriter, &project, None).unwrap();
+        let files = crate::infra::project_files::DiskFiles { root: root.clone(), repository: None };
+        let module = NewModule { kind: ModuleKind::AndroidLibrary, name: ":core:data".into(), package: module_package(":core:data"), class_name: String::new(), min_sdk: 26 };
+        let written = create_module::create(&files, &DiskProjectWriter, &root, &module).unwrap();
+        assert!(written.contains(&"core/data/build.gradle.kts".to_owned()), "{written:?}");
+        assert!(std::fs::read_to_string(root.join("settings.gradle.kts")).unwrap().ends_with("include(\":app\")\ninclude(\":core:data\")\n"));
+        assert!(std::fs::read_to_string(root.join("gradle/libs.versions.toml")).unwrap().contains("android-library = { id = \"com.android.library\", version.ref = \"agp\" }"));
+        // The second time the name is taken.
+        assert!(create_module::create(&files, &DiskProjectWriter, &root, &module).is_err_and(|e| e.contains("already exists")));
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }

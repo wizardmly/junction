@@ -31,6 +31,8 @@ pub enum FileAction {
     OpenFile(String),
     /// The IDE made these files or folders: Git's "Add File to Git".
     Created(Vec<String>),
+    /// New › Module…
+    NewModule,
     /// Open with the caret at a 0-based line and column.
     OpenAt { path: String, line: u32, col: u32 },
     /// Open in Right Split.
@@ -840,7 +842,11 @@ pub fn new_menu(mut menu: PopupMenu, target: &ProjectTarget) -> PopupMenu {
         menu = menu.item(entry(kind.label(), "").icon(Icon::new(icon)).on_click(move |_, window, cx| new_from_template(&target, kind, window, cx)));
     }
     let (file, dir) = (target.clone(), target.clone());
-    menu.when(!offered.is_empty(), |m| m.separator())
+    if target.is_module() {
+        let actions = target.actions.clone();
+        menu = menu.item(entry("Module…", "").icon(Icon::new(icons::FOLDER)).on_click(move |_, window, cx| actions(FileAction::NewModule, window, cx)));
+    }
+    menu.when(!offered.is_empty() || target.is_module(), |m| m.separator())
         .item(entry("File", "").icon(Icon::new(icons::FILE_TEXT)).on_click(move |_, window, cx| new_entry(&file, false, window, cx)))
         .item(entry("Directory", "").icon(Icon::new(icons::FOLDER)).on_click(move |_, window, cx| new_entry(&dir, true, window, cx)))
 }
