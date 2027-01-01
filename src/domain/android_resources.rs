@@ -170,7 +170,7 @@ pub fn parse_new_ids(text: &str) -> Vec<(ResourceRef, usize)> {
     NEW_ID.captures_iter(text).map(|c| (ResourceRef::new("id", &c[1]), c.get(1).unwrap().start())).collect()
 }
 
-fn unescape(value: &str) -> String {
+pub(crate) fn unescape(value: &str) -> String {
     let value = value.strip_prefix("<![CDATA[").and_then(|v| v.strip_suffix("]]>")).unwrap_or(value);
     let value = if value.len() >= 2 && value.starts_with('"') && value.ends_with('"') { &value[1..value.len() - 1] } else { value };
     value.replace("\\'", "'").replace("\\\"", "\"").replace("\\n", "\n").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")

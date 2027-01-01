@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 
 use crate::domain::android_resources::{self as res, Declaration, ResourceRef, ResourceSource};
+use crate::domain::drawable;
 
 /// All declarations in one block, grouped by resource (one allocation, so
 /// a big app's few hundred thousand don't fragment the heap), and where
@@ -117,6 +118,22 @@ impl ResourceTable {
         let bytes = std::fs::read(root.join(d.path.to_string())).ok()?;
         Some(crate::domain::drawable::Bitmap { bytes, density: crate::domain::drawable::Bitmap::density_of(&d.folder), nine_patch: d.path.ends_with(".9.png") })
     }
+}
+
+/// What drawing a drawable XML asks the project's resources for.
+pub fn with_lookup<T>(table: &ResourceTable, root: &std::path::Path, draw: impl FnOnce(&drawable::Lookup) -> T) -> T {
+    let resource = |value: &str| -> Option<ResourceRef> {
+        let (kind, name) = value.strip_prefix('@')?.split_once('/')?;
+        Some(ResourceRef::new(kind, name))
+    };
+    let color = |value: &str| table.color(&resource(value)?);
+    let value_of = |value: &str| table.value(&resource(value)?);
+    let load = |value: &str| {
+        let path = table.drawable_xml(&resource(value)?)?.path.to_string();
+        std::fs::read_to_string(root.join(path)).ok()
+    };
+    let bitmap = |value: &str| table.load_bitmap(root, &resource(value)?);
+    draw(&drawable::Lookup { color: &color, value: &value_of, drawable: &load, bitmap: &bitmap })
 }
 
 #[cfg(test)]

@@ -564,7 +564,7 @@ Linux 实测：TODO 窗口找到 3 条（含未跟踪文件），双击跳到对
 |---|---|
 | 资源表：扫描所有模块所有 source set 的 `res/`，包括 values（string、color、dimen、bool、integer、style、array 等）、文件资源（drawable、mipmap、layout、menu、xml…）和布局里的 `@+id`；res 下文件保存或变化时增量更新 | ✅ |
 | Ctrl+B / Ctrl+点击：Kotlin / Java 里的 `R.string.app_name`、XML 里的 `@string/app_name`、`@color/x`、`@drawable/x`、`@id/x` 跳到声明；多个限定符目录（values、values-zh…）都有时弹 Choose Declaration，按 AS 的目录顺序排列 | ✅ |
-| 悬停：显示资源的值（跟随 `@color/a` → `@color/b` 引用链）和所在目录、文件 | ✅ |
+| 悬停 / Ctrl+Q（2027-01-01 起照 AS 的 `AndroidJavaDocRenderer`）：只有一处声明时直接显示值；多处时列表格 “Flavor/Library ｜ Configuration ｜ Value”（当前模块在前，debug 在 main 前，`values` 记为 Default，密度从低到高，被同名目录盖住的划掉；框架资源没有第一列）。颜色画色块并写颜色值，`res/color` 的状态列表逐项画小色块；drawable / mipmap 在灰底上画出图片或 XML 图形（selector 单独声明时逐个状态画），位图写 `48×48 px (16×16 dp @ xxhdpi)`；style 列出各项和 “Inherits from:” 的父样式；数组用逗号连起来；引用写成 `@color/a => @color/b => #FF0000`（只在第一行） | ✅（id、layout 等仍显示声明位置。和 AS 不同：其他模块的同名资源不按模块依赖过滤；XML 图形用内置的 drawable 渲染器，不是 layoutlib；plurals 仍只显示声明位置。Linux Xvfb 实测） |
 | Find Usages（Alt+F7）：分 Declarations、代码里的引用、XML 里的引用三组 | ✅ |
 | gutter 预览：代码和 XML 里引用颜色的行显示色块，引用 png / webp / jpg 图片的行显示缩略图（取最高密度目录的那张）；colors.xml 里每个颜色定义也显示色块 | ✅ |
 | 点击 gutter 图标（2026-10-22）：XML 里颜色字面量（`#FF6200EE`、`"#0f0"`）的色块弹出取色器（调色板、HSLA 滑块、十六进制输入），选中后写回原处，保持原来的位数和大小写（不透明且原来没写 alpha 时写 `#RRGGBB`，否则 `#AARRGGBB`），可 Ctrl+Z 撤销；资源引用（`@color/x`、`R.color.x`、`@drawable/x` 等）的色块和缩略图跳到资源声明 | ✅ |

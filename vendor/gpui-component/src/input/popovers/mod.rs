@@ -17,6 +17,13 @@ use crate::{
     text::{TextView, TextViewStyle},
 };
 
+/// Junction: the style that lays a table out by what its cells measure.
+fn scrolling_table() -> StyleRefinement {
+    let mut style = StyleRefinement::default();
+    style.overflow.x = Some(gpui::Overflow::Scroll);
+    style
+}
+
 pub(super) fn render_markdown(
     id: impl Into<ElementId>,
     markdown: impl Into<SharedString>,
@@ -37,7 +44,10 @@ pub(super) fn render_markdown(
                         .bg(cx.theme().transparent)
                         .p_0()
                         .text_size(px(11.)),
-                ),
+                )
+                // Junction: columns as wide as what they hold (a resource's
+                // values and swatches), scrolling when the popup can't.
+                .table(scrolling_table()),
         )
         .selectable(true)
 }

@@ -49,37 +49,21 @@ impl FileEditor {
                         })
                         .collect();
                     // Drawable XML (vectors, shapes, selectors…) drawn for the gutter.
-                    let color = |value: &str| -> Option<u32> {
-                        let (kind, name) = value.strip_prefix('@')?.split_once('/')?;
-                        table.color(&crate::domain::android_resources::ResourceRef::new(kind, name))
-                    };
-                    let value = |value: &str| -> Option<String> {
-                        let (kind, name) = value.strip_prefix('@')?.split_once('/')?;
-                        table.value(&crate::domain::android_resources::ResourceRef::new(kind, name))
-                    };
-                    let load = |value: &str| -> Option<String> {
-                        let (kind, name) = value.strip_prefix('@')?.split_once('/')?;
-                        let path = table.drawable_xml(&crate::domain::android_resources::ResourceRef::new(kind, name))?.path.to_string();
-                        std::fs::read_to_string(root.join(path)).ok()
-                    };
-                    let bitmap = |value: &str| -> Option<drawable::Bitmap> {
-                        let (kind, name) = value.strip_prefix('@')?.split_once('/')?;
-                        table.load_bitmap(&root, &crate::domain::android_resources::ResourceRef::new(kind, name))
-                    };
-                    let lookup = drawable::Lookup { color: &color, value: &value, drawable: &load, bitmap: &bitmap };
                     let mut vectors = std::collections::HashMap::new();
-                    for (_, p) in &marks {
-                        let Preview::Vector(file) = p else { continue };
-                        if vectors.contains_key(file) {
-                            continue;
+                    android_resources::with_lookup(&table, &root, |lookup| {
+                        for (_, p) in &marks {
+                            let Preview::Vector(file) = p else { continue };
+                            if vectors.contains_key(file) {
+                                continue;
+                            }
+                            let image = std::fs::read_to_string(file).ok().filter(|t| drawable::is_previewable(t)).and_then(|text| {
+                                let size = drawable::render(&text, 1., lookup).ok()?;
+                                let svg = drawable::render(&text, 32. / size.width.max(size.height).max(1.), lookup).ok()?.svg;
+                                Some(std::sync::Arc::new(gpui_kit::Image::from_bytes(gpui_kit::ImageFormat::Svg, svg.into_bytes())))
+                            });
+                            vectors.insert(file.clone(), image);
                         }
-                        let image = std::fs::read_to_string(file).ok().filter(|t| drawable::is_previewable(t)).and_then(|text| {
-                            let size = drawable::render(&text, 1., &lookup).ok()?;
-                            let svg = drawable::render(&text, 32. / size.width.max(size.height).max(1.), &lookup).ok()?.svg;
-                            Some(std::sync::Arc::new(gpui_kit::Image::from_bytes(gpui_kit::ImageFormat::Svg, svg.into_bytes())))
-                        });
-                        vectors.insert(file.clone(), image);
-                    }
+                    });
                     (marks.into_iter().filter(|(_, p)| !matches!(p, Preview::Vector(f) if vectors.get(f).is_none_or(Option::is_none))).collect::<Vec<_>>(), vectors, folds, text)
                 })
                 .await;

@@ -2698,11 +2698,12 @@ fn measure_table_text_columns(
             let Some(slot) = col_w.get_mut(ix) else {
                 continue;
             };
+            // Junction: an image's width is its element's, not its text's.
             if cell
                 .children
                 .children
                 .iter()
-                .any(|node| node.custom.is_some())
+                .any(|node| node.custom.is_some() || node.image.is_some())
             {
                 custom_cells.push((row_ix, ix));
                 continue;
