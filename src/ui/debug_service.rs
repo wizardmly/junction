@@ -734,7 +734,9 @@ impl DebugService {
             return;
         }
         let tests = TestService::global(cx);
-        self.connect_jvm(name, port, "test JVM", move |cx| tests.read(cx).is_running(), cx);
+        let running = tests.clone();
+        self.connect_jvm(name, port, "test JVM", move |cx| running.read(cx).is_running(), cx);
+        self.follow_tests(tests, cx);
     }
 
     /// Debug of an Application configuration: its JVM, started by the Run
@@ -771,6 +773,28 @@ impl DebugService {
         };
         copy(self, run.clone(), cx);
         self.output = Some(cx.observe(&run, copy));
+    }
+
+    /// What the tests print, and how they fail, into the session's console,
+    /// as IntelliJ's debugger shows it.
+    fn follow_tests(&mut self, tests: Entity<TestService>, cx: &mut Context<Self>) {
+        let generation = self.generation;
+        let Some(started) = tests.read(cx).run.as_ref().map(|run| run.started) else { return };
+        let mut copied = 0;
+        let mut copy = move |this: &mut Self, tests: Entity<TestService>, cx: &mut Context<Self>| {
+            let run = tests.read(cx).run.as_ref().filter(|run| run.started == started);
+            // Another run's output isn't this session's.
+            let (Some(run), Some(session)) = (run.filter(|_| this.generation == generation), this.run.as_mut()) else { return };
+            let fresh = run.log.get(copied..).unwrap_or_default();
+            if fresh.is_empty() {
+                return;
+            }
+            copied += fresh.len();
+            session.console.extend(fresh.iter().cloned());
+            cx.notify();
+        };
+        copy(self, tests.clone(), cx);
+        self.output = Some(cx.observe(&tests, copy));
     }
 
     /// Attaches to a local JVM once it listens on `port`, while what
@@ -818,6 +842,7 @@ impl DebugService {
         }
         let generation = self.begin(name, format!("Waiting for the test process on {serial}…"), cx);
         self.android = true;
+        self.follow_tests(tests.clone(), cx);
         let module = tests.read(cx).last_module(cx);
         self._poll = Some(cx.spawn(async move |this, cx| {
             // The app's pid, when its build says what its id is.
