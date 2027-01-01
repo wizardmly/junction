@@ -169,6 +169,8 @@ fn package_in(text: &str) -> Option<String> {
 const TAB_LIMIT: usize = 300;
 
 pub struct SearchEverywhere {
+    /// The Welcome window's Find Action: no other tabs.
+    pub actions_only: bool,
     index: Entity<CodeIndex>,
     input: Entity<InputState>,
     tab: SeTab,
@@ -276,6 +278,7 @@ impl SearchEverywhere {
             index,
             input,
             tab: SeTab::All,
+            actions_only: false,
             include_non_project: false,
             include_disabled: false,
             show_preview: false,
@@ -536,12 +539,13 @@ impl SearchEverywhere {
             ("pagedown", false, false, false) => self.move_selection(10, window, cx),
             ("pageup", false, false, false) => self.move_selection(-10, window, cx),
             ("enter", false, _, _) => self.pick(self.selected, window, cx),
+            ("tab", false, false, _) if self.actions_only => {}
             ("tab", false, false, shift) => {
                 let i = SeTab::ALL.iter().position(|t| *t == self.tab).unwrap_or(0) as isize;
                 let next = (i + if shift { -1 } else { 1 }).rem_euclid(SeTab::ALL.len() as isize) as usize;
                 self.set_tab(SeTab::ALL[next], cx);
             }
-            ("p", true, false, false) => {
+            ("p", true, false, false) if !self.actions_only => {
                 self.show_preview = !self.show_preview;
                 cx.notify();
             }
@@ -706,7 +710,7 @@ impl Render for SearchEverywhere {
             self.update_preview(window, cx);
         }
         let mut tabs = h_flex().gap_0p5();
-        for tab in SeTab::ALL {
+        for tab in SeTab::ALL.into_iter().filter(|t| !self.actions_only || *t == SeTab::Actions) {
             tabs = tabs.child(
                 Button::new(("se-tab", tab as usize))
                     .ghost()
@@ -740,18 +744,21 @@ impl Render for SearchEverywhere {
                     },
                 )))
             })
-            .child(
-                tool_button("se-preview", icons::PREVIEW, "Preview (Alt+P)")
-                    .selected(self.show_preview)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.show_preview = !this.show_preview;
-                        this.preview = None;
-                        this.update_preview(window, cx);
-                        cx.notify();
-                    })),
-            )
-            .child(self.render_filter(cx))
-            .child(tool_button("se-find-window", icons::OPEN_NEW_TAB, "Open in Find Tool Window").on_click(cx.listener(|this, _, _, cx| this.open_in_find_window(cx))));
+            // The Welcome window has no files to preview and no Find tool window.
+            .when(!self.actions_only, |el| {
+                el.child(
+                    tool_button("se-preview", icons::PREVIEW, "Preview (Alt+P)")
+                        .selected(self.show_preview)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.show_preview = !this.show_preview;
+                            this.preview = None;
+                            this.update_preview(window, cx);
+                            cx.notify();
+                        })),
+                )
+                .child(self.render_filter(cx))
+                .child(tool_button("se-find-window", icons::OPEN_NEW_TAB, "Open in Find Tool Window").on_click(cx.listener(|this, _, _, cx| this.open_in_find_window(cx))))
+            });
 
         let rows = Rc::new(self.rows.clone());
         let actions = self.actions.clone();
@@ -871,7 +878,7 @@ impl Render for SearchEverywhere {
                     .text_xs()
                     .text_color(palette.text_secondary)
                     .font_weight(FontWeight::NORMAL)
-                    .child("Press Tab to switch tabs · Alt+P to preview · Enter to open")
+                    .child(if self.actions_only { "Enter to run" } else { "Press Tab to switch tabs · Alt+P to preview · Enter to open" })
             }))
     }
 }

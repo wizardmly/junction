@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// What Find Action offers on the Welcome window.
+const WELCOME_ACTIONS: [&str; 7] = ["New Project…", "Open…", "Get from Version Control…", "Create Git Repository…", "Settings…", "Keyboard Shortcuts", "Exit"];
+
 impl Workspace {
     /// The Module / Scope tabs' view of the project.
     pub(super) fn scope_data(&self, cx: &gpui_kit::App) -> crate::ui::find_popup::ScopeData {
@@ -394,14 +397,24 @@ impl Workspace {
         for (name, shortcut, run) in windows {
             add(name, shortcut, "Window", run);
         }
+        let welcome = self.model.read(cx).repository().is_none();
+        if welcome {
+            out.clear();
+        }
         let more = super::menu::find_action_entries(&out, weak, self.editor().cloned(), self.model.read(cx).unversioned(), cx);
         out.extend(more);
+        if welcome {
+            // The Welcome window has no project: what opens one, and the IDE's own.
+            out.retain(|e| WELCOME_ACTIONS.contains(&e.name.as_str()) || e.name.starts_with("About "));
+        }
         out
     }
 
     /// Search Everywhere on a tab; its own shortcut again toggles non-project items.
     pub(super) fn open_search_everywhere(&mut self, tab: SeTab, window: &mut Window, cx: &mut Context<Self>) {
-        if self.model.read(cx).repository().is_none() {
+        let welcome = self.model.read(cx).repository().is_none();
+        // Without a project only Find Action has something to search.
+        if welcome && tab != SeTab::Actions {
             return;
         }
         if let Some((se, _)) = &self.search_everywhere {
@@ -451,7 +464,10 @@ impl Workspace {
         let text = self.editor().and_then(|e| e.read(cx).selected_text(cx));
         let actions = self.action_entries(cx);
         if let Some((se, _)) = &self.search_everywhere {
-            se.update(cx, |se, cx| se.show(tab, text, actions, window, cx));
+            se.update(cx, |se, cx| {
+                se.actions_only = welcome;
+                se.show(tab, text, actions, window, cx)
+            });
         }
         self.show_search_everywhere = true;
         cx.notify();
