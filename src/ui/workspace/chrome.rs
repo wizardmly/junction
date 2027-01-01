@@ -139,13 +139,16 @@ impl Workspace {
         }
         let buttons = h_flex()
                     .gap_2()
+                    .child(action("welcome-new", Icon::from(icons::ADD), "New Project").on_click(cx.listener(
+                        |this, _, window, cx| crate::ui::new_project_dialog::open(this.model.clone(), window, cx),
+                    )))
                     .child(action("welcome-open", Icon::from(icons::FOLDER), "Open").on_click(cx.listener(
                         |this, _, window, cx| this.open_repository(window, cx),
                     )))
                     .child(action("welcome-clone", Icon::from(icons::VCS_UPDATE), "Get from VCS").on_click(cx.listener(
                         |this, _, window, cx| clone_dialog::clone(this.model.clone(), window, cx),
                     )))
-                    .child(action("welcome-init", Icon::from(icons::ADD), "New Repository").on_click(cx.listener(
+                    .child(action("welcome-init", Icon::from(icons::BRANCH), "New Repository").on_click(cx.listener(
                         |this, _, _, cx| clone_dialog::init(this.model.clone(), cx),
                     )));
         let error = error.map(|error| {

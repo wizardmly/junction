@@ -9,6 +9,7 @@ pub mod android_view;
 pub mod create_function;
 pub mod move_code;
 pub mod new_file;
+pub mod new_project;
 pub mod clipboard_history;
 pub mod find_word;
 pub mod word_expand;

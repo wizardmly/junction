@@ -27,6 +27,7 @@ pub(super) fn main_menu(
     let menu = menu.action_context(focus.clone()).submenu("File", window, cx, move |menu, window, cx| {
         let e2 = e.clone();
         menu.action_context(f.clone())
+            .item(PopupMenuItem::new("New Project…").on_click(model_op(&e, crate::ui::new_project_dialog::open)))
             .item(PopupMenuItem::new("Open…").on_click(on(&e, |this, window, cx| this.open_repository(window, cx))))
             .item(PopupMenuItem::new("Get from Version Control…").on_click(model_op(&e, clone_dialog::clone)))
             .item(PopupMenuItem::new("Create Git Repository…").on_click(model_op(&e, |model, _, cx| clone_dialog::init(model, cx))))
@@ -565,6 +566,7 @@ pub(super) fn find_action_entries(
     };
     let about = format!("About {APP_NAME}");
     let mut entries: Vec<(&str, &str, &[&str], String, Run)> = vec![
+        ("New Project…", "File", &["Create"], String::new(), model_op(crate::ui::new_project_dialog::open)),
         ("Open…", "File", &[], String::new(), open),
         ("Get from Version Control…", "File", &["Clone", "Checkout"], String::new(), model_op(clone_dialog::clone)),
         ("Create Git Repository…", "File", &[], String::new(), model_op(|model, _, cx| clone_dialog::init(model, cx))),
