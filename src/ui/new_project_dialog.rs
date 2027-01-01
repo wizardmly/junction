@@ -65,7 +65,7 @@ fn typed_path(text: &str) -> PathBuf {
     path.components().collect()
 }
 
-fn sdk_label(api: u32) -> String {
+pub(crate) fn sdk_label(api: u32) -> String {
     let name = MIN_SDKS.iter().find(|(level, _)| *level == api).map_or("", |(_, name)| name);
     format!("API {api} (\"{name}\")")
 }
