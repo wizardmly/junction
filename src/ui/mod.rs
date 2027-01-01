@@ -12,6 +12,7 @@ pub mod new_file_dialog;
 pub mod new_module_dialog;
 pub mod new_project_dialog;
 pub mod vcs_empty_state;
+pub mod vector_asset_dialog;
 pub mod commit_view;
 pub mod compile_service;
 pub mod completion;

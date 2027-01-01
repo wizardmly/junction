@@ -29,6 +29,7 @@ pub(super) fn main_menu(
         menu.action_context(f.clone())
             .item(PopupMenuItem::new("New Project…").on_click(model_op(&e, crate::ui::new_project_dialog::open)))
             .item(PopupMenuItem::new("New Module…").on_click(on(&e, |this, window, cx| this.new_module(window, cx))))
+            .item(PopupMenuItem::new("New Vector Asset…").on_click(on(&e, |this, window, cx| this.new_vector_asset("", window, cx))))
             .item(PopupMenuItem::new("Open…").on_click(on(&e, |this, window, cx| this.open_repository(window, cx))))
             .item(PopupMenuItem::new("Get from Version Control…").on_click(model_op(&e, clone_dialog::clone)))
             .item(PopupMenuItem::new("Create Git Repository…").on_click(model_op(&e, |model, _, cx| clone_dialog::init(model, cx))))
@@ -562,6 +563,12 @@ pub(super) fn find_action_entries(
             entity.update(cx, |this, cx| this.new_module(window, cx)).ok();
         })
     };
+    let vector_asset: Run = {
+        let entity = entity.clone();
+        Rc::new(move |window, cx| {
+            entity.update(cx, |this, cx| this.new_vector_asset("", window, cx)).ok();
+        })
+    };
     let keymap = cx.key_bindings();
     let keymap = keymap.borrow();
     let shortcut = |action: &dyn gpui_kit::Action| {
@@ -575,6 +582,7 @@ pub(super) fn find_action_entries(
     let mut entries: Vec<(&str, &str, &[&str], String, Run)> = vec![
         ("New Project…", "File", &["Create"], String::new(), model_op(crate::ui::new_project_dialog::open)),
         ("New Module…", "File", &["Create", "Library"], String::new(), new_module),
+        ("New Vector Asset…", "File", &["Create", "SVG", "Drawable", "Icon"], String::new(), vector_asset),
         ("Open…", "File", &[], String::new(), open),
         ("Get from Version Control…", "File", &["Clone", "Checkout"], String::new(), model_op(clone_dialog::clone)),
         ("Create Git Repository…", "File", &[], String::new(), model_op(|model, _, cx| clone_dialog::init(model, cx))),

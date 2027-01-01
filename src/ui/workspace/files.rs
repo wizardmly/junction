@@ -612,6 +612,27 @@ impl Workspace {
         crate::ui::new_module_dialog::open(root, created, window, cx);
     }
 
+    /// New › Vector Asset, from `folder` of the project (`""`: the app's).
+    pub(super) fn new_vector_asset(&mut self, folder: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.model.read(cx).project_root().map(|r| r.to_path_buf()) else { return };
+        let files = self.code_index.read(cx).index.read().map(|i| i.all_files.clone()).unwrap_or_default();
+        let Some(res) = crate::domain::svg_import::res_dir(folder, &files) else {
+            return window.push_notification(Notification::warning("This project has no Android res folder").title("Vector Asset"), cx);
+        };
+        let workspace = cx.entity().downgrade();
+        let created: crate::ui::new_module_dialog::Created = Rc::new(move |written, first, window, cx| {
+            use crate::ui::file_menus::FileAction;
+            workspace
+                .update(cx, |w, cx| {
+                    w.file_action(FileAction::FilesChanged, window, cx);
+                    w.file_action(FileAction::Created(written), window, cx);
+                    w.file_action(FileAction::OpenFile(first), window, cx);
+                })
+                .ok();
+        });
+        crate::ui::vector_asset_dialog::open(root, res, created, window, cx);
+    }
+
     /// Analyze › Analyze Dependencies… on a scope: its Java and Kotlin files
     /// in the Dependency Viewer.
     pub(super) fn analyze_dependencies(&mut self, items: Vec<(String, bool)>, scope: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -1691,6 +1712,7 @@ impl Workspace {
             }
             FileAction::Created(paths) => crate::ui::add_to_git::offer(self.model.clone(), paths, window, cx),
             FileAction::NewModule => self.new_module(window, cx),
+            FileAction::NewVectorAsset(folder) => self.new_vector_asset(&folder, window, cx),
             FileAction::FilesChanged => {
                 self.code_index.update(cx, |index, cx| index.refresh(cx));
                 self.model.update(cx, |m, cx| m.reload(cx));
