@@ -5,10 +5,25 @@
 //! prints what it resolved. Records are kept in Junction's cache.
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use crate::domain::run::{ModuleInfo, ModuleType};
 use crate::domain::sync::{self, Coordinate, ProjectSync, SyncRecord, SyncReport};
 use crate::index::libraries::{cache_dir, stable_hash};
+
+/// The latest of a file's write and move times: a copy or an archive can
+/// keep the old modification time.
+fn written_at(meta: &std::fs::Metadata) -> Option<SystemTime> {
+    let modified = meta.modified().ok()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        let changed = SystemTime::UNIX_EPOCH + Duration::new(meta.ctime().max(0) as u64, meta.ctime_nsec() as u32);
+        Some(modified.max(changed))
+    }
+    #[cfg(not(unix))]
+    Some(meta.created().map_or(modified, |created| modified.max(created)))
+}
 
 const INIT_SCRIPT: &str = r#"// Written by Junction for Sync Project with Gradle Files.
 import org.gradle.api.artifacts.component.ModuleComponentIdentifier
@@ -93,6 +108,10 @@ impl ProjectSync for GradleSync {
             text.push_str(&format!("{file}:{}:{mtime};", meta.map_or(0, |m| m.len())));
         }
         stable_hash(&text)
+    }
+
+    fn changed_at(&self, root: &Path, files: &[String]) -> Option<SystemTime> {
+        files.iter().filter_map(|file| written_at(&std::fs::metadata(root.join(file)).ok()?)).max()
     }
 
     fn sync(&self, build_root: &Path, variants: &[(String, String)], line: &mut dyn FnMut(&str), cancelled: &dyn Fn() -> bool) -> SyncReport {

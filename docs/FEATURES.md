@@ -467,7 +467,7 @@ Android Studio 的 Sync Project with Gradle Files，轻量版：只让 Gradle �
 |---|---|
 | Sync Project with Gradle Files：File 菜单、标题栏 Gradle 按钮（仅 Gradle 项目显示）、Ctrl+Shift+O（默认 macOS 方案留给 Go to File，Eclipse 方案留给 Optimize Imports） | ✅ |
 | 打开项目时：build 文件和上次同步时一样则什么都不做；变了（或从未同步过）和 AS 一样在打开的编辑器顶部显示黄色横幅 “Gradle files have changed since last project sync. A project sync may be necessary for the IDE to work properly.”，带 Sync Now / Ignore these changes；开始同步或点 Ignore 后横幅消失（2026-12-07：以前是右下角通知，打开项目时还会弹两个一样的。Linux 实测） | ✅ |
-| 项目打开期间 build 文件变了（切分支、pull、外部编辑后刷新）自动同步；同步失败后文件不再变化时不自动重试 | ✅（build 文件 = build.gradle(.kts)、settings.gradle(.kts)、gradle.properties、*.versions.toml、gradle-wrapper.properties） |
+| 项目打开期间 build 文件变了（切分支、pull、外部编辑后刷新）自动同步；同步失败后文件不再变化时不自动重试 | ✅（build 文件 = build.gradle(.kts)、settings.gradle(.kts)、gradle.properties、*.versions.toml、gradle-wrapper.properties。2027-01-01：新增构建文件（新建模块、pull 来一个模块）只同步一次——文件清单晚一步列出新文件时，已开始的那次同步读到过它就不再跑第二遍。Linux 实测） |
 | 解析范围：每个模块的 debug 变体 Compile / UnitTest / AndroidTest classpath，JVM 模块 compileClasspath / testCompileClasspath；同时请求源码包 | ✅（init script 加 `junctionSync` 任务，关闭 configuration cache 运行；included build 跟主 build 一起） |
 | 同步成功后 External Libraries 按解析结果精确列出（含传递依赖的确切版本），未同步过时仍用读 build 文件 + Gradle 缓存的推断 | ✅（记录在 `~/.cache/Junction/gradle-sync/`） |
 | 解析不到的依赖弹警告通知 “Failed to resolve: g:a:v”；同步失败弹错误通知并显示 Gradle 输出，保留上次的库列表 | ✅ |
