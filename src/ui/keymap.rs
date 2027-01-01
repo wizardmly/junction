@@ -280,6 +280,7 @@ pub const ENTRIES: &[Entry] = &[
     entry(FOLDING, "Expand All to Level 3", "editing::ExpandAllToLevel3", "ExpandAllToLevel3"),
     entry(FOLDING, "Expand All to Level 4", "editing::ExpandAllToLevel4", "ExpandAllToLevel4"),
     entry(FOLDING, "Expand All to Level 5", "editing::ExpandAllToLevel5", "ExpandAllToLevel5"),
+    entry(REFACTOR, "Refactor This…", "file_editor::RefactorThis", "Refactorings.QuickListPopupAction"),
     entry(REFACTOR, "Rename…", "file_editor::RenameElement", "RenameElement"),
     entry(REFACTOR, "Change Signature…", "file_editor::ChangeSignature", "ChangeSignature"),
     entry(REFACTOR, "Safe Delete…", "editing::SafeDelete", "SafeDelete"),

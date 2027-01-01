@@ -131,6 +131,8 @@ pub(super) enum Choice {
     Catalog(crate::domain::catalog_migration::CatalogMove, std::path::PathBuf),
     /// A language server's code action.
     Server(crate::index::lsp::CodeAction),
+    /// Refactor This: one of its refactorings, by its number.
+    RefactorThis(super::refactor_this::Refactoring, char),
     /// A server refactoring picked for a shortcut (Extract Function…);
     /// whether the name it makes up goes to Rename after.
     Refactor(crate::index::lsp::CodeAction, bool),
@@ -155,6 +157,7 @@ pub(super) fn choice_label(choice: &Choice, style: crate::domain::imports::Impor
         Choice::SafeDeleteUnused(name) => (Some(icons::INTENTION_BULB), format!("Safe delete '{name}'")),
         Choice::Expression(text, _) | Choice::Postfix(text, ..) | Choice::TypeInfo(text, _) => (None, text.clone()),
         Choice::Surround(s, key, _) => (None, format!("{key}. {}", s.label(style))),
+        Choice::RefactorThis(r, key) => (None, format!("{key}. {}", r.label())),
         Choice::LiveTemplate(t, key) => (None, format!("{key}. {}  {}", t.name, t.description)),
         Choice::Generate(m) => (None, m.label().to_owned()),
         Choice::ImportClass(name, _) => (Some(icons::INTENTION_BULB), format!("Import class '{name}'")),
@@ -481,6 +484,16 @@ impl FileEditor {
     }
 
 
+    /// Refactor This's popup at the caret, numbered.
+    pub(super) fn choose_refactoring(&mut self, refactorings: Vec<super::refactor_this::Refactoring>, window: &mut Window, cx: &mut Context<Self>) {
+        let cursor = self.state.read(cx).cursor();
+        let items = refactorings.into_iter().zip('1'..).map(|(r, key)| (cursor..cursor, Choice::RefactorThis(r, key))).collect();
+        let at = self.state.read(cx).range_to_bounds(&(cursor..cursor)).map_or(point(px(80.), px(80.)), |b| b.bottom_left() + point(px(0.), px(4.)));
+        self.context_actions = Some(ContextActions { items, title: Some("Refactor This"), selected: 0, at, caret: None });
+        window.focus(&self.context_focus, cx);
+        cx.notify();
+    }
+
     /// Surround With's popup at the caret: the statement surrounders for
     /// the lines, then (for an expression selected within a line) the
     /// expression ones, numbered; a number applies its item.
@@ -663,6 +676,7 @@ impl FileEditor {
                 self.safe_delete(&super::editing::SafeDelete, window, cx);
             }
             Choice::Surround(surrounder, _, expression) => self.surround(surrounder, range, expression, window, cx),
+            Choice::RefactorThis(refactoring, _) => window.dispatch_action(refactoring.action(), cx),
             Choice::LiveTemplate(template, _) | Choice::Widget(_, template) => self.surround_with_template(template, range, window, cx),
             Choice::SurroundWidgets(widgets) => {
                 let items = widgets.into_iter().map(|(label, t)| (range.clone(), Choice::Widget(label, t))).collect();
@@ -1117,10 +1131,20 @@ impl FileEditor {
         let popup = self.context_actions.as_ref()?;
         let palette = cx.palette().clone();
         let style = self.jvm_style().map_or(crate::domain::imports::ImportStyle::Java, |(_, style)| style);
+        let refactorings: Vec<_> = popup.items.iter().filter_map(|(_, c)| match c { Choice::RefactorThis(r, _) => Some(*r), _ => None }).collect();
         let rows = popup.items.iter().enumerate().map(|(ix, (_, choice))| {
+            // Refactor This's groups: a line, captioned for Extract/Introduce.
+            let separator = super::refactor_this::separator(&refactorings, ix).map(|caption| {
+                h_flex()
+                    .gap_2()
+                    .px_2()
+                    .py_0p5()
+                    .when_some(caption, |el, caption| el.child(div().text_xs().text_color(palette.text_secondary).child(caption)))
+                    .child(div().flex_1().h_px().bg(palette.border))
+            });
             let selected = ix == popup.selected;
             let (icon, label) = choice_label(choice, style);
-            h_flex()
+            let row = h_flex()
                 .id(("context-action", ix))
                 .gap_1p5()
                 .px_2()
@@ -1131,7 +1155,8 @@ impl FileEditor {
                 .when(!selected, |el| el.hover(|el| el.bg(palette.hover)))
                 .when_some(icon, |el, icon| el.child(Icon::new(icon).xsmall()))
                 .child(label)
-                .on_click(cx.listener(move |this, _, window, cx| this.apply_context_action(ix, window, cx)))
+                .on_click(cx.listener(move |this, _, window, cx| this.apply_context_action(ix, window, cx)));
+            v_flex().children(separator).child(row)
         });
         Some(
             deferred(
@@ -1148,10 +1173,10 @@ impl FileEditor {
                             this.apply_context_action(ix, window, cx);
                         }))
                         .on_key_down(cx.listener(|this, e: &gpui_kit::KeyDownEvent, window, cx| {
-                            // Surround With's numbers and letters choose an item.
+                            // Surround With's (and Refactor This's) numbers and letters choose an item.
                             let Some(key) = e.keystroke.key.chars().next().filter(|_| e.keystroke.key.chars().count() == 1) else { return };
                             let key = key.to_ascii_uppercase();
-                            let ix = this.context_actions.as_ref().and_then(|p| p.items.iter().position(|(_, c)| matches!(c, Choice::Surround(_, k, _) | Choice::LiveTemplate(_, k) if *k == key)));
+                            let ix = this.context_actions.as_ref().and_then(|p| p.items.iter().position(|(_, c)| matches!(c, Choice::Surround(_, k, _) | Choice::LiveTemplate(_, k) | Choice::RefactorThis(_, k) if *k == key)));
                             if let Some(ix) = ix {
                                 cx.stop_propagation();
                                 this.apply_context_action(ix, window, cx);

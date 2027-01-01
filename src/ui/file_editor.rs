@@ -24,6 +24,7 @@ mod quick_doc;
 mod show_usages;
 mod implementations;
 mod quick_definition;
+mod refactor_this;
 pub(crate) use show_usages::LABEL as SHOW_USAGES_LABEL;
 mod in_place;
 pub(crate) mod postfix;
@@ -118,6 +119,7 @@ actions!(
         ExtractMethod,
         IntroduceParameter,
         ChangeSignature,
+        RefactorThis,
         CallHierarchy,
         TypeHierarchy,
         MethodHierarchy,
@@ -208,6 +210,7 @@ pub fn init(cx: &mut gpui_kit::App) {
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-alt-m" } else { "ctrl-alt-m" }, ExtractMethod, Some(CONTEXT)),
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-alt-p" } else { "ctrl-alt-p" }, IntroduceParameter, Some(CONTEXT)),
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-f6" } else { "ctrl-f6" }, ChangeSignature, Some(CONTEXT)),
+        KeyBinding::new(if cfg!(target_os = "macos") { "ctrl-t" } else { "ctrl-alt-shift-t" }, RefactorThis, Some(CONTEXT)),
         KeyBinding::new("ctrl-alt-h", CallHierarchy, Some(CONTEXT)),
         KeyBinding::new("ctrl-h", TypeHierarchy, Some(CONTEXT)),
         // Over the input's own Ctrl+H (Replace, which is Ctrl+R here).
@@ -4499,6 +4502,7 @@ impl Render for FileEditor {
                 cx.emit(FileEditorEvent::MethodHierarchy { text, offset });
             }))
             .on_action(cx.listener(Self::surround_with_action))
+            .on_action(cx.listener(|this, _: &RefactorThis, window, cx| this.refactor_this(window, cx)))
             .on_action(cx.listener(|this, _: &SurroundWithLiveTemplate, window, cx| this.surround_with_live_template(window, cx)))
             .on_action(cx.listener(|this, _: &Generate, window, cx| this.generate(window, cx)))
             .on_action(cx.listener(Self::find_next))

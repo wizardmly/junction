@@ -209,6 +209,11 @@ impl Workspace {
                     editor.update(cx, |e, cx| e.rearrange_code(window, cx));
                 }
             })),
+            ("Refactor This…", "Ctrl+Alt+Shift+T", op(|this, window, cx| {
+                if let Some(editor) = this.editor().cloned() {
+                    editor.update(cx, |e, cx| e.refactor_this(window, cx));
+                }
+            })),
             ("Introduce Variable…", "Ctrl+Alt+V", op(|this, window, cx| {
                 if let Some(editor) = this.editor().cloned() {
                     editor.update(cx, |e, cx| e.introduce(crate::ui::introduce_dialog::Introduce::Variable, window, cx));
