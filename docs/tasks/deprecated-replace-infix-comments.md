@@ -2,11 +2,11 @@
 id: deprecated-replace-infix-comments
 title: "ReplaceWith：中缀调用、类型别名和保留注释"
 features: 编辑器
-status: open
-owner:
-branch:
+status: claimed
+owner: "Claude（项目线程）/ 替 Megan 干活"
+branch: task/deprecated-replace-infix-comments
 pr:
-claimed:
+claimed: 2027-01-01
 files: [src/index/replace_with.rs]
 ---
 
