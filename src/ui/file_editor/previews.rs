@@ -26,7 +26,7 @@ impl FileEditor {
             return;
         }
         let path = self.path.clone();
-        let text = self.text(cx);
+        let text = self.state.read(cx).text().clone();
         let table = index.read(cx).resources.clone();
         let framework = index.read(cx).framework_table();
         let root = index.read(cx).root().map(|r| r.to_path_buf()).unwrap_or_default();
@@ -38,6 +38,7 @@ impl FileEditor {
             }
             let (marks, vectors, folds, text) = cx
                 .background_spawn(async move {
+                    let text = text.to_string();
                     let table = table.read().unwrap();
                     let folds = if fold { crate::usecase::resource_folding::folds(&table, &path, &text) } else { Vec::new() };
                     let marks: Vec<(u32, Preview)> = android_resources::previews(&table, framework.as_deref(), &path, &text)

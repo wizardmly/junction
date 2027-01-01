@@ -28,7 +28,7 @@ pub fn sites_with(path: &str, text: &str, others: &[String]) -> Vec<VersionSite>
     }
     // `buildSrc` constants (`const val coreKtx = "g:a:v"`) are dependency
     // strings too.
-    if (path.starts_with("buildSrc/") || path.contains("/buildSrc/")) && (path.ends_with(".kt") || path.ends_with(".java")) {
+    if is_build_source(path) {
         let mut found: Vec<VersionSite> = versions::script_sites(text).into_iter().filter(|s| !s.plugin).collect();
         let all: Vec<&str> = std::iter::once(text).chain(others.iter().map(String::as_str)).collect();
         found.extend(versions::constant_sites(text, &all));
@@ -36,6 +36,17 @@ pub fn sites_with(path: &str, text: &str, others: &[String]) -> Vec<VersionSite>
         return found;
     }
     Vec::new()
+}
+
+/// Whether `path` is a file [`sites_with`] finds versions in, so a caller
+/// can skip reading the text of any other.
+pub fn has_sites(path: &str) -> bool {
+    let file_name = path.rsplit('/').next().unwrap_or(path);
+    catalog::name_of(file_name).is_some() || catalog::is_build_script(path) || is_build_source(path)
+}
+
+fn is_build_source(path: &str) -> bool {
+    (path.starts_with("buildSrc/") || path.contains("/buildSrc/")) && (path.ends_with(".kt") || path.ends_with(".java"))
 }
 
 /// The versions each module (and whether it's a plugin) has, looked up
@@ -76,6 +87,16 @@ pub fn check(source: &(dyn VersionSource + Sync), text: &str, sites: &[VersionSi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_dependency_files_have_sites() {
+        for path in ["gradle/libs.versions.toml", "app/build.gradle.kts", "build.gradle", "buildSrc/src/main/kotlin/Deps.kt"] {
+            assert!(has_sites(path), "{path}");
+        }
+        for path in ["app/src/main/java/App.kt", "app/src/main/res/values/strings.xml", "notbuildSrc.kt"] {
+            assert!(!has_sites(path), "{path}");
+        }
+    }
 
     struct Fake;
     impl VersionSource for Fake {

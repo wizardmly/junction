@@ -1572,7 +1572,11 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// The string is materialized on each call. See [`Self::text`] for the
     /// [`Rope`] the state owns, which is borrowed and costs nothing to read.
     pub fn value(&self) -> SharedString {
-        SharedString::new(self.text.to_string())
+        // Junction: sized up front; `to_string` grows the buffer as it
+        // goes, copying a long file several times over.
+        let mut value = String::with_capacity(self.text.len());
+        value.extend(self.text.chunks());
+        SharedString::from(value)
     }
 
     /// Return the portion of the value within the input field that

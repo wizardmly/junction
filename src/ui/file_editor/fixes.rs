@@ -880,7 +880,7 @@ impl FileEditor {
             this.update_in(cx, |this, window, cx| {
                 let state = this.state.read(cx);
                 // Moved on, or typed: they're for another place.
-                if state.cursor() != cursor || state.value().len() != version {
+                if state.cursor() != cursor || state.text().len() != version {
                     return;
                 }
                 let mut actions = actions;

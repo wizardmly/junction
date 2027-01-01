@@ -644,7 +644,7 @@ pub struct FileEditor {
     /// Lines before the last edit: breakpoints below it move along.
     line_count: usize,
     /// The text before the last edit, for breakpoints to follow it.
-    breakpoint_text: Option<String>,
+    breakpoint_text: Option<gpui_kit::component::input::Rope>,
     /// Inspections of the text (a newer dependency version in a Gradle file).
     inspection_problems: Vec<crate::domain::diagnostics::Problem>,
     inspections_task: Option<gpui_kit::Task<()>>,
@@ -1309,7 +1309,7 @@ impl FileEditor {
         this.apply_indent(&saved, cx);
         this.line_count = this.state.read(cx).text().lines_len();
         if this.breakpoint_file().is_some() {
-            this.breakpoint_text = Some(this.text(cx));
+            this.breakpoint_text = Some(this.state.read(cx).text().clone());
         }
         this.update_test_marks(false, cx);
         if this.breakpoint_file().is_some() {
@@ -3274,7 +3274,7 @@ impl FileEditor {
     /// Go to Line:Column (Ctrl+G), 1-based.
     pub fn line_count(&self, cx: &gpui_kit::App) -> usize {
         // The line after a final newline counts, as the editor shows it.
-        self.state.read(cx).value().split('\n').count()
+        self.state.read(cx).text().lines_len()
     }
 
     pub fn revision(&self) -> Option<&str> {
