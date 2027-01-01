@@ -768,7 +768,8 @@ Java 的 Introduce Field（Ctrl+Alt+F，macOS ⌘⌥F，2026-12-27）：
 |---|---|
 | Java 文件里 Ctrl+Alt+F、右键 / 菜单 Refactor › Introduce Field…、Find Action；选表达式的方式同上。照 IntelliJ 的默认“Initialize in: current method”：类里（最后一个字段之后，没有字段时第一个成员之前）声明 `private T name;`（静态方法里 `private static`），第一处所在语句前插入 `name = 表达式;`（表达式本身是整条语句时原地改成赋值）；就地改名、多处替换和 Introduce Variable 相同。2026-12-27：名字和方法里的参数、局部变量重名时写成 `this.name`（静态方法写 `类名.name`）；唯一构造函数自己的语句里赋值时字段声明成 `final` | ✅（Linux 实测） |
 | 光标在局部变量的声明名上：这个局部变量变成字段（声明处留 `name = 初值;`，没有初值就删掉声明行） | ✅（Linux 实测） |
-| 没做：“Initialize in” 的字段声明 / 构造函数两个选项、可见性和 Declare final 两个开关、接口里的提示以外的处理 | ❌ |
+| 浮层和对话框里的 “Initialize in:”（2027-01-01，照 IntelliJ 的 `IntroduceFieldPopupPanel`）：current method / field declaration / constructor。初始值用到方法里的局部变量或没有初值的字段时不给 field declaration；用到局部变量或没有初值的非 final 字段、静态方法里、唯一的构造函数里不给 constructor；`this(…)` / `super(…)` 的参数里只能写在声明处。选 constructor 时每个构造函数末尾赋值（以 `this(…)` 开头的除外），没有构造函数就写一个；字段按 IntelliJ 的 `allowFinal` 加 `final`（被赋值过的不加）；记住本次运行里上一次的选择 | ✅（Linux 实测，Windows 需真机验证） |
+| 没做：“Initialize in” 的 setUp 方法（测试类）、可见性选项和 Declare final 开关（IntelliJ 浮层里也没有，对话框里有） | ❌ |
 
 Kotlin 的 Introduce Property（Ctrl+Alt+F，2026-12-27，照 IntelliJ K2 的 `KotlinIntroducePropertyHandler`）：
 

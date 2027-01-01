@@ -15,7 +15,7 @@ use gpui_kit::{Context, InteractiveElement as _, IntoElement, ParentElement as _
 
 use super::FileEditor;
 use crate::domain::imports::ImportStyle;
-use crate::domain::introduce_variable::{Introduced, PropertyKind};
+use crate::domain::introduce_variable::{InitializePlace, Introduced, PropertyKind};
 use crate::theme::ActivePalette as _;
 use crate::ui::introduce_dialog::IntroduceRequest;
 
@@ -34,6 +34,10 @@ pub(super) struct InPlaceIntroduce {
     pub(super) final_option: bool,
     /// Introduce Property's ways to write it; none for the others.
     pub(super) kinds: Vec<PropertyKind>,
+    /// Introduce Field's "Initialize in:" choices, and the one to start
+    /// with.
+    pub(super) places: Vec<InitializePlace>,
+    pub(super) place: InitializePlace,
 }
 
 /// The variable being named: its plan, the text before it was declared,
@@ -45,6 +49,7 @@ pub(super) struct InPlace {
     modifier: bool,
     explicit_type: bool,
     property: PropertyKind,
+    place: InitializePlace,
     /// The suggestion Up / Down last put in.
     selected: usize,
 }
@@ -54,7 +59,8 @@ impl FileEditor {
     /// it in place.
     pub(super) fn introduce_in_place(&mut self, plan: Rc<InPlaceIntroduce>, all: bool, window: &mut Window, cx: &mut Context<Self>) {
         let name = plan.name.clone();
-        let state = InPlace { plan, all, original: self.text(cx), modifier: false, explicit_type: false, property: Default::default(), selected: 0 };
+        let place = plan.place;
+        let state = InPlace { plan, all, original: self.text(cx), modifier: false, explicit_type: false, property: Default::default(), place, selected: 0 };
         self.declare_in_place(state, &name, window, cx);
     }
 
@@ -71,6 +77,7 @@ impl FileEditor {
             visibility: crate::domain::introduce_variable::Visibility::Public,
             move_to: None,
             enum_constant: false,
+            place: state.place,
         };
         let done = match (plan.edit)(&state.original, &request) {
             Ok(done) => done,
@@ -209,6 +216,19 @@ impl FileEditor {
                 })
             }))
         });
+        let places = (state.plan.places.len() > 1).then(|| {
+            let entity = entity.clone();
+            let places = state.plan.places.clone();
+            let chosen = places.iter().position(|p| *p == state.place);
+            v_flex().gap_1().child("Initialize in:").child(RadioGroup::vertical("in-place-place").children(places.iter().map(|p| p.label())).selected_index(chosen).on_change(move |ix: &usize, window, cx| {
+                let place = places[*ix];
+                crate::ui::introduce_dialog::remember_place(place);
+                entity.update(cx, |this, cx| {
+                    this.toggle_in_place(|s| s.place = place, window, cx);
+                    this.focus(window, cx);
+                })
+            }))
+        });
         let option = |id: &'static str, label: &'static str, checked: bool, toggle: fn(&mut InPlace)| {
             let entity = entity.clone();
             Checkbox::new(id).label(label).checked(checked).on_click(move |_, window, cx| {
@@ -224,6 +244,7 @@ impl FileEditor {
             .border_t_1()
             .border_color(palette.border)
             .children(kinds)
+            .children(places)
             .when(kotlin && value, |el| el.child(option("in-place-var", "Declare with var  Alt+V", state.modifier, |s| s.modifier = !s.modifier)))
             .when(kotlin && value && state.plan.typed, |el| el.child(option("in-place-type", "Specify type explicitly  Alt+T", state.explicit_type, |s| s.explicit_type = !s.explicit_type)))
             .when(!kotlin && state.plan.final_option, |el| el.child(option("in-place-final", "Declare final  Alt+F", state.modifier, |s| s.modifier = !s.modifier)));

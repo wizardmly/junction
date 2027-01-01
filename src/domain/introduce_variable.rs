@@ -483,6 +483,62 @@ pub struct FieldPlan {
     pub qualifier: String,
     /// Assigned once, by the only constructor's own body: `final`.
     pub is_final: bool,
+    /// What "Initialize in:" offers for this value.
+    pub places: Vec<InitializePlace>,
+    /// A use it replaces is assigned to: never `final`.
+    pub written: bool,
+    /// The expression is in a constructor.
+    pub in_constructor: bool,
+    /// The other constructors that would assign it (not those that start
+    /// with `this(…)`).
+    pub constructors: Vec<ConstructorSite>,
+    /// The class has no constructor: the head of the one to write.
+    pub default_constructor: Option<DefaultConstructor>,
+}
+
+/// Introduce Field's "Initialize in:" (IntelliJ's `InitializationPlace`,
+/// without its setUp method).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum InitializePlace {
+    #[default]
+    CurrentMethod,
+    FieldDeclaration,
+    Constructor,
+}
+
+impl InitializePlace {
+    pub fn label(self) -> &'static str {
+        match self {
+            InitializePlace::CurrentMethod => "current method",
+            InitializePlace::FieldDeclaration => "field declaration",
+            InitializePlace::Constructor => "constructor",
+        }
+    }
+
+    /// The choice to start with: the last one where it is offered (the
+    /// constructor only when there is one), else the first of these.
+    pub fn default_of(offered: &[InitializePlace], last: Option<InitializePlace>, has_constructor: bool) -> InitializePlace {
+        last.filter(|p| offered.contains(p) && (*p != InitializePlace::Constructor || has_constructor)).or_else(|| offered.first().copied()).unwrap_or_default()
+    }
+}
+
+/// Where a constructor assigns the new field: `before` + `name = value;` +
+/// `after` in place of `range`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConstructorSite {
+    pub range: Range<usize>,
+    pub before: String,
+    pub after: String,
+    /// Its parameters and locals: a field named like one takes `this.`.
+    pub shadowed: Vec<String>,
+}
+
+/// A constructor to write for a class without one: `head` is its
+/// declaration up to the `{`, `unit` the indentation step.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DefaultConstructor {
+    pub head: String,
+    pub unit: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -495,53 +551,100 @@ pub struct LocalToField {
     pub uses: Vec<Range<usize>>,
 }
 
-/// Declares `private [static] T name;` in the class and initializes it
-/// where the expression was (IntelliJ's "Initialize in: current method",
-/// its default): `name = expression;` before the first occurrence's
-/// statement, or in its place when the expression is that statement. A
-/// local variable's declaration becomes the assignment.
-pub fn introduce_field(text: &str, plan: &FieldPlan, all: bool, name: &str) -> Result<Introduced, String> {
+/// Declares `private [static] [final] T name` in the class and initializes
+/// it at `place` (IntelliJ's "Initialize in:"): in the current method
+/// `name = expression;` before the first occurrence's statement, or in its
+/// place when the expression is that statement (a local variable's
+/// declaration becomes the assignment); in the declaration itself; or at
+/// the end of every constructor (one is written for a class without).
+pub fn introduce_field(text: &str, plan: &FieldPlan, all: bool, name: &str, place: InitializePlace) -> Result<Introduced, String> {
     let ty = match (&plan.local, &plan.extraction) {
         (Some(local), _) => local.ty.as_str(),
         (None, Some(e)) => e.java_type.as_deref().ok_or("Cannot perform refactoring without a type")?,
         (None, None) => return Err("Cannot find an expression to introduce".into()),
     };
-    let modifier = match (plan.is_static, plan.is_final) {
-        (true, _) => "static ",
-        (false, true) => "final ",
-        _ => "",
+    let chosen: Vec<&Occurrence> = match &plan.extraction {
+        Some(e) if plan.local.is_none() && all => e.occurrences.iter().collect(),
+        Some(e) if plan.local.is_none() => e.occurrences.get(e.selected).into_iter().collect(),
+        _ => Vec::new(),
     };
+    let value = match &plan.local {
+        Some(local) => local.initialized.as_ref().map(|r| &text[r.clone()]),
+        None => Some(&text[chosen.first().ok_or("Cannot find an expression to introduce")?.range.clone()]),
+    };
+    // Whether the code where the expression is does the initializing.
+    let here = place == InitializePlace::CurrentMethod || place == InitializePlace::Constructor && plan.in_constructor;
+    let written = plan.written && (all || plan.local.is_some());
+    let is_final = !written && (place != InitializePlace::CurrentMethod || plan.is_final);
+    let modifier = format!("{}{}", if plan.is_static { "static " } else { "" }, if is_final { "final " } else { "" });
     let head = format!("{}private {modifier}{ty} ", plan.indent);
-    let blank = if plan.after_field { "" } else { "\n" };
-    let mut edits: Vec<(Range<usize>, String, Option<usize>)> = vec![(plan.insert_at..plan.insert_at, format!("{head}{name};\n{blank}"), Some(head.len()))];
+    let initializer = match value.filter(|_| place == InitializePlace::FieldDeclaration) {
+        Some(value) => format!(" = {value}"),
+        None => String::new(),
+    };
+    // An array literal needs its type spelled out in an assignment.
+    let assigned = match value {
+        Some(v) if v.starts_with('{') => format!(" = new {ty}{v};"),
+        Some(v) => format!(" = {v};"),
+        None => String::new(),
+    };
+    let qualifier = plan.shadowed.iter().any(|s| s == name).then_some(plan.qualifier.as_str());
+    let mut edits: Vec<(Range<usize>, String, Option<usize>)> = vec![(plan.insert_at..plan.insert_at, format!("{head}{name}{initializer};\n"), Some(head.len()))];
+    if place == InitializePlace::Constructor && value.is_some() {
+        if let Some(constructor) = &plan.default_constructor {
+            let (indent, unit) = (&plan.indent, &constructor.unit);
+            edits.push((plan.insert_at..plan.insert_at, format!("\n{indent}{} {{\n{indent}{unit}", constructor.head), None));
+            edits.push((plan.insert_at..plan.insert_at, name.to_owned(), None));
+            edits.push((plan.insert_at..plan.insert_at, format!("{assigned}\n{indent}}}\n"), None));
+        }
+        for site in &plan.constructors {
+            let q = site.shadowed.iter().any(|s| s == name).then_some(plan.qualifier.as_str()).unwrap_or_default();
+            edits.push((site.range.clone(), format!("{}{q}", site.before), None));
+            edits.push((site.range.end..site.range.end, name.to_owned(), None));
+            edits.push((site.range.end..site.range.end, format!("{assigned}{}", site.after), None));
+        }
+    }
+    // A class without fields gets a blank line after what was added.
+    if !plan.after_field {
+        edits.push((plan.insert_at..plan.insert_at, "\n".to_owned(), None));
+    }
     let line_start = |at: usize| text[..at].rfind('\n').map_or(0, |i| i + 1);
+    // A statement with its line, when it stands alone on it.
+    let removed = |statement: &Range<usize>| {
+        let start = line_start(statement.start);
+        let end = text[statement.end..].find('\n').map_or(text.len(), |i| statement.end + i + 1);
+        let alone = text[start..statement.start].trim().is_empty() && text[statement.end..end].trim().is_empty();
+        if alone { start..end } else { statement.clone() }
+    };
     if let Some(local) = &plan.local {
         let at = local.declaration.start;
-        match &local.initialized {
+        match value.filter(|_| here) {
             Some(value) => {
                 edits.push((at..at, name.to_owned(), None));
                 // `int[] a = {1}` needs its type spelled out in an assignment.
-                let value = &text[value.clone()];
                 let array = if value.starts_with('{') { format!("new {ty}") } else { String::new() };
                 edits.push((local.declaration.clone(), format!(" = {array}{value};"), None));
             }
-            None => {
-                // The declaration's line goes.
-                let start = line_start(at);
-                let end = text[local.declaration.end..].find('\n').map_or(text.len(), |i| local.declaration.end + i + 1);
-                let alone = text[start..at].trim().is_empty() && text[local.declaration.end..end].trim().is_empty();
-                edits.push((if alone { start..end } else { local.declaration.clone() }, String::new(), None));
-            }
+            None => edits.push((removed(&local.declaration), String::new(), None)),
         }
         edits.extend(local.uses.iter().map(|r| (r.clone(), name.to_owned(), None)));
         return Ok(apply_edits(text, edits, name));
     }
-    let extraction = plan.extraction.as_ref().ok_or("Cannot find an expression to introduce")?;
-    let chosen: Vec<&Occurrence> = if all { extraction.occurrences.iter().collect() } else { extraction.occurrences.get(extraction.selected).into_iter().collect() };
     let first = *chosen.first().ok_or("Cannot find an expression to introduce")?;
-    let assigned = format!(" = {};", &text[first.range.clone()]);
-    let qualifier = plan.shadowed.iter().any(|s| s == name).then_some(plan.qualifier.as_str());
     let qualify = |edits: &mut Vec<(Range<usize>, String, Option<usize>)>, at: usize| edits.extend(qualifier.map(|q| (at..at, q.to_owned(), None)));
+    if !here {
+        // Initialized elsewhere: a statement that was only the value goes.
+        for o in &chosen {
+            if o.whole {
+                edits.push((removed(&o.statement), String::new(), None));
+            } else {
+                qualify(&mut edits, o.range.start);
+                edits.push((o.range.clone(), name.to_owned(), None));
+            }
+        }
+        return Ok(apply_edits(text, edits, name));
+    }
+    let assigned = format!(" = {};", &text[first.range.clone()]);
     if first.whole {
         let at = first.statement.start;
         qualify(&mut edits, at);

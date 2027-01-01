@@ -2822,6 +2822,9 @@ impl FileEditor {
         // The classes a type found through declarations needs imported.
         let mut imports: Vec<String> = Vec::new();
         let mut kinds = Vec::new();
+        // Introduce Field's "Initialize in:", and whether there is a
+        // constructor to pick it by.
+        let (mut places, mut has_constructor) = (Vec::new(), false);
         let (suggestions, occurrences, has_type, edit): (Vec<String>, usize, bool, Edit) = match kind {
             Introduce::Variable => match crate::index::introduce::extraction(lang, &text, range.clone()) {
                 Err(message) => return fail(message, window, cx),
@@ -2898,17 +2901,20 @@ impl FileEditor {
                         }
                         (None, None) => return,
                     };
-                    (suggestions, occurrences, has_type, Box::new(move |text, r| introduce_field(text, &plan, r.all, &r.name)))
+                    places = plan.places.clone();
+                    has_constructor = plan.default_constructor.is_none();
+                    (suggestions, occurrences, has_type, Box::new(move |text, r| introduce_field(text, &plan, r.all, &r.name, r.place)))
                 }
             },
         };
         if style == ImportStyle::Java && !has_type {
             return fail("Cannot perform refactoring without a type".into(), window, cx);
         }
+        let place = crate::domain::introduce_variable::InitializePlace::default_of(&places, crate::ui::introduce_dialog::last_place(), has_constructor);
         // In the editor (IntelliJ's default): the first name, renamed in place.
         if kind == Introduce::Property || kind != Introduce::Constant && crate::settings::Settings::get(cx).diff.refactor_in_editor {
             let Some(name) = suggestions.first().cloned() else { return };
-            let plan = Rc::new(in_place::InPlaceIntroduce { edit, name, suggestions: suggestions.clone(), imports, style, typed, occurrences, final_option: kind == Introduce::Variable, kinds });
+            let plan = Rc::new(in_place::InPlaceIntroduce { edit, name, suggestions: suggestions.clone(), imports, style, typed, occurrences, final_option: kind == Introduce::Variable, kinds, places, place });
             if occurrences < 2 {
                 return self.introduce_in_place(plan, false, window, cx);
             }
@@ -2929,7 +2935,7 @@ impl FileEditor {
                 }
             }) as crate::ui::introduce_dialog::EnumCheck)
         });
-        crate::ui::introduce_dialog::open(kind, style, suggestions, occurrences, typed, visibility, can_move, enum_check, move |request, window, cx| {
+        crate::ui::introduce_dialog::open(kind, style, suggestions, occurrences, typed, visibility, can_move, enum_check, places, place, move |request, window, cx| {
             editor
                 .update(cx, |this, cx| {
                     if let Some(plan) = movable.as_ref().filter(|_| request.move_to.is_some() || request.enum_constant) {
