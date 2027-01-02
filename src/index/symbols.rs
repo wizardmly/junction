@@ -600,14 +600,17 @@ fn kotlin_reread(text: &str, tree: &Tree) -> Option<Tree> {
     let mut bytes = text.as_bytes().to_vec();
     let mut parser = Parser::new();
     parser.set_language(&Lang::Kotlin.grammar()).ok()?;
-    let mut reread = None;
+    let mut reread: Option<Tree> = None;
     for _ in 0..REREAD_ROUNDS {
-        for (span, with) in edits {
+        for (span, with) in &edits {
             // Rows hold too.
             bytes[span.clone()].iter_mut().filter(|b| **b != b'\n').for_each(|b| *b = b' ');
             bytes[span.start..span.start + with.len()].copy_from_slice(with.as_bytes());
         }
-        let tree = parser.parse(&bytes, None)?;
+        // From the tree before: only what was blanked is read again, where
+        // a big file takes hundreds of milliseconds from scratch.
+        let old = edited_in_place(reread.as_ref().unwrap_or(tree), &bytes, edits.into_iter().map(|(span, _)| span).collect());
+        let tree = parser.parse(&bytes, Some(&old))?;
         edits = misreadings(std::str::from_utf8(&bytes).ok()?, tree.root_node());
         reread = Some(tree);
         if edits.is_empty() {
@@ -620,6 +623,29 @@ fn kotlin_reread(text: &str, tree: &Tree) -> Option<Tree> {
         }
     }
     reread
+}
+
+/// A copy of `tree` told that the bytes of `spans` changed. Nothing moved:
+/// `bytes`, what they are now, has its line breaks where they were.
+fn edited_in_place(tree: &Tree, bytes: &[u8], mut spans: Vec<std::ops::Range<usize>>) -> Tree {
+    let mut tree = tree.clone();
+    spans.sort_by_key(|span| span.start);
+    // The row of `at` and where its line starts, counted on from the last.
+    let (mut at, mut row, mut line) = (0, 0, 0);
+    let mut point = |to: usize| {
+        for (i, byte) in bytes.iter().enumerate().take(to).skip(at) {
+            if *byte == b'\n' {
+                (row, line) = (row + 1, i + 1);
+            }
+        }
+        at = at.max(to);
+        tree_sitter::Point { row, column: to.saturating_sub(line) }
+    };
+    for span in spans {
+        let (start_position, end_position) = (point(span.start), point(span.end));
+        tree.edit(&tree_sitter::InputEdit { start_byte: span.start, old_end_byte: span.end, new_end_byte: span.end, start_position, old_end_position: end_position, new_end_position: end_position });
+    }
+    tree
 }
 
 /// What to change for [kotlin_reread]: byte ranges and what to write there,
@@ -643,19 +669,20 @@ fn misreadings(text: &str, root: Node) -> Vec<(std::ops::Range<usize>, &'static 
 /// The grammar reads the body as the delegate's trailing lambda, losing the
 /// class's members and the declarations after it.
 fn delegations_before_bodies(text: &str, root: Node) -> Vec<std::ops::Range<usize>> {
-    let mut out = Vec::new();
-    let mut stack = vec![root];
-    while let Some(node) = stack.pop() {
-        let mut cursor = node.walk();
-        if node.kind() == "explicit_delegation" {
-            if let Some(by) = node.children(&mut cursor).find(|c| c.kind() == "by")
-                && let Some(body) = body_after_delegate(text.as_bytes(), by.end_byte())
-            {
-                out.push(by.start_byte()..text[..body].trim_end().len());
-            }
+    let mut out: Vec<std::ops::Range<usize>> = Vec::new();
+    // Each `by` is looked up: walking the whole tree costs a big file tens
+    // of milliseconds at every change.
+    for (at, _) in text.match_indices("by") {
+        // Inside one already taken.
+        if out.last().is_some_and(|taken| at < taken.end) {
             continue;
         }
-        stack.extend(node.children(&mut cursor));
+        let Some(by) = root.descendant_for_byte_range(at, at + 2).filter(|n| n.kind() == "by" && n.start_byte() == at) else { continue };
+        if by.parent().is_some_and(|p| p.kind() == "explicit_delegation")
+            && let Some(body) = body_after_delegate(text.as_bytes(), by.end_byte())
+        {
+            out.push(at..text[..body].trim_end().len());
+        }
     }
     out
 }
@@ -2081,6 +2108,32 @@ mod tests {
             assert!(declared.symbols[0].supers.iter().any(|s| s == "Item"), "{header}");
             assert!(!declared.symbols[0].supers.iter().any(|s| s == "dismiss"), "{header}");
         }
+    }
+
+    #[test]
+    fn a_reread_reads_like_a_parse_from_scratch() {
+        let one = "internal data object D{i} {\n    val gap = Gap()\n}\n\nclass L{i} : Item by adapter() {\n    override fun onClick() {}\n}\n\nfun f{i}() {\n    val context = create(project)\n    (tool as Inspection).level = level\n}\n\n";
+        let text: String = (0..40).map(|i| one.replace("{i}", &i.to_string())).collect();
+        let mut parser = Parser::new();
+        parser.set_language(&Lang::Kotlin.grammar()).unwrap();
+        let first = parser.parse(&text, None).unwrap();
+        let reread = kotlin_reread(&text, &first).unwrap();
+        // The same rounds, each from scratch.
+        let mut bytes = text.clone().into_bytes();
+        let mut scratch = first;
+        for _ in 0..REREAD_ROUNDS {
+            let edits = misreadings(std::str::from_utf8(&bytes).unwrap(), scratch.root_node());
+            if edits.is_empty() {
+                break;
+            }
+            for (span, with) in edits {
+                bytes[span.clone()].iter_mut().filter(|b| **b != b'\n').for_each(|b| *b = b' ');
+                bytes[span.start..span.start + with.len()].copy_from_slice(with.as_bytes());
+            }
+            scratch = parser.parse(&bytes, None).unwrap();
+        }
+        assert!(!reread.root_node().has_error());
+        assert_eq!(reread.root_node().to_sexp(), scratch.root_node().to_sexp());
     }
 
     #[test]
