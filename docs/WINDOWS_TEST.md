@@ -55,6 +55,7 @@ Wine 有几个接口只是空壳，GPUI 启动就会退出：DirectWrite 按字�
 ### Wine 上测不了、要看 CI 或真机的
 
 - Mica 半透明背景、窗口的最小化 / 最大化 / 关闭按钮图标（Segoe Fluent Icons 字体）、任务栏、字体的真实样子；
+- 编辑器右键菜单的深色（它是系统原生菜单，深色靠 Windows 的 uxtheme，Wine 里是白底）；
 - PowerShell（Wine 没有，终端里是 cmd）；终端改大小后，里面的程序看到的仍是原来的大小；
 - 连手机的功能（adb、Device Manager、Running Devices）、DPAPI 和系统凭据、输入法；
 - MSVC 编译出来的正式版：Wine 里跑的是 GNU 工具链编译的。
