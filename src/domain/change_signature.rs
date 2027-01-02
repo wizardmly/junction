@@ -4,7 +4,7 @@
 //! declaration, the parameters' uses in the body and every call follow.
 //! The analysis is `index::change_signature`.
 
-use super::keep_comments::{join_items, Comments};
+use super::keep_comments::{join_items, line_comment_at_end, Comments};
 use std::ops::Range;
 
 use crate::domain::imports::ImportStyle;
@@ -184,20 +184,33 @@ fn render_param(style: ImportStyle, old: Option<&Param>, p: &NewParam) -> String
 }
 
 /// The declaration's text: what `(…)` holds (one line, or one per line
-/// when it was so).
-pub fn parameter_list(style: ImportStyle, signature: &Signature, request: &SignatureRequest, original: &str) -> String {
+/// when it was so, with `(` and `)` sharing a line as they did);
+/// `own_indent` is the declaration line's.
+pub fn parameter_list(style: ImportStyle, signature: &Signature, request: &SignatureRequest, original: &str, own_indent: &str) -> String {
     let rendered: Vec<String> = request.params.iter().map(|p| render_param(style, p.old.and_then(|i| signature.params.get(i)), p)).collect();
     let comments: Vec<Comments> = request.params.iter().map(|p| p.old.and_then(|i| signature.params.get(i)).map(|old| old.comments.clone()).unwrap_or_default()).collect();
     let commented = comments.iter().any(|c| *c != Comments::default());
     // Kept on separate lines when they were.
     if original.contains('\n') && !rendered.is_empty() {
         let indent = original.lines().nth(1).map(|l| l.len() - l.trim_start().len()).unwrap_or(4);
-        let close_indent = original.lines().last().filter(|l| l.trim().is_empty()).map(|l| l.len()).unwrap_or(0);
+        let close_line = original.rsplit('\n').next().filter(|l| l.trim().is_empty());
+        let close = close_line.unwrap_or(own_indent);
         let pad = " ".repeat(indent);
         // A comment after the last `,` is not part of what ends the list.
         let trailing = original.trim_end().ends_with(',') || signature.params.last().is_some_and(|p| original.rfind(&p.text).is_some_and(|at| original[at + p.text.len()..].trim_start().starts_with(',')));
         let items: Vec<(String, Comments)> = rendered.into_iter().zip(comments).collect();
-        return join_items(&items, Some((&pad, &" ".repeat(close_indent))), trailing, "");
+        let mut out = join_items(&items, Some((&pad, close)), trailing, "");
+        if !original.trim_start_matches([' ', '\t', '\r']).starts_with('\n') {
+            out = out.strip_prefix(&format!("\n{pad}")).map(str::to_owned).unwrap_or(out);
+        }
+        // `)` stays after the last parameter, unless a `// …` is there.
+        if close_line.is_none()
+            && let Some(inside) = out.strip_suffix(&format!("\n{close}"))
+            && line_comment_at_end(inside).is_none()
+        {
+            out = inside.to_owned();
+        }
+        return out;
     }
     if commented {
         return join_items(&rendered.into_iter().zip(comments).collect::<Vec<_>>(), None, false, "");
@@ -288,7 +301,9 @@ pub fn edits(style: ImportStyle, text: &str, signature: &Signature, calls: &[Cal
         out.push((signature.name_range.clone(), request.name.clone()));
     }
     let original = &text[signature.params_range.clone()];
-    out.push((signature.params_range.clone(), parameter_list(style, signature, request, original)));
+    let line = text[..signature.params_range.start].rsplit('\n').next().unwrap_or_default();
+    let own_indent = &line[..line.len() - line.trim_start().len()];
+    out.push((signature.params_range.clone(), parameter_list(style, signature, request, original, own_indent)));
     // The return type.
     let ty = request.return_type.trim();
     if !signature.constructor && ty != signature.return_type {
@@ -609,7 +624,15 @@ mod tests {
     fn keeps_parameters_on_their_lines() {
         let (_, s) = kotlin();
         let request = SignatureRequest::of(&s);
-        let list = parameter_list(ImportStyle::Kotlin, &s, &request, "\n    price: Double,\n    count: Int = 1,\n");
+        let list = parameter_list(ImportStyle::Kotlin, &s, &request, "\n    price: Double,\n    count: Int = 1,\n", "");
         assert_eq!(list, "\n    price: Double,\n    count: Int = 1,\n");
+        // `(a,` and `b)` share their lines: they still do.
+        let list = parameter_list(ImportStyle::Kotlin, &s, &request, "price: Double,\n          count: Int = 1", "    ");
+        assert_eq!(list, "price: Double,\n          count: Int = 1");
+        // A `// …` after the last one: `)` goes below, at the declaration.
+        let mut commented = s.clone();
+        commented.params[1].comments.after = vec!["// c".into()];
+        let list = parameter_list(ImportStyle::Kotlin, &commented, &request, "price: Double,\n          count: Int = 1", "    ");
+        assert_eq!(list, "price: Double,\n          count: Int = 1 // c\n    ");
     }
 }
