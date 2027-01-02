@@ -15,13 +15,13 @@ use gpui_kit::component::{
     Icon,
     button::{Button, ButtonVariants as _},
     h_flex,
-    menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem},
+    menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem},
     v_flex,
 };
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla, InteractiveElement as _, IntoElement,
-    KeyDownEvent, ParentElement as _, Render, ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, UniformListScrollHandle, Window, div, prelude::FluentBuilder as _, px, uniform_list,
+    App, AppContext as _, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Hsla, InteractiveElement as _, IntoElement,
+    KeyDownEvent, ParentElement as _, Pixels, Point, Render, ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, UniformListScrollHandle, Window, anchored, deferred, div, point, prelude::FluentBuilder as _, px, uniform_list,
 };
 
 use crate::domain::android_view::{ViewKind, ViewNode, android_tree};
@@ -200,6 +200,8 @@ pub struct ProjectView {
     changed_dirs: Rc<HashSet<String>>,
     /// Speed search: the typed text while the popup is shown.
     search: Option<String>,
+    /// The New menu opened by its shortcut, and where.
+    new_popup: Option<(Entity<PopupMenu>, Point<Pixels>, Subscription)>,
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
     root_dir: Option<PathBuf>,
@@ -326,6 +328,7 @@ impl ProjectView {
             status: Rc::default(),
             changed_dirs: Rc::default(),
             search: None,
+            new_popup: None,
             focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
             root_dir: None,
@@ -1195,6 +1198,35 @@ impl ProjectView {
         self.target(&row, cx)
     }
 
+    /// IntelliJ's NewElement (Alt+Insert, macOS ⌘N): the New menu under the
+    /// selected row.
+    fn open_new_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(target) = self.new_target(cx) else { return };
+        let menu = PopupMenu::build(window, cx, |menu, window, cx| {
+            // The first item, past the title.
+            crate::ui::diff_view::preselect(1, window, cx);
+            crate::ui::file_menus::new_menu(menu.label("New"), &target)
+        });
+        let ix = self.selected_ix().unwrap_or(0);
+        let at = {
+            let state = self.scroll.0.borrow();
+            let (bounds, offset) = (state.base_handle.bounds(), state.base_handle.offset());
+            let depth = self.rows.get(ix).map_or(0, |r| r.depth);
+            point(bounds.origin.x + px(24. + depth as f32 * 16.), bounds.origin.y + offset.y + px((ix + 1) as f32 * row_height()))
+        };
+        let dismissed = cx.subscribe_in(&menu, window, |this, menu, _: &DismissEvent, window, cx| {
+            // Esc goes back to the tree; an item's dialog keeps its focus.
+            if menu.focus_handle(cx).contains_focused(window, cx) {
+                window.focus(&this.focus, cx);
+            }
+            this.new_popup = None;
+            cx.notify();
+        });
+        window.focus(&menu.focus_handle(cx), cx);
+        self.new_popup = Some((menu, at, dismissed));
+        cx.notify();
+    }
+
     // ---- Speed search ----------------------------------------------------
 
     fn matches(&self, row: &Row) -> bool {
@@ -1220,6 +1252,17 @@ impl ProjectView {
         let m = k.modifiers;
         let ix = self.selected_ix();
         let row = ix.and_then(|ix| self.rows.get(ix).cloned());
+        // The popup's keys are its own.
+        if self.new_popup.is_some() {
+            return;
+        }
+        let new_element = if cfg!(target_os = "macos") { m.platform && !m.alt && !m.control && k.key == "n" } else { m.alt && !m.control && k.key == "insert" };
+        if new_element && !m.shift {
+            self.search = None;
+            self.open_new_popup(window, cx);
+            cx.stop_propagation();
+            return;
+        }
         if (m.control || m.platform) && !m.alt && !m.shift && k.key == "f" {
             self.search.get_or_insert_with(String::new);
             cx.notify();
@@ -1788,6 +1831,9 @@ impl Render for ProjectView {
                     .flex_1()
                     .min_h_0()
                     .child(list)
+                    .when_some(self.new_popup.as_ref(), |el, (menu, at, _)| {
+                        el.child(deferred(anchored().position(*at).snap_to_window_with_margin(px(8.)).child(menu.clone())).with_priority(1))
+                    })
                     .when_some(self.search.clone(), |el, q| {
                         let found = q.is_empty() || self.rows.iter().any(|r| self.matches(r));
                         el.child(
