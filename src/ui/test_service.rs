@@ -57,8 +57,8 @@ pub struct TestRun {
     /// Gradle's other output, for the root's console.
     pub lines: Vec<SharedString>,
     /// All of it as it arrived, the tests' own and their failures too: what
-    /// a debugger's console shows.
-    pub log: Vec<SharedString>,
+    /// a debugger's console shows, each with whether it is printed in red.
+    pub log: Vec<(SharedString, bool)>,
     pub running: bool,
     pub started: Instant,
     pub took: Option<Duration>,
@@ -72,11 +72,12 @@ enum Message {
     Line(String),
 }
 
-/// The console lines of `event`: a test's output, a failure's stack.
-fn logged(event: &TestEvent) -> Vec<SharedString> {
+/// The console lines of `event`: a test's output, a failure's stack; red for
+/// what came on stderr and for the failure.
+fn logged(event: &TestEvent) -> Vec<(SharedString, bool)> {
     match event {
-        TestEvent::Output { line, .. } => vec![line.text.clone().into()],
-        TestEvent::Finished { failure: Some(failure), .. } => failure.lines().map(|l| l.to_owned().into()).collect(),
+        TestEvent::Output { line, .. } => vec![(line.text.clone().into(), line.stderr)],
+        TestEvent::Finished { failure: Some(failure), .. } => failure.lines().map(|l| (l.to_owned().into(), true)).collect(),
         _ => Vec::new(),
     }
 }
@@ -368,7 +369,7 @@ impl TestService {
         self.run = Some(TestRun {
             name: launch.request.name.clone(),
             results: TestResults::default(),
-            log: vec![first.clone().into()],
+            log: vec![(first.clone().into(), false)],
             lines: vec![first.into()],
             running: true,
             started: Instant::now(),
@@ -428,7 +429,7 @@ impl TestService {
                         }
                         Message::Line(line) => {
                             let line = SharedString::from(line);
-                            run.log.push(line.clone());
+                            run.log.push((line.clone(), false));
                             run.lines.push(line);
                         }
                     }
@@ -514,9 +515,9 @@ mod tests {
     #[test]
     fn logs_output_and_failures() {
         let line = testing::OutputLine { text: "hello".into(), stderr: false };
-        assert_eq!(logged(&TestEvent::Output { class: "A".into(), id: None, line }), ["hello"]);
+        assert_eq!(logged(&TestEvent::Output { class: "A".into(), id: None, line }), [("hello".into(), false)]);
         let finished = TestEvent::Finished { class: "A".into(), name: "t".into(), id: "t".into(), outcome: Outcome::Failed, duration_ms: 1, failure: Some("java.lang.AssertionError\n\tat A.t(A.kt:3)".into()), comparison: None };
-        assert_eq!(logged(&finished), ["java.lang.AssertionError", "\tat A.t(A.kt:3)"]);
+        assert_eq!(logged(&finished), [("java.lang.AssertionError".into(), true), ("\tat A.t(A.kt:3)".into(), true)]);
         assert!(logged(&TestEvent::Started { class: "A".into(), name: "t".into(), id: "t".into() }).is_empty());
     }
 }

@@ -797,7 +797,12 @@ impl DebugService {
                 return;
             }
             copied += fresh.len();
-            session.console.extend(fresh.iter().cloned());
+            for (line, red) in fresh {
+                if *red {
+                    session.console_errors.insert(session.console.len());
+                }
+                session.console.push(line.clone());
+            }
             cx.notify();
         };
         copy(self, tests.clone(), cx);
