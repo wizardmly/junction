@@ -25,6 +25,19 @@ $bitmap = New-Object Drawing.Bitmap $screen.Width, $screen.Height
 $graphics = [Drawing.Graphics]::FromImage($bitmap)
 $graphics.CopyFromScreen($screen.Location, [Drawing.Point]::Empty, $screen.Size)
 $bitmap.Save((Join-Path (Resolve-Path $Out) "smoke.png"))
+# Also in the log: agents can read logs, but not the host artifacts are on
+# (`tools/windows/win.sh ci-shot` takes it out).
+$codec = [Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object MimeType -eq "image/jpeg"
+$quality = New-Object Drawing.Imaging.EncoderParameters 1
+$quality.Param[0] = New-Object Drawing.Imaging.EncoderParameter ([Drawing.Imaging.Encoder]::Quality), 80L
+$stream = New-Object IO.MemoryStream
+$bitmap.Save($stream, $codec, $quality)
+$text = [Convert]::ToBase64String($stream.ToArray())
+Write-Host "::group::Screenshot (JPEG, base64)"
+for ($i = 0; $i -lt $text.Length; $i += 4000) {
+    Write-Host ("SHOT:" + $text.Substring($i, [Math]::Min(4000, $text.Length - $i)))
+}
+Write-Host "::endgroup::"
 
 Get-ChildItem "$env:APPDATA/Junction/*.log" -ErrorAction SilentlyContinue | ForEach-Object {
     Copy-Item $_ $Out

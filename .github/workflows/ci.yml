@@ -74,6 +74,14 @@ jobs:
           git config --global user.email ci@example.com
           cargo test --release 2>&1 | tee test.log
           grep -E '^test result' test.log | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # Apart from the tests, so the two builds don't wait for each other.
+  windows-app:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
       - name: Build
         run: cargo build --release
       - name: Start the app and take a screenshot

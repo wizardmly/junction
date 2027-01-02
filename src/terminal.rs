@@ -56,10 +56,12 @@ pub struct ShellChoice {
 }
 
 /// The shell a new tab runs, as Android Studio picks it: PowerShell on
-/// Windows, the login shell ($SHELL) elsewhere.
+/// Windows (the command prompt where that was removed), the login shell
+/// ($SHELL) elsewhere.
 pub fn default_shell() -> ShellChoice {
     if cfg!(windows) {
-        ShellChoice { name: "Local".into(), program: "powershell.exe".into(), args: Vec::new() }
+        let program = if which("powershell.exe").is_some() { "powershell.exe" } else { "cmd.exe" };
+        ShellChoice { name: "Local".into(), program: program.into(), args: Vec::new() }
     } else {
         let program = std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/sh".into());
         // macOS terminals start login shells, so the profile runs as in Terminal.app.
