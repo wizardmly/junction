@@ -2,7 +2,7 @@
 id: windows-test-env
 title: 在云端对 Windows 版做实测和回归
 features: 第 1 节
-status: claimed
+status: done
 owner: Claude / Megan
 branch: claude/project-thread-xyryc3
 pr: 951
