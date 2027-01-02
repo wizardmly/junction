@@ -26,8 +26,13 @@ pub fn unused_declarations(lang: Lang, text: &str) -> Vec<Unused> {
     let Some(tree) = super::symbols::parse(lang, text) else { return Vec::new() };
     let mut declared = Vec::new();
     let mut comments = Vec::new();
-    let mut stack = vec![tree.root_node()];
-    while let Some(node) = stack.pop() {
+    // The nodes around the one walked, the root first: `Node::parent` looks
+    // for them from the root every time.
+    let mut around: Vec<Node> = Vec::new();
+    let noinspection = text.contains("noinspection");
+    let mut stack = vec![(tree.root_node(), 0)];
+    while let Some((node, depth)) = stack.pop() {
+        around.truncate(depth);
         match node.kind() {
             "line_comment" | "multiline_comment" | "block_comment" => {
                 comments.push(node.byte_range());
@@ -37,13 +42,15 @@ pub fn unused_declarations(lang: Lang, text: &str) -> Vec<Unused> {
             "file_annotation" if suppresses(&text[node.byte_range()]) => return Vec::new(),
             _ => {}
         }
+        let file = File { text, around: &around, noinspection };
         if lang == Lang::Kotlin {
-            kotlin(node, text, &mut declared);
+            kotlin(node, &file, &mut declared);
         } else {
-            java(node, text, &mut declared);
+            java(node, &file, &mut declared);
         }
+        around.push(node);
         let mut cursor = node.walk();
-        stack.extend(node.children(&mut cursor));
+        stack.extend(node.children(&mut cursor).map(|child| (child, depth + 1)));
     }
     if declared.is_empty() {
         return Vec::new();
@@ -105,23 +112,40 @@ fn annotated(node: Node) -> bool {
 
 /// Whether `node` or what it is in suppresses the warning: an annotation,
 /// or `//noinspection unused` above it.
-fn suppressed(node: Node, text: &str) -> bool {
-    std::iter::successors(Some(node), |n| n.parent()).any(|n| {
-        suppresses(modifiers_text(n, text))
-            || n.prev_named_sibling().is_some_and(|s| s.kind().ends_with("comment") && text[s.byte_range()].contains("noinspection") && text[s.byte_range()].to_lowercase().contains("unused"))
-    })
+/// What the walk knows where it stands.
+struct File<'a, 't> {
+    text: &'a str,
+    around: &'a [Node<'t>],
+    /// Whether any comment can suppress the inspection.
+    noinspection: bool,
 }
 
-fn declare(out: &mut Vec<Declared>, text: &str, at: Node, name: Node, scope: Node, message: impl FnOnce(&str) -> String) {
+impl<'t> File<'_, 't> {
+    fn parent(&self) -> Option<Node<'t>> {
+        self.around.last().copied()
+    }
+
+    fn suppressed(&self, node: Node) -> bool {
+        let text = self.text;
+        std::iter::once(node).chain(self.around.iter().rev().copied()).any(|n| {
+            suppresses(modifiers_text(n, text))
+                || self.noinspection && n.prev_named_sibling().is_some_and(|s| s.kind().ends_with("comment") && text[s.byte_range()].contains("noinspection") && text[s.byte_range()].to_lowercase().contains("unused"))
+        })
+    }
+}
+
+fn declare(out: &mut Vec<Declared>, file: &File, at: Node, name: Node, scope: Node, message: impl FnOnce(&str) -> String) {
+    let text = file.text;
     let word = &text[name.byte_range()];
-    if word.is_empty() || word == "_" || word.starts_with('`') || suppressed(at, text) {
+    if word.is_empty() || word == "_" || word.starts_with('`') || file.suppressed(at) {
         return;
     }
     out.push(Declared { unused: Unused { name: name.byte_range(), message: message(word) }, scope: scope.byte_range() });
 }
 
-fn kotlin(node: Node, text: &str, out: &mut Vec<Declared>) {
-    let Some(file) = std::iter::successors(Some(node), |n| n.parent()).last() else { return };
+fn kotlin(node: Node, at: &File, out: &mut Vec<Declared>) {
+    let text = at.text;
+    let file = at.around.first().copied().unwrap_or(node);
     // What the language or a tool calls without writing its name.
     let called = ["operator", "override", "actual", "expect", "external"];
     match node.kind() {
@@ -129,14 +153,15 @@ fn kotlin(node: Node, text: &str, out: &mut Vec<Declared>) {
             let Some(name) = child(node, "simple_identifier") else { return };
             // An entry point, and what serialization calls.
             if !["main", "readResolve", "writeReplace", "readObject", "writeObject"].contains(&&text[name.byte_range()]) {
-                declare(out, text, node, name, file, |n| format!("Function \"{n}\" is never used"));
+                declare(out, at, node, name, file, |n| format!("Function \"{n}\" is never used"));
             }
         }
         "property_declaration" => {
             if annotated(node) || has_modifier(node, text, &called) {
                 return;
             }
-            let local = node.parent().filter(|p| p.kind() == "statements" && p.parent().is_some_and(|g| g.kind() != "source_file"));
+            let above = |n: usize| at.around.len().checked_sub(n).map(|i| at.around[i]);
+            let local = at.parent().filter(|p| p.kind() == "statements" && above(2).is_some_and(|g| g.kind() != "source_file"));
             if let Some(block) = local {
                 // Its delegate is called to read and write it.
                 if child(node, "property_delegate").is_some() {
@@ -150,49 +175,49 @@ fn kotlin(node: Node, text: &str, out: &mut Vec<Declared>) {
                     None => child(node, "variable_declaration").into_iter().collect(),
                 };
                 // A `do`'s variable is seen by its `while`.
-                let scope = std::iter::successors(block.parent(), |p| p.parent()).take(2).find(|p| p.kind() == "do_while_statement").unwrap_or(block);
+                let scope = [above(2), above(3)].into_iter().flatten().find(|p| p.kind() == "do_while_statement").unwrap_or(block);
                 for name in entries.into_iter().filter_map(|e| child(e, "simple_identifier")) {
-                    declare(out, text, node, name, scope, |_| "Unused variable".to_owned());
+                    declare(out, at, node, name, scope, |_| "Unused variable".to_owned());
                 }
             } else if has_modifier(node, text, &["private"]) {
                 let Some(name) = child(node, "variable_declaration").and_then(|v| child(v, "simple_identifier")) else { return };
                 if &text[name.byte_range()] == "serialVersionUID" {
                     return;
                 }
-                declare(out, text, node, name, file, |n| format!("Property \"{n}\" is never used"));
+                declare(out, at, node, name, file, |n| format!("Property \"{n}\" is never used"));
             }
         }
         _ => {}
     }
 }
 
-fn java(node: Node, text: &str, out: &mut Vec<Declared>) {
-    let declarators = |node: Node<'_>| -> Vec<Range<usize>> {
+fn java<'t>(node: Node<'t>, at: &File<'_, 't>, out: &mut Vec<Declared>) {
+    let text = at.text;
+    let declarators = |node: Node<'t>| -> Vec<Node<'t>> {
         let mut cursor = node.walk();
-        node.children_by_field_name("declarator", &mut cursor).filter_map(|d| d.child_by_field_name("name")).map(|n| n.byte_range()).collect()
+        node.children_by_field_name("declarator", &mut cursor).filter_map(|d| d.child_by_field_name("name")).collect()
     };
-    let Some(file) = std::iter::successors(Some(node), |n| n.parent()).last() else { return };
-    let name_at = |range: Range<usize>| file.descendant_for_byte_range(range.start, range.end);
+    let file = at.around.first().copied().unwrap_or(node);
     match node.kind() {
         "local_variable_declaration" if !annotated(node) => {
-            let scope = match node.parent() {
+            let scope = match at.parent() {
                 Some(p) if matches!(p.kind(), "block" | "constructor_body") => p,
                 // A `case`'s variable is seen by the later cases.
-                Some(p) if p.kind() == "switch_block_statement_group" => p.parent().unwrap_or(p),
+                Some(p) if p.kind() == "switch_block_statement_group" => at.around.len().checked_sub(2).map_or(p, |i| at.around[i]),
                 _ => return,
             };
-            for name in declarators(node).into_iter().filter_map(name_at) {
-                declare(out, text, node, name, scope, |n| format!("Variable '{n}' is never used"));
+            for name in declarators(node) {
+                declare(out, at, node, name, scope, |n| format!("Variable '{n}' is never used"));
             }
         }
         "field_declaration" if has_modifier(node, text, &["private"]) && !annotated(node) => {
             // An annotated class may read its fields itself (Lombok, Room).
-            if std::iter::successors(node.parent(), |n| n.parent()).any(annotated) {
+            if at.around.iter().copied().any(annotated) {
                 return;
             }
-            for name in declarators(node).into_iter().filter_map(name_at) {
+            for name in declarators(node) {
                 if !["serialVersionUID", "serialPersistentFields"].contains(&&text[name.byte_range()]) {
-                    declare(out, text, node, name, file, |n| format!("Private field '{n}' is never used"));
+                    declare(out, at, node, name, file, |n| format!("Private field '{n}' is never used"));
                 }
             }
         }
@@ -213,7 +238,7 @@ fn java(node: Node, text: &str, out: &mut Vec<Declared>) {
                     })
                     .collect()
             });
-            declare(out, text, node, name, file, |n| format!("Private method '{n}({})' is never used", types.join(", ")));
+            declare(out, at, node, name, file, |n| format!("Private method '{n}({})' is never used", types.join(", ")));
         }
         _ => {}
     }
