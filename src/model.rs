@@ -1377,9 +1377,16 @@ impl RepoModel {
         self.details_cache.clear();
         self.set_log(LoadedLog { commits: Vec::new(), graph: GraphLayout::default(), rows: Default::default(), complete: true });
         (self.selected, self.details, self.error) = (None, None, None);
-        cx.emit(RepoEvent::Reloaded);
-        cx.emit(RepoEvent::LogLoaded);
         cx.notify();
+        // On the next turn: opened at startup (`new`), nothing listens yet.
+        self._reload_task = Some(cx.spawn(async move |this, cx| {
+            this.update(cx, |_, cx| {
+                cx.emit(RepoEvent::Reloaded);
+                cx.emit(RepoEvent::LogLoaded);
+                cx.notify();
+            })
+            .ok();
+        }));
     }
 
     /// Keeps every root's state and what is built from it: the Commit
