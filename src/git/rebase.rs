@@ -334,6 +334,7 @@ mod tests {
         git(&["init", "-q", "-b", "main"]);
         git(&["config", "user.name", "T"]);
         git(&["config", "user.email", "t@x"]);
+        git(&["config", "core.autocrlf", "false"]);
         for name in ["base", "one", "two", "three"] {
             std::fs::write(dir.join(format!("{name}.txt")), name).unwrap();
             git(&["add", "."]);

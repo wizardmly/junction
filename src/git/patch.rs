@@ -533,6 +533,7 @@ mod tests {
         };
         git(&["init", "-q", "-b", "main"]);
         git(&["config", "user.email", "t@t"]);
+        git(&["config", "core.autocrlf", "false"]);
         git(&["config", "user.name", "T"]);
         std::fs::write(dir.0.join("a.txt"), "one\ntwo\n").unwrap();
         git(&["add", "."]);

@@ -26,10 +26,11 @@ DISPLAY_NUMBER=:99
 
 # Wine gets a clean environment: with everything a CI container or an agent
 # session exports it crashed at startup ("free(): invalid pointer").
+# WINEDLLOVERRIDES: no "install Mono / Gecko" dialogs, which wait forever.
 # GPUI_DISABLE_DIRECT_COMPOSITION: Wine has no DirectComposition.
 wine() {
     env -i HOME="$HOME" USER="${USER:-root}" LANG=C.UTF-8 PATH=/usr/bin:/bin DISPLAY=$DISPLAY_NUMBER \
-        WINEPREFIX="$PREFIX" WINEDEBUG="${WINEDEBUG:--all}" GPUI_DISABLE_DIRECT_COMPOSITION=1 \
+        WINEPREFIX="$PREFIX" WINEDEBUG="${WINEDEBUG:--all}" WINEDLLOVERRIDES="mscoree,mshtml=" GPUI_DISABLE_DIRECT_COMPOSITION=1 \
         ${JUNCTION_THEME:+JUNCTION_THEME=$JUNCTION_THEME} RUST_BACKTRACE=1 \
         "$WINE/bin/wine" "$@"
 }

@@ -462,7 +462,7 @@ mod tests {
         let origin = temp_repo("update-origin");
         let local = origin.with_file_name(format!("junction-test-update-local-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&local);
-        git(&origin, &["clone", "-q", origin.to_str().unwrap(), local.to_str().unwrap()]);
+        git(&origin, &["clone", "-q", "-c", "core.autocrlf=false", origin.to_str().unwrap(), local.to_str().unwrap()]);
         git(&local, &["config", "user.name", "T"]);
         git(&local, &["config", "user.email", "t@x"]);
         std::fs::write(origin.join("b.txt"), "b\n").unwrap();
@@ -547,11 +547,11 @@ mod tests {
         let origin = temp_repo("origin-src");
         let bare = origin.with_extension("git");
         let _ = std::fs::remove_dir_all(&bare);
-        git(&origin, &["clone", "-q", "--bare", ".", bare.to_str().unwrap()]);
+        git(&origin, &["clone", "-q", "-c", "core.autocrlf=false", "--bare", ".", bare.to_str().unwrap()]);
         let clone = |name: &str| {
             let dir = std::env::temp_dir().join(format!("junction-test-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
-            git(&origin, &["clone", "-q", bare.to_str().unwrap(), dir.to_str().unwrap()]);
+            git(&origin, &["clone", "-q", "-c", "core.autocrlf=false", bare.to_str().unwrap(), dir.to_str().unwrap()]);
             git(&dir, &["config", "user.name", "T"]);
             git(&dir, &["config", "user.email", "t@x"]);
             dir
@@ -591,7 +591,7 @@ mod tests {
             let origin = temp_repo(&format!("{name}-origin"));
             let local = origin.with_file_name(format!("junction-test-{name}-local-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&local);
-            git(&origin, &["clone", "-q", origin.to_str().unwrap(), local.to_str().unwrap()]);
+            git(&origin, &["clone", "-q", "-c", "core.autocrlf=false", origin.to_str().unwrap(), local.to_str().unwrap()]);
             git(&local, &["config", "user.name", "T"]);
             git(&local, &["config", "user.email", "t@x"]);
             std::fs::write(origin.join("b.txt"), "b\n").unwrap();
