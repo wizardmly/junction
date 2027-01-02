@@ -1813,15 +1813,19 @@ mod tests {
 
 /// A choice dropdown opens on its current item, as IntelliJ's combo popups
 /// do, so Down / Up move from there (the menu has no initial selection).
-fn preselect(ix: usize, window: &mut Window, cx: &mut Context<gpui_kit::component::menu::PopupMenu>) {
+pub(crate) fn preselect(ix: usize, window: &mut Window, cx: &mut Context<gpui_kit::component::menu::PopupMenu>) {
     let menu = cx.entity().downgrade();
-    window.on_next_frame(move |window, cx| {
-        let Some(menu) = menu.upgrade() else { return };
-        if !gpui_kit::Focusable::focus_handle(menu.read(cx), cx).is_focused(window) {
-            return;
-        }
-        for _ in 0..=ix {
-            window.dispatch_action(Box::new(gpui_kit::base::actions::SelectDown), cx);
-        }
+    // Two frames: the callbacks of a frame run before it is drawn, and the
+    // menu only takes actions once it has been drawn.
+    window.on_next_frame(move |window, _| {
+        window.on_next_frame(move |window, cx| {
+            let Some(menu) = menu.upgrade() else { return };
+            if !gpui_kit::Focusable::focus_handle(menu.read(cx), cx).is_focused(window) {
+                return;
+            }
+            for _ in 0..=ix {
+                window.dispatch_action(Box::new(gpui_kit::base::actions::SelectDown), cx);
+            }
+        });
     });
 }
