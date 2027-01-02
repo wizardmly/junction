@@ -742,7 +742,7 @@ impl ProjectIndex {
             && std::fs::read(self.root.join(rel)).is_ok_and(|bytes| bytes == text.as_bytes());
         if !saved {
             let lang = entry.lang;
-            let Declared { symbols, anonymous } = symbols::declared(lang, text);
+            let Declared { symbols, anonymous } = symbols::declared_shared(lang, text);
             let bridges = bridge::extract(lang, &self.root.join(rel).to_string_lossy(), text, &symbols);
             let edited = FileEntry { lang, mtime: 0, size: text.len() as u64, symbols, bridges, anonymous };
             if let Some(old) = self.files.remove(rel) {

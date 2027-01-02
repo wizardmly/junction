@@ -811,7 +811,7 @@ pub type At = (String, u32);
 /// else the one around the caret. None when none of them says.
 pub fn declaration_at(index: &ProjectIndex, path: &str, lang: Lang, text: &str, offset: usize, name: &str) -> Option<At> {
     let (line, _) = super::nav::position(text, offset);
-    let declared = super::symbols::declared(lang, text).symbols;
+    let declared = super::symbols::extract_shared(lang, text);
     let named = || declared.iter().filter(|s| is_class_like(s.kind) && s.name == name);
     if let Some(s) = named().find(|s| s.line == line) {
         return Some((path.to_owned(), s.line));

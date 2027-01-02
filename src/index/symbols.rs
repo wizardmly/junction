@@ -357,33 +357,56 @@ pub fn parse(lang: Lang, text: &str) -> Option<Tree> {
 }
 
 /// [parse_anew], once for a big file's text: completion, coloring and the
-/// gutter ask about it one after another, and reading a big Kotlin file
-/// again (`kotlin_reread`) costs as much as parsing it.
+/// gutter ask about it at the same moment, and reading a big Kotlin file
+/// again (`kotlin_reread`) costs as much as parsing it. Whoever asks while
+/// it is being parsed waits for that tree.
 fn parse_once(lang: Lang, text: &str) -> Option<Tree> {
     if text.len() < RECENT_MIN {
         return parse_anew(lang, text);
     }
-    if let Ok(finished) = finished().lock()
-        && let Some((.., tree)) = finished.iter().find(|(l, t, _)| *l == lang && t == text)
-    {
-        return Some(tree.clone());
-    }
-    let tree = parse_anew(lang, text)?;
-    if let Ok(mut finished) = finished().lock() {
-        const KEEP: usize = 2;
-        finished.retain(|(l, t, _)| !(*l == lang && t == text));
-        if finished.len() >= KEEP {
-            finished.remove(0);
+    let Ok(mut finished) = finished().lock() else { return parse_anew(lang, text) };
+    let cell = match finished.iter().find(|(l, t, _)| *l == lang && t == text) {
+        Some((.., cell)) => cell.clone(),
+        None => {
+            const KEEP: usize = 2;
+            if finished.len() >= KEEP {
+                finished.remove(0);
+            }
+            let cell = std::sync::Arc::<std::sync::OnceLock<Option<Tree>>>::default();
+            finished.push((lang, text.to_owned(), cell.clone()));
+            cell
         }
-        finished.push((lang, text.to_owned(), tree.clone()));
-    }
-    Some(tree)
+    };
+    drop(finished);
+    once(&cell, || parse_anew(lang, text))
 }
 
+type Finished = Vec<(Lang, String, std::sync::Arc<std::sync::OnceLock<Option<Tree>>>)>;
+
 /// The last big texts [parse] was asked about, with what it gave.
-fn finished() -> &'static std::sync::Mutex<Recent> {
-    static FINISHED: std::sync::Mutex<Recent> = std::sync::Mutex::new(Vec::new());
+fn finished() -> &'static std::sync::Mutex<Finished> {
+    static FINISHED: std::sync::Mutex<Finished> = std::sync::Mutex::new(Vec::new());
     &FINISHED
+}
+
+/// `cell`'s value, computed by the first to ask; the others wait. A thread
+/// that is already computing one computes the next itself, so that it can't
+/// wait on itself.
+fn once<T: Clone>(cell: &std::sync::OnceLock<T>, compute: impl FnOnce() -> T) -> T {
+    thread_local!(static COMPUTING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+    if let Some(value) = cell.get() {
+        return value.clone();
+    }
+    if COMPUTING.get() {
+        return compute();
+    }
+    cell.get_or_init(|| {
+        COMPUTING.set(true);
+        let value = compute();
+        COMPUTING.set(false);
+        value
+    })
+    .clone()
 }
 
 fn parse_anew(lang: Lang, text: &str) -> Option<Tree> {
@@ -1081,33 +1104,52 @@ fn memchr_count(bytes: &[u8]) -> usize {
 /// Find Usages ask about the same file once per name, and parsing a big
 /// file takes milliseconds.
 pub fn extract_shared(lang: Lang, text: &str) -> std::sync::Arc<Vec<Symbol>> {
-    let key = (lang, super::file_facts::hash(text), text.len());
-    let hit = shared().lock().ok().and_then(|mut recent| {
-        let at = recent.iter().position(|(k, _)| *k == key)?;
-        recent[..=at].rotate_right(1);
-        Some(recent[0].1.clone())
-    });
-    hit.unwrap_or_else(|| {
-        let symbols = std::sync::Arc::new(extract(lang, text));
-        share(key, symbols.clone());
-        symbols
-    })
+    shared_declared(lang, text).0
+}
+
+/// [`declared`] from the same memory as [`extract_shared`].
+pub fn declared_shared(lang: Lang, text: &str) -> Declared {
+    let (symbols, anonymous) = shared_declared(lang, text);
+    Declared { symbols: symbols.to_vec(), anonymous: anonymous.to_vec() }
 }
 
 type SharedKey = (Lang, u64, usize);
+type SharedDeclared = (std::sync::Arc<Vec<Symbol>>, std::sync::Arc<Vec<Anonymous>>);
+type SharedCell = std::sync::Arc<std::sync::OnceLock<SharedDeclared>>;
 
-fn shared() -> &'static std::sync::Mutex<Vec<(SharedKey, std::sync::Arc<Vec<Symbol>>)>> {
-    static SHARED: std::sync::Mutex<Vec<(SharedKey, std::sync::Arc<Vec<Symbol>>)>> = std::sync::Mutex::new(Vec::new());
+/// A text's declarations, walked once however many ask at the same time.
+fn shared_declared(lang: Lang, text: &str) -> SharedDeclared {
+    let key = (lang, super::file_facts::hash(text), text.len());
+    let walk = || {
+        let found = declared(lang, text);
+        (std::sync::Arc::new(found.symbols), std::sync::Arc::new(found.anonymous))
+    };
+    let Ok(mut recent) = shared().lock() else { return walk() };
+    let cell = match recent.iter().position(|(k, _)| *k == key) {
+        Some(at) => {
+            recent[..=at].rotate_right(1);
+            recent[0].1.clone()
+        }
+        None => {
+            let cell = SharedCell::default();
+            share(&mut recent, key, cell.clone());
+            cell
+        }
+    };
+    drop(recent);
+    once(&cell, walk)
+}
+
+fn shared() -> &'static std::sync::Mutex<Vec<(SharedKey, SharedCell)>> {
+    static SHARED: std::sync::Mutex<Vec<(SharedKey, SharedCell)>> = std::sync::Mutex::new(Vec::new());
     &SHARED
 }
 
-/// Keeps `symbols` for [`extract_shared`], the latest asked for first.
-fn share(key: SharedKey, symbols: std::sync::Arc<Vec<Symbol>>) {
-    if let Ok(mut recent) = shared().lock() {
-        recent.retain(|(k, _)| *k != key);
-        recent.insert(0, (key, symbols));
-        recent.truncate(8);
-    }
+/// Keeps `cell` for [`extract_shared`], the latest asked for first.
+fn share(recent: &mut Vec<(SharedKey, SharedCell)>, key: SharedKey, cell: SharedCell) {
+    recent.retain(|(k, _)| *k != key);
+    recent.insert(0, (key, cell));
+    recent.truncate(8);
 }
 
 /// `text` with `.x` put in at `end`, to ask what the expression ending there
@@ -1115,14 +1157,16 @@ fn share(key: SharedKey, symbols: std::sync::Arc<Vec<Symbol>>) {
 /// [`extract_shared`] doesn't parse the whole copy again.
 pub fn probe(lang: Lang, text: &str, end: usize) -> String {
     let probe = format!("{}.x{}", &text[..end], &text[end..]);
-    let mut symbols = extract_shared(lang, text);
+    let (mut symbols, anonymous) = shared_declared(lang, text);
     // What is declared further along the same line moves over.
     let (line, col) = super::nav::position(text, end);
     let moved = |s: &Symbol| s.line == line && s.col >= col;
     if symbols.iter().any(&moved) {
         std::sync::Arc::make_mut(&mut symbols).iter_mut().filter(|s| moved(s)).for_each(|s| s.col += 2);
     }
-    share((lang, super::store::text_hash(&probe), probe.len()), symbols);
+    if let Ok(mut recent) = shared().lock() {
+        share(&mut recent, (lang, super::store::text_hash(&probe), probe.len()), std::sync::Arc::new(std::sync::OnceLock::from((symbols, anonymous))));
+    }
     probe
 }
 
@@ -1311,7 +1355,7 @@ pub fn extract_from(lang: Lang, text: &str, tree: &Tree) -> Vec<Symbol> {
 
 fn declared_in(lang: Lang, text: &str, tree: &Tree) -> Declared {
     let mut out = Declared::default();
-    let mut walker = Walker { lang, text, kinds: kinds(lang, tree), containers: Vec::new(), within: None, depth: 0, out: &mut out.symbols, anonymous: &mut out.anonymous };
+    let mut walker = Walker { lang, text, kinds: kinds(lang, tree), containers: Vec::new(), within: None, depth: 0, in_object: false, out: &mut out.symbols, anonymous: &mut out.anonymous };
     walker.walk(&mut tree.walk(), false);
     if lang == Lang::Kotlin {
         name_imported_aliases(text, &mut out);
@@ -1398,6 +1442,10 @@ struct Walker<'a> {
     within: Option<(usize, usize)>,
     /// How deep the node walked is.
     depth: usize,
+    /// Kotlin: whether the nearest declaration around is an `object` or a
+    /// companion object, where IntelliJ draws a function as a function, not
+    /// a method (`KotlinIconProvider`: only a `KtClass` parent makes one).
+    in_object: bool,
     out: &'a mut Vec<Symbol>,
     anonymous: &'a mut Vec<Anonymous>,
 }
@@ -1440,6 +1488,15 @@ impl Walker<'_> {
             self.within = Some((self.anonymous.len(), found.bodies));
             self.anonymous.push(anonymous::anonymous(&found, self.text, node.end_position().row as u32, container, supers));
         }
+        let outer = self.in_object;
+        if self.lang == Lang::Kotlin {
+            match node.kind() {
+                "class_declaration" => self.in_object = is_kotlin_object(node, self.text),
+                "object_declaration" | "companion_object" => self.in_object = true,
+                "enum_entry" | "function_declaration" | "property_declaration" | "object_literal" | "source_file" => self.in_object = false,
+                _ => {}
+            }
+        }
         if self.depth < MAX_DEPTH && cursor.goto_first_child() {
             self.depth += 1;
             loop {
@@ -1461,6 +1518,7 @@ impl Walker<'_> {
             cursor.goto_parent();
             self.depth -= 1;
         }
+        self.in_object = outer;
         if pushed {
             self.containers.pop();
         }
@@ -1582,7 +1640,7 @@ impl Walker<'_> {
                     (abstract_, "abstract"),
                     (self.declared_with(node, "suspend"), "suspend"),
                     (is_extension(node), "extension"),
-                    (in_kotlin_object(node, self.text), "in-object"),
+                    (self.in_object, "in-object"),
                 ]
                     .into_iter()
                     .filter_map(|(on, word)| on.then_some(word))
@@ -1592,7 +1650,7 @@ impl Walker<'_> {
             }
             // A Kotlin property's `val` / `var`, for its icon.
             _ if self.lang == Lang::Kotlin && kind == K::Property => binding_keyword(node, self.text).map(|keyword| match extended {
-                Some((_, words)) => format!("{keyword} extension{} {words}", if in_kotlin_object(node, self.text) { " in-object" } else { "" }),
+                Some((_, words)) => format!("{keyword} extension{} {words}", if self.in_object { " in-object" } else { "" }),
                 None => keyword.to_owned(),
             }),
             _ => None,
@@ -1974,22 +2032,6 @@ fn reread_from(node: Node, text: &str, keyword: &str) -> bool {
     let mut cursor = node.walk();
     let class = node.children(&mut cursor).find(|c| c.kind() == "class");
     node.kind() == "class_declaration" && class.is_some_and(|c| text[c.start_byte()..].starts_with(keyword))
-}
-
-/// Whether a Kotlin function's nearest enclosing named declaration is an
-/// `object` or a companion object, where IntelliJ draws it as a function,
-/// not a method (`KotlinIconProvider`: only a `KtClass` parent makes one).
-fn in_kotlin_object(node: Node, text: &str) -> bool {
-    let mut up = node.parent();
-    while let Some(n) = up {
-        match n.kind() {
-            "class_declaration" if is_kotlin_object(n, text) => return true,
-            "object_declaration" | "companion_object" => return true,
-            "class_declaration" | "enum_entry" | "function_declaration" | "property_declaration" | "object_literal" | "source_file" => return false,
-            _ => up = n.parent(),
-        }
-    }
-    false
 }
 
 /// A Kotlin `fun Receiver.name()`: a `.` before the name.

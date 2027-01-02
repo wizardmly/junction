@@ -1700,7 +1700,7 @@ impl CodeIndex {
         }
         let Some(lang) = Self::lang_of(&path, &text) else { return Task::ready(Vec::new()) };
         cx.background_spawn(async move {
-            let declared = super::symbols::declared(lang, &text);
+            let declared = super::symbols::declared_shared(lang, &text);
             let mut marks = super::hierarchy::gutter_marks(&index.read().unwrap(), &path, &text, &declared);
             if let Some(root) = root.filter(|_| matches!(lang, super::lang::Lang::Kotlin | super::lang::Lang::Java)) {
                 let found = super::related::marks(&index.read().unwrap(), &root, &path, &text, &declared.symbols);
@@ -1726,7 +1726,7 @@ impl CodeIndex {
                 return super::related::of_resource(&index, &root, &path, &text);
             }
             let Some(lang @ (super::lang::Lang::Kotlin | super::lang::Lang::Java)) = Self::lang_of(&path, &text) else { return Vec::new() };
-            super::related::of_source(&index, &root, &path, &text, &super::symbols::declared(lang, &text).symbols, line)
+            super::related::of_source(&index, &root, &path, &text, &super::symbols::extract_shared(lang, &text), line)
         })
     }
 
