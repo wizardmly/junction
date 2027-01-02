@@ -10,6 +10,7 @@ use gpui_kit::component::{v_flex, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::domain::line_edit::{with_separators, SYSTEM_CRLF};
 use crate::domain::new_file::{new_file, NewFile, NewKind};
 use crate::ui::dialogs;
 use crate::theme::ActivePalette as _;
@@ -119,6 +120,6 @@ fn write(folder: &std::path::Path, file: &NewFile) -> Result<(PathBuf, usize), S
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(failed)?;
     }
-    std::fs::write(&path, &file.text).map_err(failed)?;
+    std::fs::write(&path, with_separators(&file.text, SYSTEM_CRLF).as_bytes()).map_err(failed)?;
     Ok((path, file.caret))
 }

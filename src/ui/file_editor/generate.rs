@@ -194,7 +194,7 @@ impl FileEditor {
         let tests = root.join(&tests);
         let on_ok = move |request: crate::domain::create_test::TestRequest, file: std::path::PathBuf, window: &mut Window, cx: &mut gpui_kit::App| {
             let content = test_class(style, &request, &unit);
-            let written = file.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::write(&file, &content));
+            let written = file.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::write(&file, crate::domain::line_edit::with_separators(&content, crate::domain::line_edit::SYSTEM_CRLF).as_bytes()));
             this.update(cx, |_, cx| {
                 if let Err(e) = written {
                     return Self::hint("Create Test", format!("Cannot create {}: {e}", file.display()), window, cx);

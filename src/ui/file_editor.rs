@@ -55,6 +55,7 @@ mod inspection_popup;
 pub mod documents;
 
 use std::cell::RefCell;
+use crate::domain::line_edit;
 use crate::ui::as_icons as icons;
 use std::ops::Range;
 use std::rc::Rc;
@@ -841,7 +842,7 @@ pub struct IndentSource {
 
 impl TextFormat {
     pub fn of(text: &str) -> Self {
-        let crlf = text.find('\n').is_some_and(|ix| ix > 0 && text.as_bytes()[ix - 1] == b'\r');
+        let crlf = line_edit::crlf_of(text).unwrap_or(line_edit::SYSTEM_CRLF);
         Self { crlf, indent: "4 spaces".to_owned(), indent_source: IndentSource::default() }
     }
 }
@@ -1003,12 +1004,16 @@ impl FileEditor {
                 Err(error) => (String::new(), Some(error.to_string())),
             },
         } };
+        // The editor holds LF, as IntelliJ's document does; saving writes
+        // the file's own separator back.
+        let format = TextFormat::of(&content);
+        let content = line_edit::into_lf(content);
         // A library's source (External Libraries) isn't in the repository.
         let external = crate::index::store::ProjectIndex::is_external(&path);
         // (A project without version control has nothing to compare with.)
         let (base, unversioned) = if revision.is_none() && !external && image.is_none() && repository.is_versioned() {
             match crate::git::ops::head_text(&repository, &own) {
-                Some(base) => (base, false),
+                Some(base) => (line_edit::into_lf(base), false),
                 None => (String::new(), repository.run(["ls-files", "--error-unmatch", "--", &own]).is_err()),
             }
         } else {
@@ -1220,7 +1225,7 @@ impl FileEditor {
             state,
             base: base.into(),
             unversioned,
-            format: TextFormat::of(&content),
+            format,
             saved: content,
             hunks: Vec::new(),
             coverage: Vec::new(),
@@ -1405,10 +1410,20 @@ impl FileEditor {
     /// stays at its text and the view where it is, the keyboard isn't
     /// taken, and Undo undoes it (without `undoable`, the history goes).
     pub fn take_from_disk(&mut self, disk: String, undoable: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.read_only() || self.error.is_some() || disk == self.saved {
+        if self.read_only() || self.error.is_some() {
             return;
         }
-        self.format = TextFormat::of(&disk);
+        let format = TextFormat::of(&disk);
+        let disk = line_edit::into_lf(disk);
+        if disk == self.saved {
+            // Only the separators changed.
+            if format.crlf != self.format.crlf {
+                self.format.crlf = format.crlf;
+                cx.notify();
+            }
+            return;
+        }
+        self.format = format;
         self.apply_indent(&disk, cx);
         self.saved = disk.clone();
         let own = self.text(cx);
@@ -3026,7 +3041,9 @@ impl FileEditor {
             new = declared;
         } else {
             let root = self.code_index.as_ref().and_then(|i| i.read(cx).root().map(std::path::Path::to_path_buf)).unwrap_or_default();
-            std::fs::write(root.join(&path), declare(&target)?).map_err(|e| e.to_string())?;
+            let declared = declare(&target)?;
+            let crlf = line_edit::crlf_of(&target) == Some(true);
+            std::fs::write(root.join(&path), line_edit::with_separators(&declared, crlf).as_bytes()).map_err(|e| e.to_string())?;
             let package = package_of(&target);
             let qualified = if class.contains('.') { class.clone() } else { format!("{package}.{simple}") };
             let imported = new.lines().any(|l| l.trim() == format!("import {qualified};") || l.trim() == format!("import {package}.*;"));
@@ -3349,7 +3366,7 @@ impl FileEditor {
                 };
                 this.take_from_disk(disk, true, window, cx);
                 this.unversioned = unversioned;
-                this.base = base.unwrap_or_default().into();
+                this.base = line_edit::into_lf(base.unwrap_or_default()).into();
                 this.update_markers(cx);
                 cx.notify();
             })
@@ -3371,7 +3388,8 @@ impl FileEditor {
 
     /// Whether `disk` is what was last read from or written to the file.
     pub fn knows(&self, disk: &[u8]) -> bool {
-        String::from_utf8_lossy(disk) == self.saved.as_str()
+        let disk = String::from_utf8_lossy(disk).into_owned();
+        line_edit::crlf_of(&disk).is_none_or(|crlf| crlf == self.format.crlf) && line_edit::into_lf(disk) == self.saved
     }
 
     pub fn read_only(&self) -> bool {
@@ -3568,7 +3586,7 @@ impl FileEditor {
         let Some(hunk) = self.hunks.get(ix).cloned() else { return };
         // Git stages what's on disk.
         self.save_now(cx);
-        let text = self.text(cx);
+        let text = line_edit::with_separators(&self.text(cx), self.format.crlf).into_owned();
         match diff::stage_lines(&self.repository, &self.own, &text, hunk.new.clone()) {
             Ok(()) => {
                 self.popup = None;
@@ -3729,9 +3747,10 @@ impl FileEditor {
         if self.disk_conflict(cx).is_some() {
             return self.ask_about_disk(cx);
         }
-        match std::fs::write(self.repository.root().join(&self.own), &text) {
+        let written = line_edit::with_separators(&text, self.format.crlf);
+        match std::fs::write(self.repository.root().join(&self.own), written.as_bytes()) {
             Ok(()) => {
-                self.format = TextFormat::of(&text);
+                self.format = TextFormat { crlf: self.format.crlf, ..TextFormat::of(&text) };
                 self.apply_indent(&text, cx);
                 self.saved = text;
                 if let Some(index) = &self.code_index {
@@ -4043,7 +4062,8 @@ impl FileEditor {
         let repository = self.repository.clone();
         let path = self.own.clone();
         let revision = self.revision.clone();
-        let text = self.text(cx);
+        // As the file would hold it, to match the committed lines.
+        let text = line_edit::with_separators(&self.text(cx), self.format.crlf).into_owned();
         self.annotation_task = Some(cx.spawn(async move |this, cx| {
             if debounce {
                 cx.background_executor().timer(std::time::Duration::from_millis(300)).await;

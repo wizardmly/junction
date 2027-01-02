@@ -421,11 +421,13 @@ impl FileEditor {
                 Ok(String::new())
             };
             let written = old.and_then(|old| {
+                use crate::domain::line_edit::{crlf_of, with_separators, SYSTEM_CRLF};
+                let crlf = crlf_of(&old).unwrap_or(create.new_file && SYSTEM_CRLF);
                 let placed = create.placed_in(&old).ok_or_else(|| std::io::Error::other("the class is no longer there"))?;
                 let (range, replacement, shift) = super::with_imports(style, &old, placed.range.clone(), &placed.replacement, &placed.imports);
                 let mut new = old;
                 new.replace_range(range, &replacement);
-                std::fs::write(&full, &new).map(|()| Pos::of(&new, placed.range.start + shift + placed.selection.start))
+                std::fs::write(&full, with_separators(&new, crlf).as_bytes()).map(|()| Pos::of(&new, placed.range.start + shift + placed.selection.start))
             });
             editor.update(cx, |_, cx| match written {
                 Ok(at) => {
@@ -745,7 +747,8 @@ impl FileEditor {
             Choice::Server(action) => self.apply_server_action(action, false, window, cx),
             Choice::Refactor(action, rename) => self.apply_server_action(action, rename, window, cx),
             Choice::Catalog(fix, file) => {
-                if let Err(e) = std::fs::write(&file, &fix.catalog_text) {
+                let crlf = std::fs::read_to_string(&file).is_ok_and(|old| crate::domain::line_edit::crlf_of(&old) == Some(true));
+                if let Err(e) = std::fs::write(&file, crate::domain::line_edit::with_separators(&fix.catalog_text, crlf).as_bytes()) {
                     gpui_kit::component::WindowExt::push_notification(window, gpui_kit::component::notification::Notification::error(format!("Cannot write {}: {e}", file.display())), cx);
                     return;
                 }
@@ -1001,7 +1004,8 @@ impl FileEditor {
                         }
                     } else if let Ok(old) = std::fs::read_to_string(&file.path) {
                         let (new, _) = apply_text_edits(&old, &file.edits, 0);
-                        if std::fs::write(&file.path, new).is_ok() {
+                        let crlf = crate::domain::line_edit::crlf_of(&old) == Some(true);
+                        if std::fs::write(&file.path, crate::domain::line_edit::with_separators(&new, crlf).as_bytes()).is_ok() {
                             written.extend(rel(&file.path));
                         }
                     }

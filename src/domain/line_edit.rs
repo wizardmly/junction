@@ -5,6 +5,7 @@
 //! New Line (Shift+Enter), Toggle Case (Ctrl+Shift+U), Sort / Reverse
 //! Lines (no default shortcut) and Transpose (⌃T on macOS).
 
+use std::borrow::Cow;
 use super::keep_comments;
 use std::ops::Range;
 
@@ -77,6 +78,29 @@ impl ReformatSeparators {
         }
         (range, replacement, caret + extra_before_caret)
     }
+}
+
+/// IntelliJ's line separator for text that has none and for new files
+/// (`CodeStyleSettings.getLineSeparator`): the system's.
+pub const SYSTEM_CRLF: bool = cfg!(windows);
+
+/// Whether the text's first line break is CRLF; `None` without a break.
+pub fn crlf_of(text: &str) -> Option<bool> {
+    text.find('\n').map(|at| text[..at].ends_with('\r'))
+}
+
+/// The text as IntelliJ's document holds it: LF only.
+pub fn into_lf(text: String) -> String {
+    if text.contains("\r\n") { text.replace("\r\n", "\n") } else { text }
+}
+
+/// The text as written to a file: every line break CRLF with `crlf`,
+/// else as it is.
+pub fn with_separators(text: &str, crlf: bool) -> Cow<'_, str> {
+    if !crlf || !text.contains('\n') {
+        return Cow::Borrowed(text);
+    }
+    Cow::Owned(text.replace("\r\n", "\n").replace('\n', "\r\n"))
 }
 
 pub fn line_start(text: &str, at: usize) -> usize {
@@ -1909,6 +1933,18 @@ pub fn transpose(text: &str, selections: &[Range<usize>]) -> Option<(String, Vec
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn documents_hold_lf_and_files_keep_their_separators() {
+        use super::{crlf_of, into_lf, with_separators};
+        assert_eq!(crlf_of("a\r\nb\n"), Some(true));
+        assert_eq!(crlf_of("\nb\r\n"), Some(false));
+        assert_eq!(crlf_of("one line"), None);
+        assert_eq!(into_lf("a\r\nb\rc\n".into()), "a\nb\rc\n");
+        // A break typed or pasted into a CRLF file is written as CRLF.
+        assert_eq!(with_separators("a\nb\r\nc\n", true), "a\r\nb\r\nc\r\n");
+        assert_eq!(with_separators("a\nb\n", false), "a\nb\n");
+    }
+
     fn check_reformat_edit(old: &str, lf: &str, expected: &str) {
         let (before, separators) = super::ReformatSeparators::normalize(old.to_owned());
         for caret in lf.char_indices().map(|(at, _)| at).chain([lf.len()]) {

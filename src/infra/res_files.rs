@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 
+use crate::domain::line_edit::{crlf_of, with_separators, SYSTEM_CRLF};
 use crate::domain::translations::ResFiles;
 
 pub struct DiskRes {
@@ -36,6 +37,8 @@ impl ResFiles for DiskRes {
     fn write(&self, folder: &str, file: &str, text: &str) -> Result<(), String> {
         let dir = self.res.join(folder);
         std::fs::create_dir_all(&dir).map_err(|e| format!("{folder}: {e}"))?;
-        std::fs::write(dir.join(file), text).map_err(|e| format!("{folder}/{file}: {e}"))
+        let old = std::fs::read_to_string(dir.join(file)).ok();
+        let crlf = old.and_then(|old| crlf_of(&old)).unwrap_or(SYSTEM_CRLF);
+        std::fs::write(dir.join(file), with_separators(text, crlf).as_bytes()).map_err(|e| format!("{folder}/{file}: {e}"))
     }
 }

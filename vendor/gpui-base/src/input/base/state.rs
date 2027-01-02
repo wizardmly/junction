@@ -5786,9 +5786,14 @@ impl<M: InputModeKind> InputBaseState<M> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(new_text) = clipboard.text().filter(|text| !text.is_empty()) else {
+        let Some(mut new_text) = clipboard.text().filter(|text| !text.is_empty()) else {
             return;
         };
+        // Junction: the clipboard's CRLF (Windows) goes in as the
+        // document's separator, as IntelliJ's paste converts it.
+        if self.is_code_editor() && new_text.contains('\r') {
+            new_text = new_text.replace("\r\n", "\n").replace('\r', "\n");
+        }
         let hook = self
             .paste_hook
             .clone()

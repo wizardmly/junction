@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 
 use crate::git::Repository;
+use crate::domain::line_edit::{crlf_of, with_separators};
 use crate::domain::project_files::ProjectFiles;
 
 /// Removes the folder and those under it that hold no file.
@@ -33,7 +34,9 @@ impl ProjectFiles for DiskFiles {
         if let Some(dir) = file.parent() {
             std::fs::create_dir_all(dir).map_err(|e| format!("{path}: {e}"))?;
         }
-        std::fs::write(file, text).map_err(|e| format!("{path}: {e}"))
+        // A file with CRLF line breaks keeps them, whatever was inserted.
+        let crlf = std::fs::read_to_string(&file).is_ok_and(|old| crlf_of(&old) == Some(true));
+        std::fs::write(file, with_separators(text, crlf).as_bytes()).map_err(|e| format!("{path}: {e}"))
     }
 
     fn remove(&self, path: &str) -> Result<(), String> {
@@ -67,5 +70,21 @@ impl ProjectFiles for DiskFiles {
 
     fn list(&self) -> Vec<String> {
         crate::index::store::list_files(&self.root)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn writing_keeps_a_files_crlf() {
+        let root = std::env::temp_dir().join(format!("junction-crlf-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("A.kt"), "a\r\nb\r\n").unwrap();
+        let files = DiskFiles { root: root.clone(), repository: None };
+        files.write("A.kt", "a\nimport x\r\nb\r\n").unwrap();
+        assert_eq!(std::fs::read_to_string(root.join("A.kt")).unwrap(), "a\r\nimport x\r\nb\r\n");
+        std::fs::remove_dir_all(root).unwrap();
     }
 }
