@@ -13,6 +13,7 @@ use gpui_kit::component::{
 use gpui_kit::{App, AppContext as _, Context, Entity, Global, ParentElement as _, Styled as _, Window, div, px};
 
 use super::FileEditor;
+use crate::domain::line_edit::into_lf;
 use crate::ui::diff_view::{DiffSource, DiffView};
 
 /// The files being asked about: their editors in both splits, and every
@@ -29,7 +30,7 @@ impl FileEditor {
         if !self.is_dirty(cx) || self.error.is_some() {
             return None;
         }
-        let disk = String::from_utf8_lossy(&std::fs::read(self.disk_path()).ok()?).into_owned();
+        let disk = into_lf(String::from_utf8_lossy(&std::fs::read(self.disk_path()).ok()?).into_owned());
         (disk != self.saved && *self.state.read(cx).text() != disk.as_str()).then_some(disk)
     }
 
@@ -63,7 +64,7 @@ fn answer(editor: &Entity<FileEditor>, load: bool, window: &mut Window, cx: &mut
             // What is on disk now is known and given up: written at once, as
             // the tab may be gone.
             if let Some(disk) = disk {
-                editor.saved = disk;
+                editor.saved = into_lf(disk);
             }
             editor.save_now(cx);
         }
@@ -115,7 +116,7 @@ fn show_difference(editor: &Entity<FileEditor>, window: &mut Window, cx: &mut Ap
     let path = file.disk_path();
     let (repository, own) = file.source();
     let memory = file.state.read(cx).text().to_string();
-    let disk = std::fs::read(&path).map(|bytes| String::from_utf8_lossy(&bytes).into_owned()).unwrap_or_default();
+    let disk = into_lf(std::fs::read(&path).map(|bytes| String::from_utf8_lossy(&bytes).into_owned()).unwrap_or_default());
     let source = DiffSource::Texts {
         path: own,
         old: disk,
