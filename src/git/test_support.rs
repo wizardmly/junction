@@ -20,6 +20,8 @@ impl TestRepo {
         git(&dir, &["config", "user.name", "T"]);
         git(&dir, &["config", "user.email", "t@x"]);
         git(&dir, &["config", "commit.gpgsign", "false"]);
+        // Git for Windows turns it on, and a checkout would write CRLF.
+        git(&dir, &["config", "core.autocrlf", "false"]);
         let repo = Repository::discover(&dir, GitConsole::default()).unwrap();
         let this = Self { dir, repo };
         this.commit("a.txt", "1\n", "first");

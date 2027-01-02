@@ -106,7 +106,7 @@ pub fn compare_file_with_revision(model: Entity<RepoModel>, path: String, open_d
                         }
                         window.refresh();
                     })
-                    .child(div().w(px(70.)).flex_shrink_0().font_family("monospace").child(revision.hash[..revision.hash.len().min(8)].to_owned()))
+                    .child(div().w(px(70.)).flex_shrink_0().font_family(gpui_kit::component::ActiveTheme::theme(&*cx).mono_font_family.clone()).child(revision.hash[..revision.hash.len().min(8)].to_owned()))
                     .child(div().w(px(130.)).flex_shrink_0().text_color(palette.text_secondary).child(crate::ui::common::format_date(revision.time)))
                     .child(div().w(px(110.)).flex_shrink_0().truncate().text_color(palette.text_secondary).child(revision.author.clone()))
                     .child(div().flex_1().min_w_0().truncate().child(revision.subject.clone())),

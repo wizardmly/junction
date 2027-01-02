@@ -1,0 +1,187 @@
+--- a/dlls/dwrite/font.c
++++ b/dlls/dwrite/font.c
+@@ -7636,12 +7636,84 @@
+     return TRUE;
+ }
+ 
++/* Negative when the entry is of another family, otherwise lower is closer. */
++static int fontset_entry_get_match_distance(struct dwrite_fontset_entry *entry, WCHAR const *family,
++        DWRITE_FONT_WEIGHT weight, DWRITE_FONT_STRETCH stretch, DWRITE_FONT_STYLE style)
++{
++    static const DWRITE_FONT_FAMILY_MODEL models[] =
++    {
++        DWRITE_FONT_FAMILY_MODEL_WEIGHT_STRETCH_STYLE,
++        DWRITE_FONT_FAMILY_MODEL_TYPOGRAPHIC,
++    };
++    struct file_stream_desc stream_desc = { 0 };
++    struct dwrite_font_props props = { 0 };
++    IDWriteLocalizedStrings *names;
++    BOOL found = FALSE;
++    unsigned int i;
++
++    if (FAILED(get_filestream_from_file(entry->file, &stream_desc.stream)))
++        return -1;
++    stream_desc.face_type = entry->face_type;
++    stream_desc.face_index = entry->face_index;
++
++    for (i = 0; i < ARRAY_SIZE(models) && !found; ++i)
++    {
++        if (SUCCEEDED(opentype_get_font_familyname(&stream_desc, models[i], &names)))
++        {
++            found = localizedstrings_contains(names, family);
++            IDWriteLocalizedStrings_Release(names);
++        }
++    }
++    if (found) opentype_get_font_properties(&stream_desc, &props);
++    IDWriteFontFileStream_Release(stream_desc.stream);
++
++    if (!found) return -1;
++    return (props.style != style) * 100000 + abs((int)props.stretch - (int)stretch) * 10000
++            + abs((int)props.weight - (int)weight);
++}
++
+ static HRESULT WINAPI dwritefontset_GetMatchingFonts_(IDWriteFontSet3 *iface, WCHAR const *family, DWRITE_FONT_WEIGHT weight,
+         DWRITE_FONT_STRETCH stretch,  DWRITE_FONT_STYLE style, IDWriteFontSet **fontset)
+ {
+-    FIXME("%p, %s, %d, %d, %d, %p.\n", iface, debugstr_w(family), weight, stretch, style, fontset);
++    struct dwrite_fontset *set = impl_from_IDWriteFontSet3(iface);
++    struct dwrite_fontset_entry **entries;
++    unsigned int i, j, count = 0;
++    struct dwrite_fontset *object;
++    int *distances, distance;
++
++    TRACE("%p, %s, %d, %d, %d, %p.\n", iface, debugstr_w(family), weight, stretch, style, fontset);
++
++    *fontset = NULL;
++
++    object = calloc(1, sizeof(*object));
++    entries = calloc(set->count + 1, sizeof(*entries));
++    distances = calloc(set->count + 1, sizeof(*distances));
++    if (!object || !entries || !distances)
++    {
++        free(object);
++        free(entries);
++        free(distances);
++        return E_OUTOFMEMORY;
++    }
++
++    for (i = 0; i < set->count; ++i)
++    {
++        if ((distance = fontset_entry_get_match_distance(set->entries[i], family, weight, stretch, style)) < 0)
++            continue;
++        for (j = count++; j && distances[j - 1] > distance; --j)
++        {
++            distances[j] = distances[j - 1];
++            entries[j] = entries[j - 1];
++        }
++        distances[j] = distance;
++        entries[j] = addref_fontset_entry(set->entries[i]);
++    }
++    free(distances);
++
++    init_fontset(object, set->factory, entries, count, FALSE);
++    *fontset = (IDWriteFontSet *)&object->IDWriteFontSet3_iface;
+ 
+-    return E_NOTIMPL;
++    return S_OK;
+ }
+ 
+ static HRESULT WINAPI dwritefontset_GetMatchingFonts(IDWriteFontSet3 *iface, DWRITE_FONT_PROPERTY const *props, UINT32 count,
+--- a/dlls/directmanipulation/directmanipulation.c
++++ b/dlls/directmanipulation/directmanipulation.c
+@@ -112,7 +112,7 @@
+ {
+     struct directupdatemanager *This = impl_from_IDirectManipulationUpdateManager(iface);
+     FIXME("%p, %p\n", This, provider);
+-    return E_NOTIMPL;
++    return S_OK;
+ }
+ 
+ struct IDirectManipulationUpdateManagerVtbl updatemanagerVtbl =
+@@ -441,21 +441,21 @@
+ {
+     struct directviewport *This = impl_from_IDirectManipulationViewport2(iface);
+     FIXME("%p\n", This);
+-    return E_NOTIMPL;
++    return S_OK;
+ }
+ 
+ static HRESULT WINAPI viewport_Disable(IDirectManipulationViewport2 *iface)
+ {
+     struct directviewport *This = impl_from_IDirectManipulationViewport2(iface);
+     FIXME("%p\n", This);
+-    return E_NOTIMPL;
++    return S_OK;
+ }
+ 
+ static HRESULT WINAPI viewport_SetContact(IDirectManipulationViewport2 *iface, UINT32 id)
+ {
+     struct directviewport *This = impl_from_IDirectManipulationViewport2(iface);
+     FIXME("%p, %d\n", This, id);
+-    return E_NOTIMPL;
++    return S_OK;
+ }
+ 
+ static HRESULT WINAPI viewport_ReleaseContact(IDirectManipulationViewport2 *iface, UINT32 id)
+@@ -617,14 +617,14 @@
+ {
+     struct directviewport *This = impl_from_IDirectManipulationViewport2(iface);
+     FIXME("%p, %p, %p, %p\n", This, window, eventHandler, cookie);
+-    return E_NOTIMPL;
++    return S_OK;
+ }
+ 
+ static HRESULT WINAPI viewport_RemoveEventHandler(IDirectManipulationViewport2 *iface, DWORD cookie)
+ {
+     struct directviewport *This = impl_from_IDirectManipulationViewport2(iface);
+     FIXME("%p, %ld\n", This, cookie);
+-    return E_NOTIMPL;
++    return S_OK;
+ }
+ 
+ static HRESULT WINAPI viewport_SetInputMode(IDirectManipulationViewport2 *iface, DIRECTMANIPULATION_INPUT_MODE mode)
+@@ -645,14 +645,14 @@
+ {
+     struct directviewport *This = impl_from_IDirectManipulationViewport2(iface);
+     FIXME("%p\n", This);
+-    return E_NOTIMPL;
++    return S_OK;
+ }
+ 
+ static HRESULT WINAPI viewport_Abandon(IDirectManipulationViewport2 *iface)
+ {
+     struct directviewport *This = impl_from_IDirectManipulationViewport2(iface);
+     FIXME("%p\n", This);
+-    return E_NOTIMPL;
++    return S_OK;
+ }
+ 
+ static HRESULT WINAPI viewport_AddBehavior(IDirectManipulationViewport2 *iface, IUnknown *behavior, DWORD *cookie)
+@@ -774,14 +774,14 @@
+ {
+     struct directmanipulation *This = impl_from_IDirectManipulationManager2(iface);
+     FIXME("%p, %p\n", This, window);
+-    return E_NOTIMPL;
++    return S_OK;
+ }
+ 
+ static HRESULT WINAPI direct_manip_Deactivate(IDirectManipulationManager2 *iface, HWND window)
+ {
+     struct directmanipulation *This = impl_from_IDirectManipulationManager2(iface);
+     FIXME("%p, %p\n", This, window);
+-    return E_NOTIMPL;
++    return S_OK;
+ }
+ 
+ static HRESULT WINAPI direct_manip_RegisterHitTestTarget(IDirectManipulationManager2 *iface, HWND window,
+--- a/dlls/kernelbase/console.c
++++ b/dlls/kernelbase/console.c
+@@ -2341,7 +2341,7 @@
+ HRESULT WINAPI ResizePseudoConsole( HPCON handle, COORD size )
+ {
+     FIXME( "%p (%u,%u)\n", handle, size.X, size.Y );
+-    return E_NOTIMPL;
++    return S_OK; /* keeps its first size */
+ }
+ 
+ static BOOL is_tty_handle( HANDLE handle )

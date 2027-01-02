@@ -44,7 +44,7 @@
 - 2026-10-12 做过一次“所有右键菜单 / 弹出菜单 / 主菜单每一项”的回归：首轮 518 项通过、42 个问题，已全部修复并复测两轮。
 - `cargo test` 当前 765 个单元测试通过（2026-10-29；另有 18 个 `#[ignore]` 的基准、探针和需要外部工具的测试，如调用 keytool 的 `creates_a_keystore`）。
 - 绝大多数功能**只在 Linux（Xvfb）下测过**。Windows 上验证过的：启动、任务栏点击最小化、旧索引缓存崩溃修复、Device Manager 的 Wi-Fi 自动连接，以及维护者在 Windows 11（10.0.26200，Gradle JDK 用 AS 自带的 JBR 21.0.9）上编译 mytv-android 的 APK。macOS 基本未在真机验证。
-- CI 每次推分支都在 `windows-latest` 上跑一次 `cargo check --release`，只在 Windows 下编译的代码（`#[cfg(windows)]`）在合并前就能发现编译错误，但不等于在 Windows 上跑过。
+- **Windows 版在云端就能实测**（2027-01-02 起，见 [docs/WINDOWS_TEST.md](docs/WINDOWS_TEST.md)）：CI 在真正的 Windows（`windows-latest`）上跑全部单元测试、启动应用并截图；容器里用 `tools/windows/win.sh` 在 Wine 上跑单元测试和 GUI。改了功能就自己在上面测，不要留给维护者；只有那份文档列出的 Wine 和 CI 都测不了的（接手机、Mica、输入法等）才写“需真机验证”。
 
 ## 3. 怎么编译、运行、测试
 
@@ -69,7 +69,7 @@ cargo test                               # 单元测试
 `.github/workflows/release.yml`：**每次推送到 master** 自动编译 Windows zip、Linux tar.gz + AppImage、macOS universal .dmg + .app.zip（ad-hoc 签名，未公证），并替换 Release [`latest`](https://github.com/wizardmly/junction/releases/tag/latest)。所以推 master 就是发版，推之前务必确保能编译、测试通过。macOS runner 上 `hdiutil` 偶尔报 “Resource busy”，脚本里已有重试。
 
 - **发布不用 Actions 构件**（2026-10-20 起）：`prepare` 先建草稿 Release `build-<run id>`（顺手删掉被取消 / 失败的运行留下的 `build-*` 草稿），三个平台编译完用 `gh release upload --clobber` 直接传到草稿，最后的 `release` 任务下载全部文件、加 `SHA256SUMS.txt`，删掉旧的 `latest`，再把草稿改成 `latest` 发布。原因：以前用 `upload-artifact` 中转，构件默认留 90 天，加上 CI 每次推送的 `linux-ci` 构件，仓库的构件存储额度被占满（6.6 GB），10-19 / 10-20 两次发版在上传那步失败、什么也没发布。GitHub 每 6–12 小时才重算一次用量，删了构件也不会马上恢复。**不要再在发布流程里用构件中转。**
-- `.github/workflows/ci.yml`：分支和 PR 上跑 Linux 编译（数警告）+ 单元测试，Windows `cargo check`；`linux-ci` 构件只留 1 天，上传失败（额度满）不算 CI 失败。
+- `.github/workflows/ci.yml`：分支和 PR 上跑 Linux 编译（数警告）+ 单元测试，Windows 单元测试 + 启动应用截图；`linux-ci`、`windows-ci` 构件只留 1 天，上传失败（额度满）不算 CI 失败。
 - **提交流程**：AI 会话在分支 `claude/testing-tool-window-j0gvx7` 上开发、推送，CI 绿了以后提 PR 到 master，由维护者合并（合并即发版）。合并后把分支重置到最新 master（`git checkout -B <分支> origin/master`）再继续，不要在已合并的历史上叠提交。
 - 仓库里的 `.claude/settings.json` 允许 Claude Code 会话执行 `git push origin *:master`（维护者 2026-10-18 加的，从新开的会话起生效）。有了它，做完一项、CI 通过就可以直接推 master，不必再走 PR；AI 不能自己修改这个文件（会被当成给自己放权而拦下）。
 
@@ -205,7 +205,7 @@ docs/               FEATURES.md、DIFF_MERGE.md、截图
 - **对齐 AS 是第一原则**：新功能先查清 AS 的行为、文案、图标、快捷键，再实现；PR 里说明对照的是 AS 的哪个界面。
 - **语言**：文档用中文；代码注释和提交信息用英文（参考 `git log` 的风格：一句话说清用户能看到的变化，常以 “… like Android Studio” 结尾）。
 - 开工前在 [docs/tasks/](docs/tasks/) 认领任务，完成后在同一个 PR 里更新进度（规则见 [AGENTS.md](AGENTS.md)）：任务文件的进度、`docs/FEATURES.md` 对应行（✅ / 🟡 / ❌ 加括号说明细节），Diff/Merge 相关更新 `docs/DIFF_MERGE.md`。
-- 只在部分平台测过的功能，在 FEATURES.md 里注明测过的平台，例如“Linux 实测，Windows 需真机验证”。
+- 只在部分平台测过的功能，在 FEATURES.md 里注明测过的平台，例如“Linux、Windows（Wine）实测”。
 
 ## 6. 还没做的事（待办清单）
 

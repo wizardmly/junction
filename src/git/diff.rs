@@ -833,6 +833,7 @@ mod stage_tests {
         };
         git(&["init", "-q", "-b", "main"]);
         git(&["config", "user.email", "t@t"]);
+        git(&["config", "core.autocrlf", "false"]);
         git(&["config", "user.name", "T"]);
         std::fs::write(dir.join("a.txt"), "1\n2\n3\n4\n5\n6\n").unwrap();
         git(&["add", "."]);

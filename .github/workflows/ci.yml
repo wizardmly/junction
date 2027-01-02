@@ -1,8 +1,8 @@
 # Checks a branch or pull request before it reaches master (where every push
 # is a release): the build has no new warnings and the unit tests pass. The
 # Linux binary is kept as an artifact so the change can be tried without
-# building it again. Windows gets a `cargo check`, so code only Windows
-# compiles (`#[cfg(windows)]`) fails here rather than in the release.
+# building it again. Windows runs the unit tests too, then starts the app on a
+# small project and keeps a screenshot of it (docs/WINDOWS_TEST.md).
 name: CI
 
 on:
@@ -66,4 +66,30 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo check --release
+      - name: Unit tests
+        shell: bash
+        run: |
+          set -o pipefail
+          git config --global user.name ci
+          git config --global user.email ci@example.com
+          cargo test --release 2>&1 | tee test.log
+          grep -E '^test result' test.log | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # Apart from the tests, so the two builds don't wait for each other.
+  windows-app:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --release
+      - name: Start the app and take a screenshot
+        run: ./tools/windows/smoke.ps1 -Exe target/release/junction.exe -Out out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        continue-on-error: true
+        with:
+          name: windows-ci
+          path: out
+          retention-days: 1

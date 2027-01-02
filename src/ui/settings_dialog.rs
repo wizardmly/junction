@@ -1132,7 +1132,7 @@ impl SettingsView {
                                 cx.notify();
                             })
                         }))
-                        .child(self.found(&t.abbreviation, query, cx).w(px(90.)).font_family("monospace").child(t.abbreviation.clone()))
+                        .child(self.found(&t.abbreviation, query, cx).w(px(90.)).font_family(gpui_kit::component::ActiveTheme::theme(&**cx).mono_font_family.clone()).child(t.abbreviation.clone()))
                         .child(self.found(&t.description, query, cx).text_color(palette.text_secondary).child(t.description.clone())),
                 );
                 if selected == Some(ix) {
@@ -1161,7 +1161,7 @@ impl SettingsView {
                                 cx.notify();
                             })
                         }))
-                        .child(self.found(&t.name, query, cx).w(px(90.)).font_family("monospace").child(t.name.to_string()))
+                        .child(self.found(&t.name, query, cx).w(px(90.)).font_family(gpui_kit::component::ActiveTheme::theme(&**cx).mono_font_family.clone()).child(t.name.to_string()))
                         .child(self.found(&t.description, query, cx).text_color(palette.text_secondary).child(t.description.to_string())),
                 );
             }
@@ -1217,7 +1217,7 @@ impl SettingsView {
             variables = variables.child(
                 h_flex()
                     .gap_2()
-                    .child(div().w(px(110.)).font_family("monospace").child(format!("${name}$")))
+                    .child(div().w(px(110.)).font_family(gpui_kit::component::ActiveTheme::theme(&**cx).mono_font_family.clone()).child(format!("${name}$")))
                     .child(div().w(px(260.)).child(Input::new(expression).small()))
                     .child(div().w(px(200.)).child(Input::new(input).small()))
                     .child(div().w(px(110.)).child({
@@ -1269,7 +1269,7 @@ impl SettingsView {
                 })
             }))
             .child(h_flex().gap_2().child(label("Description:")).child(div().flex_1().child(Input::new(&fields.description).small())))
-            .child(v_flex().gap_1().child("Template text:").child(Textarea::new(&fields.text).font_family("monospace")))
+            .child(v_flex().gap_1().child("Template text:").child(Textarea::new(&fields.text).font_family(gpui_kit::component::ActiveTheme::theme(&**cx).mono_font_family.clone())))
             .child(div().text_xs().text_color(palette.text_secondary).child("$NAME$ is a variable Tab moves through; $END$ is where the caret ends; $SELECTION$ is the selected text (Surround With)."))
             .child(variables)
             .child(contexts)
