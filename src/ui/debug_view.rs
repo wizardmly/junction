@@ -199,7 +199,8 @@ impl DebugView {
     }
 
     fn sync_console(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let lines: Vec<(SharedString, Option<gpui_kit::Hsla>)> = self.service.read(cx).run.as_ref().map_or_else(Vec::new, |run| run.console.iter().map(|l| (l.clone(), None)).collect());
+        let error = cx.palette().status_conflict;
+        let lines: Vec<(SharedString, Option<gpui_kit::Hsla>)> = self.service.read(cx).run.as_ref().map_or_else(Vec::new, |run| run.console.iter().enumerate().map(|(i, l)| (l.clone(), run.console_errors.contains(&i).then_some(error))).collect());
         self.console.update(cx, |c, cx| c.set_lines(&lines, window, cx));
     }
 

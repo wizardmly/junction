@@ -47,7 +47,7 @@ pub fn apply(runner: &dyn TaskRunner, targets: &[(Module, bool, String)], sessio
         roots.extend(hotswap::output_roots(module, variant));
     }
     for (root, tasks) in &builds {
-        let result = runner.run_tasks(root, tasks, &[], &mut |_| {}, &|| false);
+        let result = runner.run_tasks(root, tasks, &[], &mut |_, _| {}, &|| false);
         if !result.succeeded {
             let reason = result.failure.unwrap_or_else(|| "Compilation failed".into());
             return Applied { outcome: HotSwapOutcome::Failed(format!("Compilation failed: {}", reason.lines().next().unwrap_or_default())), problems: result.problems };

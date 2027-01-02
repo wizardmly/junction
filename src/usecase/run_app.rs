@@ -6,7 +6,7 @@
 
 use std::time::{Duration, Instant};
 
-use crate::domain::run::{activity_component, device_properties, DeviceSpec, split_command_line, ApkOutput, BeforeLaunch, duration_label, start_command, BuildResult, DeviceBridge, LaunchTarget, RunConfiguration, TaskRunner};
+use crate::domain::run::{activity_component, device_properties, DeviceSpec, split_command_line, ApkOutput, BeforeLaunch, duration_label, start_command, BuildResult, DeviceBridge, LaunchTarget, Printed, RunConfiguration, TaskRunner};
 
 /// A line of the Run console.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -28,13 +28,14 @@ pub enum RunOutcome {
 /// Make Project / Make Module: the tasks assembling every given module's
 /// selected variant.
 pub fn make(runner: &dyn TaskRunner, build_root: &std::path::Path, tasks: &[String], line: &mut dyn FnMut(&str), cancelled: &dyn Fn() -> bool) -> BuildResult {
-    runner.run_tasks(build_root, tasks, &[], line, cancelled)
+    // The Build window prints stdout and stderr the same.
+    runner.run_tasks(build_root, tasks, &[], &mut |l, _| line(l), cancelled)
 }
 
 /// Generate Signed Bundle / APK: the module's release package, signed with
 /// the request's key.
 pub fn build_signed(runner: &dyn TaskRunner, build_root: &std::path::Path, task: &str, request: &crate::domain::signing::SigningRequest, line: &mut dyn FnMut(&str), cancelled: &dyn Fn() -> bool) -> BuildResult {
-    runner.run_tasks(build_root, &[task.to_owned()], &crate::domain::signing::properties(request), line, cancelled)
+    runner.run_tasks(build_root, &[task.to_owned()], &crate::domain::signing::properties(request), &mut |l, _| line(l), cancelled)
 }
 
 #[derive(Clone, Copy)]
@@ -79,7 +80,8 @@ pub fn run_on(
 ) -> (Vec<RunOutcome>, BuildResult) {
     let all = |outcome: RunOutcome| vec![outcome; targets.len().max(1)];
     let properties = device_properties(&targets.iter().map(|t| t.device).collect::<Vec<_>>());
-    let build = before_launch(runner, config, variant, &properties, build_line, cancelled);
+    // The Build window prints both the same.
+    let build = before_launch(runner, config, variant, &properties, &mut |l, _| build_line(l), cancelled);
     if build.cancelled || cancelled() {
         return (all(RunOutcome::Cancelled), build);
     }
@@ -100,7 +102,7 @@ pub fn run_on(
 
 /// The configuration's Before launch tasks, in order; the first failure
 /// stops them. `properties` go to its Make (the target devices').
-fn before_launch(runner: &dyn TaskRunner, config: &RunConfiguration, variant: &str, properties: &[(String, String)], build_line: &mut dyn FnMut(&str), cancelled: &dyn Fn() -> bool) -> BuildResult {
+fn before_launch(runner: &dyn TaskRunner, config: &RunConfiguration, variant: &str, properties: &[(String, String)], build_line: &mut Printed, cancelled: &dyn Fn() -> bool) -> BuildResult {
     let mut build = BuildResult { succeeded: true, ..Default::default() };
     for task in &config.options.before_launch {
         let step = match task {
@@ -113,7 +115,7 @@ fn before_launch(runner: &dyn TaskRunner, config: &RunConfiguration, variant: &s
                 runner.run_tasks(&config.build_root, &tasks, &[], build_line, cancelled)
             }
             BeforeLaunch::External(command) => {
-                build_line(&format!("> Run External tool: {}", command.trim()));
+                build_line(&format!("> Run External tool: {}", command.trim()), false);
                 runner.run_program(&config.build_root, &split_command_line(command), build_line, cancelled)
             }
         };
@@ -130,7 +132,7 @@ fn before_launch(runner: &dyn TaskRunner, config: &RunConfiguration, variant: &s
 
 /// Runs a Gradle configuration: its Before launch tasks, then the tasks
 /// and arguments of its Run line, all output to `line`.
-pub fn run_gradle(runner: &dyn TaskRunner, config: &RunConfiguration, variant: &str, line: &mut dyn FnMut(&str), cancelled: &dyn Fn() -> bool) -> BuildResult {
+pub fn run_gradle(runner: &dyn TaskRunner, config: &RunConfiguration, variant: &str, line: &mut Printed, cancelled: &dyn Fn() -> bool) -> BuildResult {
     let build = before_launch(runner, config, variant, &[], line, cancelled);
     if !build.succeeded || build.cancelled || cancelled() {
         return build;
@@ -145,7 +147,7 @@ pub fn run_gradle(runner: &dyn TaskRunner, config: &RunConfiguration, variant: &
 
 /// Runs an Application configuration: its Before launch tasks, then the
 /// task `init_script` adds to the module to start the main class.
-pub fn run_application(runner: &dyn TaskRunner, config: &RunConfiguration, variant: &str, init_script: &str, line: &mut dyn FnMut(&str), cancelled: &dyn Fn() -> bool) -> BuildResult {
+pub fn run_application(runner: &dyn TaskRunner, config: &RunConfiguration, variant: &str, init_script: &str, line: &mut Printed, cancelled: &dyn Fn() -> bool) -> BuildResult {
     let Some(target) = &config.application else { return BuildResult::default() };
     let build = before_launch(runner, config, variant, &[], line, cancelled);
     if !build.succeeded || build.cancelled || cancelled() {
@@ -228,13 +230,13 @@ mod tests {
         tasks: RefCell<Vec<String>>,
     }
     impl TaskRunner for Gradle {
-        fn run_tasks(&self, _: &Path, tasks: &[String], properties: &[(String, String)], line: &mut dyn FnMut(&str), _: &dyn Fn() -> bool) -> BuildResult {
+        fn run_tasks(&self, _: &Path, tasks: &[String], properties: &[(String, String)], line: &mut Printed, _: &dyn Fn() -> bool) -> BuildResult {
             self.tasks.borrow_mut().extend(tasks.iter().cloned());
             self.tasks.borrow_mut().extend(properties.iter().map(|(k, v)| format!("-P{k}={v}")));
-            line("BUILD SUCCESSFUL in 1s");
+            line("BUILD SUCCESSFUL in 1s", false);
             BuildResult { succeeded: self.ok, ..Default::default() }
         }
-        fn run_program(&self, _: &Path, command: &[String], _: &mut dyn FnMut(&str), _: &dyn Fn() -> bool) -> BuildResult {
+        fn run_program(&self, _: &Path, command: &[String], _: &mut Printed, _: &dyn Fn() -> bool) -> BuildResult {
             self.tasks.borrow_mut().push(format!("$ {}", command.join(" ")));
             BuildResult { succeeded: command.first().is_some_and(|p| p != "false"), ..Default::default() }
         }
@@ -388,7 +390,7 @@ mod tests {
         let mut config = config();
         config.gradle = Some("clean :app:lint --info".into());
         config.options.before_launch = vec![crate::domain::run::BeforeLaunch::External("gen".into())];
-        let result = run_gradle(&gradle, &config, "debug", &mut |_| {}, &|| false);
+        let result = run_gradle(&gradle, &config, "debug", &mut |_, _| {}, &|| false);
         assert!(result.succeeded);
         assert_eq!(gradle.tasks.borrow().as_slice(), ["$ gen", "clean", ":app:lint", "--info"]);
     }
