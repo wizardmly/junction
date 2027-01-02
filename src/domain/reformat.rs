@@ -4994,23 +4994,27 @@ fn brace_layout(text: &str, kotlin: bool, braces: &Braces, only: Option<Range<us
                     done = true;
                 }
             }
-            // `}` then a line with the keyword: join when it doesn't.
-            if !done && code == "}" && !commented(ix) && ix + 1 < raw.len() && selected(ix + 1) && in_code(ix + 1) {
+            // `}` then a line with the keyword: join when it doesn't. The
+            // `}` is alone, or ends a one-line block of an `if` or a `try`.
+            let word = |code: &str| code.split(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap_or("").to_owned();
+            let block = code.ends_with('}') && matches!(word(&code).as_str(), "if" | "else" | "try" | "catch");
+            if !done && (code == "}" || block) && !commented(ix) && ix + 1 < raw.len() && selected(ix + 1) && in_code(ix + 1) {
                 let next = code_of(ix + 1);
-                if keyword_new_line(&next, closes_do) == Some(false) {
+                if keyword_new_line(&next, closes_do) == Some(false) && (code == "}" || word(&next) != "while") {
                     out.push(format!("{} {}", line.trim_end(), raw[ix + 1].trim()));
                     delta -= 1;
-                    // The `}` line's brackets, then the next line's.
-                    stack.pop();
-                    ix += 1;
-                    for &(_, c) in &lines[ix].brackets {
-                        match c {
-                            '{' => stack.push(code_of(ix).trim_start_matches('}').trim_start().starts_with("do")),
-                            '}' => drop(stack.pop()),
-                            _ => {}
+                    // Both lines' brackets.
+                    for line_ix in [ix, ix + 1] {
+                        let opens_do = code_of(line_ix).trim_start_matches('}').trim_start().starts_with("do");
+                        for &(_, c) in &lines[line_ix].brackets {
+                            match c {
+                                '{' => stack.push(opens_do),
+                                '}' => drop(stack.pop()),
+                                _ => {}
+                            }
                         }
                     }
-                    ix += 1;
+                    ix += 2;
                     continue;
                 }
             }
@@ -10436,6 +10440,19 @@ mod tests {
         // Wrap if long keeps what fits; without alignment, a continuation indent.
         let wrapped = java(Wrapping { for_wrap: Wrap::WrapIfLong, align_for: false, ..Wrapping::JAVA }, &text);
         assert!(wrapped.contains(&format!("startOfTheRange{}; index < endOfTheRangeThatIsLong;\n                index += stepBetweenTheItems) {{", "X".repeat(30))), "{wrapped}");
+    }
+
+    #[test]
+    fn joins_else_and_catch_after_one_line_blocks() {
+        let java = |text: &str| reformat(ImportStyle::Java, text, None);
+        let text = "class A {\n    void k() {\n        if (a) {b();}\n        else {\n            c();\n        }\n        if (a) {b();}\n        else if (c) {d();}\n        else {e();}\n        try {f();}\n        catch (Exception e) {g();}\n        finally {h();}\n        do {i();}\n        while (a);\n        run(() -> {});\n        while (b) {}\n    }\n}\n";
+        let joined = "class A {\n    void k() {\n        if (a) {b();} else {\n            c();\n        }\n        if (a) {b();} else if (c) {d();} else {e();}\n        try {f();} catch (Exception e) {g();} finally {h();}\n        do {i();}\n        while (a);\n        run(() -> {});\n        while (b) {}\n    }\n}\n";
+        assert_eq!(java(text), joined);
+        assert_eq!(java(joined), joined);
+        let kotlin = "fun k(a: Boolean) {\n    if (a) {b()}\n    else {c()}\n    when {\n        a -> {}\n        else -> {}\n    }\n}\n";
+        let out = reformat(ImportStyle::Kotlin, kotlin, None);
+        assert!(out.contains("} else {"), "{out}");
+        assert!(out.contains("\n        else -> {}\n"), "{out}");
     }
 
     #[test]
