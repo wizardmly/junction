@@ -103,6 +103,8 @@ pub struct RunConfigView {
     /// arguments.
     main_class: Entity<InputState>,
     vm_options: Entity<InputState>,
+    working_directory: Entity<InputState>,
+    environment: Entity<InputState>,
     arguments: Entity<InputState>,
     /// A JUnit configuration's Package, Class and Method.
     junit_package: Entity<InputState>,
@@ -165,6 +167,8 @@ impl RunConfigView {
         let application = self.selected.and_then(|i| self.drafts.get(i)).and_then(|d| d.saved.application.clone()).unwrap_or_default();
         self.main_class.update(cx, |s, cx| s.set_value(application.main_class, window, cx));
         self.vm_options.update(cx, |s, cx| s.set_value(application.vm_options, window, cx));
+        self.working_directory.update(cx, |s, cx| s.set_value(application.working_directory, window, cx));
+        self.environment.update(cx, |s, cx| s.set_value(application.environment, window, cx));
         self.arguments.update(cx, |s, cx| s.set_value(application.arguments, window, cx));
         self.junit_package.update(cx, |s, cx| s.set_value(junit.package, window, cx));
         self.junit_class.update(cx, |s, cx| s.set_value(junit.class, window, cx));
@@ -193,6 +197,8 @@ impl RunConfigView {
         if let Some(application) = &mut d.saved.application {
             application.main_class = self.main_class.read(cx).value().trim().to_owned();
             application.vm_options = self.vm_options.read(cx).value().trim().to_owned();
+            application.working_directory = self.working_directory.read(cx).value().trim().to_owned();
+            application.environment = self.environment.read(cx).value().trim().to_owned();
             application.arguments = self.arguments.read(cx).value().trim().to_owned();
         }
         if let Some(junit) = &mut d.saved.junit {
@@ -671,7 +677,7 @@ impl RunConfigView {
         };
         if d.saved.application.is_some() {
             // Wide enough for "Program arguments:" on one line.
-            let label = |text: &'static str| label(text).w(px(140.));
+            let label = |text: &'static str| label(text).w(px(160.));
             let field = |text: &'static str, input: &Entity<InputState>| h_flex().gap_2().child(label(text)).child(div().flex_1().child(Input::new(input).small()));
             return v_flex()
                 .id("rc-settings")
@@ -686,6 +692,8 @@ impl RunConfigView {
                 .child(field("Main class:", &self.main_class))
                 .child(field("VM options:", &self.vm_options))
                 .child(field("Program arguments:", &self.arguments))
+                .child(field("Working directory:", &self.working_directory))
+                .child(field("Environment variables:", &self.environment))
                 .child(heading("Before launch"))
                 .child(self.render_before_launch(&d, cx))
                 .into_any_element();
@@ -944,6 +952,8 @@ pub fn open(roots: Vec<PathBuf>, modules: Vec<(PathBuf, ModuleInfo)>, devices: V
         let gradle_run = cx.new(|cx| InputState::new(window, cx).placeholder("e.g. clean build"));
         let main_class = cx.new(|cx| InputState::new(window, cx).placeholder("e.g. com.example.MainKt"));
         let vm_options = cx.new(|cx| InputState::new(window, cx).placeholder("e.g. -Xmx256m"));
+        let working_directory = cx.new(|cx| InputState::new(window, cx).placeholder("$PROJECT_DIR$"));
+        let environment = cx.new(|cx| InputState::new(window, cx).placeholder("e.g. NAME=value;OTHER=value"));
         let arguments = cx.new(|cx| InputState::new(window, cx));
         let junit_package = cx.new(|cx| InputState::new(window, cx).placeholder("e.g. com.example"));
         let junit_class = cx.new(|cx| InputState::new(window, cx).placeholder("e.g. com.example.ExampleUnitTest"));
@@ -954,10 +964,10 @@ pub fn open(roots: Vec<PathBuf>, modules: Vec<(PathBuf, ModuleInfo)>, devices: V
                 cx.notify();
             }
         };
-        let _subscriptions = vec![cx.subscribe(&main_class, notify), cx.subscribe(&vm_options, notify), cx.subscribe(&arguments, notify), cx.subscribe(&name, notify), cx.subscribe(&junit_package, notify), cx.subscribe(&activity, notify), cx.subscribe(&flags, notify), cx.subscribe(&gradle_run, notify), cx.subscribe(&junit_class, notify), cx.subscribe(&junit_method, notify), cx.subscribe(&junit_args, notify)];
+        let _subscriptions = vec![cx.subscribe(&main_class, notify), cx.subscribe(&vm_options, notify), cx.subscribe(&working_directory, notify), cx.subscribe(&environment, notify), cx.subscribe(&arguments, notify), cx.subscribe(&name, notify), cx.subscribe(&junit_package, notify), cx.subscribe(&activity, notify), cx.subscribe(&flags, notify), cx.subscribe(&gradle_run, notify), cx.subscribe(&junit_class, notify), cx.subscribe(&junit_method, notify), cx.subscribe(&junit_args, notify)];
         let drafts: Vec<Draft> = current.into_iter().map(|(root, saved)| Draft { root, saved }).collect();
         let selected_ix = selected.and_then(|n| drafts.iter().position(|d| d.saved.name == n)).or((!drafts.is_empty()).then_some(0));
-        let mut view = RunConfigView { applied: drafts.clone(), drafts, selected: selected_ix, roots, modules, devices, name, activity, flags, gradle_run, main_class, vm_options, arguments, junit_package, junit_args, junit_class, junit_method, before_selected: None, _subscriptions };
+        let mut view = RunConfigView { applied: drafts.clone(), drafts, selected: selected_ix, roots, modules, devices, name, activity, flags, gradle_run, main_class, vm_options, working_directory, environment, arguments, junit_package, junit_args, junit_class, junit_method, before_selected: None, _subscriptions };
         view.load_fields(window, cx);
         view
     });
