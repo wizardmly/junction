@@ -70,7 +70,7 @@ pub(super) fn is_expression(lang: Lang, node: Node, text: &str) -> bool {
                     let named_argument = parent.kind() == "value_argument" && node.next_sibling().is_some_and(|s| s.kind() == "=");
                     !named_argument
                         && (parent.kind().ends_with("_expression")
-                            || matches!(parent.kind(), "value_argument" | "statements" | "control_structure_body" | "property_declaration"))
+                            || matches!(parent.kind(), "value_argument" | "statements" | "control_structure_body" | "property_declaration" | "function_body"))
                 }
                 "call_expression" | "navigation_expression" | "additive_expression" | "multiplicative_expression" | "comparison_expression"
                 | "equality_expression" | "conjunction_expression" | "disjunction_expression" | "elvis_expression" | "infix_expression"

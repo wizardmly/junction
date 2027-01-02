@@ -7,7 +7,7 @@ use std::ops::Range;
 
 /// The comments of `code` written as Java and Kotlin do: where each is, and
 /// whether it is a `// …`.
-fn comments(code: &str) -> Vec<(Range<usize>, bool)> {
+pub fn comments(code: &str) -> Vec<(Range<usize>, bool)> {
     let bytes = code.as_bytes();
     let until = |from: usize, end: &str| code[from..].find(end).map_or(code.len(), |i| from + i);
     let mut out = Vec::new();

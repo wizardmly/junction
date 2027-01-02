@@ -1641,6 +1641,7 @@ Linux 实测（Xvfb，`ip` 工程）：在 Cart.kt 的 `use` 上 Ctrl+B 跳到 `
 | 拒绝并照 IntelliJ 的提示：不在变量名上、没有初始值、没有使用、声明后被赋值 / `++` | ✅ |
 | 顺带修正：局部变量的解析（Ctrl+点击、Find Usages、Rename）现在认得 Kotlin 字符串模板里的 `$x`，以前 Rename 局部变量会漏改模板里的使用 | ✅ |
 | Inline Function：光标在函数声明或本文件里的调用上（同一个 Ctrl+Alt+N，不是局部变量时）；函数体只有一个表达式（`= …` 或只有一条 `return …`）时，选 Inline All and Remove 后，工程里每个调用都换成函数体（参数换成实参，具名实参按名字对应；类成员加上调用方的接收者，`cart.total(…)` 里的 `rate` 变成 `cart.rate`；外面有运算时加括号），然后删掉声明。其他文件经 `usecase::update_calls` 改写。不内联：递归、调用省略了有默认值的参数（多条语句见下面） | ✅ |
+| Inline Function 保留注释（2027-01-02，同 IntelliJ）：多条语句的函数体里首尾和语句之间的注释跟着语句走（`return` 那行的注释移到前面单独成行）；单个表达式的函数体里的注释以 `/* … */` 写在表达式前面；行尾的 `// …` 后面还跟着调用处的代码时改成 `/* … */`。函数的 KDoc / Javadoc 随声明一起删除（Inline Property / Field 同样）；函数体只有一个名字（`fun size() = n`）现在也能内联 | ✅（Linux 实测；Windows 需真机验证） |
 | 对话框照 IntelliJ："Function total() has 3 usages."，Inline All and Remove（默认）；在调用上执行时多一个 Inline This Only，只换这一处、保留函数 | ✅ |
 | Inline Property / Field（同一个 Ctrl+Alt+N，光标在类 / object / companion 的属性、顶层属性、`const val` 或 Java 字段的名字或本文件的引用上）：对话框 "Property MAX has 2 usages."，Inline All and Remove 把工程里每个引用换成初始值（需要时加括号，模板里写成 `${10}`）、删掉不再需要的 import、删掉声明；在引用上执行时多一个 Inline This Only。代码：`src/index/inline_field.rs`、`usecase::project_edits` | ✅ |
 | 没有类型解析，只跟随不会认错的引用：本文件里的裸名字和 `this.x`，任何文件里的 `Owner.x`（companion 的也算），导入了它的文件里的裸名字；遇到 `other.x`、`::x` 就停下并指出位置，不去猜；初始值里有名字时只在本文件内联（换个文件同名的可能是别的东西）；被赋值的 `var` / 非 final 字段拒绝 | ✅ |

@@ -13,7 +13,8 @@ use super::lang::Lang;
 use super::symbols;
 use crate::domain::inline_function::Block;
 use crate::domain::introduce_parameter::ParameterPlan;
-use crate::domain::line_edit::declaration_lines;
+use crate::domain::keep_comments::{as_block, comments};
+use crate::domain::line_edit::{declaration_lines, doc_comment_start};
 
 const NOT_HERE: &str = "Cannot perform refactoring. Caret should be positioned at the name of element to be inlined.";
 const NOT_ONE_EXPRESSION: &str = "Cannot perform refactoring. Only a function with a body can be inlined.";
@@ -72,18 +73,47 @@ pub fn plan_at(lang: Lang, text: &str, offset: usize) -> Result<(ParameterPlan, 
     };
     let Some(body) = body_expression(lang, function, text) else {
         let plan = block_plan(lang, function, text, &word)?;
-        return Ok((plan, declaration_lines(text, function.byte_range())));
+        return Ok((plan, declaration_lines(text, doc_comment_start(text, function.start_byte())..function.end_byte())));
     };
     if descendants(body).iter().any(|n| matches!(n.kind(), "simple_identifier" | "identifier") && text[n.byte_range()] == word && n.parent().is_some_and(|p| matches!(p.kind(), "call_expression" | "method_invocation"))) {
         return Err(format!("Cannot perform refactoring. {word} is recursive"));
     }
-    let (plan, _) = super::introduce_parameter::plan(lang, text, body.byte_range())?;
-    Ok((plan, declaration_lines(text, function.byte_range())))
+    let (mut plan, _) = super::introduce_parameter::plan(lang, text, body.byte_range())?;
+    keep_body_comments(&mut plan, function_body(lang, function), body.byte_range(), text);
+    Ok((plan, declaration_lines(text, doc_comment_start(text, function.start_byte())..function.end_byte())))
+}
+
+fn function_body<'t>(lang: Lang, function: Node<'t>) -> Option<Node<'t>> {
+    match lang {
+        Lang::Kotlin => children(function).into_iter().find(|c| c.kind() == "function_body"),
+        _ => function.child_by_field_name("body"),
+    }
+}
+
+/// The body's comments around its one expression go before it, as block
+/// comments: `/* why */ a * b`.
+fn keep_body_comments(plan: &mut ParameterPlan, body: Option<Node>, expression: Range<usize>, text: &str) {
+    let Some(body) = body else { return };
+    let end = text[body.end_byte()..].find('\n').map_or(text.len(), |i| body.end_byte() + i);
+    let around = &text[body.start_byte()..end];
+    let prefix: String = comments(around)
+        .into_iter()
+        .filter(|(r, _)| !expression.contains(&(r.start + body.start_byte())))
+        .map(|(r, line)| if line { format!("{} ", as_block(&around[r])) } else { format!("{} ", &around[r]) })
+        .collect();
+    for (range, _) in &mut plan.uses {
+        *range = range.start + prefix.len()..range.end + prefix.len();
+    }
+    for range in plan.members.iter_mut().chain(&mut plan.this_refs) {
+        *range = range.start + prefix.len()..range.end + prefix.len();
+    }
+    plan.expression.insert_str(0, &prefix);
 }
 
 /// The plan for a body of statements: the statements, the parameters and
 /// members they use, the variables they declare, and the last `return`.
 fn block_plan(lang: Lang, function: Node, text: &str, word: &str) -> Result<ParameterPlan, String> {
+    let braces = function_body(lang, function).ok_or(NOT_ONE_EXPRESSION)?.byte_range();
     let statements: Vec<Node> = match lang {
         Lang::Kotlin => {
             let body = children(function).into_iter().find(|c| c.kind() == "function_body").ok_or(NOT_ONE_EXPRESSION)?;
@@ -96,7 +126,9 @@ fn block_plan(lang: Lang, function: Node, text: &str, word: &str) -> Result<Para
         }
     };
     let (Some(first), Some(last)) = (statements.first(), statements.last()) else { return Err(NOT_ONE_EXPRESSION.into()) };
-    let range = first.start_byte()..last.end_byte();
+    // All between the braces, so that comments around the statements stay.
+    let inner = &text[braces.start + 1..braces.end - 1];
+    let range = braces.start + 1 + (inner.len() - inner.trim_start().len())..braces.start + 1 + inner.trim_end().len();
     let rel = |r: Range<usize>| r.start - range.start..r.end - range.start;
     let is_return = |n: Node| match lang {
         Lang::Kotlin => n.kind() == "jump_expression" && text[n.byte_range()].starts_with("return") && !text[n.byte_range()].starts_with("return@"),
@@ -196,8 +228,8 @@ fn block_plan(lang: Lang, function: Node, text: &str, word: &str) -> Result<Para
         }
     }
     let locals = decls.iter().filter(|d| inside(&(d.at..d.at), &range)).map(|d| d.name.clone()).collect();
-    let line_start = text[..range.start].rfind('\n').map_or(0, |i| i + 1);
-    let indent: String = text[line_start..range.start].chars().take_while(|c| *c == ' ' || *c == '\t').collect();
+    let line_start = text[..first.start_byte()].rfind('\n').map_or(0, |i| i + 1);
+    let indent: String = text[line_start..first.start_byte()].chars().take_while(|c| *c == ' ' || *c == '\t').collect();
     Ok(ParameterPlan {
         function: super::introduce_parameter::function_name(lang, function, text),
         expression: text[range].to_owned(),
@@ -272,5 +304,36 @@ mod tests {
         let calls = super::super::introduce_parameter::call_sites(Lang::Java, &looped, "add", 2);
         let calls: Vec<_> = calls.into_iter().filter(|c| c.name_range.start > looped.find("void use").unwrap()).collect();
         assert!(inline_calls(&plan, &looped, &calls).unwrap_err().contains("isn't a statement of a block"));
+    }
+
+    fn inlined(lang: Lang, text: &str, on: &str) -> String {
+        let (plan, decl) = plan_at(lang, text, text.find(on).unwrap()).unwrap_or_else(|e| panic!("{on}: {e}"));
+        let calls = super::super::introduce_parameter::call_sites(lang, text, &plan.function, plan.params.len());
+        apply(text, edits(&plan, text, decl, &calls).unwrap())
+    }
+
+    #[test]
+    fn keeps_the_comments_of_statements() {
+        let text = "object A {\n    /** Adds [x]: total(x). */\n    fun total(x: Int) {\n        // before\n        val y = x + 1\n        log(y) // last\n        // after\n    }\n\n    fun log(v: Int) {}\n\n    fun use() {\n        total(2)\n    }\n}\n";
+        assert_eq!(inlined(Lang::Kotlin, text, "total(x: Int"), "object A {\n    fun log(v: Int) {}\n\n    fun use() {\n        // before\n        val y = 2 + 1\n        log(y) // last\n        // after\n    }\n}\n");
+        // Around the `return`, in Java; the comments aren't part of the value.
+        let java = "class A {\n  int add(int a) { // why\n    int b = a + 1;\n    // sum\n    return /* twice */ b * 2; // done\n  }\n\n  void use() {\n    int v = add(3);\n  }\n}\n";
+        assert_eq!(inlined(Lang::Java, java, "add(int"), "class A {\n  void use() {\n    // why\n    int b = 3 + 1;\n    // sum\n    /* twice */\n    // done\n    int v = b * 2;\n  }\n}\n");
+        // Code after the call on its line isn't commented out.
+        let same_line = "class A {\n  void f() {\n    g(); // last\n  }\n  void g() {}\n  void use() {\n    f(); g();\n  }\n}\n";
+        assert_eq!(inlined(Lang::Java, same_line, "f() {"), "class A {\n  void g() {}\n  void use() {\n    g(); /* last */ g();\n  }\n}\n");
+    }
+
+    #[test]
+    fn keeps_the_comments_of_an_expression() {
+        let text = "/** Twice. */\nfun twice(v: Int): Int {\n    // cheap\n    return v * 2 // really\n}\n\nfun use() = twice(3) + 1\n";
+        assert_eq!(inlined(Lang::Kotlin, text, "twice(v"), "fun use() = (/* cheap */ /* really */ 3 * 2) + 1\n");
+        let simple = "fun inc(v: Int) = v + 1 // as is\n\nfun use() = inc(3)\n";
+        assert_eq!(inlined(Lang::Kotlin, simple, "inc(v"), "fun use() = /* as is */ 3 + 1\n");
+        // A body that is one name.
+        let getter = "class A(private val n: Int) {\n    fun size() = n\n\n    fun use() = size()\n}\n";
+        assert_eq!(inlined(Lang::Kotlin, getter, "size()"), "class A(private val n: Int) {\n    fun use() = n\n}\n");
+        let java = "class A {\n  int n;\n  int size() { return n; }\n  int use() { return size(); }\n}\n";
+        assert_eq!(inlined(Lang::Java, java, "size()"), "class A {\n  int n;\n  int use() { return n; }\n}\n");
     }
 }

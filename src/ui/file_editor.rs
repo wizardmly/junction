@@ -2314,7 +2314,7 @@ impl FileEditor {
         let root = self.code_index.as_ref().and_then(|i| i.read(cx).root().map(|r| r.to_path_buf()));
         let own = self.path.clone();
         let (function, params) = (plan.function.clone(), plan.params.len());
-        let name_at = declaration.start + text[declaration.clone()].find(&format!("{function}(")).unwrap_or(0);
+        let name_at = crate::domain::inline_function::name_in(&text, declaration.clone(), &function);
         let ours = self.our_calls(&text, name_at, &function, cx);
         let here = ours.keep(&own, &text, call_sites(lang, &text, &function, params));
         // Invoked on a call (not the declaration): that one can go alone.

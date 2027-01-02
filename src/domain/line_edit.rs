@@ -154,6 +154,20 @@ pub fn declaration_lines(text: &str, range: Range<usize>) -> Range<usize> {
     start..end
 }
 
+/// Where the KDoc or Javadoc right above the declaration at `start` begins,
+/// else `start`: it goes with the declaration.
+pub fn doc_comment_start(text: &str, start: usize) -> usize {
+    let line = line_start(text, start);
+    let above = text[..line].trim_end();
+    if !text[line..start].trim().is_empty() || !above.ends_with("*/") || text[above.len()..line].matches('\n').count() > 1 {
+        return start;
+    }
+    match above.rfind("/*") {
+        Some(open) if above[open..].starts_with("/**") && text[line_start(text, open)..open].trim().is_empty() => open,
+        _ => start,
+    }
+}
+
 /// The whole lines a selection touches (a selection ending at a line's
 /// start doesn't take that line), without the last line break.
 fn lines_of(text: &str, sel: &Range<usize>) -> Range<usize> {
