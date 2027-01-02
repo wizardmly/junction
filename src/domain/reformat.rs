@@ -2060,6 +2060,7 @@ fn reformat_pass(flavor: Flavor, text: &str, only: Option<Range<usize>>, indents
                 wrapped_annotations = a;
                 (wrapped_annotations, only)
             };
+            let (forced, only) = break_block_braces(&forced, kotlin, only);
             // Twice: a `} else {` split puts `else {` on a line whose `{` may move too.
             let (once, only) = brace_layout(&forced, kotlin, &w.braces, only);
             let (l, only) = brace_layout(&once, kotlin, &w.braces, only);
@@ -3576,6 +3577,122 @@ fn kotlin_declaration_open(line: &str, info: &Line) -> Option<usize> {
 /// off, a block's line of statements is split a statement a line.
 /// `case_line`: 'case' statement on new line; a label's statement
 /// (`case 1: f();`) goes on the next line.
+/// A block, class body or lambda spread over lines has its code off the
+/// `{`'s line (a lambda's parameters stay) and its `}` on a line of its own,
+/// as IntelliJ's formatters do. Array initializers and templates' `${…}`
+/// are left alone.
+fn break_block_braces(text: &str, kotlin: bool, only: Option<Range<usize>>) -> (String, Option<Range<usize>>) {
+    struct Open {
+        line: usize,
+        at: usize,
+        /// Not a `{`, or one that is not a block's.
+        block: bool,
+        array: bool,
+    }
+    let lines = scan(text, kotlin);
+    let raw: Vec<&str> = text.split('\n').collect();
+    // A line's code, comments left out and strings' insides blanked.
+    let code_of = |ix: usize, range: Range<usize>| -> String {
+        let info = &lines[ix];
+        raw[ix][range.clone()]
+            .char_indices()
+            .map(|(i, c)| (i + range.start, c))
+            .filter(|(i, _)| !info.comment.get(*i).copied().unwrap_or(false))
+            .map(|(i, c)| if info.code.get(i).copied().unwrap_or(false) { c } else { '_' })
+            .collect::<String>()
+            .trim()
+            .to_owned()
+    };
+    // Byte positions to break a line at.
+    let mut breaks: Vec<Vec<usize>> = vec![Vec::new(); raw.len()];
+    let mut stack: Vec<Open> = Vec::new();
+    // The last line with code before this one.
+    let mut previous = String::new();
+    for (ix, info) in lines.iter().enumerate() {
+        for &(at, c) in &info.brackets {
+            match c {
+                '{' => {
+                    let before = code_of(ix, 0..at);
+                    let head = if before.is_empty() { previous.as_str() } else { before.as_str() };
+                    let nested = stack.last().is_some_and(|o| o.array) && (head.is_empty() || head.ends_with([',', '{']));
+                    let array = nested || is_array_initializer(head) || before.is_empty() && head.ends_with(['=', ',', '(']);
+                    let template = raw[ix][..at].ends_with('$');
+                    // `{{`: a double brace's two stay together.
+                    let double = raw[ix][..at].trim_end().ends_with('{') || raw[ix][at + 1..].trim_start().starts_with('{');
+                    stack.push(Open { line: ix, at, block: !array && !template && !double, array });
+                }
+                '(' | '[' => stack.push(Open { line: ix, at, block: false, array: false }),
+                _ => {
+                    let Some(open) = stack.pop() else { continue };
+                    if c != '}' || !open.block || open.line == ix {
+                        continue;
+                    }
+                    if !raw[ix][..at].trim().is_empty() {
+                        breaks[ix].push(at);
+                    }
+                    let start = open.at + 1;
+                    let rest = code_of(open.line, start..raw[open.line].len());
+                    if rest.is_empty() {
+                        continue;
+                    }
+                    let head = code_of(open.line, 0..open.at);
+                    let when = head.split(|c: char| !(c.is_alphanumeric() || c == '_')).any(|w| w == "when");
+                    let parameters = |s: &str| s.chars().all(|c| c.is_alphanumeric() || " _,():<>?*.".contains(c));
+                    // A Kotlin lambda's `a, b ->`.
+                    let arrow = if kotlin && !when {
+                        let line = raw[open.line];
+                        let code = &lines[open.line].code;
+                        // The last such: a parameter's type can be a function's.
+                        line[start..].match_indices("->").map(|(i, _)| start + i).filter(|i| code.get(*i).copied().unwrap_or(false) && parameters(&line[start..*i].replace("->", ""))).last()
+                    } else {
+                        None
+                    };
+                    match arrow {
+                        Some(arrow) => {
+                            if !code_of(open.line, arrow + 2..raw[open.line].len()).is_empty() {
+                                breaks[open.line].push(arrow + 2);
+                            }
+                        }
+                        // Parameters that go on to the next line.
+                        None if kotlin && !when && rest.ends_with(',') && parameters(&rest) => {}
+                        None => breaks[open.line].push(start),
+                    }
+                }
+            }
+        }
+        let code = code_of(ix, 0..raw[ix].len());
+        if !code.is_empty() {
+            previous = code;
+        }
+    }
+    let selected = |ix: usize| only.as_ref().is_none_or(|r| r.contains(&ix));
+    let mut out: Vec<String> = Vec::with_capacity(raw.len());
+    let mut added = 0;
+    for (ix, line) in raw.iter().enumerate() {
+        if breaks[ix].is_empty() || !selected(ix) {
+            out.push((*line).to_owned());
+            continue;
+        }
+        let lead = &line[..line.len() - line.trim_start().len()];
+        let mut at = breaks[ix].clone();
+        at.sort_unstable();
+        at.dedup();
+        at.push(line.len());
+        let mut start = 0;
+        let first = out.len();
+        for end in at {
+            let piece = line[start..end].trim();
+            if !piece.is_empty() {
+                out.push(format!("{lead}{piece}"));
+            }
+            start = end;
+        }
+        added += out.len().saturating_sub(first + 1);
+    }
+    let only = only.map(|r| r.start..r.end + added);
+    (out.join("\n"), only)
+}
+
 fn split_one_line_bodies(text: &str, keep: KeepOneLine, multiple: bool, case_line: bool, body_line: bool, only: Option<Range<usize>>) -> (String, Option<Range<usize>>) {
     if keep == KeepOneLine::ALL && multiple && !case_line && !body_line && !text.contains(':') {
         return (text.to_owned(), only);
@@ -8828,6 +8945,23 @@ mod tests {
 
     fn java(text: &str) -> String {
         reformat(ImportStyle::Java, text, None)
+    }
+
+    #[test]
+    fn braces_of_blocks_over_lines_get_their_own() {
+        let java = |t: &str| reformat_indented(ImportStyle::Java, t, None, &IndentStyle { wrapping: Some(Wrapping::JAVA), ..Default::default() });
+        let kt = |t: &str| reformat_indented(ImportStyle::Kotlin, t, None, &IndentStyle { wrapping: Some(Wrapping::KOTLIN), ..Default::default() });
+        assert_eq!(
+            java("class A {\n    void f(boolean x) {\n        if (x) { foo();\n            bar(); }\n        run(() -> {\n            foo(); }); } }\n"),
+            "class A {\n    void f(boolean x) {\n        if (x) {\n            foo();\n            bar();\n        }\n        run(() -> {\n            foo();\n        });\n    }\n}\n"
+        );
+        // Array initializers and blocks on one line stay.
+        let arrays = "class A {\n    int[][] a = {\n            {1, 2},\n            {3, 4}};\n    int[] b = new int[] {1,\n            2};\n\n    void f() { g(); }\n}\n";
+        assert_eq!(java(arrays), arrays);
+        assert_eq!(
+            kt("class A {\n    fun f() {\n        list.forEach { foo(it)\n            bar(it) }\n        list.map { x -> x\n        }\n        list.map { f: () -> Int -> f()\n        }\n        val s = when (y) { is B -> 1\n            else -> 2 } }\n}\n"),
+            "class A {\n    fun f() {\n        list.forEach {\n            foo(it)\n            bar(it)\n        }\n        list.map { x ->\n            x\n        }\n        list.map { f: () -> Int ->\n            f()\n        }\n        val s = when (y) {\n            is B -> 1\n            else -> 2\n        }\n    }\n}\n"
+        );
     }
 
     #[test]
