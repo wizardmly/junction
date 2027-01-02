@@ -407,10 +407,19 @@ fn a_typed_name_is_a_types_where_a_type_can_start() {
         "typealias A = Str^",
         "class A<T> where T : Str^",
         "class A : Str^",
+        "val f: (Str^",
+        "val f: (Int, Str^",
+        "val f: Map<String, Str^",
+        "fun f(g: (a: Int) -> Str^",
+        "class A : B(1), Str^",
+        "@[Str^",
+        "val a: /* the name */ Str^",
+        "val a: Foo = b as Str^",
+        "fun Str^?.f() {}",
     ] {
         assert!(at(text), "{text}");
     }
-    for text in ["fun f() {\n    Str^\n}", "fun f() {\n    g()\n    val a = b\n    Str^\n}", "fun f() { a = 1; Str^ }"] {
+    for text in ["fun f() {\n    Str^\n}", "fun f() {\n    g()\n    val a = b\n    Str^\n}", "fun f() { a = 1; Str^ }", "val a = Str^", "val tot^", "fun f() {\n    g()\n    Str^\n}", "val a = g()\nStr^", "val a = listOf(Str^", "val a = listOf(1, 2, Str^", "fun f(a: Int, Str^", "val a = b * Str^", "val a = b && Str^", "val a = \"x\" + Str^"] {
         assert!(!at(text), "{text}");
     }
 }

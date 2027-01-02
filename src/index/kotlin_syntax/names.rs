@@ -109,9 +109,34 @@ pub fn in_type(text: &str, script: bool, start: usize, end: usize) -> bool {
     if !type_may_start(&text[..start]) {
         return false;
     }
+    // A declaration's name, unless what follows makes it a receiver.
+    let declares = text[..start].trim_end().rsplit(|c: char| !(c.is_alphanumeric() || c == '_')).next();
+    if matches!(declares, Some("val" | "var" | "fun")) && !text[end..].starts_with(['.', '?', '<']) {
+        return false;
+    }
     // No type parameter's name, nor a keyword.
     let named = format!("{}{}Rulezzz{}", &text[..start], &text[start..end], &text[end..]);
     references(&named, script).iter().any(|r| r.range.start == start && r.used == Used::Type)
+}
+
+/// Whether `code` ends inside a call's or a value parameter list's
+/// parentheses, where no type follows a `,`. False when that takes more than
+/// the brackets to tell.
+fn in_value_parentheses(code: &str) -> bool {
+    let mut depth = 0usize;
+    for (at, c) in code.char_indices().rev() {
+        match c {
+            ')' | ']' | '}' => depth += 1,
+            '(' | '[' | '{' if depth > 0 => depth -= 1,
+            '(' => return !type_may_start(&code[..at]),
+            '[' | '{' => return false,
+            // Type arguments, or a string or a comment with brackets in it.
+            '<' | '"' | '\'' => return false,
+            '/' if code[..at].ends_with(['/', '*']) => return false,
+            _ => {}
+        }
+    }
+    false
 }
 
 /// Whether what's before a name leaves it room to be a type's: not after a
@@ -129,7 +154,22 @@ fn type_may_start(before: &str) -> bool {
     }
     let named = |c: char| c.is_alphanumeric() || c == '_';
     if !named(last) {
-        return true;
+        return match last {
+            // Only a type alias writes a type after `=`.
+            '=' => code.rsplit(['{', '}', ';']).next().is_some_and(|statement| statement.contains("typealias")),
+            '+' | '-' | '*' | '%' | '!' | '^' | '"' | '\'' => false,
+            // `*/` ends a comment.
+            '/' => code.ends_with("*/"),
+            '[' => code.ends_with("@["),
+            '|' => !code.ends_with("||"),
+            '&' => !code.ends_with("&&"),
+            // A function type's `(`, not a call's or a declaration's.
+            '(' => type_may_start(&code[..code.len() - 1]),
+            // A new statement on the next line.
+            ')' | ']' => !before[code.len()..].contains('\n'),
+            ',' => !in_value_parentheses(code),
+            _ => true,
+        };
     }
     let word = &code[code.trim_end_matches(named).len()..];
     let annotated = code.trim_end_matches(|c| named(c) || c == '.' || c == ':').ends_with('@');
