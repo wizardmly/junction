@@ -61,6 +61,11 @@ pub enum BuildStatus {
     Cancelled,
 }
 
+/// A process's output line in the console: stderr in red, as IntelliJ's.
+fn printed(line: &str, stderr: bool) -> ConsoleLine {
+    if stderr { ConsoleLine::Error(line.to_owned()) } else { ConsoleLine::Info(line.to_owned()) }
+}
+
 /// What the Build window shows: the last build.
 pub struct BuildLog {
     /// "Build" (Make Project) or "Run 'app'".
@@ -737,7 +742,7 @@ impl RunService {
         let variant = sync_service::variant_of(&config.build_root, &config.module, cx);
         let cfg = config.clone();
         let work = cx.background_spawn(async move {
-            run_app::run_gradle(&GradleBuild, &cfg, &variant, &mut |l| drop(send.send(Message::Console(ConsoleLine::Info(l.to_owned())))), &|| cancel.load(Ordering::Relaxed))
+            run_app::run_gradle(&GradleBuild, &cfg, &variant, &mut |l, stderr| drop(send.send(Message::Console(printed(l, stderr)))), &|| cancel.load(Ordering::Relaxed))
         });
         self.finish_task(config.build_root, run_line, work, cx);
     }
@@ -770,7 +775,7 @@ impl RunService {
         let variant = sync_service::variant_of(&config.build_root, &config.module, cx);
         let cfg = config.clone();
         let work = cx.background_spawn(async move {
-            run_app::run_application(&GradleBuild, &cfg, &variant, &script, &mut |l| drop(send.send(Message::Console(ConsoleLine::Info(l.to_owned())))), &|| cancel.load(Ordering::Relaxed))
+            run_app::run_application(&GradleBuild, &cfg, &variant, &script, &mut |l, stderr| drop(send.send(Message::Console(printed(l, stderr)))), &|| cancel.load(Ordering::Relaxed))
         });
         self.finish_task(config.build_root, run_line, work, cx);
         if let Some(port) = port {
@@ -832,7 +837,7 @@ impl RunService {
         let this_run = cancel.clone();
         // The last line, and a Gradle build's problems.
         let work = cx.background_spawn(async move {
-            let mut line = |l: &str| drop(send.send(Message::Console(ConsoleLine::Info(l.to_owned()))));
+            let mut line = |l: &str, stderr: bool| drop(send.send(Message::Console(printed(l, stderr))));
             let cancelled = || cancel.load(Ordering::Relaxed);
             match target {
                 CommandLine::Gradle(arguments) => {

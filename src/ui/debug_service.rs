@@ -136,6 +136,8 @@ pub struct DebugRun {
     pub variables_loading: bool,
     /// What the session printed about itself: "Connected to the target VM…".
     pub console: Vec<SharedString>,
+    /// The lines of `console` that came on stderr, printed in red.
+    pub console_errors: std::collections::HashSet<usize>,
     /// "address: '127.0.0.1:5005', transport: 'socket'", once connected.
     pub target: Option<String>,
     /// Paused by an exception breakpoint: which exception.
@@ -766,9 +768,14 @@ impl DebugService {
                 return;
             }
             copied += fresh.len();
-            session.console.extend(fresh.iter().map(|line| match line {
-                ConsoleLine::Info(t) | ConsoleLine::Command(t) | ConsoleLine::Error(t) => SharedString::from(t.clone()),
-            }));
+            for line in fresh {
+                if matches!(line, ConsoleLine::Error(_)) {
+                    session.console_errors.insert(session.console.len());
+                }
+                match line {
+                    ConsoleLine::Info(t) | ConsoleLine::Command(t) | ConsoleLine::Error(t) => session.console.push(t.clone().into()),
+                }
+            }
             cx.notify();
         };
         copy(self, run.clone(), cx);
@@ -918,6 +925,7 @@ impl DebugService {
             variables: Vec::new(),
             variables_loading: false,
             console: vec![first_line.into()],
+            console_errors: Default::default(),
             target: None,
         });
         cx.emit(DebugServiceEvent::Show);

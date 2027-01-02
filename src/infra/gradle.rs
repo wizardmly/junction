@@ -8,7 +8,7 @@ use std::sync::OnceLock;
 
 use crate::domain::build::{self, BuildSystem, CompileReport, GradleDistribution, Module, ModuleKind};
 use crate::domain::diagnostics::{FileProblem, Origin, Pos, Problem, Severity};
-use crate::domain::run::{ApkOutput, BuildResult, ModuleInfo, TaskRunner};
+use crate::domain::run::{ApkOutput, BuildResult, ModuleInfo, Printed, TaskRunner};
 
 pub struct GradleBuild;
 
@@ -39,20 +39,20 @@ impl BuildSystem for GradleBuild {
 }
 
 impl TaskRunner for GradleBuild {
-    fn run_tasks(&self, build_root: &Path, tasks: &[String], properties: &[(String, String)], line: &mut dyn FnMut(&str), cancelled: &dyn Fn() -> bool) -> BuildResult {
-        line(&environment(build_root));
+    fn run_tasks(&self, build_root: &Path, tasks: &[String], properties: &[(String, String)], line: &mut Printed, cancelled: &dyn Fn() -> bool) -> BuildResult {
+        line(&environment(build_root), false);
         let mut command = gradle(build_root);
         command.args(tasks);
         command.args(properties.iter().map(|(name, value)| format!("-P{name}={value}")));
-        let (succeeded, was_cancelled, output) = stream(command, line, cancelled);
+        let (succeeded, was_cancelled, output) = stream_marked(command, line, cancelled);
         if let Some(hint) = build::missing_dll(&output) {
-            line(&hint);
+            line(&hint, true);
         }
         let failure = if succeeded || was_cancelled { None } else { build::failure_summary(&output) };
         BuildResult { succeeded, cancelled: was_cancelled, problems: parse_output(&output), failure }
     }
 
-    fn run_program(&self, dir: &Path, command: &[String], line: &mut dyn FnMut(&str), cancelled: &dyn Fn() -> bool) -> BuildResult {
+    fn run_program(&self, dir: &Path, command: &[String], line: &mut Printed, cancelled: &dyn Fn() -> bool) -> BuildResult {
         let Some((program, args)) = command.split_first() else {
             return BuildResult { succeeded: true, ..Default::default() };
         };
@@ -79,8 +79,13 @@ impl TaskRunner for GradleBuild {
 /// Waits for any other Gradle run of the same build first (see
 /// [`BuildTurn`]).
 pub fn stream(command: Command, line: &mut dyn FnMut(&str), cancelled: &dyn Fn() -> bool) -> (bool, bool, String) {
+    stream_marked(command, &mut |l, _| line(l), cancelled)
+}
+
+/// [`stream`], saying which lines came on stderr.
+fn stream_marked(command: Command, line: &mut Printed, cancelled: &dyn Fn() -> bool) -> (bool, bool, String) {
     let root = command.get_current_dir().map(Path::to_path_buf).unwrap_or_default();
-    let Some(_turn) = BuildTurn::wait(&root, line, cancelled) else {
+    let Some(_turn) = BuildTurn::wait(&root, &mut |l| line(l, false), cancelled) else {
         return (false, true, String::new());
     };
     let (status, was_cancelled, output) = stream_named(command, "Gradle", line, cancelled);
@@ -90,7 +95,7 @@ pub fn stream(command: Command, line: &mut dyn FnMut(&str), cancelled: &dyn Fn()
 /// Runs a command typed into Run Anything: `command[0]` with the rest as
 /// its arguments, in `dir`. Its exit code, none when it did not start or
 /// was stopped.
-pub fn run_command(dir: &Path, command: &[String], line: &mut dyn FnMut(&str), cancelled: &dyn Fn() -> bool) -> Option<i32> {
+pub fn run_command(dir: &Path, command: &[String], line: &mut Printed, cancelled: &dyn Fn() -> bool) -> Option<i32> {
     let (program, args) = command.split_first()?;
     let mut process = Command::new(program);
     process.args(args).current_dir(dir);
@@ -148,24 +153,24 @@ impl Drop for BuildTurn {
 }
 
 /// [`stream`] for any program, `what` naming it when it can't start.
-fn stream_named(mut command: Command, what: &str, line: &mut dyn FnMut(&str), cancelled: &dyn Fn() -> bool) -> (Option<std::process::ExitStatus>, bool, String) {
+fn stream_named(mut command: Command, what: &str, line: &mut Printed, cancelled: &dyn Fn() -> bool) -> (Option<std::process::ExitStatus>, bool, String) {
     use std::io::BufRead as _;
     command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(e) => {
             let message = format!("Could not run {what}: {e}");
-            line(&message);
+            line(&message, true);
             return (None, false, message);
         }
     };
-    let (tx, rx) = std::sync::mpsc::channel::<String>();
-    let pipes: Vec<Box<dyn std::io::Read + Send>> = vec![Box::new(child.stdout.take().unwrap()), Box::new(child.stderr.take().unwrap())];
-    for pipe in pipes {
+    let (tx, rx) = std::sync::mpsc::channel::<(String, bool)>();
+    let pipes: Vec<(Box<dyn std::io::Read + Send>, bool)> = vec![(Box::new(child.stdout.take().unwrap()), false), (Box::new(child.stderr.take().unwrap()), true)];
+    for (pipe, stderr) in pipes {
         let tx = tx.clone();
         std::thread::spawn(move || {
             for l in std::io::BufReader::new(pipe).lines().map_while(Result::ok) {
-                if tx.send(l).is_err() {
+                if tx.send((l, stderr)).is_err() {
                     break;
                 }
             }
@@ -176,8 +181,8 @@ fn stream_named(mut command: Command, what: &str, line: &mut dyn FnMut(&str), ca
     let mut stopped_at: Option<std::time::Instant> = None;
     loop {
         match rx.recv_timeout(std::time::Duration::from_millis(100)) {
-            Ok(l) => {
-                line(&l);
+            Ok((l, stderr)) => {
+                line(&l, stderr);
                 output.push_str(&l);
                 output.push('\n');
             }
