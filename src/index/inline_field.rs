@@ -18,7 +18,7 @@ use super::extract_method::{children, descendants};
 use super::inline::{is_atom, is_written, takes_any};
 use super::lang::Lang;
 use super::{locals, symbols};
-use crate::domain::line_edit::declaration_lines;
+use crate::domain::line_edit::{declaration_lines, doc_comment_start};
 
 const NOT_HERE: &str = "Cannot perform refactoring. Caret should be positioned at the name of element to be inlined.";
 
@@ -190,7 +190,7 @@ pub fn field_at(lang: Lang, text: &str, offset: usize) -> Result<(Field, Option<
         atom,
         portable: !names,
         name_range: name_node.byte_range(),
-        declaration: declaration_lines(text, decl.start_byte()..decl.end_byte()),
+        declaration: declaration_lines(text, doc_comment_start(text, decl.start_byte())..decl.end_byte()),
     };
     let own = references(lang, text, &field, true);
     // Written somewhere: not a constant.

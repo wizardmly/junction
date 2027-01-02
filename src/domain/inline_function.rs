@@ -4,11 +4,13 @@
 //! replaced by the call's arguments and its members qualified by the
 //! call's receiver, then the declaration goes. A body of statements goes
 //! before the statement holding the call, the call becoming what the last
-//! `return` returns. The analysis is `index::inline_function`.
+//! `return` returns. The body's comments stay with what is inlined.
+//! The analysis is `index::inline_function`.
 
 use std::ops::Range;
 
 use super::introduce_parameter::{apply, argument_for, CallSite, Edit, ParameterPlan};
+use super::keep_comments::{as_block, comments, line_comment_at_end};
 
 /// A body of statements (the plan's `expression`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -93,6 +95,12 @@ fn block_call_edit(plan: &ParameterPlan, block: &Block, text: &str, call: &CallS
         let line = if i == 0 { line } else { line.strip_prefix(block.indent.as_str()).unwrap_or_else(|| line.trim_start()) };
         lines.push(line.to_owned());
     }
+    // Comments from the `return` on, outside its value, keep lines of their own.
+    if let Some(at) = block.return_start {
+        let value = block.result.clone().unwrap_or(at..at);
+        let after = comments(&plan.expression[at..]).into_iter().map(|(r, _)| r.start + at..r.end + at);
+        lines.extend(after.filter(|r| !value.contains(&r.start)).map(|r| plan.expression[r].to_owned()));
+    }
     // Blank lines stay blank (no indent).
     let joined = lines.iter().enumerate().map(|(i, l)| if l.trim().is_empty() { String::new() } else if i == 0 { l.clone() } else { format!("{}{l}", site.indent) }).collect::<Vec<_>>().join("\n");
     if site.whole {
@@ -106,13 +114,38 @@ fn block_call_edit(plan: &ParameterPlan, block: &Block, text: &str, call: &CallS
             }
             out.push_str(&format!("{r}{semi}"));
         }
-        return Ok((site.start..end, out));
+        return Ok((site.start..end, before_rest(out, &text[end..])));
     }
     let range = start..call.end();
     let result = result.unwrap_or_default();
     let result = if is_simple(&result) || fits_anything(text, &range) { result } else { format!("({result})") };
     let before = if joined.is_empty() { String::new() } else { format!("{joined}\n{}", site.indent) };
     Ok((site.start..call.end(), format!("{before}{}{result}", &text[site.start..start])))
+}
+
+/// `code`, which `rest` of the call's line follows: a `// …` it ends in
+/// would take that in, so it becomes a block comment.
+fn before_rest(code: String, rest: &str) -> String {
+    let rest = rest.lines().next().unwrap_or_default().trim_start();
+    if rest.is_empty() || rest.starts_with("//") {
+        return code;
+    }
+    match line_comment_at_end(&code) {
+        Some(at) => format!("{}{}", &code[..at], as_block(code[at..].trim_end())),
+        None => code,
+    }
+}
+
+/// `expr` past the comments it starts with.
+fn after_comments(expr: &str) -> &str {
+    let mut at = 0;
+    for (range, _) in comments(expr) {
+        if !expr[at..range.start].trim().is_empty() {
+            break;
+        }
+        at = range.end;
+    }
+    expr[at..].trim_start()
 }
 
 /// A replacement is one operand where it lands: a name, a call, a literal.
@@ -164,8 +197,18 @@ pub fn call_edit(plan: &ParameterPlan, text: &str, call: &CallSite) -> Result<Ed
     }
     let range = start..call.end();
     let body = argument_for(plan, call);
-    let body = if is_simple(&body) || fits_anything(text, &range) { body } else { format!("({body})") };
+    let body = if is_simple(after_comments(&body)) || fits_anything(text, &range) { body } else { format!("({body})") };
+    let body = before_rest(body, &text[range.end..]);
     Ok((range, body))
+}
+
+/// Where `function`'s name is written in its declaration, not in the
+/// comments above it.
+pub fn name_in(text: &str, declaration: Range<usize>, function: &str) -> usize {
+    let code = &text[declaration.clone()];
+    let comments = comments(code);
+    let written = code.match_indices(&format!("{function}(")).find(|(at, _)| !comments.iter().any(|(r, _)| r.contains(at)));
+    declaration.start + written.map_or(0, |(at, _)| at)
 }
 
 /// The function's file's edits: its calls there, and the declaration
