@@ -216,6 +216,10 @@ pub fn surrounds_statements(lang: Lang, text: &str, lines: Range<usize>, script:
     let Some(offset) = text[lines.clone()].find(|c: char| !c.is_whitespace()) else { return false };
     let at = lines.start + offset;
     let Some(tree) = symbols::parse(lang, text) else { return true };
+    // Lines that cut a block or an argument list in two can't be wrapped.
+    if !balanced(tree.root_node(), &lines) {
+        return false;
+    }
     let Some(node) = tree.root_node().node_at(at, at + 1) else { return true };
     let mut current = Some(node);
     while let Some(n) = current {
@@ -230,6 +234,38 @@ pub fn surrounds_statements(lang: Lang, text: &str, lines: Range<usize>, script:
         current = n.parent();
     }
     true
+}
+
+/// Whether every bracket in `range` has its partner there.
+fn balanced(root: Node, range: &Range<usize>) -> bool {
+    let mut open = Vec::new();
+    let mut stack = vec![root];
+    while let Some(n) = stack.pop() {
+        let kind = n.kind();
+        if n.end_byte() <= range.start || n.start_byte() >= range.end || kind.contains("string") || kind.contains("comment") {
+            continue;
+        }
+        match kind {
+            "{" | "(" | "[" => open.push(kind),
+            "}" | ")" | "]" => {
+                let pair = match kind {
+                    "}" => "{",
+                    ")" => "(",
+                    _ => "[",
+                };
+                if open.pop() != Some(pair) {
+                    return false;
+                }
+            }
+            _ => {
+                let mut cursor = n.walk();
+                let children: Vec<Node> = n.children(&mut cursor).collect();
+                // Reversed, so that they come off the stack in order.
+                stack.extend(children.into_iter().rev());
+            }
+        }
+    }
+    open.is_empty()
 }
 
 /// The context of the expression at exactly `range`, or None when it
@@ -664,11 +700,20 @@ mod tests {
         assert!(surrounds_statements(Lang::Kotlin, kt, at(kt, "g()"), false));
         assert!(surrounds_statements(Lang::Kotlin, kt, at(kt, "h(it)"), false));
         assert!(!surrounds_statements(Lang::Kotlin, kt, at(kt, "val top"), false));
-        assert!(surrounds_statements(Lang::Kotlin, "plugins {\n}\nprintln(1)\n", 9..20, true));
+        assert!(surrounds_statements(Lang::Kotlin, "plugins {\n}\nprintln(1)\n", 12..22, true));
         let java = "class A {\n    int a = 1;\n    void f() {\n        g();\n    }\n    static {\n        h();\n    }\n}\n";
         assert!(!surrounds_statements(Lang::Java, java, at(java, "int a"), false));
         assert!(surrounds_statements(Lang::Java, java, at(java, "g();"), false));
         assert!(surrounds_statements(Lang::Java, java, at(java, "h();"), false));
+        // A block or a call cut in two.
+        let java = "class C {\n  void f() {\n    if (a) {\n      g(1,\n        \")\"); // }\n    }\n  }\n}\n";
+        let from_to = |from: &str, to: &str| java.find(from).unwrap()..java.find(to).unwrap() + to.len();
+        assert!(surrounds_statements(Lang::Java, java, from_to("if (a)", "// }\n    }"), false));
+        assert!(surrounds_statements(Lang::Java, java, from_to("      g(1", "// }"), false));
+        assert!(!surrounds_statements(Lang::Java, java, from_to("      g(1", "// }\n    }"), false));
+        assert!(!surrounds_statements(Lang::Java, java, from_to("if (a)", "g(1,"), false));
+        let kt = "fun f() {\n    println(\"${a}\")\n}\n";
+        assert!(surrounds_statements(Lang::Kotlin, kt, at(kt, "println"), false));
     }
 
     #[test]
