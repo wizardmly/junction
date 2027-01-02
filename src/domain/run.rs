@@ -175,6 +175,12 @@ pub struct ApplicationTarget {
     pub vm_options: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub arguments: String,
+    /// Empty: the project's directory.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub working_directory: String,
+    /// As IntelliJ's field writes them: `A=1;B=2` (see [`parse_env`]).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub environment: String,
 }
 
 impl ApplicationTarget {
@@ -187,6 +193,52 @@ impl ApplicationTarget {
     pub fn task_path(&self, module: &str) -> String {
         format!("{}:{}", module.trim_end_matches(':'), self.task_name())
     }
+}
+
+/// The variables of IntelliJ's "Environment variables" field
+/// (`EnvVariables.parseFromText`): `name=value` pairs separated by `;` or
+/// new lines; a name or value in double quotes may hold `;` and `=`, with
+/// `\\` and `\"` escapes. An item without `=` (there, a `.env` file) is
+/// left out.
+pub fn parse_env(text: &str) -> Vec<(String, String)> {
+    let mut chars = text.chars().peekable();
+    // One name or value, up to its separator.
+    let mut item = move |name: bool| -> Option<(String, Option<char>)> {
+        chars.peek()?;
+        let ends = move |c: char| c == ';' || c == '\n' || (name && c == '=');
+        let quoted = chars.next_if_eq(&'"').is_some();
+        let mut out = String::new();
+        if quoted {
+            while let Some(c) = chars.next() {
+                match c {
+                    '\\' => out.push(chars.next().unwrap_or('\\')),
+                    '"' => break,
+                    c => out.push(c),
+                }
+            }
+        }
+        // What follows a closing quote is taken as it is.
+        while let Some(c) = chars.next_if(|&c| !ends(c)) {
+            out.push(c);
+        }
+        let out = if quoted { out } else { out.trim().to_owned() };
+        Some((out, chars.next()))
+    };
+    let mut variables: Vec<(String, String)> = Vec::new();
+    while let Some((name, end)) = item(true) {
+        if end != Some('=') {
+            continue;
+        }
+        let value = item(false).map(|(value, _)| value).unwrap_or_default();
+        if name.is_empty() {
+            continue;
+        }
+        match variables.iter_mut().find(|(n, _)| *n == name) {
+            Some(variable) => variable.1 = value,
+            None => variables.push((name, value)),
+        }
+    }
+    variables
 }
 
 /// How many temporary configurations IntelliJ keeps.
@@ -645,6 +697,16 @@ pub fn duration_label(d: Duration) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_environment_variables() {
+        let env = |text| parse_env(text).into_iter().map(|(n, v)| format!("{n}={v}")).collect::<Vec<_>>();
+        assert_eq!(env("t1=val1;t2=val2;;empty=;noise;"), ["t1=val1", "t2=val2", "empty="]);
+        assert_eq!(env("A=  x  ;\n  B=y;\n\"  C\"=z;D=\"  d;=  \""), ["A=x", "B=y", "  C=z", "D=  d;=  "]);
+        assert_eq!(env(r#"k="value"blah;p=C:\dir\;q="C:\\dir\\";r="a\"b""#), ["k=valueblah", r"p=C:\dir\", r"q=C:\dir\", "r=a\"b"]);
+        assert_eq!(env("a=1;a=2;url=http://h/?x=1"), ["a=2", "url=http://h/?x=1"]);
+        assert_eq!(env(""), Vec::<String>::new());
+    }
 
     #[test]
     fn temporary_application_configurations() {
