@@ -329,13 +329,8 @@ fn property(path: &str, text: &str, usage: &Usage, ty: &str, imports: Vec<String
         return found.map(|c| FromUsage { into: None, ..c });
     }
     let (declaration, _) = core::enclosing_declaration(usage.value);
-    let mut start = declaration.start_byte();
     // Above the declaration's doc comment.
-    let mut at = declaration;
-    while let Some(comment) = at.prev_sibling().filter(|c| c.kind().ends_with("comment") && text[c.end_byte()..start].matches('\n').count() == 1) {
-        start = comment.start_byte();
-        at = comment;
-    }
+    let start = crate::index::symbols::comments_above_start(declaration, text);
     core::item(title, path, start..start, format!("{keyword} {name}: {ty}\n\n"), ty, imports)
 }
 

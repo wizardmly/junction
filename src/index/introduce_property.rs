@@ -145,12 +145,9 @@ pub fn property(text: &str, range: Range<usize>) -> Result<(PropertyPlan, Vec<St
         (false, false) => vec![PropertyKind::Initializer, PropertyKind::Getter, PropertyKind::Lazy],
     };
     // Its doc comment stays with the member.
-    let mut start = member;
-    while let Some(prev) = start.prev_sibling().filter(|p| p.kind().contains("comment") && text[p.end_byte()..start.start_byte()].matches('\n').count() <= 1) {
-        start = prev;
-    }
-    let insert_at = text[..start.start_byte()].rfind('\n').map_or(0, |i| i + 1);
-    let indent = &text[insert_at..start.start_byte()];
+    let start = symbols::comments_above_start(member, text);
+    let insert_at = text[..start].rfind('\n').map_or(0, |i| i + 1);
+    let indent = &text[insert_at..start];
     if !indent.trim().is_empty() {
         return Err("Cannot refactor in this place".into());
     }

@@ -557,11 +557,7 @@ pub fn constant(lang: Lang, text: &str, range: Range<usize>) -> Result<(Constant
                 }
                 top = p;
             }
-            let mut start = top;
-            while let Some(prev) = start.prev_sibling().filter(|p| p.kind().contains("comment") && text[p.end_byte()..start.start_byte()].matches('\n').count() <= 1) {
-                start = prev;
-            }
-            (line_start(start.start_byte()), String::new())
+            (line_start(symbols::comments_above_start(top, text)), String::new())
         }
         _ => {
             // First in the nearest class that can hold a static field.

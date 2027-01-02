@@ -11,7 +11,7 @@ use tree_sitter::Node;
 use super::extract_method::children;
 use super::lang::Lang;
 use super::symbols;
-use crate::domain::line_edit::declaration_lines;
+use crate::domain::line_edit::{declaration_lines, line_end, past_trailing_comment};
 
 /// A declaration to delete.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -48,6 +48,22 @@ fn declaration<'t>(lang: Lang, n: Node<'t>) -> Option<(&'static str, Node<'t>)> 
     }
 }
 
+/// What deleting the declaration at `range` removes: its lines, or only
+/// itself when other code shares them.
+fn removed(text: &str, range: Range<usize>) -> Range<usize> {
+    let before = text[..range.start].rsplit('\n').next().unwrap_or_default();
+    let semicolons = text[range.end..].len() - text[range.end..].trim_start_matches([';', ' ', '\t']).len();
+    let after = past_trailing_comment(text, range.end + semicolons);
+    let last = text[after..line_end(text, after)].trim().is_empty();
+    if before.trim().is_empty() && last {
+        declaration_lines(text, range)
+    } else if last {
+        range.start - (before.len() - before.trim_end().len())..range.end
+    } else {
+        range.start..range.end + semicolons
+    }
+}
+
 /// The declaration whose name is at `offset`.
 pub fn declaration_at(lang: Lang, text: &str, offset: usize) -> Option<Declaration> {
     if !matches!(lang, Lang::Kotlin | Lang::Java) {
@@ -60,13 +76,10 @@ pub fn declaration_at(lang: Lang, text: &str, offset: usize) -> Option<Declarati
             if !(name.start_byte() <= offset && offset <= name.end_byte()) {
                 return None;
             }
-            // A doc comment right above goes with it.
-            let start = match n.prev_sibling() {
-                Some(c) if c.kind().contains("comment") && text[c.end_byte()..n.start_byte()].matches('\n').count() <= 1 => c.start_byte(),
-                _ => n.start_byte(),
-            };
+            // The comments right above go with it.
+            let start = symbols::comments_above_start(n, text);
             let kind = if kind == "Property" && n.parent().is_some_and(|p| p.kind() == "statements") { "Variable" } else { kind };
-            return Some(Declaration { name: text[name.byte_range()].to_owned(), kind, name_offset: name.start_byte(), lines: declaration_lines(text, start..n.end_byte()) });
+            return Some(Declaration { name: text[name.byte_range()].to_owned(), kind, name_offset: name.start_byte(), lines: removed(text, start..n.end_byte()) });
         }
         node = n.parent();
     }
@@ -199,6 +212,25 @@ mod tests {
         let java = "class A {\n  int x;\n  void f() { }\n}\n";
         assert_eq!(declaration_at(Lang::Java, java, java.find("x;").unwrap()).unwrap().kind, "Field");
         assert_eq!(declaration_at(Lang::Java, java, java.find("A").unwrap()).unwrap().kind, "Class");
+    }
+
+    #[test]
+    fn the_line_above_is_not_taken_with_its_comment() {
+        let removed = |lang, text: &str, name: &str| {
+            let d = declaration_at(lang, text, text.find(name).unwrap()).unwrap();
+            text[d.lines].to_owned()
+        };
+        let java = "class P {\n    private int a; // two\n    private int b;\n    int c; /* c */\n    // about d\n    // and more\n    int d;\n}\n";
+        assert_eq!(removed(Lang::Java, java, "b;"), "    private int b;\n");
+        assert_eq!(removed(Lang::Java, java, "d;"), "    // about d\n    // and more\n    int d;\n");
+        let kt = "class P {\n    val a = 1 // two\n    val b = 2\n    fun f() {} // f\n    fun g() {}\n}\n";
+        assert_eq!(removed(Lang::Kotlin, kt, "b ="), "    val b = 2\n");
+        assert_eq!(removed(Lang::Kotlin, kt, "g()"), "    fun g() {}\n");
+        // Sharing its line with other code: only itself.
+        let java = "class P {\n    int x; int y;\n}\n";
+        assert_eq!(removed(Lang::Java, java, "x;"), "int x; ");
+        assert_eq!(removed(Lang::Java, java, "y;"), " int y;");
+        assert_eq!(removed(Lang::Kotlin, "class P { val a = 1 }\n", "a ="), "val a = 1 ");
     }
 
     #[test]
