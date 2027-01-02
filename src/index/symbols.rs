@@ -812,6 +812,17 @@ fn detached_constructors(text: &str, root: Node) -> Vec<std::ops::Range<usize>> 
     out
 }
 
+/// Where `node` begins with the comments right above it, each on lines of
+/// its own: one after code belongs to that line, not to `node`.
+pub fn comments_above_start(node: Node, text: &str) -> usize {
+    let mut at = node;
+    let own_line = |c: &Node| text[..c.start_byte()].rsplit('\n').next().unwrap_or_default().trim().is_empty();
+    while let Some(c) = at.prev_sibling().filter(|c| c.kind().ends_with("comment") && own_line(c) && text[c.end_byte()..at.start_byte()].matches('\n').count() <= 1) {
+        at = c;
+    }
+    at.start_byte()
+}
+
 /// A `when` branch whose condition starts with `(` on its own line:
 ///
 /// ```kotlin
