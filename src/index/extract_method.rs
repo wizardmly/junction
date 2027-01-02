@@ -600,7 +600,7 @@ pub fn plan_with(lang: Lang, text: &str, selection: Range<usize>, infer: &Infere
         output,
         returns,
         expression_type,
-        insert_at: function.end_byte(),
+        insert_at: crate::domain::line_edit::past_trailing_comment(text, function.end_byte()),
         member_indent,
         is_static,
         taken,

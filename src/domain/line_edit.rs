@@ -168,6 +168,15 @@ pub fn doc_comment_start(text: &str, start: usize) -> usize {
     }
 }
 
+/// Where a member ending at `end` really ends: past a comment written
+/// after it on the same line, which belongs to it.
+pub fn past_trailing_comment(text: &str, end: usize) -> usize {
+    let rest = &text[end..line_end(text, end)];
+    let comment = rest.trim_start();
+    let whole = comment.starts_with("//") || (comment.starts_with("/*") && comment[2..].find("*/").is_some_and(|i| comment[2 + i + 2..].trim().is_empty()));
+    if whole { end + rest.trim_end().len() } else { end }
+}
+
 /// The whole lines a selection touches (a selection ending at a line's
 /// start doesn't take that line), without the last line break.
 fn lines_of(text: &str, sel: &Range<usize>) -> Range<usize> {

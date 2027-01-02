@@ -209,7 +209,7 @@ pub fn class_at(lang: Lang, text: &str, offset: usize, unit: &str) -> Result<Cla
     let indent = members.first().map_or(indent, |m| line_indent(text, m.start_byte()));
     let tight = anchor.and_then(|a| members.iter().find(|m| m.start_byte() >= a.end_byte()).map(|m| text[a.end_byte()..m.start_byte()].matches('\n').count() == 1)).unwrap_or(false);
     let (insert_at, after_member, empty_body) = match anchor {
-        Some(m) => (m.end_byte(), true, None),
+        Some(m) => (crate::domain::line_edit::past_trailing_comment(text, m.end_byte()), true, None),
         None if members.is_empty() => (body.start_byte() + 1, false, Some(body.byte_range())),
         None => (body.start_byte() + 1, false, None),
     };
@@ -271,6 +271,18 @@ pub fn insertion(info: &ClassInfo, members: &[String]) -> (Range<usize>, String)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_trailing_comment_stays_with_its_member() {
+        let java = "class P {\n    private int age; // years\n\n    void f() {\n    } /* f */\n}\n";
+        for (at, comment) in [("age", "private int age; // years\n\n    A\n"), ("f()", "} /* f */\n\n    A\n}")] {
+            let info = class_at(Lang::Java, java, java.find(at).unwrap(), "    ").unwrap();
+            let (range, insert) = insertion(&info, &["A".into()]);
+            let mut out = java.to_owned();
+            out.replace_range(range, &insert);
+            assert!(out.contains(comment), "{out}");
+        }
+    }
 
     #[test]
     fn reads_kotlin_classes() {
